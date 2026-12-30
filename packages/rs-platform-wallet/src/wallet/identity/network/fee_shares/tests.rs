@@ -673,3 +673,140 @@ async fn should_send_each_item_at_the_next_nonce_and_leave_a_sent_item_open() {
         );
     }
 }
+
+/// What a sent item's wait established reaches the caller whole, under the step the item's
+/// builder names, and the signer's proved balance is stored as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_fee_share_items_wait_and_store_the_signers_balance() {
+    use crate::write_evidence::test_waits::full_wait;
+
+    let state = FeeShareItemState::Offer(ContractFeeShareOfferState {
+        contract_id: contract().id(),
+        seller_id: owner(),
+        offer: None,
+    });
+    for step in [
+        WriteStep::FeeShareTransfer,
+        WriteStep::FeeShareOffer,
+        WriteStep::FeeShareOfferWithdrawal,
+        WriteStep::FeeSharePurchase,
+    ] {
+        let wallet =
+            wallet_with_signing_keys_on(proposals_sdk(), Arc::new(NoPlatformPersistence)).await;
+
+        let written = wallet
+            .identity()
+            .settle_fee_share_item(
+                owner(),
+                step,
+                FeeShareSent {
+                    state,
+                    wait: full_wait(()),
+                },
+            )
+            .await;
+
+        assert_eq!(
+            written,
+            Written {
+                value: state,
+                evidence: WriteEvidence::waited(step, full_wait(())),
+            }
+        );
+        // `full_wait` proves the signer 1,000 credits.
+        assert_eq!(wallet.managed_balance(&owner()).await, 1_000);
+    }
+}
+
+/// The step of a fee share write is read off what it sends, so no write names one beside it:
+/// each kind of item has its step, and an offer and its withdrawal, which share a builder,
+/// are told apart by the offer the builder holds.
+#[test]
+fn should_give_each_fee_share_item_the_step_of_what_it_sends() {
+    let contract_id = contract().id();
+    let steps = [
+        FeeShareSend::Transfer(FeeShareTransferTransitionBuilder::new(
+            contract_id,
+            owner(),
+            id(2),
+            5,
+        ))
+        .step(),
+        FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::offer(
+            contract_id,
+            owner(),
+            5,
+            100,
+        ))
+        .step(),
+        FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::withdraw(
+            contract_id,
+            owner(),
+        ))
+        .step(),
+        FeeShareSend::Purchase(FeeSharePurchaseTransitionBuilder::new(
+            contract_id,
+            owner(),
+            id(2),
+            5,
+            500,
+        ))
+        .step(),
+    ];
+
+    assert_eq!(
+        steps,
+        [
+            WriteStep::FeeShareTransfer,
+            WriteStep::FeeShareOffer,
+            WriteStep::FeeShareOfferWithdrawal,
+            WriteStep::FeeSharePurchase,
+        ]
+    );
+    let fee_share_steps: Vec<WriteStep> = crate::write_evidence::test_steps::every_write_step()
+        .into_iter()
+        .filter(|step| step.name().starts_with("fee_share_"))
+        .collect();
+    assert_eq!(steps.as_slice(), fee_share_steps);
+}
+
+/// A state of another kind than the item sent is refused, and the state of the kind sent
+/// comes back with the evidence it came with.
+#[test]
+fn should_keep_the_evidence_beside_the_state_of_the_kind_sent() {
+    use crate::write_evidence::test_waits::full_wait;
+
+    let offer = ContractFeeShareOfferState {
+        contract_id: contract().id(),
+        seller_id: owner(),
+        offer: None,
+    };
+    let written = || Written {
+        value: FeeShareItemState::Offer(offer),
+        evidence: WriteEvidence::waited(WriteStep::FeeShareOffer, full_wait(())),
+    };
+
+    let kept = state_of_kind(written(), |state| match state {
+        FeeShareItemState::Offer(state) => Ok(state),
+        other => Err(other),
+    })
+    .expect("the state is an offer's");
+    assert_eq!(
+        kept,
+        Written {
+            value: offer,
+            evidence: WriteEvidence::waited(WriteStep::FeeShareOffer, full_wait(())),
+        }
+    );
+
+    let refused = state_of_kind(written(), |state| match state {
+        FeeShareItemState::Transfer(state) => Ok(state),
+        other => Err(other),
+    });
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::Sdk(
+            dash_sdk::Error::InvalidProvedResponse(_)
+        ))
+    );
+}

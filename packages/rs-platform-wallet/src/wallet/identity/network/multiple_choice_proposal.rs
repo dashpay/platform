@@ -18,6 +18,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::Written;
 
 use super::proposals_contract::ProposalsPut;
 use super::signing_key::SigningAttempts;
@@ -29,12 +30,15 @@ impl IdentityWallet {
     ///
     /// Refused before it is signed, and classed while it is not, as
     /// [`Self::create_decision_proposal_with_signer`] is.
+    ///
+    /// Returns the confirmed document with what the wait for it established: a create is
+    /// `WriteStep::DocumentCreate`, an edit `WriteStep::DocumentReplace`.
     pub async fn create_multiple_choice_proposal_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
         input: &MultipleChoiceProposalInput,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -83,13 +87,16 @@ impl IdentityWallet {
     ///   belongs to another identity, or the edit changes nothing;
     /// * [`PlatformWalletError::Sdk`] for SDK and Platform failures,
     ///   Platform's refusals included.
+    ///
+    /// Returns the confirmed document with what the wait for it established: a create is
+    /// `WriteStep::DocumentCreate`, an edit `WriteStep::DocumentReplace`.
     pub async fn edit_multiple_choice_proposal_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
         proposal_id: &Identifier,
         edit: &MultipleChoiceProposalEdit,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -125,12 +132,15 @@ impl IdentityWallet {
     ///
     /// Refused before it is signed, and classed while it is not, as
     /// [`Self::create_decision_proposal_with_signer`] is.
+    ///
+    /// Returns the confirmed document with what the wait for it established: a create is
+    /// `WriteStep::DocumentCreate`, an edit `WriteStep::DocumentReplace`.
     pub async fn enter_choice_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
         input: &ChoiceInput,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

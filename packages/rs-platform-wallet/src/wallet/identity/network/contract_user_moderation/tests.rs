@@ -1146,3 +1146,18 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
         "nothing is sent: {error:?}"
     );
 }
+
+/// Every moderation is one contract user moderation transition, and what its wait
+/// established reaches the caller whole, beside the result the wait returned.
+#[test]
+fn should_return_the_evidence_of_a_moderations_wait_beside_its_result() {
+    use crate::write_evidence::test_waits::full_wait;
+
+    assert_eq!(
+        moderated(full_wait(GroupActionStatus::ActionActive)),
+        Written {
+            value: GroupActionStatus::ActionActive,
+            evidence: WriteEvidence::waited(WriteStep::ContractUserModeration, full_wait(())),
+        }
+    );
+}
