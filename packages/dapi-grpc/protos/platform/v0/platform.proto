@@ -64,6 +64,15 @@ service Platform {
       returns (GetContractModerationActionCountsResponse);
   rpc getContractFeePots(GetContractFeePotsRequest)
       returns (GetContractFeePotsResponse);
+  // What one identity holds of a contract's fee shares, with the owner fee pot
+  // and what was paid out of it, which say what the holding is owed (protocol
+  // version 16 and later)
+  rpc getContractFeeShareHolding(GetContractFeeShareHoldingRequest)
+      returns (GetContractFeeShareHoldingResponse);
+  // One page of the identities that hold a contract's fee shares (protocol
+  // version 16 and later)
+  rpc getContractFeeShareHolders(GetContractFeeShareHoldersRequest)
+      returns (GetContractFeeShareHoldersResponse);
   rpc getDocumentHistory(GetDocumentHistoryRequest)
       returns (GetDocumentHistoryResponse);
   rpc getDocuments(GetDocumentsRequest) returns (GetDocumentsResponse);
@@ -1306,6 +1315,85 @@ message GetContractFeePotsResponse {
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
   oneof version { GetContractFeePotsResponseV0 v0 = 1; }
+}
+
+// One identity's holding of the shares a contract divides its owner fee pot into
+message ContractFeeShareHolding {
+  uint32 shares = 1; // How many of the contract's shares the identity holds
+  bytes settled_index = 2; // The credits one share had earned when the holding
+                           // was last settled: a u128, 16 bytes big-endian
+  uint64 unclaimed = 3
+      [ jstype = JS_STRING ]; // The credits the holding earned up to its last
+                              // settle and has not claimed
+}
+
+message GetContractFeeShareHoldingRequest {
+  message GetContractFeeShareHoldingRequestV0 {
+    bytes contract_id = 1; // The 32-byte id of the data contract
+    bytes identity_id = 2; // The 32-byte id of the identity
+    bool prove = 3;        // Flag to request a proof as the response
+  }
+  oneof version { GetContractFeeShareHoldingRequestV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldingResponse {
+  // Everything stored that says what the holding is owed. The number of shares
+  // the contract has is in the contract itself (config.feeShares.total)
+  message ContractFeeShareHoldingState {
+    ContractFeeShareHolding holding =
+        1; // Unset when the identity holds no fee shares of the contract
+    uint64 pot_credits = 2
+        [ jstype = JS_STRING ]; // What the contract's owner fee pot holds
+    optional bytes paid_out = 3; // The credits the shareholders were ever paid
+                                 // out of that pot: a u128, 16 bytes
+                                 // big-endian. Unset when the contract declares
+                                 // no fee shares
+  }
+
+  message GetContractFeeShareHoldingResponseV0 {
+    oneof result {
+      ContractFeeShareHoldingState holding_state =
+          1;           // The holding, the pot and what was paid out of it
+      Proof proof = 2; // Cryptographic proof of the three, if requested
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version { GetContractFeeShareHoldingResponseV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldersRequest {
+  message GetContractFeeShareHoldersRequestV0 {
+    bytes contract_id = 1; // The 32-byte id of the data contract
+    optional bytes start_after =
+        2; // Continue after this identity id; unset for the first page
+    optional uint32 limit = 3; // At most this many holders, from 1 to the most
+                               // elements a query returns, which is also what an
+                               // unset limit asks for
+    bool prove = 4;            // Flag to request a proof as the response
+  }
+  oneof version { GetContractFeeShareHoldersRequestV0 v0 = 1; }
+}
+
+message GetContractFeeShareHoldersResponse {
+  message ContractFeeShareHolder {
+    bytes identity_id = 1; // The 32-byte id of the holder
+    ContractFeeShareHolding holding = 2;
+  }
+
+  message ContractFeeShareHolders {
+    repeated ContractFeeShareHolder holders =
+        1; // In identity id order. A page with fewer than the limit is the last
+           // one. Empty when the contract declares no fee shares
+  }
+
+  message GetContractFeeShareHoldersResponseV0 {
+    oneof result {
+      ContractFeeShareHolders holders = 1; // The page of holders
+      Proof proof = 2; // Cryptographic proof of the page, if requested
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version { GetContractFeeShareHoldersResponseV0 v0 = 1; }
 }
 
 message GetContractGroupsForContractRequest {

@@ -39,6 +39,7 @@ CF_EXTERN_C_BEGIN
 @class CompactedAddressBalanceChange;
 @class CompactedAddressBalanceUpdateEntries;
 @class CompactedBlockAddressBalanceChanges;
+@class ContractFeeShareHolding;
 @class ContractGroupDocumentTypeMember;
 @class ContractGroupTokenMember;
 @class ContractModerationDocument;
@@ -102,6 +103,13 @@ CF_EXTERN_C_BEGIN
 @class GetContractFeePotsResponse_ContractFeePotLastClaim;
 @class GetContractFeePotsResponse_ContractFeePots;
 @class GetContractFeePotsResponse_GetContractFeePotsResponseV0;
+@class GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0;
+@class GetContractFeeShareHoldersResponse_ContractFeeShareHolder;
+@class GetContractFeeShareHoldersResponse_ContractFeeShareHolders;
+@class GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0;
+@class GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0;
+@class GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState;
+@class GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0;
 @class GetContractGroupInfoRequest_GetContractGroupInfoRequestV0;
 @class GetContractGroupInfoResponse_ContractGroupInfo;
 @class GetContractGroupInfoResponse_GetContractGroupInfoResponseV0;
@@ -5199,6 +5207,312 @@ GPB_FINAL @interface GetContractFeePotsResponse_GetContractFeePotsResponseV0 : G
  * Clears whatever value was set for the oneof 'result'.
  **/
 void GetContractFeePotsResponse_GetContractFeePotsResponseV0_ClearResultOneOfCase(GetContractFeePotsResponse_GetContractFeePotsResponseV0 *message);
+
+#pragma mark - ContractFeeShareHolding
+
+typedef GPB_ENUM(ContractFeeShareHolding_FieldNumber) {
+  ContractFeeShareHolding_FieldNumber_Shares = 1,
+  ContractFeeShareHolding_FieldNumber_SettledIndex = 2,
+  ContractFeeShareHolding_FieldNumber_Unclaimed = 3,
+};
+
+/**
+ * One identity's holding of the shares a contract divides its owner fee pot into
+ **/
+GPB_FINAL @interface ContractFeeShareHolding : GPBMessage
+
+/** How many of the contract's shares the identity holds */
+@property(nonatomic, readwrite) uint32_t shares;
+
+/** The credits one share had earned when the holding */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *settledIndex;
+
+/** was last settled: a u128, 16 bytes big-endian */
+@property(nonatomic, readwrite) uint64_t unclaimed;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldingRequest
+
+typedef GPB_ENUM(GetContractFeeShareHoldingRequest_FieldNumber) {
+  GetContractFeeShareHoldingRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldingRequest_Version_OneOfCase) {
+  GetContractFeeShareHoldingRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldingRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldingRequest : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldingRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareHoldingRequest_ClearVersionOneOfCase(GetContractFeeShareHoldingRequest *message);
+
+#pragma mark - GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0
+
+typedef GPB_ENUM(GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0_FieldNumber) {
+  GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0_FieldNumber_ContractId = 1,
+  GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0_FieldNumber_IdentityId = 2,
+  GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0_FieldNumber_Prove = 3,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0 : GPBMessage
+
+/** The 32-byte id of the data contract */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** The 32-byte id of the identity */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *identityId;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldingResponse
+
+typedef GPB_ENUM(GetContractFeeShareHoldingResponse_FieldNumber) {
+  GetContractFeeShareHoldingResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldingResponse_Version_OneOfCase) {
+  GetContractFeeShareHoldingResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldingResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldingResponse : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldingResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareHoldingResponse_ClearVersionOneOfCase(GetContractFeeShareHoldingResponse *message);
+
+#pragma mark - GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState
+
+typedef GPB_ENUM(GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState_FieldNumber) {
+  GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState_FieldNumber_Holding = 1,
+  GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState_FieldNumber_PotCredits = 2,
+  GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState_FieldNumber_PaidOut = 3,
+};
+
+/**
+ * Everything stored that says what the holding is owed. The number of shares
+ * the contract has is in the contract itself (config.feeShares.total)
+ **/
+GPB_FINAL @interface GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState : GPBMessage
+
+/** Unset when the identity holds no fee shares of the contract */
+@property(nonatomic, readwrite, strong, null_resettable) ContractFeeShareHolding *holding;
+/** Test to see if @c holding has been set. */
+@property(nonatomic, readwrite) BOOL hasHolding;
+
+/** What the contract's owner fee pot holds */
+@property(nonatomic, readwrite) uint64_t potCredits;
+
+/** The credits the shareholders were ever paid */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *paidOut;
+/** Test to see if @c paidOut has been set. */
+@property(nonatomic, readwrite) BOOL hasPaidOut;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0
+
+typedef GPB_ENUM(GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_FieldNumber) {
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_FieldNumber_HoldingState = 1,
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_FieldNumber_Proof = 2,
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_Result_OneOfCase) {
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_Result_OneOfCase_HoldingState = 1,
+  GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_Result_OneOfCase resultOneOfCase;
+
+/** The holding, the pot and what was paid out of it */
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState *holdingState;
+
+/** Cryptographic proof of the three, if requested */
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0_ClearResultOneOfCase(GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0 *message);
+
+#pragma mark - GetContractFeeShareHoldersRequest
+
+typedef GPB_ENUM(GetContractFeeShareHoldersRequest_FieldNumber) {
+  GetContractFeeShareHoldersRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldersRequest_Version_OneOfCase) {
+  GetContractFeeShareHoldersRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldersRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersRequest : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldersRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareHoldersRequest_ClearVersionOneOfCase(GetContractFeeShareHoldersRequest *message);
+
+#pragma mark - GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0
+
+typedef GPB_ENUM(GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0_FieldNumber) {
+  GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0_FieldNumber_ContractId = 1,
+  GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0_FieldNumber_StartAfter = 2,
+  GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0_FieldNumber_Limit = 3,
+  GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0_FieldNumber_Prove = 4,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersRequest_GetContractFeeShareHoldersRequestV0 : GPBMessage
+
+/** The 32-byte id of the data contract */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** Continue after this identity id; unset for the first page */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+/** At most this many holders, from 1 to the most */
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+/**
+ * elements a query returns, which is also what an
+ * unset limit asks for
+ **/
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldersResponse
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_FieldNumber) {
+  GetContractFeeShareHoldersResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_Version_OneOfCase) {
+  GetContractFeeShareHoldersResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldersResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersResponse : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldersResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareHoldersResponse_ClearVersionOneOfCase(GetContractFeeShareHoldersResponse *message);
+
+#pragma mark - GetContractFeeShareHoldersResponse_ContractFeeShareHolder
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_ContractFeeShareHolder_FieldNumber) {
+  GetContractFeeShareHoldersResponse_ContractFeeShareHolder_FieldNumber_IdentityId = 1,
+  GetContractFeeShareHoldersResponse_ContractFeeShareHolder_FieldNumber_Holding = 2,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersResponse_ContractFeeShareHolder : GPBMessage
+
+/** The 32-byte id of the holder */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *identityId;
+
+@property(nonatomic, readwrite, strong, null_resettable) ContractFeeShareHolding *holding;
+/** Test to see if @c holding has been set. */
+@property(nonatomic, readwrite) BOOL hasHolding;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldersResponse_ContractFeeShareHolders
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_ContractFeeShareHolders_FieldNumber) {
+  GetContractFeeShareHoldersResponse_ContractFeeShareHolders_FieldNumber_HoldersArray = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersResponse_ContractFeeShareHolders : GPBMessage
+
+/** In identity id order. A page with fewer than the limit is the last */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractFeeShareHoldersResponse_ContractFeeShareHolder*> *holdersArray;
+/** The number of items in @c holdersArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger holdersArray_Count;
+
+@end
+
+#pragma mark - GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_FieldNumber) {
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_FieldNumber_Holders = 1,
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_FieldNumber_Proof = 2,
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_Result_OneOfCase) {
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_Result_OneOfCase_Holders = 1,
+  GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_Result_OneOfCase resultOneOfCase;
+
+/** The page of holders */
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareHoldersResponse_ContractFeeShareHolders *holders;
+
+/** Cryptographic proof of the page, if requested */
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_ClearResultOneOfCase(GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 *message);
 
 #pragma mark - GetContractGroupsForContractRequest
 

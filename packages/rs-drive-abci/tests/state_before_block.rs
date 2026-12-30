@@ -20,8 +20,15 @@ use dapi_grpc::platform::v0::{
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShareClaimState, ContractFeeShareHolding,
+    ContractFeeShares,
+};
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::TokenConfiguration;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
@@ -40,6 +47,8 @@ use dpp::state_transition::batch_transition::document_create_transition::{
     DocumentCreateTransition, DocumentCreateTransitionV0, DocumentFromCreateTransition,
 };
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
@@ -49,6 +58,8 @@ use dpp::state_transition::proof_result::{EntryState, StateEntry, StateKey, Stat
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
+use drive::util::batch::drive_op_batch::{ContractFeePotOperationType, IdentityOperationType};
+use drive::util::batch::DriveOperation;
 use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -2129,4 +2140,259 @@ fn should_not_read_the_funds_before_a_transfer_that_a_node_newer_than_this_build
         verified.state_before_block,
         StateBeforeBlockVerification::NotReadable
     ));
+}
+
+/// What the owner pot of the fixture below holds before the block that pays it out.
+const OWNER_POT: u64 = 900;
+
+/// An owner's claim of the whole owner pot of a contract, the proofs of its keys before and
+/// after a block that pays the pot out and then adds fee shares to the contract, each signed
+/// for its own block, and the contract as it was before that block and as the block left it.
+struct OwnerPotClaimFixture {
+    request: BroadcastStateTransitionRequest,
+    before: (Proof, ResponseMetadata),
+    after: TransitionBlockState,
+    contract_before_update: Arc<DataContract>,
+    contract_after_update: Arc<DataContract>,
+    owner_id: Identifier,
+    owner_balance_before: u64,
+    last_claim: ContractFeePotLastClaim,
+}
+
+fn owner_pot_claim_fixture() -> OwnerPotClaimFixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let owner = Identity::random_identity(3, Some(11), platform_version).unwrap();
+    drive
+        .add_new_identity(
+            owner.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .unwrap();
+    let contract_before_update = DataContract::from_json(
+        json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([0x74; 32]).to_string(Encoding::Base58),
+            "ownerId": owner.id().to_string(Encoding::Base58),
+            "version": 1,
+            "config": { "$formatVersion": "1" },
+            "documentSchemas": {
+                "note": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "position": 0, "maxLength": 50 }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        true,
+        platform_version,
+    )
+    .expect("expected the contract to register");
+    let store = |contract: &DataContract| {
+        drive
+            .apply_contract(
+                contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to store the contract")
+    };
+    let apply = |operations: Vec<DriveOperation>| {
+        drive
+            .apply_drive_operations(
+                operations,
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the operations")
+    };
+    store(&contract_before_update);
+    let contract_id = contract_before_update.id();
+    // The owner parts of the contract's action fees, as they collect in its owner pot
+    apply(vec![DriveOperation::ContractFeePotOperation(
+        ContractFeePotOperationType::AddToPot {
+            contract_id,
+            pot: ContractFeePot::Owner,
+            amount: OWNER_POT,
+        },
+    )]);
+
+    let transition: StateTransition =
+        ContractFeeClaimTransition::V0(ContractFeeClaimTransitionV0 {
+            owner_id: owner.id(),
+            data_contract_id: contract_id,
+            identity_contract_nonce: 1,
+            pot: ContractFeePot::Owner,
+            ..Default::default()
+        })
+        .into();
+
+    // The state the block before the claim's left: the pot, and no fee shares
+    let before = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    // What the block does. First the claim: the whole pot to the owner, and the pot's last
+    // claim
+    let last_claim = ContractFeePotLastClaim {
+        epoch_index: 0,
+        time_ms: metadata_at(BLOCK_HEIGHT, 0, 0).time_ms,
+        claimant_id: owner.id(),
+    };
+    apply(vec![
+        DriveOperation::ContractFeePotOperation(ContractFeePotOperationType::DeductFromPot {
+            contract_id,
+            pot: ContractFeePot::Owner,
+            amount: OWNER_POT,
+        }),
+        DriveOperation::IdentityOperation(IdentityOperationType::AddToIdentityBalance {
+            identity_id: owner.id().to_buffer(),
+            added_balance: OWNER_POT,
+        }),
+        DriveOperation::ContractFeePotOperation(ContractFeePotOperationType::SetLastClaim {
+            contract_id,
+            pot: ContractFeePot::Owner,
+            last_claim,
+        }),
+    ]);
+    // Then the update that declares fee shares for the first time, later in the same block
+    let mut contract_after_update = contract_before_update.clone();
+    contract_after_update.set_version(2);
+    contract_after_update.set_config(contract_after_update.config().clone().with_fee_shares(Some(
+        ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: 1_000_000,
+            locked_until: None,
+            allocations: vec![
+                ContractFeeShareAllocation {
+                    identity: owner.id(),
+                    shares: 600_000,
+                    release: None,
+                },
+                ContractFeeShareAllocation {
+                    identity: Identifier::from([0x75; 32]),
+                    shares: 400_000,
+                    release: None,
+                },
+            ],
+        }),
+    )));
+    store(&contract_after_update);
+
+    // The state the block left
+    let after = transition_block_state(&drive, &transition, &TEST_QUORUM);
+
+    OwnerPotClaimFixture {
+        request: BroadcastStateTransitionRequest {
+            witness: Vec::new(),
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        before,
+        after,
+        contract_before_update: Arc::new(contract_before_update),
+        contract_after_update: Arc::new(contract_after_update),
+        owner_id: owner.id(),
+        owner_balance_before: owner.balance(),
+        last_claim,
+    }
+}
+
+/// An update may add fee shares to a contract in the block that pays its owner pot out. The
+/// state before that block is proved by a node that holds the contract without fee shares,
+/// and the state after it by one that holds it with them, and a client reads the two with one
+/// contract, whichever it has. The proofs of the claim are of the same keys all the same, so
+/// the pair verifies with the contract from before the update and with the updated one.
+#[test]
+fn should_verify_both_sides_of_the_block_that_pays_an_owner_pot_out_and_then_adds_fee_shares() {
+    let fixture = owner_pot_claim_fixture();
+    let contract_id = fixture.contract_before_update.id();
+    let owner_balance_after = fixture.owner_balance_before + OWNER_POT;
+
+    for (known, contract) in [
+        (
+            "the contract from before the update",
+            &fixture.contract_before_update,
+        ),
+        ("the updated contract", &fixture.contract_after_update),
+    ] {
+        let verified = verify_with(
+            &ContractProvider(contract.clone()),
+            fixture.request.clone(),
+            response(fixture.after.clone(), Some(fixture.before.clone())),
+        )
+        .unwrap_or_else(|error| panic!("expected both proofs to verify with {known}: {error:?}"));
+
+        // Before the block, with either contract: the owner's balance and the pot, and
+        // neither a last claim of the pot, nor what was paid out, nor a holding.
+        let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
+            panic!(
+                "expected the state before the block with {known}, got {:?}",
+                verified.state_before_block
+            );
+        };
+        assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
+        let StateTransitionProofResult::VerifiedStateEntries(entries) = &before.state else {
+            panic!("expected the keys of a claim, got {:?}", before.state);
+        };
+        assert_eq!(entries.len(), 5, "{known}: {entries:?}");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.state == EntryState::Absent)
+                .count(),
+            3,
+            "{known}: {entries:?}"
+        );
+        assert!(
+            entries.contains(&StateEntry {
+                key: StateKey::IdentityCreditBalance {
+                    identity_id: fixture.owner_id,
+                },
+                state: EntryState::Value(StateValue::Credits(fixture.owner_balance_before)),
+            }),
+            "{known}: {entries:?}"
+        );
+
+        // After it: the affected state, never proof that the claim executed, which the
+        // receipt is
+        assert!(!verified.outcome.is_execution_proved());
+        assert!(verified.receipt.is_some());
+        let expected = if contract.config().fee_shares().is_some() {
+            // The fee shares the block left, with the claim the owner made before them
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+                contract_id,
+                claimant_id: fixture.owner_id,
+                balance: owner_balance_after,
+                holding: Some(ContractFeeShareHolding::new_allocated(600_000)),
+                pot_credits: 0,
+                paid_out: 0,
+                owed: 0,
+                last_claim: Some(fixture.last_claim),
+            })
+        } else {
+            // The payout of the whole pot, whose last claim names the claimant and the block
+            StateTransitionProofResult::VerifiedContractFeeClaim(
+                contract_id,
+                ContractFeePot::Owner,
+                fixture.last_claim,
+                0,
+                BTreeMap::from([(fixture.owner_id, owner_balance_after)]),
+            )
+        };
+        assert_eq!(verified.outcome.result(), &expected, "{known}");
+    }
 }

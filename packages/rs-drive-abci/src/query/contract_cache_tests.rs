@@ -8,6 +8,8 @@ use dapi_grpc::platform::v0::get_contract_document_removals_request::{
     GetContractDocumentRemovalsRequestV0, Page,
 };
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
 use dapi_grpc::platform::v0::get_contract_moderation_status_request::GetContractModerationStatusRequestV0;
 use dapi_grpc::platform::v0::get_private_document_entries_request::GetPrivateDocumentEntriesRequestV0;
 use dapi_grpc::platform::v0::get_token_perpetual_distribution_last_claim_request::{
@@ -15,9 +17,11 @@ use dapi_grpc::platform::v0::get_token_perpetual_distribution_last_claim_request
 };
 use dapi_grpc::platform::v0::{
     get_contract_document_removals_request, get_contract_fee_pots_request,
+    get_contract_fee_share_holders_request, get_contract_fee_share_holding_request,
     get_contract_moderation_status_request, get_private_document_entries_request,
     get_token_perpetual_distribution_last_claim_request, ContractModerationList,
     GetContractDocumentRemovalsRequest, GetContractFeePotsRequest,
+    GetContractFeeShareHoldersRequest, GetContractFeeShareHoldingRequest,
     GetContractModerationStatusRequest, GetPrivateDocumentEntriesRequest,
     GetTokenPerpetualDistributionLastClaimRequest,
 };
@@ -87,6 +91,41 @@ fn should_cache_the_contract_a_query_reads_from_a_cold_cache() {
                 };
                 platform
                     .query_contract_fee_pots(request, &state, version)
+                    .expect("expected the query to run");
+            }),
+        ),
+        (
+            "getContractFeeShareHolding",
+            Box::new(|| {
+                let request = GetContractFeeShareHoldingRequest {
+                    version: Some(get_contract_fee_share_holding_request::Version::V0(
+                        GetContractFeeShareHoldingRequestV0 {
+                            contract_id: id.to_vec(),
+                            identity_id: vec![2; 32],
+                            prove: false,
+                        },
+                    )),
+                };
+                platform
+                    .query_contract_fee_share_holding(request, &state, version)
+                    .expect("expected the query to run");
+            }),
+        ),
+        (
+            "getContractFeeShareHolders",
+            Box::new(|| {
+                let request = GetContractFeeShareHoldersRequest {
+                    version: Some(get_contract_fee_share_holders_request::Version::V0(
+                        GetContractFeeShareHoldersRequestV0 {
+                            contract_id: id.to_vec(),
+                            start_after: None,
+                            limit: None,
+                            prove: false,
+                        },
+                    )),
+                };
+                platform
+                    .query_contract_fee_share_holders(request, &state, version)
                     .expect("expected the query to run");
             }),
         ),

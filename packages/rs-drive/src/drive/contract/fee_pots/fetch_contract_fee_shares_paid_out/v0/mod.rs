@@ -5,7 +5,7 @@ use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::DirectQueryType;
-use dpp::balances::credits::Credits;
+use dpp::data_contract::config::fee_shares::FeeSharesPaidOut;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
@@ -18,7 +18,7 @@ impl Drive {
         transaction: TransactionArg,
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<Credits>, Error> {
+    ) -> Result<Option<FeeSharesPaidOut>, Error> {
         let fee_shares_path = contract_fee_shares_path(contract_id.as_slice());
         self.grove_get_raw_optional_item(
             (&fee_shares_path).into(),
@@ -31,7 +31,7 @@ impl Drive {
         .map(|value| {
             decode_fee_shares_paid_out(&value).map_err(|description| {
                 Error::Drive(DriveError::CorruptedDriveState(format!(
-                    "credits paid out to the shareholders of contract {} are malformed: {}",
+                    "what the shareholders of contract {} were paid out is malformed: {}",
                     contract_id, description
                 )))
             })
