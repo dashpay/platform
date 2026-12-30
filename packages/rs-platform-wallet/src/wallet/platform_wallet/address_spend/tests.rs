@@ -340,9 +340,9 @@ async fn should_report_an_earlier_transfer_that_executed_instead_of_transferring
 
 /// The nonces are used, and no block is found by the transfer's hash: the transfer may be what
 /// used them. The proof of the result wait shows balances, which are stored, and does not show
-/// what made them. So the caller is told that it may have been sent, and past the window the
-/// record closes as one whose outcome is not known. A network below protocol version 15, which
-/// serves no lookup by hash, leaves every transfer so.
+/// what made them. So the caller is told that it may have been sent. Past the window, and a while
+/// after a look first found the nonces used, the record closes as one whose outcome is not known.
+/// A network below protocol version 15, which serves no lookup by hash, leaves every transfer so.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used_its_nonces() {
     for lookup_served in [true, false] {
@@ -372,6 +372,14 @@ async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used
         let earlier = fixture
             .wallet
             .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+        // The first look of this process to find the nonces used does not close it.
+        let first_look = fixture.wallet.stored_operation(earlier);
+        assert_matches!(
+            fixture.resolve(&first_look, &reads()).await,
+            Resolution::NotYetAttributed { .. }
+        );
+
+        fixture.wallet.pass_the_recheck_gap(earlier);
         fixture.expect_addresses_after().await;
         fixture.sdk.mock().set_response_height(9);
         let told = fixture
@@ -400,6 +408,7 @@ async fn should_store_the_balances_when_a_transfer_closes_with_an_unknown_outcom
     let earlier = fixture
         .wallet
         .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.wallet.pass_the_recheck_gap(earlier);
     let reads = ScriptedReads::answering(consumed_by(9));
     let unattributed = OperationState::Unattributed {
         consumed_by_height: 9,
