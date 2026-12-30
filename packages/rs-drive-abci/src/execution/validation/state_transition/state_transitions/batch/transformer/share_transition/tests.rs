@@ -41,7 +41,7 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
-use dpp::identity::{IdentityPublicKey, TimestampMillis};
+use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel, TimestampMillis};
 use dpp::platform_value::Identifier;
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
@@ -78,6 +78,8 @@ use drive::grovedb::Transaction;
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
 use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+use rand::rngs::StdRng;
+use rand::SeedableRng;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1880,6 +1882,65 @@ async fn should_refuse_a_transfer_signed_with_the_master_key() {
     })
     .into();
     let transfer = signed_with(transition, &setup.owner.signer, &master_key).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let balance_before = setup.credits(&setup.owner, Some(&transaction));
+
+    let result = setup.process(&transfer, NOW, &transaction);
+
+    assert_unpaid_with_code(&result, INVALID_SIGNATURE_PUBLIC_KEY_SECURITY_LEVEL);
+    assert_eq!(
+        setup.credits(&setup.owner, Some(&transaction)),
+        balance_before
+    );
+    assert_eq!(
+        setup.holding(&setup.owner, Some(&transaction)),
+        held(600_000, 0, 0)
+    );
+}
+
+/// A HIGH key signs documents, and no fee share item: the transfer is refused with its
+/// signature, so nothing is charged and nothing moves.
+#[tokio::test]
+async fn should_refuse_a_transfer_signed_with_a_high_key_without_a_fee() {
+    let setup = Setup::new([600_000, 300_000, 100_000]).await;
+    let (high_key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
+        10,
+        &mut StdRng::seed_from_u64(77),
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ECDSA_SECP256K1,
+        None,
+        version(),
+    )
+    .expect("expected a key");
+    let mut signer = setup.owner.signer.clone();
+    signer.add_identity_public_key(high_key.clone(), private_key);
+    setup
+        .platform
+        .drive
+        .add_new_unique_keys_to_identity(
+            setup.owner.id().to_buffer(),
+            vec![high_key.clone()],
+            &BlockInfo::default(),
+            true,
+            None,
+            version(),
+        )
+        .expect("expected to add the key");
+    let transition: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+        owner_id: setup.owner.id(),
+        transitions: vec![share_item(
+            setup.contract.id(),
+            setup.owner.next_contract_nonce.get(),
+            setup.stranger.id(),
+            1,
+        )],
+        user_fee_increase: 0,
+        signature_public_key_id: high_key.id(),
+        signature: Default::default(),
+    })
+    .into();
+    let transfer = signed_with(transition, &signer, &high_key).await;
     let transaction = setup.platform.drive.grove.start_transaction();
     let balance_before = setup.credits(&setup.owner, Some(&transaction));
 

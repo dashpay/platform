@@ -657,6 +657,61 @@ describe('ContractsFacade', () => {
       expect(result).to.equal(response);
     });
 
+    it('should fetch what an identity holds of the fee shares, which tells what it is owed', async function run() {
+      const contract = Object.create(wasmSDKPackage.DataContract.prototype);
+      const state = Object.create(wasmSDKPackage.ContractFeeShareHoldingState.prototype);
+      const owed = this.sinon.stub(state, 'owed').returns(BigInt(7200000));
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareHolding').resolves(state);
+      const query = { contractId, identityId: moderatorId };
+
+      const result = await client.contracts.feeShareHolding(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result.owed(contract)).to.equal(BigInt(7200000));
+      expect(owed).to.be.calledOnceWithExactly(contract);
+    });
+
+    it('should fetch what an identity holds of the fee shares with proof', async function run() {
+      const response = { data: { potCredits: BigInt(700) }, proof: {}, metadata: {} };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareHoldingWithProofInfo').resolves(response);
+      const query = { contractId, identityId: moderatorId };
+
+      const result = await client.contracts.feeShareHoldingWithProof(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result).to.equal(response);
+    });
+
+    it('should fetch a page of the holders of the fee shares, and the last page carries no cursor', async function run() {
+      const page = {
+        holders: [{
+          identityId: moderatorId,
+          shares: 600000,
+          settledIndex: BigInt(2) ** BigInt(100),
+          unclaimed: BigInt(0),
+        }],
+      };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareHolders').resolves(page);
+      const query = { contractId, startAfter: contractId, limit: 10 };
+
+      const result = await client.contracts.feeShareHolders(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result.holders).to.deep.equal(page.holders);
+      expect(result.nextStartAfter).to.equal(undefined);
+    });
+
+    it('should fetch a page of the holders of the fee shares with proof', async function run() {
+      const response = { data: { holders: [] }, proof: {}, metadata: {} };
+      const stub = this.sinon.stub(wasmSdk, 'getContractFeeShareHoldersWithProofInfo').resolves(response);
+      const query = { contractId };
+
+      const result = await client.contracts.feeShareHoldersWithProof(query);
+
+      expect(stub).to.be.calledOnceWithExactly(query);
+      expect(result).to.equal(response);
+    });
+
     it('should forward claimFees() to contractClaimFees() and return the pot it paid out', async function run() {
       const claimed = {
         contractId,

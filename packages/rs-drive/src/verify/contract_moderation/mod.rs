@@ -1,6 +1,8 @@
 mod verify_contract_document_removals;
 mod verify_contract_fee_pots;
+mod verify_contract_fee_share_holders;
 mod verify_contract_fee_share_holding;
+mod verify_contract_fee_share_holding_state;
 mod verify_contract_fee_share_offer;
 mod verify_contract_moderation_action_counts;
 mod verify_contract_moderation_entries;

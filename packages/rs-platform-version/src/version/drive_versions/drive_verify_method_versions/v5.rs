@@ -40,6 +40,10 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// holds none, for a caller that asks about a holding alone. The proof of a claim of an owner
 /// pot is read whole by the reader of that proof, not through it. No protocol version admits
 /// a contract that declares fee shares, so no proof on a network is of one.
+/// `contract_moderation.verify_contract_fee_share_holding_state` and
+/// `verify_contract_fee_share_holders` are `Some(0)` (`None` in every earlier table): they
+/// verify the answers of the fee share queries. On a network those prove that a contract
+/// declares no fee shares.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {
@@ -70,6 +74,8 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVeri
     },
     contract_moderation: DriveVerifyContractModerationMethodVersions {
         verify_contract_fee_share_holding: Some(0),
+        verify_contract_fee_share_holding_state: Some(0),
+        verify_contract_fee_share_holders: Some(0),
         verify_contract_fee_share_offer: Some(0),
         ..DRIVE_VERIFY_METHOD_VERSIONS_V4.contract_moderation
     },

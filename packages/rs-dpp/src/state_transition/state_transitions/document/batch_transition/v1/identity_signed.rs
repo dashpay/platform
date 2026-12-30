@@ -57,7 +57,16 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
     }
 
     fn security_level_requirement(&self, purpose: Purpose) -> Vec<SecurityLevel> {
-        if purpose == Purpose::TRANSFER {
+        // A batch carrying a fee share item takes a CRITICAL key whatever its purpose, so a
+        // weaker one is refused with the signature, before anything is charged. A batch with a
+        // token item takes one too, but keeps the answer it shipped with here, and is refused
+        // later. Edited in place in a shipped generation: decoding refuses a batch carrying a
+        // fee share item as not active on every protocol version, and every other batch gets
+        // the answer it got.
+        let carries_a_share = self
+            .transitions_iter()
+            .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)));
+        if purpose == Purpose::TRANSFER || carries_a_share {
             vec![CRITICAL]
         } else {
             // These are the available key levels that must sign the state transition
