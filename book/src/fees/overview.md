@@ -176,15 +176,19 @@ A withdrawal that takes its address from a transfer key of the identity
 instead pays 212,237,830 when one key is read and 218,307,050 when 256 are, the
 most a withdrawal may read (`max_transfer_keys_read_for_withdrawal`).
 
-`StateTransitionMinFees` holds the base amounts, and the check adds to them:
+`StateTransitionMinFees` holds the base amounts. At protocol version 16 the
+check adds to them:
 
 - A transfer or a withdrawal must also cover its amount.
 - A batch must also cover the credits it spends (document purchases and the
-  collateral of contested creates) and the compute fee of the shielded bundles
-  it carries.
-- From protocol version 16 a batch of more than one item must cover in addition
-  the archive fee of the whole signed batch, what its `user_fee_increase` adds,
-  and the flat fee of each multiple-choice proposal.
+  collateral of contested creates), the compute fee of the shielded bundles it
+  carries, what its `user_fee_increase` adds to the base amount and that
+  compute fee, and the flat fee of each multiple-choice proposal.
+- A batch of more than one item must cover the archive fee of the whole signed
+  batch as well, and its signer must cover all of it even when its items ask
+  the contract owner to pay the gas. A batch of one item that asks for that is
+  checked as [Gas paid by the contract owner](#gas-paid-by-the-contract-owner)
+  describes.
 
 The base amounts:
 
