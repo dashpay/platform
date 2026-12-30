@@ -10,7 +10,7 @@ use dpp::prelude::Identifier;
 
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWithMetadata;
+use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWithWaitResult;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -19,6 +19,7 @@ use dpp::state_transition::StateTransitionType;
 use crate::error::{promote_identity_insufficient_balance, PlatformWalletError};
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::platform_addresses::p2pqkh::p2pqkh_addresses_since;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
@@ -37,13 +38,17 @@ fn transfer_to_addresses_failure(error: dash_sdk::Error) -> PlatformWalletError 
 impl IdentityWallet {
     /// Transfer credits from an identity to multiple platform
     /// addresses using an externally-supplied signer.
+    ///
+    /// Returns the proved address infos, the identity's new balance and the proof's height, with
+    /// what the wait for the transfer established
+    /// ([`WriteStep::IdentityCreditTransferToAddresses`]).
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         recipient_addresses: BTreeMap<PlatformAddress, Credits>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(dash_sdk::query_types::AddressInfos, Credits, u64), PlatformWalletError>
+    ) -> Result<Written<(dash_sdk::query_types::AddressInfos, Credits, u64)>, PlatformWalletError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -87,7 +92,7 @@ impl IdentityWallet {
         let signer = &SigningAttempts::new(signer);
         let (identity, recipient_addresses) = (&identity, &recipient_addresses);
         let stopped = &self.core.sdk.stopped_key_types();
-        let (address_infos, new_balance, metadata) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || {
                     ready(
@@ -102,7 +107,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .transfer_credits_to_addresses_with_metadata(
+                        .transfer_credits_to_addresses_with_wait_result(
                             &self.core.sdk,
                             recipient_addresses.clone(),
                             Some(&signing_key),
@@ -115,13 +120,17 @@ impl IdentityWallet {
             )
             .await?;
 
-        let proof_height = metadata.height;
+        let ((address_infos, new_balance), wait) = split_typed_wait(waited);
+        let proof_height = wait.metadata.height;
 
         let new_balance = self
-            .record_credit_balance(identity_id, new_balance, metadata)
+            .record_credit_balance(identity_id, new_balance, wait.metadata.clone())
             .await?;
 
-        Ok((address_infos, new_balance, proof_height))
+        Ok(Written {
+            value: (address_infos, new_balance, proof_height),
+            evidence: WriteEvidence::waited(WriteStep::IdentityCreditTransferToAddresses, wait),
+        })
     }
 }
 

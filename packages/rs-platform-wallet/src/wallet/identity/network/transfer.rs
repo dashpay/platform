@@ -11,9 +11,10 @@ use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTr
 
 use dash_sdk::platform::transition::broadcast_request::sign_identity_transition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::transfer::TransferToIdentity;
+use dash_sdk::platform::transition::transfer::TransferToIdentityWithWaitResult;
 
 use crate::outbox::kind::IdentityCreditTransfer;
+use crate::write_evidence::{WriteStep, Written};
 use crate::WalletResult;
 
 use super::credit_spend::{CreditSpend, SignedCreditSpend};
@@ -80,7 +81,9 @@ impl IdentityWallet {
         .await
     }
 
-    /// Transfer credits using an externally-provided identity and signer.
+    /// Transfer credits using an externally-provided identity and signer. Returns the sender's
+    /// and the recipient's balances with what the wait for the transfer established
+    /// ([`WriteStep::IdentityCreditTransfer`]).
     pub async fn transfer_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
         identity: &Identity,
@@ -89,7 +92,7 @@ impl IdentityWallet {
         signing_transfer_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<(u64, u64), dash_sdk::Error> {
+    ) -> Result<Written<(u64, u64)>, dash_sdk::Error> {
         let signer = &SigningAttempts::new(&signer);
         let stopped = &self.core.sdk.stopped_key_types();
         signer
@@ -108,7 +111,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     identity
-                        .transfer_credits(
+                        .transfer_credits_with_wait_result(
                             &self.core.sdk,
                             to_id,
                             amount,
@@ -120,5 +123,6 @@ impl IdentityWallet {
                 },
             )
             .await
+            .map(|waited| Written::waited(WriteStep::IdentityCreditTransfer, waited))
     }
 }

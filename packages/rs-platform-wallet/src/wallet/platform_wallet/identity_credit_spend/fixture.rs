@@ -26,6 +26,8 @@ use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::{transfer_public_key, MismatchedStoredKeys};
 use crate::wallet::identity::network::{CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult};
 use crate::wallet::platform_wallet::identity_withdrawal::tests::expect_withdrawal_document;
+use crate::write_evidence::test_waits::waited_at;
+use crate::write_evidence::Written;
 
 pub(crate) const AMOUNT: u64 = 30_000_000;
 /// The nonce Platform holds for the identity; its next transition signs the next one.
@@ -135,7 +137,7 @@ impl Fixture {
 
     /// The withdrawal as a host asks for it. The mock answers neither the broadcast nor the
     /// result wait, so it is sent and left unconfirmed.
-    pub(crate) async fn withdraw(&self) -> WalletResult<()> {
+    pub(crate) async fn withdraw(&self) -> WalletResult<Written<()>> {
         self.wallet
             .withdraw_identity_credits(
                 &self.identity_id,
@@ -153,7 +155,7 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         waited: Result<Option<(u64, ResponseMetadata)>, dash_sdk::Error>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let waited = waited.map(|proved| self.waited_for_withdrawal(proved));
         self.withdraw_answered(reads, SpendAnswer::Waited(waited))
             .await
@@ -161,16 +163,19 @@ impl Fixture {
 
     /// The withdrawal with its real steps, the first node it reaches refusing it for the
     /// identity's balance and the proved reads answering as `reads`.
-    pub(crate) async fn withdraw_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+    pub(crate) async fn withdraw_refused(
+        &self,
+        reads: &ScriptedReads,
+    ) -> WalletResult<Written<()>> {
         let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
         self.withdraw_answered(reads, refusal).await
     }
 
-    async fn withdraw_answered(
+    pub(crate) async fn withdraw_answered(
         &self,
         reads: &ScriptedReads,
         answer: SpendAnswer,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(
@@ -204,14 +209,13 @@ impl Fixture {
                 self.identity_id,
                 balance,
             )),
-            metadata: metadata.unwrap_or_default(),
-            receipt: None,
+            wait: waited_at(metadata.unwrap_or_default()),
         }
     }
 
     /// The credit transfer as a host asks for it. The mock answers neither the broadcast nor
     /// the result wait, so it is sent and left unconfirmed.
-    pub(crate) async fn transfer(&self) -> WalletResult<()> {
+    pub(crate) async fn transfer(&self) -> WalletResult<Written<()>> {
         self.wallet
             .transfer_identity_credits(&self.identity_id, &RECIPIENT, AMOUNT, &self.signer, None)
             .await
@@ -223,14 +227,17 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         waited: Result<WaitedResult, dash_sdk::Error>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.transfer_answered(reads, SpendAnswer::Waited(waited))
             .await
     }
 
     /// The credit transfer with its real steps, the first node it reaches refusing it for the
     /// identity's balance and the proved reads answering as `reads`.
-    pub(crate) async fn transfer_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+    pub(crate) async fn transfer_refused(
+        &self,
+        reads: &ScriptedReads,
+    ) -> WalletResult<Written<()>> {
         let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
         self.transfer_answered(reads, refusal).await
     }
@@ -239,7 +246,7 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         answer: SpendAnswer,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(

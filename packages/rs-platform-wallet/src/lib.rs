@@ -21,6 +21,7 @@ pub mod spv;
 pub mod test_support;
 mod util;
 pub mod wallet;
+pub mod write_evidence;
 
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
@@ -177,6 +178,9 @@ pub use wallet::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
     P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner, WithP2pqkhSigner,
     DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
+};
+pub use write_evidence::{
+    AbsentWait, StepEvidence, StepWait, WaitResult, WriteEvidence, WriteStep, Written,
 };
 
 pub use changeset::Merge;

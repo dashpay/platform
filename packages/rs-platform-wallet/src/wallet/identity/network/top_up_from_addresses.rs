@@ -41,6 +41,7 @@ use crate::outbox::record::{Gate, IntentKey, OperationId};
 use crate::outbox::{FurtherAttemptError, Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::platform_addresses::ArchiveReserve;
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{split_wait, WaitResult};
 use crate::BlockTime;
 use tokio::sync::RwLockReadGuard;
 
@@ -582,26 +583,27 @@ impl IdentityWallet {
             balance_before,
             submitted,
         } = intent;
-        let (address_infos, new_balance, metadata) =
+        let (address_infos, new_balance, wait) =
             settle_top_up(&submitted, balance_before, broadcast, || async {
-                let wait = self
-                    .core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await?;
-                proved_top_up(identity_id, &submitted, wait.outcome.result())
-                    .map(|(infos, balance)| (infos, balance, wait.metadata))
+                let (result, wait) = split_wait(
+                    self.core
+                        .sdk
+                        .wait_for_raw_outcome_in_version(
+                            &raw,
+                            StateTransitionProofGuarantee::AffectedState,
+                            settings,
+                            version,
+                        )
+                        .await?,
+                );
+                proved_top_up(identity_id, &submitted, &result)
+                    .map(|(infos, balance)| (infos, balance, wait))
             })
             .await?;
         Ok(ConfirmedTopUp {
             address_infos,
             new_balance,
-            metadata,
+            wait,
             operation,
         })
     }
@@ -663,8 +665,9 @@ pub(crate) struct ConfirmedTopUp {
     pub(crate) address_infos: AddressInfos,
     /// The identity's proved balance.
     pub(crate) new_balance: Credits,
-    /// The metadata of the proof.
-    pub(crate) metadata: ResponseMetadata,
+    /// What the wait that returned this result established beside it: the metadata of the
+    /// proof among it.
+    pub(crate) wait: WaitResult,
     /// The top-up's pending operation, closed once this result is in the wallet's state.
     pub(crate) operation: OperationId,
 }
@@ -753,15 +756,18 @@ fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
 ///
 /// A refusal that is not the reason (an earlier dispatch may have been delivered, and the
 /// refusal can be its effect) goes to `wait` like any other uncertain delivery.
-async fn settle_top_up<W, Fut>(
+///
+/// `M` is what the wait returns beside the proved addresses and balance, handed back as it is:
+/// the evidence of the wait.
+async fn settle_top_up<W, Fut, M>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
     broadcast: TrackedBroadcast,
     wait: W,
-) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
+) -> WalletResult<(AddressInfos, Credits, M)>
 where
     W: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
+    Fut: Future<Output = Result<(AddressInfos, Credits, M), dash_sdk::Error>>,
 {
     let TrackedBroadcast { delivery, refusal } = broadcast;
     match delivery {
@@ -850,11 +856,11 @@ pub(crate) fn funding_inputs(
     Ok(inputs)
 }
 
-pub(crate) fn bind_to_submitted_nonces(
+pub(crate) fn bind_to_submitted_nonces<M>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
-    confirmed: (AddressInfos, Credits, ResponseMetadata),
-) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
+    confirmed: (AddressInfos, Credits, M),
+) -> WalletResult<(AddressInfos, Credits, M)> {
     if confirmed.1 <= balance_before {
         return Err(unconfirmed(format!(
             "the identity top-up proof shows the identity balance at {}, not above the {} it \

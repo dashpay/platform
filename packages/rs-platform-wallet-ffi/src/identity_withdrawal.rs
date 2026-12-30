@@ -15,7 +15,9 @@ use crate::handle::*;
 use crate::manager_diagnostics::invalid_manager_handle;
 use crate::runtime::block_on_worker;
 use crate::types::*;
+use crate::wait_result::keep;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 /// Returns the Core fee rate, in duffs per byte, a credit withdrawal pays
 /// when its caller does not choose one: the rate identity withdrawals and
@@ -124,6 +126,60 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
     to_address: *const c_char,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
+    withdraw_credits(
+        wallet_handle,
+        identity_id,
+        amount,
+        to_address,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_withdraw_credits_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    amount: u64,
+    to_address: *const c_char,
+    signer_handle: *mut SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        withdraw_credits(
+            wallet_handle,
+            identity_id,
+            amount,
+            to_address,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_withdraw_credits_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn withdraw_credits(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    amount: u64,
+    to_address: *const c_char,
+    signer_handle: *mut SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(to_address);
 
@@ -145,7 +201,7 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
             .withdraw_identity_credits(&id, amount, &to_address_parsed, signer, None)
             .await
     });
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 

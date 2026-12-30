@@ -39,6 +39,7 @@ use crate::test_support::outbox::{refuse_broadcasts_of, still_possible, Scripted
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::wallet::identity::network::UNADMITTED_SETTLE_TIME;
+use crate::write_evidence::Written;
 
 /// The nonce the spend of [`Fixture`] signs.
 const SPEND_NONCE: u64 = NONCE_ON_PLATFORM + 1;
@@ -164,7 +165,7 @@ async fn spend(
     sender: &PlatformWallet,
     reads: &ScriptedReads,
     transfer: bool,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     let identity = fixture.wallet.identity();
     let id = &fixture.identity_id;
     let signer = &fixture.signer;
@@ -200,7 +201,7 @@ async fn spend_through(
     node: &RefusingNode,
     reads: &ScriptedReads,
     transfer: bool,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     let sender = WalletScenario::on(node.sdk().await)
         .pending_operations(Arc::clone(fixture.wallet.outbox().store()))
         .wallet()

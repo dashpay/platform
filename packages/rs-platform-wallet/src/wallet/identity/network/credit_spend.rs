@@ -4,9 +4,7 @@
 
 use std::future::{ready, Future};
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
-use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::consensus::ConsensusError;
@@ -30,6 +28,7 @@ use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationK
 use crate::outbox::record::{IntentKey, OperationId};
 use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{split_wait, WaitResult, WriteStep};
 use crate::WalletResult;
 
 /// A spend of an identity's credits that the wallet keeps as a pending operation.
@@ -85,6 +84,14 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "a credit withdrawal",
             CreditSpend::Transfer(_) => "a credit transfer",
+        }
+    }
+
+    /// The name of the spend's one state transition where its evidence is written.
+    pub(crate) fn step(&self) -> WriteStep {
+        match self {
+            CreditSpend::Withdrawal(_) => WriteStep::IdentityCreditWithdrawal,
+            CreditSpend::Transfer(_) => WriteStep::IdentityCreditTransfer,
         }
     }
 
@@ -180,9 +187,10 @@ impl SpendAnswer {
 /// The proved answer of a result wait.
 pub(crate) struct WaitedResult {
     pub(crate) result: StateTransitionProofResult,
-    pub(crate) metadata: ResponseMetadata,
-    /// The verified block result of the transition, when the node's answer carried it.
-    pub(crate) receipt: Option<VerifiedTransactionReceipt>,
+    /// The rest of what the wait established: the metadata of its proof and, when the node's
+    /// answer carried it, the verified block result of the transition among it. It is what the
+    /// spend hands back as its evidence once it is proved executed.
+    pub(crate) wait: WaitResult,
 }
 
 impl WaitedResult {
@@ -421,10 +429,9 @@ impl IdentityWallet {
                     version,
                 )
                 .await
-                .map(|wait| WaitedResult {
-                    result: wait.outcome.into_result(),
-                    metadata: wait.metadata,
-                    receipt: wait.receipt,
+                .map(|wait| {
+                    let (result, wait) = split_wait(wait);
+                    WaitedResult { result, wait }
                 })
         })
         .await;

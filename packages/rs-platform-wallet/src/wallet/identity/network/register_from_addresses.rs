@@ -11,7 +11,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::{Identity, KeyType};
 
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
+use dash_sdk::platform::transition::put_identity::PutIdentityWithWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
@@ -34,6 +35,7 @@ use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::platform_addresses::{archive_fee_of_size, ArchiveReserve};
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::*;
 
@@ -388,6 +390,9 @@ impl IdentityWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// Returns the identity, the proved address infos and the proof's height, with what the
+    /// wait for the identity create established ([`WriteStep::IdentityCreateFromAddresses`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<
         IS: Signer<IdentityPublicKey>,
@@ -401,7 +406,7 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
+    ) -> WalletResult<Written<(Identity, dash_sdk::query_types::AddressInfos, u64)>> {
         let registered = self
             .register_from_addresses_at_slot(
                 identity,
@@ -430,7 +435,7 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
+    ) -> WalletResult<Written<(Identity, dash_sdk::query_types::AddressInfos, u64)>> {
         if inputs.is_empty() {
             // Refused before anything is fetched or sent, so a provisioning's hold on the slot
             // ends too.
@@ -456,8 +461,8 @@ impl IdentityWallet {
             .outbox
             .ensure_gates_free(self.core.wallet_id, &gates)?;
 
-        let (mut registered_identity, address_infos, proof_height) = identity
-            .put_with_address_funding_fetching_nonces(
+        let waited = identity
+            .put_with_address_funding_fetching_nonces_with_wait_result(
                 &self.core.sdk,
                 inputs,
                 output,
@@ -476,9 +481,26 @@ impl IdentityWallet {
                     })
                 })
             })?;
+        Ok(self
+            .record_registration_from_addresses(identity, identity_index, waited)
+            .await)
+    }
+
+    /// Takes the identity a registration from addresses registered into the wallet, at slot
+    /// `identity_index`, and hands it back with the proved addresses, the proof's height and
+    /// what the wait that returned `waited` established. `requested` is the identity as it was
+    /// asked for, whose keys the registered one takes when the proof names none.
+    pub(crate) async fn record_registration_from_addresses(
+        &self,
+        requested: &Identity,
+        identity_index: u32,
+        waited: TypedWaitResult<(Identity, dash_sdk::query_types::AddressInfos)>,
+    ) -> Written<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
+        let ((mut registered_identity, address_infos), wait) = split_typed_wait(waited);
+        let proof_height = wait.metadata.height;
 
         if registered_identity.public_keys().is_empty() {
-            registered_identity.set_public_keys(identity.public_keys().clone());
+            registered_identity.set_public_keys(requested.public_keys().clone());
         }
         let identity = registered_identity;
 
@@ -504,14 +526,21 @@ impl IdentityWallet {
             }
         }
 
-        Ok((identity, address_infos, proof_height))
+        Written {
+            value: (identity, address_infos, proof_height),
+            evidence: WriteEvidence::waited(WriteStep::IdentityCreateFromAddresses, wait),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::prelude::*;
+    use crate::test_support::signing::{identity, wallet_with_signing_keys};
+    use crate::write_evidence::test_waits::{full_wait, EXECUTED_AT};
     use crate::PaymentDelivery;
+    use dash_sdk::query_types::AddressInfos;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
     use std::assert_matches;
@@ -549,6 +578,42 @@ mod tests {
         fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
             true
         }
+    }
+
+    /// What the wait for the identity create established reaches the caller whole, beside the
+    /// identity, the proved addresses and the proof's height, and the identity is in the
+    /// wallet.
+    #[tokio::test]
+    async fn should_return_the_evidence_of_a_registration_from_addresses_wait() {
+        let wallet = wallet_with_signing_keys().await;
+        let requested = identity(
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            KeyType::ECDSA_SECP256K1,
+        );
+        // The proof names no key, so the registered identity takes the requested ones.
+        let proved = fixtures::identity(Identifier::from([0xA1; 32]), BTreeMap::new());
+        let address = PlatformAddress::P2pqkh([7; 32]);
+        let infos = AddressInfos::from_iter([(address, None)]);
+
+        let registered = wallet
+            .identity()
+            .record_registration_from_addresses(&requested, 5, full_wait((proved, infos.clone())))
+            .await;
+
+        let (registered_identity, proved_infos, proof_height) = registered.value;
+        assert_eq!(registered_identity.id(), Identifier::from([0xA1; 32]));
+        assert_eq!(registered_identity.public_keys(), requested.public_keys());
+        assert_eq!(proved_infos, infos);
+        assert_eq!(proof_height, EXECUTED_AT);
+        assert_eq!(
+            registered.evidence,
+            WriteEvidence::waited(WriteStep::IdentityCreateFromAddresses, full_wait(()))
+        );
+        assert!(wallet
+            .managed_identity_ids()
+            .await
+            .contains(&registered_identity.id()));
     }
 
     #[tokio::test]
