@@ -23,7 +23,8 @@ public enum P2pqkhDiscoveryEnd: Sendable, Equatable, CaseIterable {
     /// same call continues from where this one ended.
     case passLimit
     /// The search was stopped (`P2pqkhDiscoveryStop.stop()`, a cancelled task,
-    /// or the manager's `shutdown()` or `resetPlatformAddressSyncState()`).
+    /// or the manager's `shutdown()`, `lockWallet(walletId:)` or
+    /// `resetPlatformAddressSyncState()`).
     case stopped
     /// The Platform address sync state was reset while the search ran, or the
     /// manager takes no balance pass because a reset or a shutdown is under
@@ -130,6 +131,11 @@ extension PlatformWalletManager {
     /// wallet lacks, runs a balance pass, and does both again until a pass
     /// finds no further address used.
     ///
+    /// It covers `keyType` and every other key type the wallet already holds an
+    /// address of, and `isComplete` and `showsEveryCredit` speak for those. A
+    /// restored wallet holds the default one only, so an app that hands out
+    /// addresses of another key type searches for that one too.
+    ///
     /// Call it once when a wallet is restored and each time it is unlocked,
     /// while the Keychain can be read. Do not loop over
     /// `ManagedPlatformAddressWallet.deriveP2pqkhAddresses(keyType:storage:)`
@@ -147,7 +153,8 @@ extension PlatformWalletManager {
     /// nor a request.
     ///
     /// The search takes several network round trips. `stop` ends it early, as
-    /// do cancelling the calling task, the manager's `shutdown()` and its
+    /// do cancelling the calling task and the manager's `shutdown()`,
+    /// `lockWallet(walletId:)` for this wallet and
     /// `resetPlatformAddressSyncState()`, all through `stop`: each returns
     /// `.stopped` (a reset also `.syncClosed`) and does not throw. It counts as
     /// an async operation of the manager until it returned, so meanwhile
@@ -176,7 +183,7 @@ extension PlatformWalletManager {
         // Made before the call starts, so that a cancellation is never lost.
         let stop = stop ?? P2pqkhDiscoveryStop()
         let running = UUID()
-        runningP2pqkhDiscoveryStops[running] = stop
+        runningP2pqkhDiscoveryStops[running] = (walletId, stop)
         defer { runningP2pqkhDiscoveryStops[running] = nil }
         if platformAddressResetsUnderWay > 0 { stop.stop() }
 

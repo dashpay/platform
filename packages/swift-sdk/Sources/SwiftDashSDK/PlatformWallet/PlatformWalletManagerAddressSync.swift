@@ -373,7 +373,7 @@ extension PlatformWalletManager {
         // has not reached Rust, which would take it for one started later.
         platformAddressResetsUnderWay += 1
         defer { platformAddressResetsUnderWay -= 1 }
-        runningP2pqkhDiscoveryStops.values.forEach { $0.stop() }
+        runningP2pqkhDiscoveryStops.values.forEach { $0.stop.stop() }
 
         let handle = self.handle
         try await Task.detached(priority: .userInitiated) {
