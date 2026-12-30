@@ -3677,9 +3677,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         inputIndex: UInt32?
     ) {
         let currentSpender = txo.spendingTransaction
+        // A block that spends nothing for the coin's wallet holds no link.
+        let currentContext = currentSpender.map {
+            !Self.spendIsInBlock($0) || blockSpends(txo, spender: $0)
+                ? $0.context : TransactionContextType.mempool.rawValue
+        }
         let verdict = Self.reconcileSpendObservation(
             currentSpenderTxid: currentSpender?.txid,
-            currentSpenderContext: currentSpender?.context,
+            currentSpenderContext: currentContext,
             currentIsSpent: txo.isSpent,
             currentIsStamped: txo.supersededByTxid != nil,
             incoming: spender,

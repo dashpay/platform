@@ -1259,6 +1259,31 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try transaction(store, 0x02)?.blockHeight, above, "the other wallet finds it by this")
     }
 
+    /// The link names what spent the coin, and refuses to release it while that
+    /// is settled. A block only another wallet recorded settles nothing here, so
+    /// it must not hold the link against the spender this wallet saw mined.
+    func testShouldLinkACoinToTheSpenderItsOwnWalletSawMined() throws {
+        for (parts, spender) in [([walletB], UInt8(0x03)), ([walletA, walletB], 0x02)] {
+            let store = try open()
+            try seed(store) { seed in
+                seed.wallet(walletA, synced: 95)
+                seed.wallet(walletB, synced: above)
+                seed.transaction(txid(0x01), height: 90, of: [walletA])
+                seed.transaction(txid(0x02), height: above, spends: [outpoint(0x01)], of: parts)
+                seed.coin(txid(0x01), of: walletA, spentBy: txid(0x02), isSpent: false)
+            }
+
+            self.store(
+                store, wallet: walletA, 0x03, context: 2, height: above, spends: [outpoint(0x01)],
+                coin: false
+            )
+            XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, txid(spender))
+
+            release(store, outpoint(0x01), wallet: walletA)
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true, "\(parts.count) wallets")
+        }
+    }
+
     /// The wallet hands its coin back while the row links it to a spender.
     /// Only a block the wallet recorded, a chain-locked one or a lock refuses.
     func testShouldTakeACoinBackFromASpenderOnlyAnotherWalletRecorded() throws {
