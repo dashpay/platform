@@ -695,14 +695,14 @@ This chapter describes what a node accepts and answers. Every SDK has the three 
 
 | Operation | Rust SDK (`dash-sdk`) | JavaScript (`js-evo-sdk`, `sdk.contracts`) | Swift, Kotlin and React Native |
 |---|---|---|---|
-| Claim | the claim every fee pot has | `claimFees` | `claimContractFees` |
+| Claim | `Identity::claim_contract_fees`, with the `Owner` pot | `claimFees` | `claimContractFees` |
 | Transfer | `Sdk::fee_share_transfer` | `transferFeeShares` | `transferFeeShares` |
 | Offer, and withdraw the offer | `Sdk::fee_share_set_price` | `offerFeeShares`, `withdrawFeeShareOffer` | `offerFeeShares`, `withdrawFeeShareOffer` |
 | Buy | `Sdk::fee_share_purchase` | `purchaseFeeShares` | `purchaseFeeShares` |
 
 - **Reading one seller's offer.** `Sdk::fetch_contract_fee_share_offer` in Rust, `feeShareOffer` in `js-evo-sdk`, and `contractFeeShareOffer` in Swift and React Native (`contractFeeShares.offer` in Kotlin) ask for the page of one and compare the seller for you.
 - **What a holding is owed.** The mobile SDKs give it for the wallet's own identities, in `feeShareOwed` of `contractFeeClaimEligibility`. In JavaScript, `owed(contract)` of the state that `feeShareHolding` returns computes it.
-- **What a call returns.** A write returns the state its proof shows: the holdings, the offer and, for a purchase, the balances. No call names the amount a claim paid, because no proof shows it.
+- **What a call returns.** A write returns the state its proof shows: the holdings, the offer and, for a purchase, the balances. In JavaScript the calls that transfer, offer, withdraw and buy return the result of the wait: that state is in `result`, and `executionProved` says whether the transition executed. No call names the amount a claim paid, because no proof shows it.
 - **A write that may have been sent.** When a call fails after the transition was signed, it may still execute. Do not send it again by itself: read the holding and the offer first, and remember that they show the state, not whether this transition executed.
 
 ## See also
