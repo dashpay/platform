@@ -597,7 +597,7 @@ export type ContactRequestOutcome = 'sent' | 'alreadySent';
  * - `identityNotProved`: the wallet could not prove that the identity is its own. Finding
  *   the identity again helps where the wallet holds it at a wrong index, and then another
  *   request carries the address.
- * - `identityChanged`: the identity changed in the wallet while the address was derived.
+ * - `identityChanged`: the identity moved to another index in the wallet while the address was derived.
  *   Another request carries it.
  * - `noShieldedAccount`: the identity's index is past the ones that have a shielded account.
  *
