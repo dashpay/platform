@@ -347,6 +347,10 @@ impl PlatformAddressSyncManager {
     /// lacks is what [`PlatformAddressWallet::p2pqkh_addresses_to_derive`] counts: in each
     /// platform payment account, every address up to the gap limit past the highest used one.
     ///
+    /// The search covers `key_type` and every other key type the wallet already holds an
+    /// address of. A restored wallet holds the default one only, so a host that hands out
+    /// addresses of another key type searches for that one too.
+    ///
     /// For a host to call once when a wallet is restored and each time it is unlocked. The
     /// wallet keeps no seed and these addresses derive from the seed alone, so a balance pass
     /// can mark an address used and cannot derive the ones past it. A wallet restored with more
