@@ -8,7 +8,9 @@
  *   instance, before native is called. Native registers the id as it takes
  *   the call, before the search starts, and React Native hands a module its
  *   calls in the order they were made. So a stop sent at any time after the
- *   call finds the search. A stop used before the call is sent right after it.
+ *   call finds the search. With a stop used before, native is not called:
+ *   it could read the seed, or begin a balance pass, before a stop sent after
+ *   the call reached it.
  * - **Its end.** Native owns the SDK's stop object and frees it when the
  *   search returns. A stop sent after that names no search and is ignored.
  *   A JavaScript reload stops every search of the torn-down module itself.
@@ -16,7 +18,8 @@
  *   reset of the Platform address sync state returns. A search called here
  *   whose native task has not reached its SDK yet is not among those, and
  *   could write balances back after the reset, so
- *   {@link withSearchesStopped} stops it by its id.
+ *   {@link withSearchesStopped} stops it by its id. One called until the
+ *   reset settled ends as `stopped` and never reaches native.
  */
 import NativeDashSdkAddresses from '../NativeDashSdkAddresses';
 import type { NativePostQuantumDiscovery } from '../NativeDashSdkAddresses';
@@ -36,6 +39,15 @@ const managerOf = new Map<string, ManagerId>();
 /** How many resets of each manager have not settled. */
 const resets = new Map<ManagerId, number>();
 
+/** The result of a search that was stopped before native was called. */
+const NEVER_CALLED: PostQuantumDiscovery = {
+  end: 'stopped',
+  derived: '0',
+  passes: 0,
+  showsEveryCredit: false,
+  isComplete: false,
+};
+
 /** A search id no other search of this JavaScript instance has. */
 function nextId(): string {
   lastId += 1;
@@ -49,7 +61,7 @@ function nextId(): string {
  * called after this, also before the search took its first step.
  *
  * Make a new one for each search: a search given one that was already used
- * is stopped as soon as it starts. There is nothing to free.
+ * ends as `stopped` and does nothing. There is nothing to free.
  *
  * iOS and Android: the SDKs' `P2pqkhDiscoveryStop`, which native makes for
  * the search and frees when it returns.
@@ -75,18 +87,18 @@ export class PostQuantumDiscoveryStop {
   }
 
   /**
-   * Runs `search` with the id this stop ends it by.
+   * Runs `search` with the id this stop ends it by; `null`, without running
+   * it, when this stop was used before.
    * @internal
    */
-  async run<T>(search: (searchId: string) => Promise<T>): Promise<T> {
+  async run<T>(search: (searchId: string) => Promise<T>): Promise<T | null> {
+    if (this.stopped) {
+      return null;
+    }
     const id = nextId();
     this.searches.add(id);
     try {
-      const running = search(id);
-      if (this.stopped) {
-        NativeDashSdkAddresses.stopPostQuantumDiscovery(id);
-      }
-      return await running;
+      return await search(id);
     } finally {
       this.searches.delete(id);
     }
@@ -132,27 +144,27 @@ export async function runPostQuantumDiscovery(
 ): Promise<PostQuantumDiscovery> {
   // The stop stays here: native is given the search's id in its place.
   const { stop = new PostQuantumDiscoveryStop(), ...sent } = options;
-  return stop.run(async (searchId) => {
+  if (resets.has(managerId)) {
+    return { ...NEVER_CALLED };
+  }
+  const found = await stop.run(async (searchId) => {
     managerOf.set(searchId, managerId);
     try {
-      const search = call(
+      return postQuantumDiscovery(await call(
         () => NativeDashSdkAddresses.discoverPostQuantumAddresses(managerId, walletId, sent, searchId),
-      );
-      if (resets.has(managerId)) {
-        NativeDashSdkAddresses.stopPostQuantumDiscovery(searchId);
-      }
-      return postQuantumDiscovery(await search);
+      ));
     } finally {
       managerOf.delete(searchId);
     }
   });
+  return found ?? { ...NEVER_CALLED };
 }
 
 /**
  * Runs `reset`, the reset of the manager's Platform address sync state, with
  * every search of that manager stopped: those that have not returned, before
- * it, and each one called until it settles. The callers' stop objects are not
- * used up by this.
+ * it, and each one called until it settles, which never reaches native. The
+ * callers' stop objects are not used up by this.
  */
 export async function withSearchesStopped<T>(managerId: ManagerId, reset: () => Promise<T>): Promise<T> {
   resets.set(managerId, (resets.get(managerId) ?? 0) + 1);

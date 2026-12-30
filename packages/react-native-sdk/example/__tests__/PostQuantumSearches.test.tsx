@@ -324,6 +324,19 @@ test('should leave a running search alone, and take it up at a later pass', asyn
   expect(searched()).toStrictEqual([A, B, B]);
 });
 
+test('should not search a failed wallet again by itself after a reset cleared the sync state', async () => {
+  await loadBoth('true');
+  await failLast();
+  await settle(() => searches[1].resolve(complete));
+  nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
+  await open('syncPlatform');
+  await press('resetPlatformAddressSyncState-button');
+
+  // The late result of a pass from before the reset.
+  await pass(A);
+  expect(searched()).toStrictEqual([A, B]);
+});
+
 test('should allow another retry after a search the user asked for', async () => {
   await loadBoth('true');
   await failLast();

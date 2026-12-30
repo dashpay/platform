@@ -37,6 +37,7 @@ import type {
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { creditsAsDash } from '../names/Rows';
 import { Flow, rowsOf } from '../wallet/parts';
 import { PlatformAddressStreamingSection } from './PlatformAddressStreaming';
@@ -306,7 +307,10 @@ export function PlatformSyncScreen() {
       <Action
         call="resetPlatformAddressSyncState"
         note="Uses managerId. Stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
-        run={() => resetPlatformAddressSyncState(managerId)}
+        run={() => {
+          postQuantumSearches.syncStateReset(managerId);
+          return resetPlatformAddressSyncState(managerId);
+        }}
         onSuccess={() => {
           clears.current += 1;
           held.current = [];

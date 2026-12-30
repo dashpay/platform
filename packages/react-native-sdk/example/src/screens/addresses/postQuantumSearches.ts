@@ -58,7 +58,10 @@ const runs = new Set<Run>();
 const newest = new Map<string, Run>();
 /** Settles when everything a manager was asked for so far has. */
 const lastTurn = new Map<string, Promise<unknown>>();
-/** The wallets whose last search is the one automatic retry of a failed one. */
+/**
+ * The wallets that get no automatic retry: their last search was one, or the
+ * sync state was reset since.
+ */
 const retried = new Set<string>();
 let inBackground = false;
 /** Wakes the searches that wait for the app to be active again. */
@@ -146,11 +149,7 @@ async function callInTurn(run: Run): Promise<PostQuantumDiscovery | null> {
   if (run.isPaused) {
     return null;
   }
-  if (run.isStopped) {
-    // Not called with its used stop: native could read the seed before the
-    // stop reached it, also after a lock.
-    return NEVER_CALLED;
-  }
+  // One the user stopped has used its stop, so this ends without native.
   run.call = discoverPostQuantumAddresses(run.managerId, run.walletId, {
     ...run.options,
     stop: run.stop,
@@ -345,10 +344,12 @@ export const postQuantumSearches = {
   },
 
   /**
-   * A balance pass of the manager succeeded for the wallet, so Rust has just
-   * verified proofs for it. A search that failed may work now: with SPV as
-   * the only quorum source (`setQuorumMode` `spv`) every one fails until SPV
-   * can serve the quorum keys. It is started again, once: see `retried`. A
+   * A balance pass of the manager succeeded for the wallet, so a search that
+   * failed may work now: with SPV as the only quorum source (`setQuorumMode`
+   * `spv`) every one fails until SPV can serve the quorum keys. A pass that
+   * succeeded is the best sign the app gets of that and no proof: Rust lets a
+   * pass succeed whose query for the recent changes failed. It is started
+   * again, once: see `retried`; after that the screen shows it as failed. A
    * search still running is left alone, as a later pass finds it failed.
    */
   passSucceeded(managerId: string, walletId: string): void {
@@ -364,6 +365,19 @@ export const postQuantumSearches = {
     }
     start(managerId, walletId, last.options);
     retried.add(key);
+  },
+
+  /**
+   * The Platform address sync state of the manager is being reset. It stays
+   * cleared until the user syncs or searches, so no failed search is started
+   * again by itself: the result of a pass from before can still arrive.
+   */
+  syncStateReset(managerId: string): void {
+    for (const key of newest.keys()) {
+      if (key.startsWith(`${managerId}|`)) {
+        retried.add(key);
+      }
+    }
   },
 
   /** The wallet was deleted. */

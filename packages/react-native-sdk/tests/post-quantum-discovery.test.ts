@@ -26,6 +26,11 @@ const complete: NativePostQuantumDiscovery = {
   end: 'complete', derived: '40', passes: 3, showsEveryCredit: true,
 };
 
+/** What a search resolves with that never reached native. */
+const neverCalled: PostQuantumDiscovery = {
+  end: 'stopped', derived: '0', passes: 0, showsEveryCredit: false, isComplete: false,
+};
+
 /** The search ids native was given, in order. */
 const searchIds = () => native().discoverPostQuantumAddresses.mock.calls.map((args) => args[3] as string);
 const stoppedIds = () => native().stopPostQuantumDiscovery.mock.calls.map((args) => args[0] as string);
@@ -148,23 +153,14 @@ describe('PostQuantumDiscoveryStop', () => {
     expect((await other).end).toBe('complete');
   });
 
-  it('should not lose a stop made before the search: native gets it right after the search', async () => {
-    const order: string[] = [];
-    native().discoverPostQuantumAddresses.mockImplementationOnce(async () => {
-      order.push('discover');
-      return { ...complete, end: 'stopped', showsEveryCredit: false };
-    });
-    native().stopPostQuantumDiscovery.mockImplementationOnce(() => { order.push('stop'); });
+  it('should not call native with a stop used before: it could read the seed before the stop', async () => {
     const stop = new api.PostQuantumDiscoveryStop();
     stop.stop();
+
+    expect(await api.discoverPostQuantumAddresses(M, W, { stop })).toStrictEqual(neverCalled);
+
+    expect(native().discoverPostQuantumAddresses).not.toHaveBeenCalled();
     expect(native().stopPostQuantumDiscovery).not.toHaveBeenCalled();
-
-    const search = api.discoverPostQuantumAddresses(M, W, { stop });
-
-    // Both went out before anything else could run.
-    expect(order).toStrictEqual(['discover', 'stop']);
-    expect(stoppedIds()).toStrictEqual(searchIds());
-    expect((await search).end).toBe('stopped');
   });
 
   it('should send nothing once the search returned or was refused', async () => {
@@ -211,25 +207,22 @@ describe('a reset of the Platform address sync state', () => {
     await Promise.all([first, other, second]);
   });
 
-  it('should stop a search called while a reset has not settled, and no other manager\'s', async () => {
+  it('should not call native for a search while a reset has not settled, except of another manager', async () => {
     const firstReset = pendingReset();
     const secondReset = pendingReset();
     const resets = [api.resetPlatformAddressSyncState(M), api.resetPlatformAddressSyncState(M)];
-    const order: string[] = [];
-    native().discoverPostQuantumAddresses.mockImplementation(async () => { order.push('discover'); return resolved; });
-    native().stopPostQuantumDiscovery.mockImplementation(() => { order.push('stop'); });
+    native().discoverPostQuantumAddresses.mockResolvedValue(complete);
 
-    await api.discoverPostQuantumAddresses(M, W);
-    expect(order).toStrictEqual(['discover', 'stop']);
-    await api.discoverPostQuantumAddresses('manager-2', W);
+    expect(await api.discoverPostQuantumAddresses(M, W)).toStrictEqual(neverCalled);
+    expect((await api.discoverPostQuantumAddresses('manager-2', W)).end).toBe('complete');
     firstReset.resolve();
     await resets[0];
-    await api.discoverPostQuantumAddresses(M, W);
+    expect(await api.discoverPostQuantumAddresses(M, W)).toStrictEqual(neverCalled);
 
-    const [during, , stillDuring] = searchIds();
-    expect(stoppedIds()).toStrictEqual([during, stillDuring]);
+    expect(native().discoverPostQuantumAddresses.mock.calls.map(([manager]) => manager)).toStrictEqual(['manager-2']);
     secondReset.resolve();
     await resets[1];
+    expect((await api.discoverPostQuantumAddresses(M, W)).end).toBe('complete');
   });
 
   it.each(['resolved', 'rejected'])('should leave a search alone that is called after it %s', async (how) => {
