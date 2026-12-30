@@ -57,7 +57,7 @@ use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use platform_wallet::broadcaster::SpvBroadcaster;
 use platform_wallet::wallet::IdentityWallet;
-use platform_wallet::{panicked_payment_class, PlatformWalletError};
+use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::{
     contract_fee_share_holding_json, contract_fee_share_offer_json, SignerHandle, VTableSigner,
 };
@@ -68,9 +68,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 fn base58(id: &Identifier) -> String {
     id.to_string(Encoding::Base58)
@@ -233,15 +233,11 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_fee_share_transfer",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             fee_share_transfer_inner(
                 wallet_handle,
                 sender_identity_id,
@@ -250,7 +246,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer(
                 shares,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -277,29 +273,23 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_transfer_with_wait_r
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_fee_share_transfer",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                fee_share_transfer_inner(
-                    wallet_handle,
-                    sender_identity_id,
-                    contract_id,
-                    recipient_identity_id,
-                    shares,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_fee_share_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fee_share_transfer_inner(
+                wallet_handle,
+                sender_identity_id,
+                contract_id,
+                recipient_identity_id,
+                shares,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_fee_share_transfer`], run inside
@@ -390,15 +380,11 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_fee_share_offer",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             fee_share_offer_inner(
                 wallet_handle,
                 seller_identity_id,
@@ -409,7 +395,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer(
                 },
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -436,31 +422,25 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_offer_with_wait_resu
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_fee_share_offer",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                fee_share_offer_inner(
-                    wallet_handle,
-                    seller_identity_id,
-                    contract_id,
-                    OfferAction::Set {
-                        shares,
-                        price_per_share,
-                    },
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_fee_share_offer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fee_share_offer_inner(
+                wallet_handle,
+                seller_identity_id,
+                contract_id,
+                OfferAction::Set {
+                    shares,
+                    price_per_share,
+                },
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Withdraw the offer `seller_identity_id` has of the fee shares of
@@ -490,15 +470,11 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_fee_share_withdraw_offer",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        WRITE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             fee_share_offer_inner(
                 wallet_handle,
                 seller_identity_id,
@@ -506,7 +482,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer(
                 OfferAction::Withdraw,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -530,28 +506,22 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_withdraw_offer_with_
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_fee_share_withdraw_offer",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The write may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            WRITE_PANIC_GUIDANCE,
-            || unsafe {
-                fee_share_offer_inner(
-                    wallet_handle,
-                    seller_identity_id,
-                    contract_id,
-                    OfferAction::Withdraw,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_fee_share_withdraw_offer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fee_share_offer_inner(
+                wallet_handle,
+                seller_identity_id,
+                contract_id,
+                OfferAction::Withdraw,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_fee_share_offer`]
@@ -669,15 +639,11 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_purchase(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_fee_share_purchase",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The purchase may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        PURCHASE_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(PURCHASE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             fee_share_purchase_inner(
                 wallet_handle,
                 buyer_identity_id,
@@ -687,7 +653,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_purchase(
                 total_agreed_price,
                 signer_handle,
                 out_json,
-                &mut WaitEvidence::discard(),
+                evidence,
             )
         },
     )
@@ -715,30 +681,24 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_share_purchase_with_wait_r
     out_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        // `block_on_worker` re-raises a worker's panic here, inside the
-        // `extern "C"` frame, where it would abort the host.
-        catch_panic_to_code(
-            "platform_wallet_contract_fee_share_purchase",
-            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-            // The purchase may be broadcast before the panic: maybe sent, never retried.
-            Some(panicked_payment_class()),
-            PURCHASE_PANIC_GUIDANCE,
-            || unsafe {
-                fee_share_purchase_inner(
-                    wallet_handle,
-                    buyer_identity_id,
-                    contract_id,
-                    seller_identity_id,
-                    shares,
-                    total_agreed_price,
-                    signer_handle,
-                    out_json,
-                    evidence,
-                )
-            },
-        )
-    })
+    guarded_write(
+        "platform_wallet_contract_fee_share_purchase",
+        WritePanic::maybe_sent(PURCHASE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            fee_share_purchase_inner(
+                wallet_handle,
+                buyer_identity_id,
+                contract_id,
+                seller_identity_id,
+                shares,
+                total_agreed_price,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// The body of [`platform_wallet_contract_fee_share_purchase`], run inside

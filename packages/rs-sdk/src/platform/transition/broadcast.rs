@@ -354,6 +354,29 @@ impl<T> TypedWaitResult<T> {
         }
     }
 
+    /// `value`, and the rest of what the wait established without it. Nothing is copied.
+    pub fn split(self) -> (T, TypedWaitResult<()>) {
+        let TypedWaitResult {
+            value,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        } = self;
+        (
+            value,
+            TypedWaitResult {
+                value: (),
+                guarantee,
+                owner_balance,
+                metadata,
+                receipt,
+                state_before_block,
+            },
+        )
+    }
+
     /// The same evidence beside `f(value)`.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TypedWaitResult<U> {
         TypedWaitResult {

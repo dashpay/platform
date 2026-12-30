@@ -5,6 +5,7 @@
 //! wallet and tracked masternodes with the same code.
 
 use std::ffi::{c_char, CStr};
+use std::ptr;
 
 use platform_wallet::masternode::locator::parse_secret_for_role;
 use platform_wallet::masternode::tracked::TrackedMasternodes;
@@ -17,9 +18,9 @@ use crate::core_wallet_types::{masternode_entry_v2_ffi, MasternodeEntryV2FFI};
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 pub(crate) fn invalid_handle() -> PlatformWalletFFIResult {
     PlatformWalletFFIResult::err(
@@ -305,15 +306,22 @@ pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw(
     destination: *const c_char,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    tracked_masternode_withdraw(
-        manager_handle,
-        pro_tx_hash,
-        amount_credits,
-        role,
-        key_text,
-        destination,
-        out_new_balance,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_manager_tracked_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            tracked_masternode_withdraw(
+                manager_handle,
+                pro_tx_hash,
+                amount_credits,
+                role,
+                key_text,
+                destination,
+                out_new_balance,
+                evidence,
+            )
+        },
     )
 }
 
@@ -338,18 +346,23 @@ pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw_wit
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        tracked_masternode_withdraw(
-            manager_handle,
-            pro_tx_hash,
-            amount_credits,
-            role,
-            key_text,
-            destination,
-            out_new_balance,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_manager_tracked_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            tracked_masternode_withdraw(
+                manager_handle,
+                pro_tx_hash,
+                amount_credits,
+                role,
+                key_text,
+                destination,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

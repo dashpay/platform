@@ -30,9 +30,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// The document a multiple choice proposal points at for what is being
 /// decided. Every field is required. Platform refuses a document that is
@@ -264,14 +264,21 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_create(
     out_proposal_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    multiple_choice_proposal_create(
-        wallet_handle,
-        owner_identity_id,
-        params,
-        signer_handle,
-        out_proposal_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_create",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            multiple_choice_proposal_create(
+                wallet_handle,
+                owner_identity_id,
+                params,
+                signer_handle,
+                out_proposal_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -294,17 +301,22 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_create_with_wa
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        multiple_choice_proposal_create(
-            wallet_handle,
-            owner_identity_id,
-            params,
-            signer_handle,
-            out_proposal_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_create",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            multiple_choice_proposal_create(
+                wallet_handle,
+                owner_identity_id,
+                params,
+                signer_handle,
+                out_proposal_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -403,14 +415,21 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_edit(
     signer_handle: *mut SignerHandle,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    multiple_choice_proposal_edit(
-        wallet_handle,
-        owner_identity_id,
-        proposal_id,
-        edit,
-        signer_handle,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_edit",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            multiple_choice_proposal_edit(
+                wallet_handle,
+                owner_identity_id,
+                proposal_id,
+                edit,
+                signer_handle,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -433,17 +452,22 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_edit_with_wait
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        multiple_choice_proposal_edit(
-            wallet_handle,
-            owner_identity_id,
-            proposal_id,
-            edit,
-            signer_handle,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_edit",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            multiple_choice_proposal_edit(
+                wallet_handle,
+                owner_identity_id,
+                proposal_id,
+                edit,
+                signer_handle,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -529,15 +553,22 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_enter_choice(
     out_choice_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    multiple_choice_proposal_enter_choice(
-        wallet_handle,
-        owner_identity_id,
-        proposal_id,
-        params,
-        signer_handle,
-        out_choice_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_enter_choice",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            multiple_choice_proposal_enter_choice(
+                wallet_handle,
+                owner_identity_id,
+                proposal_id,
+                params,
+                signer_handle,
+                out_choice_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -562,18 +593,23 @@ pub unsafe extern "C" fn platform_wallet_multiple_choice_proposal_enter_choice_w
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        multiple_choice_proposal_enter_choice(
-            wallet_handle,
-            owner_identity_id,
-            proposal_id,
-            params,
-            signer_handle,
-            out_choice_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_multiple_choice_proposal_enter_choice",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            multiple_choice_proposal_enter_choice(
+                wallet_handle,
+                owner_identity_id,
+                proposal_id,
+                params,
+                signer_handle,
+                out_choice_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

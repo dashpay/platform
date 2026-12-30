@@ -19,6 +19,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::ptr;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -32,9 +33,9 @@ use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Preflight result of [`platform_wallet_manager_masternode_withdrawal_keys`].
 ///
@@ -208,18 +209,25 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_withdraw(
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    masternode_withdraw(
-        manager_handle,
-        wallet_id,
-        pro_tx_hash,
-        amount_credits,
-        use_owner_key,
-        dest_address,
-        has_owner_key_index_hint,
-        owner_key_index_hint,
-        mnemonic_resolver_handle,
-        out_new_balance,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_manager_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            masternode_withdraw(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                amount_credits,
+                use_owner_key,
+                dest_address,
+                has_owner_key_index_hint,
+                owner_key_index_hint,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
     )
 }
 
@@ -247,21 +255,26 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_withdraw_with_wait_r
     out_new_balance: *mut u64,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        masternode_withdraw(
-            manager_handle,
-            wallet_id,
-            pro_tx_hash,
-            amount_credits,
-            use_owner_key,
-            dest_address,
-            has_owner_key_index_hint,
-            owner_key_index_hint,
-            mnemonic_resolver_handle,
-            out_new_balance,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_manager_masternode_withdraw",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            masternode_withdraw(
+                manager_handle,
+                wallet_id,
+                pro_tx_hash,
+                amount_credits,
+                use_owner_key,
+                dest_address,
+                has_owner_key_index_hint,
+                owner_key_index_hint,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

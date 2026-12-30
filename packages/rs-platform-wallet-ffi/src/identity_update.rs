@@ -38,9 +38,9 @@ use crate::identity_registration_with_signer::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Owned C representation of one public key carried by a parsed
 /// `IdentityUpdateTransition`.
@@ -343,18 +343,25 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
     signer_handle: *mut SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
-    update_identity(
-        wallet_handle,
-        identity_id,
-        add_public_keys,
-        add_public_keys_count,
-        external_key_ids,
-        external_key_ids_count,
-        disable_public_key_ids,
-        disable_public_key_ids_count,
-        signer_handle,
-        mnemonic_resolver_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_update_identity_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity(
+                wallet_handle,
+                identity_id,
+                add_public_keys,
+                add_public_keys_count,
+                external_key_ids,
+                external_key_ids_count,
+                disable_public_key_ids,
+                disable_public_key_ids_count,
+                signer_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -382,21 +389,26 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer_with_wait_r
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        update_identity(
-            wallet_handle,
-            identity_id,
-            add_public_keys,
-            add_public_keys_count,
-            external_key_ids,
-            external_key_ids_count,
-            disable_public_key_ids,
-            disable_public_key_ids_count,
-            signer_handle,
-            mnemonic_resolver_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_update_identity_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity(
+                wallet_handle,
+                identity_id,
+                add_public_keys,
+                add_public_keys_count,
+                external_key_ids,
+                external_key_ids_count,
+                disable_public_key_ids,
+                disable_public_key_ids_count,
+                signer_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
