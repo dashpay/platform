@@ -438,7 +438,7 @@ A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
 | Price per share | at least 1 credit | `pricePerShare` |
 | Price of a whole offer, and an agreed total | at most 9,223,372,036,854,775,807 credits | `shares * pricePerShare`, `totalAgreedPrice` |
 | Items in one batch | 10 | all kinds together (`SystemLimits::max_transitions_in_documents_batch`) |
-| Holders in one page of a query | 100 | `getContractFeeShareHolders` |
+| Holders or offers in one page of a query | 100 | `getContractFeeShareHolders`, `getContractFeeShareOffers` |
 
 The number of holdings of a contract is not limited to its number of shares: a holding with no shares stays until its unclaimed credits are claimed.
 
@@ -573,7 +573,7 @@ message ContractFeeShareOffer {
 
 The response is a list of `ContractFeeShareOffer` or a `Proof`, with the response metadata. Pages work as those of `getContractFeeShareHolders` do. The offers are **not sorted by price**: a client that wants the cheapest one reads every page.
 
-To read the offer of one seller, ask for a page of 1 that starts right before the seller's id. The proof of that page shows the seller's offer, or that it has none.
+To read the offer of one seller, ask for a page of 1 that starts right before the seller's id. The page holds the first offer at or after that id, so compare its `seller_id`: only when it is the seller's is the offer the seller's. A later seller's offer, or an empty page, shows that the seller has none.
 
 An offer can change or be gone by the time a purchase executes. See [Buying: `purchase`](#buying-purchase) for how `totalAgreedPrice` protects the buyer.
 
@@ -695,7 +695,8 @@ This chapter describes what a node accepts and answers.
 
 - **Rust SDK** (`dash-sdk`): sends the three queries, and claims, transfers, offers and buys shares. `Sdk::fetch_contract_fee_share_offer` reads the offer of one seller. The writes are `Sdk::fee_share_transfer`, `Sdk::fee_share_set_price` and `Sdk::fee_share_purchase`, and a holding is claimed with the claim every fee pot has.
 - **Rust wallet** (`platform-wallet`): the same writes, signed with a key of the wallet's identity.
-- **JavaScript SDKs**: send the three queries. Their calls to claim, transfer and sell shares follow, as do those of the mobile SDKs.
+- **JavaScript SDKs**: send the three queries. They refuse the claim of a holding for now. That claim, and the calls to transfer and sell shares, follow.
+- **Mobile SDKs** (Swift, Kotlin): claim a holding with `claimContractFees`, the claim every fee pot has. The queries and the calls to transfer and sell shares follow.
 
 ## See also
 

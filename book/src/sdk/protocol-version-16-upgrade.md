@@ -211,8 +211,8 @@ its owner adds them with a contract update. An app is affected only in these cas
 - **It shows who earns a contract's owner pot.** On a contract with fee shares that is the
   holders, read with `getContractFeeShareHolders`, not the contract owner.
 
-The Rust SDK claims, transfers and sells fee shares. The JavaScript and mobile SDKs follow
-([Client support](../data-model/fee-shares.md#client-support)).
+The Rust SDK claims, transfers and sells fee shares. What the JavaScript and mobile SDKs can do
+is in [Client support](../data-model/fee-shares.md#client-support).
 
 ### DashPay
 
