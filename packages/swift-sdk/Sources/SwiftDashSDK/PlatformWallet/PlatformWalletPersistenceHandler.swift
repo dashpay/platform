@@ -56,6 +56,31 @@ struct LiveModelFetcher: ModelFetching {
     }
 }
 
+/// Logs a read that failed, and passes the error on. Rust learns only that
+/// the round was refused, and a caller that takes the row for missing says
+/// nothing at all.
+private struct LoggingModelFetcher: ModelFetching {
+    let reads: ModelFetching
+
+    func fetch<T: PersistentModel>(
+        _ descriptor: FetchDescriptor<T>,
+        in context: ModelContext
+    ) throws -> [T] {
+        do {
+            return try reads.fetch(descriptor, in: context)
+        } catch {
+            SDKLogger.event(
+                "persistence_read_failed",
+                category: .persistence,
+                severity: .error,
+                fields: ["model": .publicText(String(describing: T.self))],
+                error: error
+            )
+            throw error
+        }
+    }
+}
+
 /// Return values by which a persistence callback classifies its own failure.
 ///
 /// The ABI is defined by `PLATFORM_WALLET_PERSIST_RC_*` in
@@ -484,7 +509,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         self.modelContainer = modelContainer
         self.network = network
         self.storesP2pqkhAddresses = storesP2pqkhAddresses
-        self.modelFetcher = modelFetcher
+        self.modelFetcher = LoggingModelFetcher(reads: modelFetcher)
         self.backgroundContext = ModelContext(modelContainer)
         // Autosave off: this context is the transaction buffer for the
         // begin → changeset → sweeps → end sequence, and autosave can commit

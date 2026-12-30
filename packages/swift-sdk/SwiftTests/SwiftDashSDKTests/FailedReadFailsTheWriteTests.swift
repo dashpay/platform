@@ -34,6 +34,18 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             hrp: Bech32m.platformHrp(mainnet: false), data: Data([0xb0]) + Data(count: 20)))
     }
 
+    private var platformPaymentAccount: Handler.AccountLookupKey {
+        .init(
+            typeTag: platformPaymentTypeTag, index: 0, standardTag: 0, registrationIndex: 0,
+            keyClass: 0, userIdentityId: Data(count: 32), friendIdentityId: Data(count: 32))
+    }
+
+    private func platformAddressEntry() throws -> Handler.CoreAddressEntrySnapshot {
+        .init(
+            address: try platformAddress(), publicKey: Data(), keyType: 0, poolTypeTag: 0,
+            addressIndex: 0, isUsed: true, derivationPath: "m/9'/1'/17'/0'/0'/0")
+    }
+
     /// A wallet with a Platform payment account and one address of it that
     /// holds 500 at nonce 3.
     private func makeStore() throws -> ModelContainer {
@@ -84,6 +96,26 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
         XCTAssertEqual(try storedAddress(container), [120, 4])
     }
 
+    /// Rust's own line names the callback, not the row or the error.
+    func testShouldLogTheModelWhoseReadFailed() throws {
+        let session = FileManager.default.temporaryDirectory
+            .appendingPathComponent("failed-read-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: session) }
+        XCTAssertTrue(SDKLogger.installFileSink(at: session, includeDebug: false))
+        defer { SDKLogger.removeFileSink() }
+        let container = try makeStore()
+
+        _ = try storeSpentBalance(Handler(modelContainer: container, network: .testnet))
+        _ = try storeSpentBalance(handler(container, faulting: PersistentPlatformAddress.self))
+
+        SDKLogger.flush()
+        let log = try String(
+            contentsOf: session.appendingPathComponent("swift").appendingPathComponent("run.log"), encoding: .utf8)
+        let failed = log.split(separator: "\n").filter { $0.contains("event=persistence_read_failed") }
+        XCTAssertEqual(failed.count, 1)
+        XCTAssertTrue(failed.allSatisfy { $0.contains("model=\"PersistentPlatformAddress\"") && $0.contains("ReadFault") })
+    }
+
     /// Written anew, the row would say that the address holds nothing.
     func testShouldKeepTheBalanceOfAnAddressWhoseRowCouldNotBeRead() throws {
         for model in [PersistentPlatformAddress.self, PersistentAccount.self] as [any PersistentModel.Type] {
@@ -92,20 +124,19 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             handler.beginChangeset(walletId: walletId)
             XCTAssertFalse(handler.persistAccountAddresses(
                 walletId: walletId,
-                accountKey: .init(
-                    typeTag: platformPaymentTypeTag, index: 0, standardTag: 0, registrationIndex: 0,
-                    keyClass: 0, userIdentityId: Data(count: 32), friendIdentityId: Data(count: 32)),
-                entries: [.init(
-                    address: try platformAddress(), publicKey: Data(), keyType: 0, poolTypeTag: 0,
-                    addressIndex: 0, isUsed: true, derivationPath: "m/9'/1'/17'/0'/0'/0")]
+                accountKey: platformPaymentAccount,
+                entries: [try platformAddressEntry()]
             ), "\(model)")
             XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
             XCTAssertEqual(try storedAddress(container), [500, 3], "\(model)")
         }
     }
 
-    func testShouldThrowFromAWriteWhoseRowCouldNotBeRead() throws {
-        let walletId = walletId, identityId = identityId, id = Data(repeating: 0x2E, count: 32)
+    private typealias Write = (name: String, reads: any PersistentModel.Type, run: (Handler) throws -> Void)
+
+    /// Every write that throws when it cannot read a row, once per model it reads.
+    private func throwingWrites(walletId: Data, identityId: Data) -> [Write] {
+        let id = Data(repeating: 0x2E, count: 32)
         let syncState: (Handler) throws -> Void = {
             try $0.persistSyncState(walletId: walletId, syncHeight: 9, syncTimestamp: 9, lastKnownRecentBlock: 9)
         }
@@ -118,7 +149,7 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             try $0.persistTokenBalances(
                 walletId: walletId, upserts: [.init(identityId: identityId, tokenId: id, balance: 1)], removals: [])
         }
-        let writes: [(String, any PersistentModel.Type, (Handler) throws -> Void)] = [
+        return [
             ("sync state", PersistentPlatformAddressesSyncState.self, syncState),
             ("sync state network", PersistentWallet.self, syncState),
             ("account", PersistentAccount.self, account),
@@ -163,7 +194,10 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
                     walletId: walletId, entries: [(walletId: walletId, accountIndex: 0, fvkBytes: Data(count: 96))])
             }),
         ]
-        for (name, model, write) in writes {
+    }
+
+    func testShouldThrowFromAWriteWhoseRowCouldNotBeRead() throws {
+        for (name, model, write) in throwingWrites(walletId: walletId, identityId: identityId) {
             let container = try makeStore()
             // The same write goes through when every row can be read.
             let live = Handler(modelContainer: container, network: .testnet)
@@ -178,6 +212,51 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
         }
     }
 
+    /// An identity with a name and the profile of a contact.
+    private func identity(_ identityId: Data, walletId: Data) -> Handler.IdentityEntrySnapshot {
+        .init(
+            identityId: identityId, balance: 1, revision: 1, identityIndex: 0, label: nil, status: 0,
+            walletId: walletId, dpnsNames: [(label: "alice", acquiredAt: 1)], dashpayProfile: nil,
+            contactProfiles: [.init(
+                contactIdentityId: Data(repeating: 0x2E, count: 32), isPresent: true, displayName: "Bob",
+                bio: nil, publicMessage: nil, avatarUrl: nil, avatarHash: nil, avatarFingerprint: nil,
+                checkedAtMs: 1)])
+    }
+
+    /// A read that a migrated store cannot answer would now refuse the same
+    /// round again and again.
+    func testShouldReadTheRowsOfAStoreFromAnEarlierVersion() throws {
+        _ = DashModelContainer.schema
+        let walletId = Data(repeating: 0x31, count: 32), identityId = Data(repeating: 0x35, count: 32)
+        let stores = [("dash-v1", "Fixtures/SchemaStores"), ("historical-v2", "Fixtures/SchemaStores")]
+            + DashReleasedSchemaRegistry.fixtures.map { ($0.resourceName, "Fixtures/SchemaStores/releases") }
+        for (name, folder) in stores {
+            let source = try XCTUnwrap(
+                Bundle.module.url(forResource: name, withExtension: "store", subdirectory: folder), name)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appendingPathComponent("migrated.store")
+            try FileManager.default.copyItem(at: source, to: url)
+            let handler = Handler(modelContainer: try DashModelContainer.create(url: url), network: .testnet)
+
+            handler.beginChangeset(walletId: walletId)
+            for write in throwingWrites(walletId: walletId, identityId: identityId) {
+                XCTAssertNoThrow(try write.run(handler), "\(name): \(write.name)")
+            }
+            XCTAssertTrue(handler.persistIdentities(
+                walletId: walletId, upserts: [identity(identityId, walletId: walletId)], removed: []), name)
+            XCTAssertTrue(handler.persistAccountAddresses(
+                walletId: walletId, accountKey: platformPaymentAccount, entries: [try platformAddressEntry()]), name)
+            XCTAssertNoThrow(try handler.persistAddressBalances(
+                walletId: walletId, entries: [(0, Data(count: 20), 120, 4, 0, 0, 1)]), name)
+            handler.persistDashpayPayments(walletId: walletId, entriesByOwner: [identityId: [DashPayPayment(
+                counterpartyId: Data(repeating: 0x2E, count: 32), amountDuffs: 7, direction: .sent,
+                status: .confirmed, txid: "ab")]])
+            XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true), name)
+        }
+    }
+
     func testShouldRefuseAnIdentityWhoseRowsCouldNotBeRead() throws {
         for model in [
             PersistentIdentity.self, PersistentWallet.self, PersistentDPNSName.self,
@@ -186,15 +265,7 @@ final class FailedReadFailsTheWriteTests: XCTestCase {
             let handler = handler(try makeStore(), faulting: model)
             handler.beginChangeset(walletId: walletId)
             XCTAssertFalse(handler.persistIdentities(
-                walletId: walletId,
-                upserts: [.init(
-                    identityId: identityId, balance: 1, revision: 1, identityIndex: 0, label: nil, status: 0,
-                    walletId: walletId, dpnsNames: [(label: "alice", acquiredAt: 1)], dashpayProfile: nil,
-                    contactProfiles: [.init(
-                        contactIdentityId: Data(repeating: 0x2E, count: 32), isPresent: true, displayName: "Bob",
-                        bio: nil, publicMessage: nil, avatarUrl: nil, avatarHash: nil, avatarFingerprint: nil,
-                        checkedAtMs: 1)])],
-                removed: []
+                walletId: walletId, upserts: [identity(identityId, walletId: walletId)], removed: []
             ), "\(model)")
             XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
         }
