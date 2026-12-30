@@ -42,6 +42,16 @@ mod action_fee_tests {
     use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
     use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
     use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+    use crate::platform_types::platform::PlatformRef;
+    use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+    use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
+    use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+    use dpp::state_transition::batch_transition::share_transfer_transition::{
+        ShareTransferTransition, ShareTransferTransitionV0,
+    };
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+    use drive::drive::contract::fee_pots::types::ContractFeeShareHolding;
     use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
     use dpp::data_contract::document_type::accessors::{
         DocumentTypeV0MutGetters, DocumentTypeV2Getters,
@@ -471,6 +481,177 @@ mod action_fee_tests {
             );
             // The fee only moved, from a balance into the pots.
             assert_eq!(credits_before - credits_in_trees(&setup, &tx), gas);
+        }
+    }
+
+    /// A paid document action and a transfer of fee shares of the same contract in one batch.
+    /// Each item is executed against what the one before it left, so the order decides who
+    /// earns the action fee: after the creation the transfer settles the sender at an index
+    /// that counts the fee, and it stays the sender's; before the creation the share has
+    /// moved already, and the fee is its new holder's. Either way the pot, the holdings and
+    /// the balances are each written by both items, and no credits are made or lost.
+    #[tokio::test]
+    async fn should_let_a_transfer_see_the_action_fee_another_item_of_its_batch_paid() {
+        let mut multi_item_version = TEST_PLATFORM_V10;
+        multi_item_version
+            .system_limits
+            .max_transitions_in_documents_batch = 4;
+        multi_item_version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .process_batch = Some(0);
+
+        for transfer_first in [false, true] {
+            let setup = game_at_the_fee_shares_version(
+                GasFeesPaidBy::DocumentOwner,
+                true,
+                dash_to_credits!(0.1),
+                dash_to_credits!(0.1),
+            );
+            add_tokens_to_identity_in(&setup, 15);
+            // The creation takes the owner's nonce 2 for the contract
+            let creation = setup
+                .card_creation_by_the_contract_owner(GasFeesPaidBy::DocumentOwner)
+                .await;
+            let transfer: StateTransition = BatchTransition::V1(BatchTransitionV1 {
+                owner_id: setup.contract_owner.id(),
+                transitions: vec![BatchedTransition::Share(ShareTransition::Transfer(
+                    ShareTransferTransition::V0(ShareTransferTransitionV0 {
+                        base: ShareBaseTransition::V0(ShareBaseTransitionV0 {
+                            identity_contract_nonce: if transfer_first { 1 } else { 3 },
+                            data_contract_id: setup.contract.id(),
+                        }),
+                        recipient_id: setup.user.id(),
+                        shares: 1,
+                    }),
+                ))],
+                user_fee_increase: 0,
+                signature_public_key_id: setup.contract_owner_key.id(),
+                signature: Default::default(),
+            })
+            .into();
+            let (first, second) = if transfer_first {
+                (transfer, creation)
+            } else {
+                (creation, transfer)
+            };
+            let batch = signed_pair(
+                first,
+                second,
+                &setup.contract_owner_signer,
+                &setup.contract_owner_key,
+            )
+            .await;
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
+            let state = setup.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &state,
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let admission = setup
+                .platform
+                .check_tx(&raw, FirstTimeCheck, &platform_ref, &multi_item_version)
+                .expect("expected to check the transaction");
+            assert!(
+                admission.errors.is_empty(),
+                "transfer first: {transfer_first}: {:?}",
+                admission.errors
+            );
+            let tx = setup.platform.drive.grove.start_transaction();
+            let credits_before = credits_in_trees(&setup, &tx);
+            let holding_of = |identity: Identifier| {
+                setup
+                    .platform
+                    .drive
+                    .fetch_contract_fee_share_holding(
+                        setup.contract.id(),
+                        identity,
+                        Some(&tx),
+                        setup.platform_version,
+                    )
+                    .expect("expected to fetch the holding")
+            };
+            assert_eq!(
+                holding_of(setup.contract_owner.id()),
+                Some(ContractFeeShareHolding {
+                    shares: 1,
+                    settled_index: 0,
+                    unclaimed: 0
+                })
+            );
+
+            let result = setup
+                .platform
+                .platform
+                .process_raw_state_transitions(
+                    &[raw],
+                    &state,
+                    &BlockInfo::default(),
+                    &tx,
+                    &multi_item_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process the batch")
+                .into_execution_results()
+                .remove(0);
+
+            assert_matches!(result, SuccessfulExecution { .. });
+            let gas = total_fee(&result);
+            // The contract owner paid both parts of the fee, as a holder among others does.
+            assert_eq!(pots(&setup, &tx), (OWNER_PART, MODERATORS_PART));
+            assert_eq!(
+                setup.credits(&setup.contract_owner, &tx),
+                dash_to_credits!(0.1) - gas - OWNER_PART - MODERATORS_PART,
+                "transfer first: {transfer_first}"
+            );
+            assert_eq!(credits_before - credits_in_trees(&setup, &tx), gas);
+            // Two shares: half of the owner part for each.
+            let per_share = OWNER_PART / 2;
+            let index = u128::from(per_share);
+            let (sender, recipient) = if transfer_first {
+                // The share moved at index 0 and the sender, with nothing earned, is gone:
+                // the fee that arrived afterwards is the recipient's.
+                (
+                    None,
+                    ContractFeeShareHolding {
+                        shares: 1,
+                        settled_index: 0,
+                        unclaimed: 0,
+                    },
+                )
+            } else {
+                // The fee arrived first: the sender keeps it, without a share.
+                (
+                    Some(ContractFeeShareHolding {
+                        shares: 0,
+                        settled_index: index,
+                        unclaimed: per_share,
+                    }),
+                    ContractFeeShareHolding {
+                        shares: 1,
+                        settled_index: index,
+                        unclaimed: 0,
+                    },
+                )
+            };
+            assert_eq!(
+                holding_of(setup.contract_owner.id()),
+                sender,
+                "transfer first: {transfer_first}"
+            );
+            assert_eq!(
+                holding_of(setup.user.id()),
+                Some(recipient),
+                "transfer first: {transfer_first}"
+            );
+            assert_eq!(
+                recipient.owed_at(index).expect("owed"),
+                if transfer_first { per_share } else { 0 }
+            );
         }
     }
 

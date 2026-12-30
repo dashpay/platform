@@ -1,5 +1,6 @@
 use crate::drive::contract::fee_pots::types::ContractFeeShareHolding;
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::batch::drive_op_batch::DriveLowLevelOperationConverter;
@@ -74,6 +75,16 @@ pub enum ContractFeePotOperationType {
         contract_id: Identifier,
         /// The credits paid out.
         amount: Credits,
+    },
+    /// Describes the write of one identity's holding of a contract's fee shares for an
+    /// estimate, where what the holding becomes is not known because the state was not read:
+    /// the mempool estimates a transfer of fee shares this way. It writes nothing and applying
+    /// it is an error.
+    EstimateFeeShareHoldingWrite {
+        /// The contract the fee shares belong to.
+        contract_id: Identifier,
+        /// The holder.
+        identity_id: Identifier,
     },
 }
 
@@ -153,6 +164,26 @@ impl DriveLowLevelOperationConverter for ContractFeePotOperationType {
                 transaction,
                 platform_version,
             ),
+            ContractFeePotOperationType::EstimateFeeShareHoldingWrite {
+                contract_id,
+                identity_id,
+            } => {
+                if estimated_costs_only_with_layer_info.is_none() {
+                    return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                        "the write of a fee share holding that was not read can be estimated \
+                         and not applied",
+                    )));
+                }
+                // A holding has one size whatever it holds, and the estimate of its write is
+                // that of a new one, which costs the most.
+                drive.set_contract_fee_share_holding_operations(
+                    contract_id,
+                    identity_id,
+                    &ContractFeeShareHolding::default(),
+                    estimated_costs_only_with_layer_info,
+                    platform_version,
+                )
+            }
         }
     }
 }

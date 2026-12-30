@@ -527,6 +527,12 @@ pub fn convert_proof_result(
                 "the proof result of a fee share claim is not supported yet",
             ));
         }
+        // The transfer of fee shares, likewise.
+        StateTransitionProofResult::VerifiedContractFeeShareTransfer(..) => {
+            return Err(WasmDppError::generic(
+                "the proof result of a fee share transfer is not supported yet",
+            ));
+        }
     };
 
     Ok(js_value.into())

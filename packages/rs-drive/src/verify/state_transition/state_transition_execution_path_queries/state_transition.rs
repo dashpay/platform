@@ -185,6 +185,9 @@ impl Drive {
                         BatchedTransitionRef::Token(_) => Ok(Err(ProofError::UnknownContract(
                             format!("unknown contract with id {} in token proving", id),
                         ))),
+                        BatchedTransitionRef::Share(_) => Ok(Err(ProofError::UnknownContract(
+                            format!("unknown contract with id {} in fee share proving", id),
+                        ))),
                     };
                 };
                 // The same singleton query and error channels are used at every shipped version.

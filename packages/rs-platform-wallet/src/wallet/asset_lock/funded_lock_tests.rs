@@ -464,7 +464,7 @@ async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
 }
 
 #[tokio::test]
-async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_signer() {
+async fn should_take_the_keys_of_a_new_identity_to_the_identity_signer() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
     let out_point = track_chain_locked_lock(
@@ -529,12 +529,21 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
         )
         .await
         .unwrap_err();
+    // The network still takes the classical set, a secp256k1 MASTER key included, so it
+    // passes the key check and its keys go to the identity signer too.
     assert_holds(&error, out_point);
     assert!(
-        error.to_string().contains("protocol version"),
-        "refused by the key check: {error}"
+        !error.to_string().contains("protocol version"),
+        "not refused by the key check: {error}"
     );
-    assert!(identity_signer.asked().is_empty());
+    let asked = identity_signer.asked();
+    assert!(!asked.is_empty());
+    assert!(
+        asked
+            .iter()
+            .all(|key_type| *key_type == KeyType::ECDSA_SECP256K1),
+        "only the classical set's keys: {asked:?}"
+    );
 }
 
 #[tokio::test]

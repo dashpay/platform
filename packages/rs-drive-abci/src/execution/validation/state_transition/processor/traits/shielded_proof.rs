@@ -250,6 +250,8 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
                         .and_then(|info| info.shielded_payment())
                         .map(|payment| payment.actions.len())
                         .unwrap_or(0),
+                    // A fee share transition carries no bundle
+                    BatchedTransitionRef::Share(_) => 0,
                 })
                 .sum(),
             _ => 0,
@@ -1092,6 +1094,10 @@ fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
             )?;
             Ok(info.token_id(base.data_contract_id()).to_buffer())
         }
+        BatchedTransitionRef::Share(_) => Err(ExecutionError::CorruptedCodeExecution(
+            "a fee share transition has no token shielded pool",
+        )
+        .into()),
     }
 }
 
@@ -1349,6 +1355,8 @@ fn validate_batch_token_shielded_proofs(
             // A document whose token cost is paid from the token's shielded pool: the payment
             // states the amount its bundle proves, and state validation rejects the document
             // when that is not the document type's cost, so the bundle can be checked here.
+            // A fee share transition carries no bundle
+            BatchedTransitionRef::Share(_) => continue,
             BatchedTransitionRef::Document(document_transition) => {
                 let base = document_transition.base();
                 let Some(token_payment_info) = base.token_payment_info_ref() else {

@@ -1,6 +1,7 @@
 //! A batch proof describes one snapshot, including keys shared by several items.
 use crate::address_funds::PlatformAddress;
 use crate::balances::credits::TokenAmount;
+use crate::data_contract::config::fee_shares::accounting::ContractFeeShareHolding;
 use crate::data_contract::group::{GroupMemberPower, GroupSumPower};
 use crate::data_contract::GroupContractPosition;
 use crate::document::Document;
@@ -8,7 +9,7 @@ use crate::fee::Credits;
 use crate::group::group_action_status::GroupActionStatus;
 use crate::prelude::{AddressNonce, Revision};
 use crate::state_transition::batch_transition::batched_transition::{
-    BatchedTransitionRef, DocumentTransition, TokenTransition,
+    BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use crate::tokens::info::IdentityTokenInfo;
 use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
@@ -101,6 +102,8 @@ pub enum BatchItemKind {
     TokenClaimToPool,
     TokenDirectPurchaseToPool,
     Other(u8),
+    /// A transfer of fee shares of a contract. Appended last.
+    ShareTransfer,
 }
 
 impl From<BatchedTransitionRef<'_>> for BatchItemKind {
@@ -137,6 +140,9 @@ impl From<BatchedTransitionRef<'_>> for BatchItemKind {
                 TokenTransition::BurnFromPool(_) => Self::TokenBurnFromPool,
                 TokenTransition::ClaimToPool(_) => Self::TokenClaimToPool,
                 TokenTransition::DirectPurchaseToPool(_) => Self::TokenDirectPurchaseToPool,
+            },
+            BatchedTransitionRef::Share(item) => match item {
+                ShareTransition::Transfer(_) => Self::ShareTransfer,
             },
         }
     }
@@ -216,6 +222,11 @@ pub enum StateKey {
         path: Vec<Vec<u8>>,
         key: Vec<u8>,
     },
+    /// An identity's holding of a contract's fee shares. Appended last.
+    FeeShareHolding {
+        contract_id: Identifier,
+        identity_id: Identifier,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -270,6 +281,9 @@ pub enum StateValue {
         tag: u8,
         bytes: Vec<u8>,
     },
+    /// A holding of a contract's fee shares: its shares, the index it is settled at and what
+    /// it has unclaimed. Appended last.
+    FeeShareHolding(ContractFeeShareHolding),
 }
 
 #[cfg(test)]

@@ -190,6 +190,8 @@ impl StateTransition {
                         .token_payment_info_ref()
                         .as_ref()
                         .is_some_and(|info| info.shielded_payment().is_some()),
+                    // A fee share transition touches no shielded pool
+                    BatchedTransitionRef::Share(_) => false,
                 })
             }
             StateTransition::DataContractCreate(_)

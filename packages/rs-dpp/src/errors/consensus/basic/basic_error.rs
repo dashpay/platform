@@ -17,9 +17,10 @@ use crate::consensus::basic::contract_group::{
 };
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, ContractModerationSelfTargetError,
-    DocumentActionFeesWithoutModerationError, InvalidContractFeeSharesError,
-    InvalidContractModerationConfigError, InvalidContractModerationDocumentFieldsError,
-    InvalidContractModerationReasonDocumentsError,
+    DocumentActionFeesWithoutModerationError, FeeShareTransferToOurselfError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
+    InvalidContractModerationDocumentFieldsError, InvalidContractModerationReasonDocumentsError,
+    InvalidFeeShareAmountError,
 };
 use crate::consensus::basic::data_contract::data_contract_max_depth_exceed_error::DataContractMaxDepthExceedError;
 use crate::consensus::basic::data_contract::{
@@ -990,6 +991,16 @@ pub enum BasicError {
     #[error(transparent)]
     InvalidContractFeeSharesError(InvalidContractFeeSharesError),
 
+    // A fee share transition (the `share` kind of a batch) naming no shares or more than a
+    // contract can have. No protocol version selects fee shares yet.
+    #[error(transparent)]
+    InvalidFeeShareAmountError(InvalidFeeShareAmountError),
+
+    // A transfer of fee shares to the identity that signs it. No protocol version selects fee
+    // shares yet.
+    #[error(transparent)]
+    FeeShareTransferToOurselfError(FeeShareTransferToOurselfError),
+
     // Smart contracts (protocol version 17).
     #[error(transparent)]
     InvalidSmartContractTransitionError(InvalidSmartContractTransitionError),
@@ -1397,6 +1408,23 @@ mod tests {
             )),
             229
         );
+        // A fee share transition naming a number of shares no contract can have.
+        assert_eq!(
+            discriminant_of(BasicError::InvalidFeeShareAmountError(
+                InvalidFeeShareAmountError::new(Identifier::from([1; 32]), 0, 1_000_000)
+            )),
+            230
+        );
+        // A transfer of fee shares to the signer.
+        assert_eq!(
+            discriminant_of(BasicError::FeeShareTransferToOurselfError(
+                FeeShareTransferToOurselfError::new(
+                    Identifier::from([1; 32]),
+                    Identifier::from([2; 32])
+                )
+            )),
+            231
+        );
     }
 
     /// The variants that shipped in 4.1 keep the discriminants they were released with, so an
@@ -1422,7 +1450,7 @@ mod tests {
             discriminant_of(BasicError::InvalidSmartContractModuleError(
                 InvalidSmartContractModuleError::new(Default::default(), String::new())
             )),
-            232
+            234
         );
     }
 }

@@ -164,7 +164,7 @@ The expiry rule exists because a key that is dead on arrival is not harmless. It
 
 ### Temporary Classical Keys
 
-From protocol version 16 a key of a classical type, one a quantum computer breaks, can no longer be added to an identity ([No new classical keys](../sdk/identity-keys.md)). One exception is the session key an app or a device holds for a short while: an `ECDSA_P384` authentication key above MEDIUM and below MASTER may still be added when it has an expiry. Such a key is a **temporary classical key**: a key with an expiry, of a classical type that could not be added without one. An `ECDSA_P384` key at MEDIUM is not one, since it may be added without an expiry, and neither is an `ECDSA_SECP256K1` key below MASTER, which may still be added without one while identities move to post-quantum keys.
+From protocol version 16 most keys of a classical type, one a quantum computer breaks, can no longer be added to an identity ([No new classical keys](../sdk/identity-keys.md)). One exception is the session key an app or a device holds for a short while: an `ECDSA_P384` authentication key above MEDIUM and below MASTER may still be added when it has an expiry. Such a key is a **temporary classical key**: a key with an expiry, of a classical type that could not be added without one. An `ECDSA_P384` key at MEDIUM is not one, since it may be added without an expiry, and neither is an `ECDSA_SECP256K1` key, which may still be added without one while identities move to post-quantum keys.
 
 The expiry is all that bounds how long an attacker has to break the key, and the budget all that bounds what the key can then take from its identity. So both are bounded, in `SystemLimits`:
 

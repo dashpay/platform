@@ -1,6 +1,6 @@
 use self::{
     document_transition::DocumentTransitionSplitContent,
-    token_transition::TokenTransitionSplitContent,
+    share_transition::ShareTransitionSplitContent, token_transition::TokenTransitionSplitContent,
 };
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
@@ -21,6 +21,9 @@ pub mod document_transition_action_type;
 pub mod document_update_price_transition;
 pub mod multi_party_action;
 mod resolvers;
+pub mod share_base_transition;
+pub mod share_transfer_transition;
+pub mod share_transition;
 pub mod token_base_transition;
 pub mod token_burn_from_pool_transition;
 pub mod token_burn_transition;
@@ -50,6 +53,7 @@ use crate::serialization::JsonConvertible;
 use crate::serialization::ValueConvertible;
 use crate::shielded::SerializedAction;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
@@ -64,6 +68,7 @@ pub use document_transfer_transition::DocumentTransferTransition;
 pub use document_transition::DocumentTransition;
 pub use document_update_price_transition::DocumentUpdatePriceTransition;
 use platform_value::Identifier;
+pub use share_transition::ShareTransition;
 pub use token_transition::TokenTransition;
 
 pub const PROPERTY_ACTION: &str = "$action";
@@ -87,6 +92,12 @@ pub enum BatchedTransition {
     Document(DocumentTransition),
     #[display("TokenTransition({})", "_0")]
     Token(TokenTransition),
+    // A fee share transition (`config.feeShares`). Appended last, so the encoding of a
+    // document or token item does not move. No protocol version selects fee shares yet: a batch
+    // carrying one is refused as not active when it is decoded
+    // (`StateTransition::check_active_version`).
+    #[display("ShareTransition({})", "_0")]
+    Share(ShareTransition),
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -104,7 +115,8 @@ impl ValueConvertible for BatchedTransition {}
 pub(crate) mod json_convertible_tests {
     use super::*;
     use crate::state_transition::batch_transition::batched_transition::{
-        document_create_transition, document_erase_transition, token_burn_transition,
+        document_create_transition, document_erase_transition, share_transfer_transition,
+        token_burn_transition,
     };
     use document_transition::DocumentTransition;
     use token_transition::TokenTransition;
@@ -164,6 +176,38 @@ pub(crate) mod json_convertible_tests {
         let inner = TokenTransition::Burn(token_burn_transition::json_convertible_tests::fixture());
         assert_umbrella_round_trip(BatchedTransition::Token(inner), "token");
     }
+
+    #[test]
+    fn should_round_trip_a_share_item_tagged_as_share() {
+        let inner =
+            ShareTransition::Transfer(share_transfer_transition::json_convertible_tests::fixture());
+        assert_umbrella_round_trip(BatchedTransition::Share(inner), "share");
+    }
+
+    /// The whole JSON of a share item of a batch, as a client reads and writes it.
+    #[test]
+    fn should_give_a_share_transfer_item_its_full_json_shape() {
+        use crate::serialization::JsonConvertible;
+        use platform_value::Identifier;
+        use serde_json::json;
+
+        let item = BatchedTransition::Share(ShareTransition::Transfer(
+            share_transfer_transition::json_convertible_tests::fixture(),
+        ));
+        assert_eq!(
+            item.to_json().expect("to_json"),
+            json!({
+                "$transition": "share",
+                "$action": "transfer",
+                "$formatVersion": "0",
+                "$baseFormatVersion": "0",
+                "$identity-contract-nonce": 14,
+                "$dataContractId": Identifier::new([0xa1; 32]),
+                "recipientId": Identifier::new([0xc3; 32]),
+                "shares": 250_000,
+            })
+        );
+    }
 }
 
 #[derive(Debug, From, Clone, Copy, PartialEq, Display)]
@@ -172,6 +216,8 @@ pub enum BatchedTransitionRef<'a> {
     Document(&'a DocumentTransition),
     #[display("TokenTransition({})", "_0")]
     Token(&'a TokenTransition),
+    #[display("ShareTransition({})", "_0")]
+    Share(&'a ShareTransition),
 }
 
 #[derive(Debug, From, PartialEq, Display)]
@@ -180,6 +226,8 @@ pub enum BatchedTransitionMutRef<'a> {
     Document(&'a mut DocumentTransition),
     #[display("TokenTransition({})", "_0")]
     Token(&'a mut TokenTransition),
+    #[display("ShareTransition({})", "_0")]
+    Share(&'a mut ShareTransition),
 }
 
 impl<'a> BatchedTransitionRef<'a> {
@@ -196,6 +244,8 @@ impl<'a> BatchedTransitionRef<'a> {
                 .as_ref()
                 .and_then(|info| info.shielded_payment())
                 .map(|payment| payment.actions.as_slice()),
+            // A fee share transition touches no shielded pool
+            Self::Share(_) => None,
         }
     }
 
@@ -205,6 +255,9 @@ impl<'a> BatchedTransitionRef<'a> {
                 BatchedTransition::Document((*doc_ref).clone())
             }
             BatchedTransitionRef::Token(tok_ref) => BatchedTransition::Token((*tok_ref).clone()),
+            BatchedTransitionRef::Share(share_ref) => {
+                BatchedTransition::Share((*share_ref).clone())
+            }
         }
     }
 
@@ -216,6 +269,9 @@ impl<'a> BatchedTransitionRef<'a> {
             BatchedTransitionRef::Token(token_transition) => {
                 token_transition.identity_contract_nonce()
             }
+            BatchedTransitionRef::Share(share_transition) => {
+                share_transition.identity_contract_nonce()
+            }
         }
     }
 
@@ -225,6 +281,7 @@ impl<'a> BatchedTransitionRef<'a> {
                 document_transition.data_contract_id()
             }
             BatchedTransitionRef::Token(token_transition) => token_transition.data_contract_id(),
+            BatchedTransitionRef::Share(share_transition) => share_transition.data_contract_id(),
         }
     }
 }
@@ -245,6 +302,7 @@ impl BatchedTransition {
                 // Create a reference to a TokenTransition
                 BatchedTransitionRef::Token(tok)
             }
+            BatchedTransition::Share(share) => BatchedTransitionRef::Share(share),
         }
     }
 
@@ -258,6 +316,7 @@ impl BatchedTransition {
                 // Create a reference to a TokenTransition
                 BatchedTransitionMutRef::Token(tok)
             }
+            BatchedTransition::Share(share) => BatchedTransitionMutRef::Share(share),
         }
     }
 
@@ -268,6 +327,9 @@ impl BatchedTransition {
             }
             BatchedTransition::Token(token_transition) => {
                 token_transition.set_identity_contract_nonce(identity_contract_nonce)
+            }
+            BatchedTransition::Share(share_transition) => {
+                share_transition.set_identity_contract_nonce(identity_contract_nonce)
             }
         }
     }

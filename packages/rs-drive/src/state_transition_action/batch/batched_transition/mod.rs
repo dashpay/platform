@@ -3,12 +3,15 @@ use dpp::identifier::Identifier;
 use dpp::ProtocolError;
 use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use crate::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
+use crate::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionActionAccessorsV0;
 use crate::state_transition_action::batch::batched_transition::token_transition::TokenTransitionAction;
 use crate::state_transition_action::system::bump_identity_data_contract_nonce_action::{BumpIdentityDataContractNonceAction, BumpIdentityDataContractNonceActionAccessorsV0};
 
 /// document transition
 pub mod document_transition;
+/// fee share transition
+pub mod share_transition;
 /// token transition
 pub mod token_transition;
 
@@ -24,6 +27,8 @@ pub enum BatchedTransitionAction {
     TokenAction(TokenTransitionAction),
     /// bump identity data contract nonce
     BumpIdentityDataContractNonce(BumpIdentityDataContractNonceAction),
+    /// fee share
+    ShareAction(ShareTransitionAction),
 }
 
 impl BatchedTransitionAction {
@@ -39,6 +44,7 @@ impl BatchedTransitionAction {
             BatchedTransitionAction::BumpIdentityDataContractNonce(bump_action) => {
                 bump_action.data_contract_id()
             }
+            BatchedTransitionAction::ShareAction(share_action) => share_action.data_contract_id(),
         }
     }
     /// as_document_action
@@ -84,6 +90,7 @@ impl BatchedTransitionAction {
             BatchedTransitionAction::BumpIdentityDataContractNonce(_) => {
                 "BumpIdentityDataContractNonce"
             }
+            BatchedTransitionAction::ShareAction(_) => "ShareAction",
         }
     }
 }

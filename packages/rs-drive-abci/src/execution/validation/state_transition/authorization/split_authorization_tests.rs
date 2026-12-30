@@ -683,6 +683,7 @@ fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransit
     let keys = match st {
         StateTransition::IdentityCreate(create) => {
             free.fee_version.signature.verify_signature_ecdsa_secp256k1 = 0;
+            free.fee_version.signature.verify_signature_bls12_381 = 0;
             create.public_keys()
         }
         StateTransition::IdentityUpdate(update) => {
@@ -998,11 +999,13 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
 #[tokio::test]
 async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_its_replay() {
     let platforms = [platform(), platform()];
-    let st = create(904, KeyType::ECDSA_SECP256K1).await;
+    // BLS12_381 keys: a classical type a new identity may no longer register, whose keys
+    // carry proofs of possession. (An ECDSA_SECP256K1 key set is still taken.)
+    let st = create(904, KeyType::BLS12_381).await;
     let (tampered, _) = pair(&with_tampered_proof(st.clone()));
     assert_matches!(
         assert_unpaid(&platforms[0], &tampered),
-        ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
+        ConsensusError::SignatureError(SignatureError::BasicBLSError(_))
     );
     let (complete, _) = pair(&st);
     let charged = paid_refusal(&platforms, &platform(), &st);

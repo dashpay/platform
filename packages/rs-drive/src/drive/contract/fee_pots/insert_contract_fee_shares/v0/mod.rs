@@ -17,6 +17,7 @@ use dpp::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Ge
 use dpp::data_contract::config::fee_shares::ContractFeeShares;
 use dpp::version::PlatformVersion;
 use grovedb::Element;
+use grovedb::EstimatedLayerCount::ApproximateElements;
 
 impl Drive {
     #[inline(always)]
@@ -34,7 +35,7 @@ impl Drive {
         if let Some(estimated_costs_only_with_layer_info) = estimated_costs_only_with_layer_info {
             Drive::add_estimation_costs_for_contract_fee_shares(
                 contract_id,
-                u32::try_from(allocations.len()).unwrap_or(u32::MAX),
+                ApproximateElements(u32::try_from(allocations.len()).unwrap_or(u32::MAX)),
                 estimated_costs_only_with_layer_info,
                 &platform_version.drive,
             )?;

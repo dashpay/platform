@@ -38,7 +38,9 @@ use std::collections::BTreeMap;
 use crate::consensus::basic::group::GroupActionNotAllowedOnTransitionError;
 use crate::consensus::basic::token::{InvalidActionIdError, InvalidTokenIdError};
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use crate::state_transition::batch_transition::batched_transition::token_transition::{TokenTransition, TokenTransitionV0Methods};
+use crate::state_transition::batch_transition::validation::validate_basic_structure::share_transitions::validate_share_transitions_structure;
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
 use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use crate::state_transition::batch_transition::token_config_update_transition::validate_structure::TokenConfigUpdateTransitionStructureValidation;
@@ -190,6 +192,9 @@ impl BatchTransition {
         // Group transitions by contract ID
         let mut token_transitions: Vec<(usize, &TokenTransition)> = vec![];
 
+        // The fee share items
+        let mut share_transitions: Vec<&ShareTransition> = vec![];
+
         self.transitions_iter()
             .enumerate()
             .for_each(|(index, batch_transition)| match batch_transition {
@@ -207,6 +212,9 @@ impl BatchTransition {
                 }
                 BatchedTransitionRef::Token(token_transition) => {
                     token_transitions.push((index, token_transition))
+                }
+                BatchedTransitionRef::Share(share_transition) => {
+                    share_transitions.push(share_transition)
                 }
             });
 
@@ -475,6 +483,14 @@ impl BatchTransition {
                     ));
                 }
             }
+        }
+
+        if result.is_valid() && !share_transitions.is_empty() {
+            return validate_share_transitions_structure(
+                &share_transitions,
+                self.owner_id(),
+                platform_version,
+            );
         }
 
         Ok(result)

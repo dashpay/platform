@@ -9,6 +9,7 @@ use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::batch::QualifiedGroveDbOp;
 use grovedb::Element;
+use grovedb::EstimatedLayerCount::PotentiallyAtMaxElements;
 
 impl Drive {
     #[inline(always)]
@@ -22,10 +23,9 @@ impl Drive {
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
         if let Some(estimated_costs_only_with_layer_info) = estimated_costs_only_with_layer_info {
             // Nothing else in the batch of a claim describes the layers above the holdings.
-            // A contract has at most as many holdings with shares as it has shares.
             Drive::add_estimation_costs_for_contract_fee_shares(
                 contract_id.to_buffer(),
-                platform_version.system_limits.max_contract_fee_shares,
+                PotentiallyAtMaxElements,
                 estimated_costs_only_with_layer_info,
                 &platform_version.drive,
             )?;

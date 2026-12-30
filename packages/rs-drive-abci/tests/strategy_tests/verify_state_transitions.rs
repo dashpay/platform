@@ -840,6 +840,11 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                         BatchedTransitionAction::BumpIdentityDataContractNonce(_) => {
                             panic!("we should not have a bump identity data contract nonce");
                         }
+                        // No strategy builds a transfer of fee shares, which no protocol
+                        // version admits
+                        BatchedTransitionAction::ShareAction(_) => {
+                            panic!("we should not have a fee share action");
+                        }
                     }
                 }
                 StateTransitionAction::IdentityCreateAction(identity_create_transition) => {

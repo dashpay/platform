@@ -207,6 +207,8 @@ pub(super) fn orchard_action_count(
                     .as_ref()
                     .and_then(|info| info.shielded_payment())
                     .map_or(0, |payment| bundle(payment.actions.len())),
+                // A fee share transition carries no bundle
+                BatchedTransitionRef::Share(_) => 0,
             })
             .sum(),
         StateTransition::DataContractCreate(_)

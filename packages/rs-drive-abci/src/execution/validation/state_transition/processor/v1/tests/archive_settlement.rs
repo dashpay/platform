@@ -762,9 +762,11 @@ fn lock_state(p: &TestPlatform, st: &StateTransition) -> StoredAssetLockInfo {
 #[tokio::test]
 async fn should_charge_archive_before_clamping_the_lock_penalty() {
     let pv = PlatformVersion::latest();
+    // BLS12_381 keys: a classical type a new identity may no longer register, so the create
+    // is refused and charged to the lock. (An ECDSA_SECP256K1 key set is still taken.)
     let st = identity_create_with_lock(
         601,
-        KeyType::ECDSA_SECP256K1,
+        KeyType::BLS12_381,
         padded_lock(601, 100_000_000, 36_000),
     )
     .await;

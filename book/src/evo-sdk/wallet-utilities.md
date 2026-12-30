@@ -74,8 +74,9 @@ const childPub = await wallet.deriveChildPublicKey(xpub, 0, false);
 
 ## Post-quantum identity keys
 
-From protocol version 16 Platform takes no new classical (ECDSA) master key, and creates no
-identity with one. (An `ECDSA_SECP256K1` key may still be added below MASTER for now.) A new identity registers post-quantum keys instead, derived from
+From protocol version 16 identities move to post-quantum keys. (Platform still takes an
+`ECDSA_SECP256K1` key for now, as a master key too, so that older applications keep working.)
+A new identity registers post-quantum keys, derived from
 the wallet's BIP39 seed (in the Dash hardened tree, or the Dash P-384 tree for `ECDSA_P384`
 keys), the same keys every Dash wallet derives from the same mnemonic.
 

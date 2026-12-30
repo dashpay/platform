@@ -16,9 +16,10 @@ use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransition, BatchedTransitionRef, DocumentTransition, TokenTransition,
+    BatchedTransition, BatchedTransitionRef, DocumentTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_transfer_transition::v0::v0_methods::ShareTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_mint_transition::v0::v0_methods::TokenMintTransitionV0Methods;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
@@ -116,6 +117,8 @@ pub(crate) fn check_wire_bounds(
                     return Err(invalid("a multi-item mint must name its recipient"));
                 }
             }
+            // A transfer of fee shares names two holdings: the signer's and the recipient's
+            BatchedTransition::Share(ShareTransition::Transfer(_)) => expansion += 1,
         }
         if let Some(actions) = item.shielded_actions() {
             if has_bundle
@@ -165,6 +168,16 @@ pub(crate) fn batch_item_query(
     match item {
         BatchedTransitionRef::Token(token) => {
             token.try_transition_into_path_query_with_contract(contract, owner, platform_version)
+        }
+        // The two holdings a transfer of fee shares writes: the signer's and the recipient's.
+        // The keys follow from the item and its signer alone, so the same keys are proved
+        // whether the contract declares fee shares or not: a contract may gain its fee shares
+        // in the block the proof is of, and whoever verifies holds one copy of it.
+        BatchedTransitionRef::Share(ShareTransition::Transfer(transfer)) => {
+            Ok(Drive::contract_fee_share_holdings_query(
+                contract.id().to_buffer(),
+                &[owner.to_buffer(), transfer.recipient_id().to_buffer()],
+            ))
         }
         BatchedTransitionRef::Document(doc) => {
             let ty = contract

@@ -33,6 +33,7 @@ fn sdk_on(network: Option<u32>) -> Sdk {
 fn identity_with_master_key(key_type: KeyType) -> Identity {
     let data = match key_type {
         KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
+        KeyType::ECDSA_HASH160 => vec![2; 20],
         _ => vec![2; 33],
     };
     let key: IdentityPublicKey = IdentityPublicKeyV0 {
@@ -54,12 +55,13 @@ fn identity_with_master_key(key_type: KeyType) -> Identity {
     })
 }
 
-/// From protocol version 16 Platform refuses a new classical master key and charges the payer
-/// for the refusal: the check refuses it first, at the version the network proves.
+/// From protocol version 16 Platform refuses a new master key of a classical type other than
+/// ECDSA_SECP256K1 and charges the payer for the refusal: the check refuses it first, at the
+/// version the network proves. An ECDSA_SECP256K1 master key is still taken there.
 #[tokio::test]
-async fn should_refuse_a_classical_master_key_on_a_network_at_protocol_version_16() {
+async fn should_refuse_a_hash160_master_key_on_a_network_at_protocol_version_16() {
     let sdk = sdk_on(Some(16));
-    let identity = identity_with_master_key(KeyType::ECDSA_SECP256K1);
+    let identity = identity_with_master_key(KeyType::ECDSA_HASH160);
     let refused = CheckedIdentityCreate::check_now(&sdk, &identity).await;
     assert!(
         matches!(
@@ -68,6 +70,11 @@ async fn should_refuse_a_classical_master_key_on_a_network_at_protocol_version_1
         ),
         "{refused:?}"
     );
+
+    let secp256k1 = identity_with_master_key(KeyType::ECDSA_SECP256K1);
+    CheckedIdentityCreate::check_now(&sdk, &secp256k1)
+        .await
+        .expect("an ECDSA_SECP256K1 master key is still taken at 16");
 }
 
 /// The network's version decides, not the SDK's: an SDK that builds at the latest version

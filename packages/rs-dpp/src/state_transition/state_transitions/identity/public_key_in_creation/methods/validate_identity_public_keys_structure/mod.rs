@@ -15,9 +15,9 @@ impl IdentityPublicKeyInCreation {
     /// transitions' activation check uses: 16 for the post-quantum types and ECDSA_P384). Then,
     /// before protocol version 16, every key type may be added wherever the other rules allow;
     /// from 16 a classical key type only in the exceptions of generation 2 (an ECDSA_SECP256K1
-    /// key below MASTER, a temporary ECDSA_P384 key, an ECDSA_P384 key at MEDIUM), and at
-    /// MASTER only an ML_DSA_65_ECDSA_P384, an ML_DSA_65_ECDSA_P384_HASH256 or an
-    /// SLH_DSA_SHA2_128S key. The other rules of the structure check (purposes a type
+    /// key, a temporary ECDSA_P384 key, an ECDSA_P384 key at MEDIUM), and at MASTER only an
+    /// ML_DSA_65_ECDSA_P384, an ML_DSA_65_ECDSA_P384_HASH256, an SLH_DSA_SHA2_128S or an
+    /// ECDSA_SECP256K1 key. The other rules of the structure check (purposes a type
     /// serves, security levels, limits) still apply, and so does an emergency switch that turns
     /// a key type off, which is chain state this function does not read. A temporary key is
     /// also held to the two bounds of [`Self::is_temporary_classical_key`]. For a wallet or a

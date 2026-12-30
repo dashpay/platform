@@ -258,7 +258,8 @@ fn validate_structure<C>(
                 _ => Ok(result),
             }
         }
-        BatchedTransitionAction::BumpIdentityDataContractNonce(_) => Err(unsupported()),
+        BatchedTransitionAction::BumpIdentityDataContractNonce(_)
+        | BatchedTransitionAction::ShareAction(_) => Err(unsupported()),
     }
 }
 

@@ -486,6 +486,8 @@ pub(super) fn token_shielded_pools_touched(state_transition: &StateTransition) -
                         .filter(|info| info.shielded_payment().is_some())
                         .map(|info| info.token_id(base.data_contract_id()).to_buffer())
                 }
+                // A fee share transition touches no shielded pool
+                BatchedTransitionRef::Share(_) => None,
             })
             .collect(),
         StateTransition::TokenShieldedTransferWithShieldedFee(st) => {

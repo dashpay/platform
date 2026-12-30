@@ -9,11 +9,15 @@ use dpp::state_transition::contract_user_moderation_transition::ContractUserMode
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::smart_contract_transition::SmartContractTransition;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+use dpp::state_transition::batch_transition::share_base_transition::v0::v0_methods::ShareBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use crate::error::Error;
 use crate::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use crate::state_transition_action::contract::data_contract_update::DataContractUpdateTransitionAction;
 use crate::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
+use crate::state_transition_action::batch::batched_transition::share_transition::ShareTransitionAction;
 use crate::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionAction;
 use crate::state_transition_action::system::bump_identity_data_contract_nonce_action::{BumpIdentityDataContractNonceAction, BumpIdentityDataContractNonceActionV0};
 
@@ -37,6 +41,11 @@ impl BumpIdentityDataContractNonceAction {
                 identity_id,
                 user_fee_increase,
             ),
+            BatchedTransitionRef::Share(share) => Self::from_borrowed_share_base_transition(
+                share.base(),
+                identity_id,
+                user_fee_increase,
+            ),
         }
     }
 
@@ -56,6 +65,11 @@ impl BumpIdentityDataContractNonceAction {
             }
             BatchedTransitionAction::TokenAction(token) => Ok(Self::from_token_base_transition_action(
                 token.base_owned(),
+                identity_id,
+                user_fee_increase,
+            )),
+            BatchedTransitionAction::ShareAction(share) => Ok(Self::from_share_transition_action(
+                &share,
                 identity_id,
                 user_fee_increase,
             )),
@@ -85,6 +99,11 @@ impl BumpIdentityDataContractNonceAction {
             }
             BatchedTransitionAction::TokenAction(token) => Ok(Self::from_borrowed_token_base_transition_action(
                 token.base(),
+                identity_id,
+                user_fee_increase,
+            )),
+            BatchedTransitionAction::ShareAction(share) => Ok(Self::from_share_transition_action(
+                share,
                 identity_id,
                 user_fee_increase,
             )),
@@ -179,6 +198,37 @@ impl BumpIdentityDataContractNonceAction {
             identity_id,
             user_fee_increase,
         )
+        .into()
+    }
+
+    /// The bump that pays for a refused fee share transition: the signer's nonce for the
+    /// contract the transition's base names.
+    pub fn from_borrowed_share_base_transition(
+        value: &ShareBaseTransition,
+        identity_id: Identifier,
+        user_fee_increase: UserFeeIncrease,
+    ) -> Self {
+        BumpIdentityDataContractNonceActionV0 {
+            identity_id,
+            data_contract_id: value.data_contract_id(),
+            identity_contract_nonce: value.identity_contract_nonce(),
+            user_fee_increase,
+        }
+        .into()
+    }
+
+    /// The bump that pays for a fee share action refused after it was built.
+    pub fn from_share_transition_action(
+        value: &ShareTransitionAction,
+        identity_id: Identifier,
+        user_fee_increase: UserFeeIncrease,
+    ) -> Self {
+        BumpIdentityDataContractNonceActionV0 {
+            identity_id,
+            data_contract_id: value.data_contract_id(),
+            identity_contract_nonce: value.identity_contract_nonce(),
+            user_fee_increase,
+        }
         .into()
     }
 
