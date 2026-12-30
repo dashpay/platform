@@ -6,6 +6,7 @@ use derive_more::From;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV1Getters};
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
@@ -516,6 +517,25 @@ impl BatchTransitionAction {
                 })
                 .count() as u64,
         }
+    }
+
+    /// How many documents with values to draw at random the batch creates (protocol version
+    /// 17): each asks the next block for its seed and adds the seed price to what the batch
+    /// pays. Read off the transitions as they are now, as
+    /// [`Self::multiple_choice_proposals_created`] is, and 0 where no type draws a value.
+    pub fn random_documents_created(&self) -> Result<u64, ProtocolError> {
+        let BatchTransitionAction::V0(v0) = self;
+        let mut created = 0;
+        for transition in &v0.transitions {
+            if let BatchedTransitionAction::DocumentAction(
+                document_action @ DocumentTransitionAction::CreateAction(_),
+            ) = transition
+            {
+                let document_type = document_action.base().document_type()?;
+                created += u64::from(document_type.random_draw_work() > 0);
+            }
+        }
+        Ok(created)
     }
 
     /// The elected contracts on whose moderated document types some document transition of the

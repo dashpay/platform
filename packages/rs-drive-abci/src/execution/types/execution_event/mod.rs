@@ -357,6 +357,14 @@ impl ExecutionEvent<'_> {
                 let multiple_choice_proposal_fees = batch_action
                     .multiple_choice_proposals_created()
                     .saturating_mul(multiple_choice_proposal_processing_fee(platform_version));
+                // So does each document whose values the next block draws (protocol version 17),
+                // for the seed that block waits for. A batch that is refused asks for no seed
+                // and does not pay it.
+                let random_draw_seed_fees = batch_action
+                    .random_documents_created()?
+                    .saturating_mul(platform_version.fee_version.random_draw.seed_price);
+                let fixed_fees =
+                    multiple_choice_proposal_fees.saturating_add(random_draw_seed_fees);
                 let operations =
                     action.into_high_level_drive_operations(epoch, platform_version)?;
                 if let Some(identity) = identity {
@@ -367,8 +375,7 @@ impl ExecutionEvent<'_> {
                         added_to_balance_outputs: None,
                         operations,
                         execution_operations: execution_context.operations_consume(),
-                        additional_fixed_fee_cost: (multiple_choice_proposal_fees > 0)
-                            .then_some(multiple_choice_proposal_fees),
+                        additional_fixed_fee_cost: (fixed_fees > 0).then_some(fixed_fees),
                         user_fee_increase,
                         signing_key_limits,
                         gas_sponsor,
