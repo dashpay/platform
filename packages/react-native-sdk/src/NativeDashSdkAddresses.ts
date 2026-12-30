@@ -166,6 +166,14 @@ export type NativePostQuantumBalance = {
   unprovenAddresses: string;
 };
 
+/** Plain shape of `PostQuantumDiscovery`, without `isComplete`, which JavaScript reads from `end`. */
+export type NativePostQuantumDiscovery = {
+  end: string;
+  derived: string;
+  passes: number;
+  showsEveryCredit: boolean;
+};
+
 /** Plain shape of `PlatformAddressInfo`. */
 export type NativePlatformAddressInfo = {
   address: string;
@@ -365,6 +373,18 @@ export interface Spec extends TurboModule {
     walletId: string,
     addresses: Array<CodegenTypes.UnsafeObject>,
   ): Promise<Array<NativePostQuantumAddressRecord>>;
+  // `searchId` is made in JavaScript, and native registers it as it takes the
+  // call, before the search starts, so `stopPostQuantumDiscovery` cannot come
+  // too early. That call is the stop object's plumbing
+  // (`internal/post-quantum-discovery.ts`), not an exported function: an id
+  // that names no running search is ignored.
+  discoverPostQuantumAddresses(
+    managerId: string,
+    walletId: string,
+    options: CodegenTypes.UnsafeObject,
+    searchId: string,
+  ): Promise<NativePostQuantumDiscovery>;
+  stopPostQuantumDiscovery(searchId: string): void;
 
   // Address queries
   platformAddressStorageBytes(bech32m: string): Promise<string>;

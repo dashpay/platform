@@ -358,6 +358,29 @@ enum DashSdkAddressesMarshal {
         ]
     }
 
+    /// `NativePostQuantumDiscovery`.
+    static func postQuantumDiscovery(_ discovery: P2pqkhDiscovery) -> [String: Any] {
+        [
+            "end": postQuantumDiscoveryEnd(discovery.end),
+            "derived": DashSdkMarshal.decimal(discovery.derived),
+            "passes": NSNumber(value: discovery.passes),
+            "showsEveryCredit": discovery.showsEveryCredit,
+        ]
+    }
+
+    /// `PostQuantumDiscoveryEnd`.
+    static func postQuantumDiscoveryEnd(_ end: P2pqkhDiscoveryEnd) -> String {
+        switch end {
+        case .notEnded: "notEnded"
+        case .complete: "complete"
+        case .networkWithoutAddressType: "networkWithoutAddressType"
+        case .unresolved: "unresolved"
+        case .passLimit: "passLimit"
+        case .stopped: "stopped"
+        case .syncClosed: "syncClosed"
+        }
+    }
+
     // MARK: - Address queries
 
     /// `PlatformAddressInfo`.

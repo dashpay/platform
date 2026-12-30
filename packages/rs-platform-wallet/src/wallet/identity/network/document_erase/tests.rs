@@ -1,6 +1,7 @@
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
 use crate::test_support::prelude::*;
+use crate::write_evidence::test_waits::full_wait;
 use dash_sdk::{
     dapi_grpc::platform::v0::GetDocumentHistoryRequest,
     drive::query::document_history_drive_query::DocumentHistoryLifecycleTimes, platform::Query,
@@ -387,6 +388,9 @@ async fn should_register_the_contract_before_skipping_an_active_document() {
         )
         .await
         .unwrap();
+    // Nothing was sent, so the evidence has no step.
+    assert_eq!(outcome.evidence, WriteEvidence::none());
+    let outcome = outcome.value;
     assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
@@ -460,20 +464,24 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
                                 .await
                                 .unwrap();
                         }
-                        Ok(())
+                        Ok(full_wait(()))
                     }
                 },
             )
             .await
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // The erase's wait comes back beside the outcome, whatever the closing read gave.
         assert_eq!(
             outcome,
-            DocumentEraseOutcome::Submitted {
-                before: observed(DocumentHistoryState::Erasing),
-                after: closing_state
-                    .map(observed)
-                    .unwrap_or(DocumentLifecycleObservation::Unavailable),
+            Written {
+                value: DocumentEraseOutcome::Submitted {
+                    before: observed(DocumentHistoryState::Erasing),
+                    after: closing_state
+                        .map(observed)
+                        .unwrap_or(DocumentLifecycleObservation::Unavailable),
+                },
+                evidence: WriteEvidence::waited(WriteStep::DocumentErase, full_wait(())),
             }
         );
     }
@@ -566,7 +574,8 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
                 |_, _| async { panic!("ineligible preflight must not submit") },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .value;
         assert_matches!(outcome, DocumentEraseOutcome::NotSubmitted { reason, .. } if reason == expected);
     }
 }
@@ -607,11 +616,12 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
             &SigningAttempts::new(&available(&[1])),
             |_, _| async {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(full_wait(()))
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_matches!(
         outcome,
@@ -817,10 +827,11 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
                     "note",
                     &identifier(2),
                     &SigningAttempts::new(&available(&[1])),
-                    |_, _| async { Ok(()) },
+                    |_, _| async { Ok(full_wait(())) },
                 )
                 .await
-                .unwrap();
+                .unwrap()
+                .value;
             assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
         }
     }
@@ -847,7 +858,8 @@ async fn should_not_submit_when_the_preflight_read_fails() {
             |_, _| async { panic!("unread preflight must not submit") },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
@@ -985,7 +997,7 @@ async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending(
         &first_attempts,
         |_, _| async {
             entered.notify_one();
-            std::future::pending::<Result<(), SdkError>>().await
+            std::future::pending::<Result<WaitResult, SdkError>>().await
         },
     ));
     tokio::select! {
@@ -1025,7 +1037,7 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
         &first_attempts,
         |_, _| async {
             entered.notify_one();
-            std::future::pending::<Result<(), SdkError>>().await
+            std::future::pending::<Result<WaitResult, SdkError>>().await
         },
     ));
     tokio::select! {
@@ -1044,11 +1056,12 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
             &SigningAttempts::new(&signer),
             |_, _| async {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(full_wait(()))
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
 }
@@ -1093,11 +1106,12 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
             &SigningAttempts::new(&available(&[1])),
             |_, _| async {
                 calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(full_wait(()))
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_matches!(
         outcome,

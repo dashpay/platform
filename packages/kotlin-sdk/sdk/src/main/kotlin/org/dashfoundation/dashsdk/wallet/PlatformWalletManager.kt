@@ -307,7 +307,9 @@ internal fun initializePlatformWalletNativeManager(
  *   [ManagedPlatformWallet] find none, and those that count or derive them
  *   throw the storage-unsupported error. On, native derives them when a
  *   wallet is registered, looks for what they hold in every Platform address
- *   sync and counts it in the wallet's credits.
+ *   sync and counts it in the wallet's credits. The addresses past a used
+ *   group need the mnemonic again: call [discoverP2pqkhAddresses] once when
+ *   a wallet is restored and once each time it is unlocked.
  */
 class PlatformWalletManager(
     val sdk: Sdk,
@@ -374,6 +376,14 @@ class PlatformWalletManager(
      * files (`PlatformWalletManagerWalletDrain.kt`).
      */
     internal val teardownGate = TeardownGate()
+
+    /**
+     * The searches for P2PQKH addresses ([discoverP2pqkhAddresses]) running
+     * under [teardownGate]. [closeSuspending] stops them before it waits on
+     * the gate, and [removeWallet] those of its wallet: a search left alone
+     * runs for several network round trips.
+     */
+    internal val runningP2pqkhDiscoveries = RunningP2pqkhDiscoveries()
 
     /**
      * Typed sync events fanned from the native `EventHandlerCallbacks`
@@ -1715,6 +1725,12 @@ class PlatformWalletManager(
      * A wallet with no stored row is not refused, so the retry of an
      * interrupted removal still succeeds.
      *
+     * Before step 1 a running search for the wallet's P2PQKH addresses
+     * ([discoverP2pqkhAddresses]) is stopped and waited for, half a minute at
+     * most, so its copy of the seed is gone before the phrase is. Rust writes
+     * nothing for an unregistered wallet, so one that takes longer leaves no
+     * rows behind.
+     *
      * The body is [removeWalletFromDevice]; steps 1 and 2 are its
      * `unregister`.
      *
@@ -1728,6 +1744,14 @@ class PlatformWalletManager(
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
+        // A search for the wallet's P2PQKH addresses may hold its seed.
+        runningP2pqkhDiscoveries.withNoneOf(walletId.toHex(), P2PQKH_DISCOVERY_REMOVAL_WAIT) {
+            unregisterAndWipe(walletId)
+        }
+    }
+
+    /** Steps 1 to 4 of [removeWallet]. */
+    private suspend fun unregisterAndWipe(walletId: ByteArray) {
         removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
             // 1. Unregister in the Rust manager. Native calls are forbidden
             //    inside the exclusion section — see the KDoc.
@@ -2152,9 +2176,17 @@ class PlatformWalletManager(
      * scratch; the durable address derivation state is preserved. For a host
      * that deletes its own platform-address rows afterwards; to recover a
      * wallet without deleting anything use [resyncWallet].
+     *
+     * Ends every [discoverP2pqkhAddresses] called before this returns: none
+     * writes after the reset. Throws when one does not end within half a
+     * minute. The wallets are reset one after another, so the ones before it
+     * are reset then and it and the later ones are not: call this again until
+     * it succeeds before clearing any stored row.
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        runningP2pqkhDiscoveries.stoppedDuringReset {
+            mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        }
         // The reset drained the pass in flight, whose events were delivered
         // before it returned: no pass completes between it and this clear.
         platformAddressSyncPasses.clear()
@@ -5185,7 +5217,13 @@ class PlatformWalletManager(
      * stays loaded; calls that need its mnemonic then fail as for a wallet
      * that has none, until the next [unlockWalletWithMnemonic]. A stored
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
-     * keeps signing. A call already reading the phrase finishes with it.
+     * keeps signing. A call already reading the phrase finishes with it. A
+     * search for the wallet's P2PQKH addresses ([discoverP2pqkhAddresses])
+     * can hold the seed for minutes, so this manager's are told to stop. This
+     * does not wait for them: a step under way, such as a balance pass, is
+     * finished first and can still end or fail the search in its own way.
+     * Rust wipes the seed when the search returns. One called later runs if
+     * the mnemonic can still be read, as every call that needs it does.
      *
      * The key exchange wrapping key Rust holds for a loaded wallet is dropped
      * too, so the next key exchange read asks the Keystore for it again.
@@ -5194,6 +5232,7 @@ class PlatformWalletManager(
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        runningP2pqkhDiscoveries.stopThoseOf(walletId.toHex())
         // Fails only for a wallet Rust no longer knows, which holds no key.
         _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
@@ -5378,6 +5417,11 @@ class PlatformWalletManager(
     }
 
     private suspend fun closeInternal(bundle: Long) {
+        // A search for P2PQKH addresses holds the teardown gate for many
+        // balance passes. Stop each one first, and each that still starts:
+        // Rust ends a stopped search before its next step, so a search
+        // holds the gate below for one more pass at most.
+        runningP2pqkhDiscoveries.stopAll()
         // The native emitter stops with the manager, so what it last sent
         // would otherwise stay on screen for good.
         synchronized(shieldedBalancesLock) {
