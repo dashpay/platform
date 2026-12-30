@@ -178,10 +178,23 @@ from protocol version 16, the state before the block.
   `transferWithWaitResult` and `withdrawWithWaitResult`, whose plain calls
   return nothing. `transferToAddresses`, the deprecated `topUpFromAddresses`,
   `topUpExternalIdentityFromCore`, `registerFromAddresses` and
-  `registerFromAddressesAuto` have no twin yet, nor do the wallet's other writes.
+  `registerFromAddressesAuto` have no twin yet.
+- The wallet's token writes on `wallet.tokens` (`mint`, `burn`, `transfer`,
+  `freeze`, `unfreeze`, `destroyFrozenFunds`, `pause`, `resume`, `setPrice`,
+  `setPriceTiers`, `purchase`, `claim` and both forms of `updateConfig`), its
+  document writes on `manager.documentTransactions` (`create`, `replace`,
+  `delete`, `transfer`, `setPrice`, `purchase`, `eraseAndObserve`), its data
+  contract writes on `wallet.dataContracts` (`create`, `update`) and
+  `wallet.claimContractFees`. The twin returns `WalletWriteResult`, or the
+  `WalletWriteEvidenceResult` alone for the token writes whose plain calls
+  return nothing (all but `mint`, `burn`, `transfer` and `updateConfig`).
+  `deleteByValues` and the app transition's `submit` have no twin yet.
 
 A wallet write's evidence has one step per state transition, in the order they
-were sent, each with its `WaitEvidence` or the reason this call has none:
+were sent, each with its `WaitEvidence` or the reason this call has none. An
+evidence with no steps is evidence too: this call holds no result of a wait (an
+erase that submitted nothing). It never means that nothing was sent, and the
+write's value, not its evidence, decides whether to try again.
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
@@ -203,9 +216,13 @@ call: read the error's payment class (`DashSdkError.delivery`). Run the write
 again only when it is `NOT_SENT` and `isRetryable` is true. Under `MAYBE_SENT`
 the payment may execute or already has; under `LOCK_HELD` it goes on only by
 resuming that asset lock (`heldAssetLock`); no class at all is not proven safe
-to retry. A credit transfer or withdrawal whose outcome is not known stays a
-pending operation (`manager.pendingOperations(walletId)`): resolve it before
-sending another.
+to retry. A write whose outcome is not known stays a pending operation
+(`manager.pendingOperations(walletId)`): resolve it before sending another.
+
+These writes cannot see a coroutine's cancellation while the native call runs,
+so one can complete after its caller was cancelled. Each of them, plain call and
+twin alike, then still returns its result to the immediate caller; the caller's
+coroutine stays cancelled, so record the result before suspending again.
 
 ## Prerequisites
 

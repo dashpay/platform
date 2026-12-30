@@ -21,12 +21,47 @@ internal object WalletWriteEvidenceFixtures {
         ),
     )
 
+    /** A step whose wait this call holds, with every piece a wait can carry, as Rust writes it. */
+    val WAITED: String =
+        """{"steps":[{"step":"token_mint","wait_result":{"guarantee":{"type":"affected_state","tag":1},""" +
+            """"execution_proved":true,"owner_balance":1000,"metadata":{"height":42,"core_chain_locked_height":7,""" +
+            """"epoch":3,"time_ms":1800000000042,"protocol_version":16,"chain_id":"dash-test-1"},""" +
+            """"receipt":{"block_height":42,"code":0,"gas_used":123},""" +
+            """"state_before_block":{"type":"not_in_response","tag":0}},"absent":null}]}"""
+
+    /** [WAITED] read. */
+    val waited = WalletWriteEvidenceResult.Available(
+        WalletWriteEvidence(
+            listOf(
+                StepEvidence(
+                    WriteStep.TokenMint,
+                    StepWait.Waited(
+                        WaitEvidence(
+                            guarantee = ProofGuarantee.AffectedState,
+                            executionProved = true,
+                            ownerBalance = 1_000u,
+                            metadata = BatchResponseMetadata(42u, 7u, 3u, 1_800_000_000_042u, 16u, "dash-test-1"),
+                            receipt = VerifiedTransactionReceipt(42u, 0u, 123),
+                            stateBeforeBlock = StateBeforeBlockVerification.NotInResponse,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
     /** What a stand-in hands back, and what the method must make of it. */
     class Case(val text: String?, val expect: (WalletWriteEvidenceResult) -> Unit)
 
-    /** Evidence written, none written (a bug Rust logs), and text that is not the object. */
+    /**
+     * Evidence with a wait, evidence of a step with none, evidence with no steps (a call that made
+     * no write of its own: it is evidence, never "not written"), none written (a bug Rust logs),
+     * and text that is not the object.
+     */
     val cases: List<Case> = listOf(
+        Case(WAITED) { assertEquals(waited, it) },
         Case(PROVED_LATER) { assertEquals(provedLater, it) },
+        Case("""{"steps":[]}""") { assertEquals(WalletWriteEvidenceResult.Available(WalletWriteEvidence(emptyList())), it) },
         Case(null) { assertEquals(WalletWriteEvidenceResult.NotWritten, it) },
         Case("""{"steps":[{"step":"identity_top_up","wait_result":null}]}""") {
             assertTrue("$it", it is WalletWriteEvidenceResult.Unreadable)

@@ -523,6 +523,104 @@ test('should send each destination of a transfer to addresses by its storage byt
   expect(nativeCalls().transferCreditsToAddresses).toStrictEqual([['m', W, I, destinations]]);
 });
 
+/** The evidence of a credit write's wait, as the native modules give it. */
+const WRITE_EVIDENCE = {
+  kind: 'available',
+  steps: [
+    {
+      step: 'identity_top_up',
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: '100000000',
+          metadata: {
+            height: '42',
+            coreChainLockedHeight: 900,
+            epoch: 3,
+            timeMs: '1734567890123',
+            protocolVersion: 16,
+            chainId: 'dashmate_local',
+          },
+          receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+};
+
+test('should show the value and the evidence of a credit write\'s wait, the evidence alone for a transfer and a withdrawal', async () => {
+  nativeModule.topUpIdentityFromCoreWithWaitResult.mockResolvedValue({ value: '100000000', evidence: WRITE_EVIDENCE });
+  nativeModule.transferCreditsWithWaitResult.mockResolvedValue({ kind: 'notWritten' });
+  nativeModule.withdrawCreditsWithWaitResult.mockResolvedValue({
+    kind: 'available',
+    steps: [
+      { step: 'identity_credit_withdrawal', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } },
+    ],
+  });
+
+  await open('identity-top-up');
+  await type('topUpIdentityFromCore-amountDuffs-input', '100000');
+  await press('topUpIdentityFromCoreWithWaitResult-button');
+  expect(output('topUpIdentityFromCoreWithWaitResult')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: { value: '100000000', evidence: WRITE_EVIDENCE },
+  });
+
+  await open('identity-transfer');
+  await type('transferCredits-toIdentityId-input', 'cc'.repeat(32));
+  await type('transferCredits-amount-input', '1000');
+  await press('transferCreditsWithWaitResult-button');
+  // Missing evidence is a result: the transfer succeeded.
+  expect(output('transferCreditsWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: { kind: 'notWritten' } });
+
+  await open('identity-withdraw');
+  await type('withdrawCredits-amount-input', '200000');
+  await type('withdrawCredits-toAddress-input', 'yAddress');
+  await press('withdrawCreditsWithWaitResult-button');
+  expect(output('withdrawCreditsWithWaitResult')).toMatchObject({ ok: true, value: { kind: 'available' } });
+
+  expect(nativeCalls()).toStrictEqual({
+    topUpIdentityFromCoreWithWaitResult: [['m', W, I, { amountDuffs: '100000', accountIndex: 0 }]],
+    transferCreditsWithWaitResult: [['m', W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }]],
+    withdrawCreditsWithWaitResult: [['m', W, { identityId: I, amount: '200000', toAddress: 'yAddress' }]],
+  });
+});
+
+test('should list a registration made with the evidence of its wait under the identity id of its value', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue({
+    identityIndex: 4,
+    keys: [KEY],
+    takesClassicalDashPayKeys: false,
+    fundingMinimumCredits: null,
+  });
+  let finish: (result: unknown) => void = () => {};
+  nativeModule.registerIdentityWithFundingWithWaitResult.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '4');
+  await press('prepareNewIdentityKeys-button');
+  await type('registerIdentityWithFunding-amountDuffs-input', '250000');
+  await press('registerIdentityWithFundingWithWaitResult-button');
+  expect(nativeCalls().registerIdentityWithFundingWithWaitResult).toStrictEqual([
+    ['m', W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 4, keys: [KEY] }],
+  ]);
+  expect(text('registrations-row-0-title')).toContain('core, slot 4: registering');
+
+  const written = { value: I, evidence: { ...WRITE_EVIDENCE, steps: [{ ...WRITE_EVIDENCE.steps[0], step: 'identity_create' }] } };
+  await settle(() => finish(written));
+  expect(text('registrations-row-0-title')).toContain('registered');
+  expect(output('registerIdentityWithFundingWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+});
+
 test('the identity queries take the session identity in Base58 by default', async () => {
   await open('identity-queries');
   await press('getIdentityBalance-button');

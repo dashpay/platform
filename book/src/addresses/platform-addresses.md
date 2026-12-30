@@ -219,6 +219,11 @@ A spend from a `P2pqkh` address is gated by the switch of the key type its witne
 
 ### Key sets: P2PQSH
 
+> **No shipped app or SDK signer can spend from a P2PQSH address.** From protocol version 16 the network credits one like any other post-quantum address, and the SDKs and the wallet can pay to one. None of their signers signs for one, so credits sent there cannot be moved with any shipped app. Do not send credits to one unless the holders of its keys have a program of their own that spends from it.
+>
+> - **Who can spend today:** a Rust program that uses DPP directly. It makes the witness with `AddressWitness::p2pqsh_from_keys`, which takes the private keys of the `threshold` keys that sign and the public keys of the others, and can hand it to the Rust SDK through a `Signer<PlatformAddress>` of its own. The developer script `protocol-16-features` in `packages/rs-scripts` does this for the key sets it makes itself. The SDKs can broadcast a spend that was signed this way elsewhere; they cannot sign it.
+> - **Why no signer does it:** the keys of a set usually belong to different holders, so a spend is a co-signing flow and not a call to one signer. Each holder signs the same signable bytes with `AddressKeySet::sign`, somebody collects `threshold` signatures into one `AddressWitness::P2pqsh`, and only then can the transition be sent. No format or flow for passing a partly signed transition between holders exists yet ([#6740](https://github.com/dashpay/platform/issues/6740)).
+
 `P2sh` on Platform only ever means a multisig: there is no script. `P2pqsh` is what replaces it, a threshold and a set of keys:
 
 ```
@@ -581,6 +586,7 @@ The nullifier is stored alongside the note (rather than separately) specifically
 
 **Do not:**
 - Mix up Bech32m type bytes (`0xb0`, `0x80`, `0x00`, `0xd8`, `0x10`) with bincode variant bytes (`0x00`, `0x01`, `0x02`, `0x03`). They serve different purposes and are not interchangeable, and `0x00` appears in both with a different meaning.
+- Send credits to a P2PQSH address and expect an app to move them. No shipped signer signs for one (see [Key sets: P2PQSH](#key-sets-p2pqsh)).
 - Assume an address is 21 bytes. A P2PQKH or a P2PQSH address is 33. Read bytes from outside with `from_bytes_exact()`.
 - Sign a P2PQKH witness under another context string than its form's, or reuse a signature made for one form in another. It will not verify.
 - Assume Orchard addresses are interoperable with Zcash. The encoding differs (no F4Jumble, no Unified Address wrapper).

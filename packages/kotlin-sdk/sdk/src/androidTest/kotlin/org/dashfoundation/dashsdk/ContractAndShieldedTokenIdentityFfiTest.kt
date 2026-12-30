@@ -39,8 +39,8 @@ class ContractAndShieldedTokenIdentityFfiTest {
         NativeLoader.ensureLoaded()
         assertEquals(1, code { ContractModerationNative.feeClaimEligibility(1L, shortId) })
         assertEquals(1, code { ContractModerationNative.moderationOffer(1L, shortId) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L, null) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L, null) })
         assertEquals(
             1,
             code {

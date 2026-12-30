@@ -91,55 +91,48 @@ class WalletWriteEvidenceTest {
     }
 
     /**
-     * Every step name of the identity credit writes, the ones this SDK hands evidence out for, is
-     * known and reads back as written. The wallet's other steps are not: see the next test.
+     * Every step the wallet names is known, and reads back as written. The names are read from the
+     * wallet's own source (`WriteStep::name` in `packages/rs-platform-wallet/src/write_evidence.rs`),
+     * so a step added there that this SDK lacks fails this test instead of reading as
+     * [WriteStep.Other] unnoticed; and a name this SDK knows that the wallet dropped fails it too.
      */
     @Test
     fun should_know_every_step_the_wallet_names() {
-        for (name in listOf(
-            "identity_create",
-            "identity_create_from_addresses",
-            "identity_top_up",
-            "identity_top_up_from_addresses",
-            "identity_credit_transfer",
-            "identity_credit_transfer_to_addresses",
-            "identity_credit_withdrawal",
-        )) {
+        val rust = rustStepNames()
+        assertEquals("the wallet names 30 steps today", 30, rust.size)
+        for (name in rust) {
             val step = BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", name))).steps.single().step
             assertFalse("$name is known", step is WriteStep.Other)
             assertEquals(name, step.name)
             assertSame(step, WriteStep.named(name))
         }
+        assertEquals(rust.toSet(), WriteStep.knownNames)
     }
 
-    /**
-     * The steps of the wallet writes Kotlin does not bridge evidence for yet (documents, tokens,
-     * data contracts, the contract fee claim, the app transition) and the steps a later wallet
-     * adds are kept as written, with their wait read: [WriteStep.Other] is an ordinary result.
-     */
-    @Test
-    fun should_keep_the_steps_of_writes_this_sdk_does_not_bridge_yet() {
-        for (name in listOf(
-            "document_create",
-            "token_mint",
-            "data_contract_update",
-            "contract_fee_claim",
-            "app_transition",
-        )) {
-            assertEquals(
-                StepEvidence(WriteStep.Other(name), StepWait.Waited(evidence)),
-                BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", name))).steps.single(),
-            )
+    /** The names `WriteStep::name` writes, in the order of its match. */
+    private fun rustStepNames(): List<String> {
+        val source = locate("packages/rs-platform-wallet/src/write_evidence.rs").readText()
+        val impl = source.substringAfter("impl WriteStep {").substringBefore("\n}\n")
+        return Regex("""Self::\w+ => "([a-z_]+)"""").findAll(impl).map { it.groupValues[1] }.toList()
+    }
+
+    private fun locate(path: String): java.io.File {
+        var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (dir != null) {
+            val candidate = java.io.File(dir, path)
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile
         }
+        error("could not locate $path from ${System.getProperty("user.dir")}")
     }
 
     /** A later wallet adds steps: one this version does not know is kept as written, its wait read. */
     @Test
     fun should_keep_a_step_name_this_version_does_not_know() {
-        val read = BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", "token_mint"), adopted))
+        val read = BatchJson.walletWriteEvidence(steps(waited.replace("identity_top_up", "shielded_note_spend"), adopted))
 
-        assertEquals(StepEvidence(WriteStep.Other("token_mint"), StepWait.Waited(evidence)), read.steps[0])
-        assertEquals("token_mint", read.steps[0].step.name)
+        assertEquals(StepEvidence(WriteStep.Other("shielded_note_spend"), StepWait.Waited(evidence)), read.steps[0])
+        assertEquals("shielded_note_spend", read.steps[0].step.name)
         assertEquals(WriteStep.IdentityCreate, read.steps[1].step)
     }
 
@@ -214,9 +207,9 @@ class WalletWriteEvidenceTest {
         }
         assertEquals(
             WalletWriteEvidenceResult.Available(
-                WalletWriteEvidence(listOf(StepEvidence(WriteStep.Other("token_mint"), StepWait.Waited(evidence)))),
+                WalletWriteEvidence(listOf(StepEvidence(WriteStep.Other("shielded_note_spend"), StepWait.Waited(evidence)))),
             ),
-            walletWriteEvidenceOf(steps(waited.replace("identity_top_up", "token_mint"))),
+            walletWriteEvidenceOf(steps(waited.replace("identity_top_up", "shielded_note_spend"))),
         )
     }
 

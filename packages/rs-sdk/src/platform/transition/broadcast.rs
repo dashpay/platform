@@ -2107,18 +2107,8 @@ impl TransitionSubmission<'_> {
                 future.await.into_inner()
             }
         };
-        // A switch flipped after check tx took the transition refuses it in the block, so
-        // the refusal by the switch of a key type can arrive here too. The read comes after
-        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
-        // a timeout.
-        let wait = match result {
-            Err(error) => {
-                sdk.read_switches_after_refusal(&error).await;
-                return Err(error.into());
-            }
-            Ok(Err(refusal)) => {
-                sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
-                    .await;
+        let wait = match result? {
+            Err(refusal) => {
                 // A V1 error may describe a timeout or a failed proof after
                 // execution. Only a signed nonzero code proves a paid refusal.
                 if policy.require == ExecutionProved
@@ -2128,7 +2118,7 @@ impl TransitionSubmission<'_> {
                 }
                 return Err(refusal.into());
             }
-            Ok(Ok(wait)) => wait,
+            Ok(wait) => wait,
         };
         match policy.require {
             ExecutionProved => Ok(wait.require_execution_proved()?),

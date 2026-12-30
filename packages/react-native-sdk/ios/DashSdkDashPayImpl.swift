@@ -816,19 +816,27 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `reclaimInvitationAsTopUp` and its
+    /// `...WithWaitResult` sibling.
+    private static func reclaimAsTopUpInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (manager: String, wallet: Data, identity: Data, txid: Data, vout: UInt32)
+    {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            identity: try given.id("identityId"),
+            txid: try given.txid("outPointTxid"),
+            vout: try given.number("outPointVout"))
+    }
+
     @objc(reclaimInvitationAsTopUp:walletId:args:resolve:reject:)
     public func reclaimInvitationAsTopUp(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                identity: try given.id("identityId"),
-                txid: try given.txid("outPointTxid"),
-                vout: try given.number("outPointVout"))
+            try Self.reclaimAsTopUpInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
@@ -841,6 +849,43 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
+    /// `resumeTopUpWithAssetLockWithWaitResult(identityId:outPointTxid:outPointVout:consumeInvitationVoucher: true)`.
+    @objc(reclaimInvitationAsTopUpWithWaitResult:walletId:args:resolve:reject:)
+    public func reclaimInvitationAsTopUpWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.reclaimAsTopUpInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
+            let written = try await wallet.resumeTopUpWithAssetLockWithWaitResult(
+                identityId: input.identity,
+                outPointTxid: input.txid,
+                outPointVout: input.vout,
+                consumeInvitationVoucher: true)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `reclaimInvitationAsNewIdentity` and its
+    /// `...WithWaitResult` sibling.
+    private static func reclaimAsNewIdentityInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (manager: String, wallet: Data, txid: Data, vout: UInt32, index: UInt32,
+            keys: [ManagedPlatformWallet.IdentityPubkey])
+    {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            txid: try given.txid("outPointTxid"),
+            vout: try given.number("outPointVout"),
+            index: try given.number("identityIndex"),
+            keys: try DashSdkDashPayMarshal.claimKeys(args))
+    }
+
     /// `resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`
     /// with the caller's key rows as given, as `claimInvitation`.
     @objc(reclaimInvitationAsNewIdentity:walletId:args:resolve:reject:)
@@ -849,14 +894,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                txid: try given.txid("outPointTxid"),
-                vout: try given.number("outPointVout"),
-                index: try given.number("identityIndex"),
-                keys: try DashSdkDashPayMarshal.claimKeys(args))
+            try Self.reclaimAsNewIdentityInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -869,6 +907,31 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 signer: Self.signer(entry),
                 consumeInvitationVoucher: true)
             return DashSdkMarshal.hex(identityId)
+        }
+    }
+
+    /// `resumeIdentityWithAssetLockWithWaitResult(...consumeInvitationVoucher: true)`,
+    /// with the caller's key rows as given.
+    @objc(reclaimInvitationAsNewIdentityWithWaitResult:walletId:args:resolve:reject:)
+    public func reclaimInvitationAsNewIdentityWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.reclaimAsNewIdentityInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.resumeIdentityWithAssetLockWithWaitResult(
+                outPointTxid: input.txid,
+                outPointVout: input.vout,
+                identityIndex: input.index,
+                identityPubkeys: input.keys,
+                signer: Self.signer(entry),
+                consumeInvitationVoucher: true)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.hex(written.value.0), evidence: written.evidence)
         }
     }
 }
