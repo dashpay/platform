@@ -86,6 +86,7 @@ use crate::runtime::{block_on_worker, ensure_not_on_runtime, run_blocking_to_end
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
+    SHIELDED_SPEND_PLAN_MAX_NOTES,
 };
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
@@ -299,9 +300,26 @@ fn shielded_spend_kind(kind: u8, core_fee_per_byte: u32) -> Option<ShieldedSpend
     }
 }
 
-impl From<&ShieldedSpendPlan> for ShieldedSpendPlanFFI {
-    fn from(plan: &ShieldedSpendPlan) -> Self {
-        Self {
+impl TryFrom<&ShieldedSpendPlan> for ShieldedSpendPlanFFI {
+    type Error = PlatformWalletFFIResult;
+
+    /// Refuses a selection the layout cannot hold: the nullifiers are never shortened.
+    fn try_from(plan: &ShieldedSpendPlan) -> Result<Self, Self::Error> {
+        let mut nullifiers = [[0; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES];
+        nullifiers
+            .get_mut(..plan.note_count())
+            .ok_or_else(|| {
+                PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorWalletOperation,
+                    format!(
+                        "shielded spend plan selects {} notes, more than the {} it can carry",
+                        plan.note_count(),
+                        SHIELDED_SPEND_PLAN_MAX_NOTES
+                    ),
+                )
+            })?
+            .copy_from_slice(&plan.nullifiers);
+        Ok(Self {
             kind: match plan.kind {
                 ShieldedSpendKind::Transfer => 0,
                 ShieldedSpendKind::Unshield => 1,
@@ -322,7 +340,8 @@ impl From<&ShieldedSpendPlan> for ShieldedSpendPlanFFI {
             // A spend's notes are bounded far below u32::MAX by the transition's action cap.
             note_count: u32::try_from(plan.note_count()).unwrap_or(u32::MAX),
             digest: plan.digest,
-        }
+            nullifiers,
+        })
     }
 }
 
@@ -509,10 +528,13 @@ unsafe fn plan_spend_inner(
             }
         });
         match result {
-            Ok(plan) => {
-                *out_plan = ShieldedSpendPlanFFI::from(&plan);
-                PlatformWalletFFIResult::ok()
-            }
+            Ok(plan) => match ShieldedSpendPlanFFI::try_from(&plan) {
+                Ok(ffi) => {
+                    *out_plan = ffi;
+                    PlatformWalletFFIResult::ok()
+                }
+                Err(refusal) => refusal,
+            },
             Err(e) => map_spend_result(Err(e), "shielded spend plan"),
         }
     })
@@ -5658,7 +5680,7 @@ mod tests {
             let planned = runtime()
                 .block_on(wallet.shielded_plan_withdrawal(&coordinator, 0, &address, requested, 1))
                 .unwrap();
-            assert_eq!(out, ShieldedSpendPlanFFI::from(&planned));
+            assert_eq!(out, ShieldedSpendPlanFFI::try_from(&planned).expect("fits"));
             assert_eq!(
                 out.amount,
                 if sweep { note.value - out.fee } else { amount }
@@ -5734,7 +5756,7 @@ mod tests {
                 digest: [9; 32],
             };
             assert_eq!(
-                ShieldedSpendPlanFFI::from(&plan),
+                ShieldedSpendPlanFFI::try_from(&plan).expect("fits"),
                 ShieldedSpendPlanFFI {
                     kind: byte,
                     core_fee_per_byte: rate,
@@ -5745,7 +5767,64 @@ mod tests {
                     total_debited: 13,
                     note_count: 2,
                     digest: [9; 32],
+                    nullifiers: {
+                        let mut nullifiers = [[0; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES];
+                        nullifiers[0] = [1; 32];
+                        nullifiers[1] = [2; 32];
+                        nullifiers
+                    },
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn should_marshal_every_note_of_a_full_plan() {
+        let nullifiers: Vec<[u8; 32]> = (1..=SHIELDED_SPEND_PLAN_MAX_NOTES as u8)
+            .map(|byte| [byte; 32])
+            .collect();
+        let plan = ShieldedSpendPlan {
+            kind: ShieldedSpendKind::Transfer,
+            amount: 10,
+            recipient_amount: 10,
+            fee: 3,
+            total_input: 20,
+            nullifiers: nullifiers.clone(),
+            digest: [9; 32],
+        };
+        let ffi = ShieldedSpendPlanFFI::try_from(&plan).expect("fits");
+        assert_eq!(ffi.note_count as usize, SHIELDED_SPEND_PLAN_MAX_NOTES);
+        assert_eq!(ffi.nullifiers.to_vec(), nullifiers);
+    }
+
+    #[test]
+    fn should_refuse_a_plan_with_more_notes_than_the_layout_holds() {
+        let plan = ShieldedSpendPlan {
+            kind: ShieldedSpendKind::Transfer,
+            amount: 10,
+            recipient_amount: 10,
+            fee: 3,
+            total_input: 20,
+            nullifiers: vec![[1; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES + 1],
+            digest: [9; 32],
+        };
+        assert_eq!(
+            ShieldedSpendPlanFFI::try_from(&plan)
+                .expect_err("never shortened")
+                .code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+    }
+
+    /// The layout holds every selection a transition can carry, in every protocol version.
+    #[test]
+    fn should_hold_the_action_cap_of_every_protocol_version() {
+        for version in dpp::version::PLATFORM_VERSIONS {
+            assert!(
+                usize::from(version.system_limits.max_shielded_transition_actions)
+                    <= SHIELDED_SPEND_PLAN_MAX_NOTES,
+                "protocol version {}",
+                version.protocol_version
             );
         }
     }

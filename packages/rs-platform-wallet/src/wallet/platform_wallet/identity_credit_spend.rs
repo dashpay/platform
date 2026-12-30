@@ -13,6 +13,7 @@ use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::OperationState;
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::wallet::identity::network::{unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer};
+use crate::write_evidence::{AbsentWait, WriteEvidence, Written};
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -23,13 +24,19 @@ impl PlatformWallet {
     /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real
     /// `send` and the resolution take the gate themselves. A seam so a test can script the
     /// proved reads and the steps.
+    ///
+    /// A spend succeeds once it is proved executed, by the receipt of its result wait or by
+    /// proved reads; the proof of that wait decides nothing. The evidence it hands back
+    /// ([`CreditSpend::step`]) is what that wait established when it returned a verified result,
+    /// and [`AbsentWait::ProvedByLaterRead`] when it returned none: the wait failed, or the node
+    /// that refused the transition on arrival was not waited on.
     pub(super) async fn spend_identity_credits_with<T>(
         &self,
         source: &impl OutcomeSource,
         spend: CreditSpend,
         sign: impl Future<Output = WalletResult<T>>,
         send: impl AsyncFnOnce(T) -> WalletResult<SentCreditSpend>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
         if !self.core().is_current_generation().await {
@@ -54,8 +61,8 @@ impl PlatformWallet {
         let proof = match &answer {
             SpendAnswer::Waited(Ok(waited)) => Some(WaitProof {
                 result: &waited.result,
-                metadata: &waited.metadata,
-                receipt: waited.receipt,
+                metadata: &waited.wait.metadata,
+                receipt: waited.wait.receipt,
             }),
             SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => None,
         };
@@ -71,7 +78,18 @@ impl PlatformWallet {
                     outcome: OperationState::Landed { .. },
                     ..
                 },
-            ) => return Ok(()),
+            ) => {
+                let step = spend.step();
+                return Ok(Written {
+                    value: (),
+                    evidence: match answer {
+                        SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
+                        SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
+                            WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+                        }
+                    },
+                });
+            }
             // Proved included with an error. As above, one whose balance is not stored yet
             // failed all the same.
             Ok(
@@ -130,7 +148,7 @@ impl PlatformWallet {
                             .record_proved_balance(
                                 spend.identity_id(),
                                 balance,
-                                waited.metadata,
+                                waited.wait.metadata,
                                 &lifecycle,
                             )
                             .await;

@@ -108,9 +108,11 @@ impl ShareTransferTransitionWasm {
         self.0.shares()
     }
 
+    /// Sets the base to a copy of `base`, which stays usable: one base may be given to
+    /// several transitions.
     #[wasm_bindgen(setter = "base")]
-    pub fn set_base(&mut self, base: ShareBaseTransitionWasm) {
-        self.0.set_base(base.into())
+    pub fn set_base(&mut self, base: &ShareBaseTransitionWasm) {
+        self.0.set_base(base.clone().into())
     }
 
     #[wasm_bindgen(setter = "recipientId")]
@@ -122,9 +124,12 @@ impl ShareTransferTransitionWasm {
         Ok(())
     }
 
+    /// Sets the number of shares. The value is read as it was written: one that is no whole
+    /// number of 32 bits is refused, and the number is left as it was.
     #[wasm_bindgen(setter = "shares")]
-    pub fn set_shares(&mut self, shares: u32) {
-        self.0.set_shares(shares)
+    pub fn set_shares(&mut self, shares: &js_sys::Number) -> WasmDppResult<()> {
+        self.0.set_shares(try_to_u32(shares, "shares")?);
+        Ok(())
     }
 }
 

@@ -37,6 +37,8 @@ mod insert_time_range_ttl_windows_tree;
 /// Paths and keys of the queue of windows
 pub mod paths;
 #[cfg(all(test, feature = "server"))]
+mod shared_window_tests;
+#[cfg(all(test, feature = "server"))]
 mod tests;
 
 #[cfg(feature = "server")]

@@ -208,7 +208,10 @@ class SimulatorEntrypointTests(unittest.TestCase):
                     ["xcodebuild", "test", "-project", "SwiftExampleApp/SwiftExampleApp.xcodeproj",
                      "-scheme", "SwiftExampleApp", "-skip-testing:SwiftExampleAppUITests",
                      "-parallel-testing-enabled", "NO",
-                     "-destination", "platform=iOS Simulator,id=" + CREATED_ID],
+                     "-destination", "platform=iOS Simulator,id=" + CREATED_ID,
+                     "-sdk", "iphonesimulator", "EXCLUDED_ARCHS=x86_64",
+                     "OTHER_SWIFT_FLAGS=-warnings-as-errors",
+                     "SWIFT_TREAT_WARNINGS_AS_ERRORS=YES", "SWIFT_SUPPRESS_WARNINGS=NO"],
                     ["xcrun", "simctl", "delete", CREATED_ID],
                 ])
 

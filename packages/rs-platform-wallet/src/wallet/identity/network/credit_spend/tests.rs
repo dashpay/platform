@@ -15,6 +15,7 @@ use dpp::ProtocolError;
 
 use super::*;
 use crate::broadcast_outcome::{track_broadcast, BroadcastDelivery};
+use crate::write_evidence::test_waits::waited_at;
 
 const PAYER: Identifier = Identifier::new([5; 32]);
 const NONCE: IdentityNonce = 4;
@@ -105,8 +106,7 @@ async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_h
                                 not_found_public_keys: Default::default(),
                             },
                         ),
-                        metadata: Default::default(),
-                        receipt: None,
+                        wait: waited_at(Default::default()),
                     }))
                 },
             )

@@ -3,15 +3,18 @@
 
 use super::*;
 use crate::platform::transition::batch::{
-    BatchBuilder, BatchItem, BatchItemRequest, ResolvedBatch,
+    BatchBuilder, BatchError, BatchItem, BatchItemRequest, ResolvedBatch,
 };
 use crate::platform::transition::broadcast::transition_protocol_requirement;
+use crate::platform::{Query, QuerySettings};
 use crate::sdk::put_test_support::{
     assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
     PutFixture,
 };
 use crate::sdk::test::expect_epoch_refresh;
 use crate::SdkBuilder;
+use dapi_grpc::platform::v0::GetDataContractRequest;
+use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -20,8 +23,10 @@ use dpp::data_contract::config::fee_shares::{
     ContractFeeShareAllocation, ContractFeeShareHolding, ContractFeeShares,
 };
 use dpp::data_contract::DataContract;
+use dpp::data_contract::TokenConfiguration;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Purpose, SecurityLevel};
+use dpp::prelude::CoreBlockHeight;
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
@@ -32,6 +37,8 @@ use dpp::state_transition::StateTransitionIdentitySigned;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
+use rs_dapi_client::RequestSettings;
+use std::sync::Arc;
 
 const SIGNER: [u8; 32] = [0x21; 32];
 const OTHER: [u8; 32] = [0x42; 32];
@@ -326,6 +333,7 @@ async fn sdk_starting_at_15(pinned: bool) -> Sdk {
     if !pinned {
         expect_epoch_refresh(&mut sdk).await;
     }
+    // The mock SDK's own context provider keeps the contract the SDK fetches before it signs.
     expect_contract(&mut sdk).await;
     sdk.mock()
         .expect_fetch(
@@ -531,7 +539,7 @@ async fn should_refuse_an_item_of_a_contract_that_does_not_exist_before_taking_a
         .await
         .expect_err("expected an item of a missing contract to be refused");
     assert!(
-        error.to_string().contains("does not exist"),
+        matches!(&error, Error::MissingDependency(what, named) if what == "data contract" && *named == format!("{missing}")),
         "expected the missing contract to be named, got {error:?}"
     );
     assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -782,6 +790,216 @@ async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
         transition_protocol_requirement(transition),
         Some(fee_shares_requirement())
     );
+}
+
+/// A context provider that resolves no contract and keeps none it is given, as the trait
+/// allows: registering a contract does nothing unless a provider keeps contracts.
+struct KeepsNoContracts;
+
+impl ContextProvider for KeepsNoContracts {
+    fn get_data_contract(
+        &self,
+        _: &Identifier,
+        _: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_token_configuration(
+        &self,
+        _: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _: u32,
+        _: [u8; 32],
+        _: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Generic(
+            "no quorum is asked for".to_string(),
+        ))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// Giving a provider the contract is no promise that it resolves it afterwards. With one
+/// that keeps no contracts the proof of an item could not be read, so the item is refused
+/// before a nonce is taken and nothing is signed: by each builder, and by a batch of several.
+#[tokio::test]
+async fn should_refuse_an_item_when_the_provider_keeps_no_contract_it_is_given() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(version())
+        .build()
+        .expect("expected a mock sdk");
+    sdk.set_context_provider(KeepsNoContracts)
+        .expect("the provider is set");
+    expect_contract(&mut sdk).await;
+    let not_resolved = |error: Error| {
+        assert!(
+            matches!(
+                error,
+                Error::ContextProviderError(ContextProviderError::DataContractFailure(_))
+            ),
+            "expected the provider to be named as not resolving the contract, got {error:?}"
+        );
+    };
+
+    not_resolved(
+        transfer()
+            .sign(&sdk, &key, &signer)
+            .await
+            .expect_err("expected the transfer to be refused"),
+    );
+    not_resolved(
+        offer()
+            .sign(&sdk, &key, &signer)
+            .await
+            .expect_err("expected the offer to be refused"),
+    );
+    not_resolved(
+        purchase()
+            .sign(&sdk, &key, &signer)
+            .await
+            .expect_err("expected the purchase to be refused"),
+    );
+    let Err(error) = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &signer, None)
+        .await
+    else {
+        panic!("expected the batch to be refused");
+    };
+    assert!(
+        error.to_string().contains("does not resolve data contract"),
+        "expected the provider to be named as not resolving the contract, got {error:?}"
+    );
+    // No nonce was asked for (the mock answers none), and nothing was signed.
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// The contract is fetched with the request settings of the write, not with the SDK's own:
+/// a builder told not to retry asks for its contract without a retry.
+#[tokio::test]
+async fn should_fetch_the_contract_with_the_request_settings_of_the_write() {
+    let sdk = sdk_with_nonce(4).await;
+    let settings = PutSettings {
+        request_settings: RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let fetch: GetDataContractRequest = contract()
+        .id()
+        .query(&QuerySettings {
+            prove: true,
+            ..sdk.query_settings()
+        })
+        .expect("expected the contract's request");
+    assert!(sdk
+        .mock_dapi()
+        .lock()
+        .await
+        .last_request_settings(&fetch)
+        .is_none());
+
+    transfer()
+        .with_settings(settings)
+        .sign(&sdk, &critical_key(), &CountingSigner::default())
+        .await
+        .expect("expected the transfer to be signed");
+
+    let sent = sdk.mock_dapi().lock().await.last_request_settings(&fetch);
+    assert_eq!(
+        sent.expect("expected the contract to be fetched").retries,
+        Some(0)
+    );
+}
+
+/// A batch of several is given its fee share items already built, which takes no contract.
+/// The contract of each is resolved all the same before a nonce is reserved: one that does
+/// not exist ends the build, and nothing is signed.
+#[tokio::test]
+async fn should_refuse_a_batch_with_an_item_of_a_contract_that_does_not_exist() {
+    let key = critical_key();
+    let signer = CountingSigner::default();
+    let missing = id([0x77; 32]);
+    let mut sdk = sdk_with_nonce(4).await;
+    sdk.mock()
+        .expect_fetch(missing, None as Option<DataContract>)
+        .await
+        .expect("expected the missing contract's fetch to be mocked");
+    let of_a_missing_contract =
+        FeeShareTransferTransitionBuilder::new(missing, id(SIGNER), id(OTHER), 1).item(0);
+
+    let result = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_item(BatchItem::Share(of_a_missing_contract))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &signer, None)
+        .await;
+
+    let Err(error) = result else {
+        panic!("expected a batch with an item of a missing contract to be refused");
+    };
+    assert!(
+        matches!(&error, BatchError::Sdk(sdk) if matches!(sdk.as_ref(), Error::MissingDependency(what, named) if what == "data contract" && *named == format!("{missing}"))),
+        "expected the missing contract to be named, got {error:?}"
+    );
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A batch of more items than dpp allows is refused for its count, which reads nothing,
+/// before the contract of any fee share item is asked for.
+#[tokio::test]
+async fn should_refuse_a_batch_of_too_many_items_before_fetching_a_contract() {
+    let sdk = sdk_with_nonce(4).await;
+    let cap = version().system_limits.max_transitions_in_documents_batch;
+    let mut builder = BatchBuilder::new(id(SIGNER), u64::MAX).with_verified_max_witness_bytes(0);
+    for _ in 0..=cap {
+        builder = builder.with_item(BatchItem::Share(transfer().item(0)));
+    }
+
+    let Err(error) = builder
+        .build(&sdk, &critical_key(), &CountingSigner::default(), None)
+        .await
+    else {
+        panic!("expected a batch above the limit to be refused");
+    };
+
+    let BatchError::Refused(refusal) = error else {
+        panic!("expected dpp's refusal, got {error:?}");
+    };
+    assert!(
+        matches!(
+            refusal.error,
+            ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(_))
+        ),
+        "{:?}",
+        refusal.error
+    );
+    let fetch: GetDataContractRequest = contract()
+        .id()
+        .query(&QuerySettings {
+            prove: true,
+            ..sdk.query_settings()
+        })
+        .expect("expected the contract's request");
+    assert!(sdk
+        .mock_dapi()
+        .lock()
+        .await
+        .last_request_settings(&fetch)
+        .is_none());
 }
 
 /// Bindings describe a batch by the inputs of its single-item calls: the fee share items are

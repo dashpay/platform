@@ -454,7 +454,9 @@ each.
 
 ```js
 const contract = await client.getDataContract(contractId);
+if (!contract) throw new Error('no such contract');
 const offer = await client.getContractFeeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
 
 // The total is the buyer's own limit: the SDK reads no offer to fill it in.
 const bought = await client.contractPurchaseFeeShares({
@@ -464,11 +466,14 @@ const bought = await client.contractPurchaseFeeShares({
 });
 console.log(bought.result.buyerHolding, bought.executionProved, bought.receipt?.code);
 
+// Later, once the contract's actions paid fees. A holding that was just bought is owed
+// nothing yet, and a claim of nothing is refused, with a fee.
 const state = await client.getContractFeeShareHolding({ contractId, identityId: buyerId });
-console.log(state.owed(contract)); // what a claim would pay, as a bigint
-
-const claim = await client.contractClaimFees({ identity, contractId, pot: 'owner', signer });
-if (claim.sharedOwnerPot) console.log(claim.sharedOwnerPot.payout, claim.sharedOwnerPot.holding);
+const owed = state.owed(contract); // what a claim would pay, as a bigint
+if (owed > 0n) {
+  const claim = await client.contractClaimFees({ identity, contractId, pot: 'owner', signer });
+  if (claim.sharedOwnerPot) console.log(claim.sharedOwnerPot.payout, claim.sharedOwnerPot.holding);
+}
 
 await client.contractTransferFeeShares({
   contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
