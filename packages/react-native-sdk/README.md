@@ -1068,9 +1068,10 @@ Not every wallet write has the form yet:
   does not yet, so this package offers it on neither platform.
 - The identity key updates, the name writes (registration, marketplace,
   give-up), creating and editing a proposal, entering a choice, the
-  masternode vote the wallet casts and the masternode withdrawals: the Swift
-  SDK has their forms and this package does not bridge them yet. The three
-  votes listed above are separate calls and have theirs.
+  moderation and fee share writes, the masternode vote the wallet casts and
+  the masternode withdrawals: the Swift SDK has their forms and this package
+  does not bridge them yet. The three votes listed above are separate calls
+  and have theirs.
 
 The Swift SDK's app transition submit has the form too; this package has no
 call for app transitions.
