@@ -1175,7 +1175,8 @@ fn validate_recipient_shape(
     Ok(())
 }
 
-fn funds_address_type(address: &PlatformAddress) -> bool {
+/// Whether an asset lock funding pays addresses of the type of `address`.
+pub(crate) fn funds_address_type(address: &PlatformAddress) -> bool {
     match address {
         PlatformAddress::P2pkh(_) | PlatformAddress::P2pqkh(_) => true,
         PlatformAddress::P2sh(_) | PlatformAddress::P2pqsh(_) => false,

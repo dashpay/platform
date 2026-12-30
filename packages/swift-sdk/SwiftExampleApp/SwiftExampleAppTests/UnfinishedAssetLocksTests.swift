@@ -129,6 +129,13 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         }
     }
 
+    func testShouldSayWhyALockIsStuckInWordsOfItsOwn() {
+        let texts = AssetLockStuckReason.allCases.map(UnfinishedAssetLockRow.text(for:))
+        XCTAssertEqual(Set(texts).count, AssetLockStuckReason.allCases.count)
+        XCTAssertTrue(UnfinishedAssetLockRow.text(for: .notConnected).contains("connection"))
+        XCTAssertTrue(UnfinishedAssetLockRow.text(for: .inputContested).contains("spent one of its coins"))
+    }
+
     func testShouldOfferTheStepRustNames() {
         let expected: [(UnfinishedAssetLock.Action, String)] = [
             (.registerIdentity(identityIndex: 0), "resume"),
@@ -156,6 +163,7 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         nonisolated let walletId: Data
         private var locks: [UnfinishedAssetLock]
         private var readError: Error?
+        private var stuckReasons: [AssetLockBuiltOutPoint: AssetLockStuckReason] = [:]
         private let afterRefresh: [UnfinishedAssetLock]?
         private let answer: Result<UnfinishedAssetLocksRefresh, Error>
         private var gate: CheckedContinuation<Void, Never>?
@@ -191,7 +199,14 @@ final class UnfinishedAssetLocksTests: XCTestCase {
             return try answer.get()
         }
 
+        func assetLockStuckReason(of outPoint: AssetLockBuiltOutPoint) async throws -> AssetLockStuckReason? {
+            stuckReasons[outPoint]
+        }
+
         func failReads(_ error: Error) { readError = error }
+        func setStuckReason(_ reason: AssetLockStuckReason?, of lock: UnfinishedAssetLock) {
+            stuckReasons[lock.outPoint] = reason
+        }
         var isHeld: Bool { gate != nil }
         func release() {
             gate?.resume()
@@ -266,6 +281,34 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         await model.reload(from: [second])
         XCTAssertEqual(model.rows.map(\.walletId), [walletB])
         XCTAssertNil(model.readError)
+    }
+
+    /// The reason is Rust's, per lock, and the row follows it: it is read again
+    /// with the list and goes away once Rust has none.
+    func testShouldShowWhyRustCouldNotFinishALockUntilItDoes() async {
+        let stuck = lock(1, .registerIdentity(identityIndex: 0), status: .built)
+        let other = lock(2, .topUpIdentity(identityId: identity), status: .chainLocked)
+        let source = Source(walletId: walletA, locks: [stuck, other])
+        let model = UnfinishedAssetLocksModel()
+        await source.setStuckReason(.notConnected, of: stuck)
+        await model.reload(from: [source])
+        XCTAssertEqual(model.rows.map(\.stuckReason), [.notConnected, nil])
+        await source.setStuckReason(nil, of: stuck)
+        await model.reload(from: [source])
+        XCTAssertEqual(model.rows.map(\.stuckReason), [nil, nil])
+    }
+
+    /// Only a lock whose Core part Rust still works on is read again.
+    func testShouldWaitForProofsOnlyWhileAListedLockHasNone() async {
+        for (status, expected): (ManagedAssetLockManager.AssetLockStatus, Bool) in [
+            (.built, true), (.broadcast, true), (.instantSendLocked, false), (.chainLocked, false),
+            (.recoveredFromChain, false),
+        ] {
+            let model = UnfinishedAssetLocksModel()
+            let listed = lock(1, .registerIdentity(identityIndex: 0), status: status)
+            await model.reload(from: [Source(walletId: walletA, locks: [listed])])
+            XCTAssertEqual(model.isWaitingForProofs, expected, "\(status)")
+        }
     }
 
     /// Requests made while a check runs share one more check after it, with

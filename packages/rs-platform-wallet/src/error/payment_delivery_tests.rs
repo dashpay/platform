@@ -227,7 +227,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
 }
 
 /// One row at least for every variant, with the delivery class it has. The tests of the other
-/// per-variant answers (resume refusal, catch-up report) run over the same rows.
+/// per-variant answers (resume refusal, stuck lock reason) run over the same rows.
 pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
