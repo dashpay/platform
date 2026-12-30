@@ -2338,8 +2338,30 @@ fn witness_refusal(possibly_accepted: bool) -> ExecutionError<DapiClientError> {
     refused(status, possibly_accepted)
 }
 
+/// A relay of the caller's own, whose node refuses every pair with this status.
+struct StatusRelay(Status);
+
+#[async_trait]
+impl SplitBatchTransport for StatusRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(self.0.clone()),
+        )))
+    }
+}
+
 #[tokio::test]
 async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
+    refresh_stopped_keys_after_an_indexed_split_refusal(false).await;
+}
+
+/// The SDK reads the switches for a custom relay too: the relay cannot do it itself.
+#[tokio::test]
+async fn should_refresh_stopped_keys_after_a_custom_relay_refusal() {
+    refresh_stopped_keys_after_an_indexed_split_refusal(true).await;
+}
+
+async fn refresh_stopped_keys_after_an_indexed_split_refusal(custom_relay: bool) {
     let mut sdk = sdk(0).await;
     let switch = EmergencySwitch::KeyTypeEcdsaSecp256k1;
     let time = 1_800_000_000_000;
@@ -2384,10 +2406,16 @@ async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
     sdk.mock_dapi()
         .lock()
         .await
-        .expect(&request, &Err(refused(status, false)))
+        .expect(&request, &Err(refused(status.clone(), false)))
         .unwrap();
     assert!(sdk.stopped_key_types().is_empty());
-    let error = intent.submit(&signer, None, None).await.unwrap_err();
+    let relay = StatusRelay(status);
+    let relay = custom_relay.then_some(&relay as &dyn SplitBatchTransport);
+    let error = intent.submit(&signer, None, relay).await.unwrap_err();
+    assert_eq!(
+        sdk.mock_dapi().lock().await.request_count(&request),
+        usize::from(!custom_relay)
+    );
     assert!(
         matches!(error, BatchError::Refused(ref refusal) if refusal.item_index == Some(1)),
         "{error:?}"
