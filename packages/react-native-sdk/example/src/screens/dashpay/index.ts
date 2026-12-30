@@ -10,6 +10,7 @@ import type { ScreenEntry } from '../../navigation/types';
 import { ProfilesScreen } from './ProfilesScreen';
 import { ContactsScreen } from './ContactsScreen';
 import { YourProfileScreen } from './YourProfileScreen';
+import { AddContactScreen } from './AddContactScreen';
 import { ContactListScreen } from './ContactListScreen';
 import { ContactDetailScreen } from './ContactDetailScreen';
 import { ContactRequestScreen } from './ContactRequestScreen';
@@ -54,8 +55,15 @@ export const screens: readonly ScreenEntry[] = [
   {
     tab: 'dashpay',
     section: 'Contacts',
+    key: 'dashpay-add-contact',
+    title: 'Add contact',
+    Component: AddContactScreen,
+  },
+  {
+    tab: 'dashpay',
+    section: 'Contacts',
     key: 'dashpay-add-from-qr',
-    title: 'Add contact from a QR link',
+    title: 'Add contact from a contact code',
     Component: AddFromQrScreen,
   },
   {

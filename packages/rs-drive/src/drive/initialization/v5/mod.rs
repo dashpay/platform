@@ -1,7 +1,8 @@
 //! Drive Initialization
 //!
-//! Version 5: version 4 plus the archive fee pool, emergency switches and the tree of
-//! the public keys stored for platform addresses (protocol version 16).
+//! Version 5: version 4 plus the archive fee pool, emergency switches, the tree of
+//! the public keys stored for platform addresses and the queue of time range windows
+//! (protocol version 16).
 
 use crate::drive::Drive;
 use crate::error::Error;
@@ -28,6 +29,12 @@ impl Drive {
         // `[AddressBalances]` subtree.
         self.insert_address_public_keys_tree(transaction, platform_version)?;
         self.insert_archive_fee_pool(transaction, platform_version)?;
+
+        // The queue of the windows of `timeRange` indexes with a `ttl` (protocol version
+        // 16), empty, under `Misc`. Through the helper the upgrade to that version uses
+        // too, last as there, so a chain born at it and one upgraded to it build the same
+        // `[Misc]` subtree.
+        self.insert_time_range_ttl_windows_tree(transaction, platform_version)?;
 
         Ok(())
     }

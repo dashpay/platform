@@ -1,42 +1,4 @@
 use super::*;
-use key_wallet::bip32::ChildIndex;
-
-#[test]
-fn funding_index_extracted_from_non_hardened_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(9)),
-        ChildNumber::Normal(ChildIndex::new_const(1)), // coin type — non-hardened in practice
-        ChildNumber::Hardened(ChildIndex::new_const(5)),
-        ChildNumber::Hardened(ChildIndex::new_const(3)),
-        ChildNumber::Normal(ChildIndex::new_const(42)), // funding index — non-hardened
-    ]);
-    assert_eq!(funding_index_from_path(&path), Some(42));
-}
-
-#[test]
-fn funding_index_extracted_from_hardened_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(9)),
-        ChildNumber::Hardened(ChildIndex::new_const(3)),
-        ChildNumber::Hardened(ChildIndex::new_const(7)),
-    ]);
-    assert_eq!(funding_index_from_path(&path), Some(7));
-}
-
-#[test]
-fn funding_index_none_for_256bit_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Normal(ChildIndex::new_const(3)),
-        ChildNumber::Normal256([0u8; 32]),
-    ]);
-    assert_eq!(funding_index_from_path(&path), None);
-}
-
-#[test]
-fn funding_index_none_for_empty_path() {
-    let path = DerivationPath::from(Vec::<ChildNumber>::new());
-    assert_eq!(funding_index_from_path(&path), None);
-}
 
 mod claimant {
     use crate::test_support::fixtures;
@@ -408,17 +370,14 @@ mod claimant {
 
 mod durability_gate {
     use crate::test_support::fixtures;
-    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
-    use crate::changeset::PersistenceCapabilities;
-    use crate::events::PlatformEventHandler;
+    use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
     use crate::test_support::{
         pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, RecordingPersister,
         TEST_PLATFORM_WALLET_MNEMONIC,
     };
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-    use crate::wallet::persister::NoPlatformPersistence;
     use crate::{
         invitation_amount_check, invitation_minimum_duffs, new_identity_funding_minimum,
         PaymentDelivery, PlatformWalletError,
@@ -478,48 +437,81 @@ mod durability_gate {
         }
     }
 
-    #[tokio::test]
-    async fn create_invitation_requires_durable_persistence() {
-        let sdk = fixtures::mock_sdk();
-        let persister = Arc::new(NoPlatformPersistence);
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(crate::PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::None,
-                Some(0),
-            )
-            .await
-            .unwrap();
-        let iw = wallet.identity();
-
-        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
-        let err = iw
+    async fn create_on<P>(
+        persister: Arc<P>,
+        amount_duffs: u64,
+        expiry_unix: u32,
+    ) -> PlatformWalletError
+    where
+        P: PlatformWalletPersistence + 'static,
+    {
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_on(fixtures::mock_sdk().as_ref().clone(), persister).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+        wallet
+            .identity()
             .create_invitation(
-                1_000_000,
+                amount_duffs,
                 0,
                 None,
-                1,
+                expiry_unix,
                 1,
                 &UnreachableSigner,
-                &crypto_provider,
+                &SeedCryptoProvider::from_seed([0; 64], Network::Testnet),
             )
             .await
-            .unwrap_err();
+            .expect_err("refused")
+    }
 
-        std::assert_matches!(err, PlatformWalletError::Persistence(_));
-        assert!(
-            format!("{err}").contains("persistence capabilities"),
-            "the error must explain the missing capability contract, got: {err}"
-        );
+    /// A store that would lose the voucher, its key index or the entry that lists it funds none.
+    /// The lock's row is among them: a host without the asset-lock callback drops it silently.
+    #[tokio::test]
+    async fn should_create_no_invitation_on_a_store_that_cannot_keep_all_of_it() {
+        for needed in [
+            PersistenceCapabilities::ATOMIC_CHANGESETS,
+            PersistenceCapabilities::INVITATIONS,
+            PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+            PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES,
+            PersistenceCapabilities::WALLET_RESTORE,
+        ] {
+            let kept = needed.missing(PersistenceCapabilities::INVITATION_CREATION);
+
+            let error = create_on(
+                Arc::new(RecordingPersister::new().attesting(kept)),
+                1_000_000,
+                1,
+            )
+            .await;
+
+            std::assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Persistence(message)
+                    if message.contains(&format!("{:?}", needed.names()))
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+    }
+
+    /// Refused before anything is built, so the host is not told that it may have been sent.
+    #[tokio::test]
+    async fn should_refuse_an_invitation_over_the_cap_or_without_an_expiry_as_not_sent() {
+        for (amount_duffs, expiry_unix) in [(MAX_INVITATION_DUFFS + 1, 1), (1_000_000, 0)] {
+            let error = create_on(
+                Arc::new(
+                    RecordingPersister::new()
+                        .attesting(PersistenceCapabilities::INVITATION_CREATION),
+                ),
+                amount_duffs,
+                expiry_unix,
+            )
+            .await;
+
+            std::assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
     }
 
     /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
@@ -723,321 +715,6 @@ mod durability_gate {
     }
 }
 
-mod funded_record {
-    use crate::test_support::fixtures;
-    use crate::test_support::noop_persistence;
-    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
-    use std::time::Duration;
-
-    use dashcore::{OutPoint, Txid};
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-    use key_wallet::Network;
-
-    use crate::changeset::{
-        InvitationEntry, InvitationStatus, PersistenceError, PersistenceErrorKind,
-        PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
-    use crate::events::PlatformEventHandler;
-    use crate::wallet::persister::WalletPersister;
-    use crate::wallet::platform_wallet::WalletId;
-    use crate::{PlatformWallet, PlatformWalletError};
-
-    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
-         abandon abandon abandon abandon abandon about";
-
-    /// A backend that buffers what is stored until a flush writes it to `durable`; a flush that
-    /// fails for good drops the buffer, and one that fails transiently keeps it.
-    #[derive(Default)]
-    struct BufferingPersistence {
-        buffered: Mutex<Vec<PlatformWalletChangeSet>>,
-        durable: Mutex<Vec<PlatformWalletChangeSet>>,
-        overtaken_by: Mutex<Vec<WalletPersister>>,
-        overtaking_puts_back: AtomicBool,
-        overtaking: AtomicBool,
-    }
-
-    fn invitations_in(durable: &Mutex<Vec<PlatformWalletChangeSet>>) -> Vec<OutPoint> {
-        durable
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|changeset| changeset.invitations.as_ref())
-            .flat_map(|invitations| invitations.invitations.keys().copied())
-            .collect()
-    }
-
-    impl BufferingPersistence {
-        fn durable_invitations(&self) -> Vec<OutPoint> {
-            invitations_in(&self.durable)
-        }
-    }
-
-    impl PlatformWalletPersistence for BufferingPersistence {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.buffered.lock().unwrap().push(changeset);
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            let puts_back = self.overtaking_puts_back.load(Ordering::SeqCst);
-            if self.overtaking.load(Ordering::SeqCst) {
-                return Err(if puts_back {
-                    PersistenceError::backend_with_kind(
-                        PersistenceErrorKind::Transient,
-                        "the disk is busy",
-                    )
-                } else {
-                    PersistenceError::backend("the database is corrupt")
-                });
-            }
-            let overtaking = self.overtaken_by.lock().unwrap().pop();
-            if let Some(persister) = overtaking {
-                let taken = std::mem::take(&mut *self.buffered.lock().unwrap());
-                self.overtaking.store(true, Ordering::SeqCst);
-                let overtook = persister.flush();
-                self.overtaking.store(false, Ordering::SeqCst);
-                assert!(overtook.is_err_and(|error| error.is_transient() == puts_back));
-                if puts_back {
-                    self.buffered.lock().unwrap().extend(taken);
-                }
-                return Ok(());
-            }
-            let flushed = std::mem::take(&mut *self.buffered.lock().unwrap());
-            self.durable.lock().unwrap().extend(flushed);
-            Ok(())
-        }
-
-        noop_persistence!(load);
-    }
-
-    /// A backend that buffers what is stored until a flush writes it to `durable`, and that one
-    /// flush, made from another thread, holds: the flush made once `next_flush_holds` is set takes
-    /// the first record stored after it began, before that store returns, and stays inside the
-    /// backend until released, when it fails for good and drops what it took. A flush made
-    /// meanwhile finds the backend busy and fails transiently, leaving what is buffered where it
-    /// is.
-    struct HeldByAnotherFlush {
-        buffered: Mutex<Vec<PlatformWalletChangeSet>>,
-        durable: Mutex<Vec<PlatformWalletChangeSet>>,
-        next_flush_holds: AtomicBool,
-        holding: AtomicBool,
-        handed_over: AtomicBool,
-        entered: Mutex<mpsc::Sender<()>>,
-        stored: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
-        taken: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
-        release: Mutex<mpsc::Receiver<()>>,
-    }
-
-    impl HeldByAnotherFlush {
-        fn new() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
-            let (entered, has_entered) = mpsc::channel();
-            let (stored, is_stored) = mpsc::channel();
-            let (taken, is_taken) = mpsc::channel();
-            let (release, released) = mpsc::channel();
-            let backend = Arc::new(Self {
-                buffered: Mutex::default(),
-                durable: Mutex::default(),
-                next_flush_holds: AtomicBool::new(false),
-                holding: AtomicBool::new(false),
-                handed_over: AtomicBool::new(false),
-                entered: Mutex::new(entered),
-                stored: (Mutex::new(stored), Mutex::new(is_stored)),
-                taken: (Mutex::new(taken), Mutex::new(is_taken)),
-                release: Mutex::new(released),
-            });
-            (backend, has_entered, release)
-        }
-    }
-
-    impl PlatformWalletPersistence for HeldByAnotherFlush {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.buffered.lock().unwrap().push(changeset);
-            if self.holding.load(Ordering::SeqCst) && !self.handed_over.swap(true, Ordering::SeqCst)
-            {
-                self.stored.0.lock().unwrap().send(()).unwrap();
-                self.taken
-                    .1
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap();
-            }
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            if self.next_flush_holds.swap(false, Ordering::SeqCst) {
-                self.holding.store(true, Ordering::SeqCst);
-                self.entered.lock().unwrap().send(()).unwrap();
-                self.stored
-                    .1
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap();
-                let taken = std::mem::take(&mut *self.buffered.lock().unwrap());
-                self.taken.0.lock().unwrap().send(()).unwrap();
-                self.release
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap();
-                drop(taken);
-                self.holding.store(false, Ordering::SeqCst);
-                return Err(PersistenceError::backend("the database is corrupt"));
-            }
-            if self.holding.load(Ordering::SeqCst) {
-                return Err(PersistenceError::backend_with_kind(
-                    PersistenceErrorKind::Transient,
-                    "the disk is busy",
-                ));
-            }
-            let flushed = std::mem::take(&mut *self.buffered.lock().unwrap());
-            self.durable.lock().unwrap().extend(flushed);
-            Ok(())
-        }
-
-        noop_persistence!(load);
-    }
-
-    async fn wallet_on<P>(persistence: Arc<P>) -> Arc<PlatformWallet>
-    where
-        P: PlatformWalletPersistence + 'static,
-    {
-        let sdk = fixtures::mock_sdk();
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(crate::PlatformWalletManager::new(sdk, persistence, handler));
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-        manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::None,
-                Some(0),
-            )
-            .await
-            .unwrap()
-    }
-
-    fn funded_voucher() -> InvitationEntry {
-        InvitationEntry {
-            out_point: OutPoint::new(Txid::from_byte_array([7; 32]), 0),
-            funding_index: 0,
-            amount_duffs: 1_000_000,
-            expiry_unix: 1,
-            created_at_secs: 1,
-            has_inviter: false,
-            status: InvitationStatus::Created,
-        }
-    }
-
-    #[tokio::test]
-    async fn should_record_a_funded_invitation_again_when_another_flush_dropped_its_record() {
-        let persistence = Arc::new(BufferingPersistence::default());
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        let iw = wallet.identity();
-        let voucher = funded_voucher();
-        persistence
-            .overtaken_by
-            .lock()
-            .unwrap()
-            .push(iw.persister.clone());
-
-        iw.record_funded_invitation(voucher.clone()).unwrap();
-
-        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
-        assert_eq!(persistence.durable_invitations(), vec![voucher.out_point]);
-    }
-
-    #[tokio::test]
-    async fn should_record_a_funded_invitation_another_flush_took_and_put_back() {
-        let persistence = Arc::new(BufferingPersistence::default());
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        let iw = wallet.identity();
-        let voucher = funded_voucher();
-        persistence
-            .overtaking_puts_back
-            .store(true, Ordering::SeqCst);
-        persistence
-            .overtaken_by
-            .lock()
-            .unwrap()
-            .push(iw.persister.clone());
-
-        iw.record_funded_invitation(voucher.clone()).unwrap();
-
-        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
-        let on_disk = persistence.durable_invitations();
-        assert!(
-            !on_disk.is_empty()
-                && on_disk
-                    .iter()
-                    .all(|out_point| *out_point == voucher.out_point),
-            "the record is on disk: {on_disk:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn should_report_a_funded_invitation_unrecorded_when_another_flush_dropped_it_twice() {
-        let persistence = Arc::new(BufferingPersistence::default());
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        let iw = wallet.identity();
-        persistence
-            .overtaken_by
-            .lock()
-            .unwrap()
-            .extend([iw.persister.clone(), iw.persister.clone()]);
-
-        let unrecorded = iw.record_funded_invitation(funded_voucher());
-
-        std::assert_matches!(&unrecorded, Err(PlatformWalletError::AssetLockTransaction(message))
-                if message.contains("funded but its record could not be persisted"));
-        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
-        assert!(persistence.durable_invitations().is_empty());
-    }
-
-    #[tokio::test]
-    async fn should_record_a_funded_invitation_again_when_its_flush_failed_while_another_held_it() {
-        let (persistence, has_entered, release) = HeldByAnotherFlush::new();
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        let iw = wallet.identity();
-        let voucher = funded_voucher();
-        persistence.next_flush_holds.store(true, Ordering::SeqCst);
-        let other = {
-            let persister = iw.persister.clone();
-            std::thread::spawn(move || persister.flush())
-        };
-        has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
-
-        let unrecorded = iw.record_funded_invitation(voucher.clone());
-
-        release.send(()).unwrap();
-        let other = other.join().unwrap();
-        assert!(other.is_err_and(|error| !error.is_transient()));
-        std::assert_matches!(&unrecorded, Err(PlatformWalletError::AssetLockTransaction(message))
-                if message.contains("funded but its record could not be persisted"));
-        assert!(invitations_in(&persistence.durable).is_empty());
-
-        iw.persister.flush().unwrap();
-
-        assert_eq!(
-            invitations_in(&persistence.durable),
-            vec![voucher.out_point]
-        );
-    }
-}
-
 // --- the classical DashPay pair a new identity no longer registers ---
 
 mod classical_dashpay_pair {
@@ -1118,11 +795,11 @@ mod classical_dashpay_pair {
                 0,
                 key(
                     0,
-                    KeyType::ML_DSA_65,
+                    KeyType::SLH_DSA_SHA2_128S,
                     Purpose::AUTHENTICATION,
                     SecurityLevel::MASTER,
                     None,
-                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
+                    dpp::util::slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
                 ),
             ),
             (

@@ -1,7 +1,6 @@
 //! Batch-scoped tracking of the index entries indexOnly creates write.
 //!
-//! Every transition of a batch is validated against the same, not yet
-//! applied state, and the whole batch is then applied as ONE grove batch.
+//! Actions in one validation pass see the same state before a GroveDB write.
 //! For a stored document type that is safe: two creates in one batch
 //! cannot share an id (`find_duplicates_by_id` refuses that at basic
 //! structure) and so write distinct primary rows. An indexOnly document
@@ -27,16 +26,10 @@
 //! walkers write with, so nothing is billed and the check cannot drift
 //! from storage.
 //!
-//! `index_only()` can only be true on a PV14+ contract, so the tracker is
-//! a no-op for every historical batch. It is also dormant today for a
-//! second reason: `max_transitions_in_documents_batch` is 1 at every
-//! protocol version, so basic structure validation refuses any batch
-//! carrying two transitions before either reaches this loop, and two
-//! transitions in one block apply as two grove batches (the second's
-//! state probe sees the first's entries). The tracker is what keeps
-//! indexOnly types safe on the day that cap is raised — the test in
-//! `batch/tests/document/index_only.rs` drives the loop directly to pin
-//! it.
+//! Only PV14+ contracts support indexOnly. Through PV15 a batch admits one
+//! item. PV16 validates and applies each atomic item separately, so the next
+//! state probe sees earlier inserts in the transaction. The tests in
+//! `batch/tests/document/index_only.rs` exercise the shared pass directly.
 
 use crate::error::Error;
 use dpp::consensus::basic::document::InvalidDocumentTypeError;

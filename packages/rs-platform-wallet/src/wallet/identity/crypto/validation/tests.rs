@@ -117,20 +117,34 @@ fn test_recipient_incompatible_key_type() {
         .any(|e| e.contains("not compatible with ECDH")));
 }
 
+/// A request is not sent with a disabled key on either side, and one received before the key was
+/// disabled is still opened.
 #[test]
-fn test_disabled_sender_key() {
-    let mut key = make_key(0, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION);
-    key.set_disabled_at(12345);
-    let sender = make_identity(vec![key]);
-    let recipient = make_identity(vec![make_key(
-        0,
-        KeyType::ECDSA_SECP256K1,
-        Purpose::DECRYPTION,
-    )]);
+fn should_refuse_a_disabled_key_only_when_sending() {
+    let enabled = |purpose| make_key(0, KeyType::ECDSA_SECP256K1, purpose);
+    let disabled = |purpose| {
+        let mut key = enabled(purpose);
+        key.set_disabled_at(12345);
+        key
+    };
+    let (sending, receiving) = (Purpose::ENCRYPTION, Purpose::DECRYPTION);
+    for (sender_key, recipient_key, side) in [
+        (disabled(sending), enabled(receiving), "Sender"),
+        (enabled(sending), disabled(receiving), "Recipient"),
+    ] {
+        let sender = make_identity(vec![sender_key]);
+        let recipient = make_identity(vec![recipient_key]);
 
-    let result = validate_contact_request(&sender, 0, &recipient, 0);
-    assert!(!result.is_valid);
-    assert!(result.errors.iter().any(|e| e.contains("disabled")));
+        let to_send = validate_contact_request(&sender, 0, &recipient, 0);
+        assert!(!to_send.is_valid);
+        assert_eq!(
+            to_send.errors,
+            vec![format!("{side} key 0 is disabled (at timestamp 12345)")]
+        );
+
+        let received = validate_received_contact_request(&sender, 0, &recipient, 0);
+        assert!(received.is_valid, "{side}: {:?}", received.errors);
+    }
 }
 
 #[test]

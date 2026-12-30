@@ -20,11 +20,19 @@ final class LiveEventsViewModel: ObservableObject {
         let detail: String?
     }
 
-    /// What one run watches: its filter, and the name its resume height is saved under.
+    /// What one run watches: its filters, and the name its resume height is saved under.
     struct Target: Equatable {
-        let filter: PlatformEventFilter
+        let filters: [PlatformEventFilter]
         /// Network and filter, for example `Testnet/documents/<contract>/note`.
         let key: String
+
+        /// How many addresses the filters name.
+        var addressCount: Int {
+            filters.reduce(0) { count, filter in
+                if case .addresses(let addresses) = filter { return count + addresses.addresses.count }
+                return count
+            }
+        }
     }
 
     @Published private(set) var rows: [Row] = []
@@ -32,6 +40,8 @@ final class LiveEventsViewModel: ObservableObject {
     @Published private(set) var status: String?
     @Published private(set) var resumeHeight: UInt64?
     @Published private(set) var errorMessage: String?
+    /// What the running (or last) subscription was started with.
+    @Published private(set) var watching: Target?
 
     /// The screen keeps the newest rows only; the subscription itself buffers nothing.
     private static let maxRows = 200
@@ -65,12 +75,13 @@ final class LiveEventsViewModel: ObservableObject {
         errorMessage = nil
         resumeHeight = nil
         isRunning = true
+        watching = target
         status = fromBlockHeight.map { "Opening from height \($0)" } ?? "Opening live"
         readTask = Task {
             var opened: PlatformEventSubscription?
             do {
                 let subscription = try await sdk.subscribeToEvents(
-                    filters: [target.filter], fromBlockHeight: fromBlockHeight)
+                    filters: target.filters, fromBlockHeight: fromBlockHeight)
                 opened = subscription
                 guard run == generation, !Task.isCancelled else {
                     // Stopped (or replaced) while the open was still waiting.

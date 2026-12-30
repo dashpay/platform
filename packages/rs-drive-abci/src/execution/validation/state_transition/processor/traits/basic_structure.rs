@@ -704,6 +704,765 @@ mod tests {
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
     use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
     use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+    use dpp::ProtocolError;
+
+    #[test]
+    fn should_report_an_unknown_base_structure_generation_as_a_protocol_error() {
+        let mut platform_version = PlatformVersion::latest().clone();
+        platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .identity_credit_transfer_state_transition
+            .basic_structure = Some(u16::MAX);
+        let transition = StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransition::V0(Default::default()),
+        );
+        let result = transition.validate_basic_structure(Network::Regtest, &platform_version);
+        assert!(
+            matches!(
+                result,
+                Err(Error::Protocol(ProtocolError::UnknownVersionMismatch {
+                    received: u16::MAX,
+                    ..
+                }))
+            ),
+            "{result:?}"
+        );
+    }
+
+    mod base_structure {
+        use super::*;
+        use crate::execution::validation::state_transition::authorization::tests::transitions_with_signatures_or_bundles;
+        use dpp::consensus::codes::ErrorWithCode;
+        use dpp::dashcore::hashes::Hash;
+        use dpp::dashcore::transaction::special_transaction::TransactionPayload;
+        use dpp::dashcore::{PrivateKey, ScriptBuf, TxIn, Txid};
+        use dpp::data_contract::accessors::v0::DataContractV0Setters;
+        use dpp::data_contract::accessors::v1::DataContractV1Setters;
+        use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+        use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::DistributionFunction;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_recipient::TokenDistributionRecipient;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_type::RewardDistributionType;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::v0::TokenPerpetualDistributionV0;
+        use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
+        use dpp::data_contract::config::moderation::ContractModerationReason;
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+        use dpp::data_contract::TokenConfiguration;
+        use dpp::identity::core_script::CoreScript;
+        use dpp::identity::state_transition::asset_lock_proof::AssetLockProof;
+        use dpp::identity::{KeyType, Purpose, SecurityLevel};
+        use dpp::prelude::Identifier;
+        use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+        use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+        use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
+        use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
+        use dpp::state_transition::contract_user_moderation_transition::{
+            ContractUserModerationAction as Action, ContractUserModerationTransition,
+        };
+        use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+        use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransitionV0;
+        use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+        use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+        use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+        use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+        use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+        use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+        use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+        use dpp::state_transition::{StateTransitionBaseStructureValidation, StateTransitionType};
+        use dpp::tests::fixtures::{
+            get_data_contract_fixture, get_token_conventions_with_localizations_fixture,
+            raw_instant_asset_lock_proof_fixture,
+        };
+        use dpp::withdrawal::Pooling;
+        use platform_version::version::LATEST_VERSION;
+        use std::collections::BTreeSet;
+
+        fn limits(total_budget: Option<u64>) -> StateTransition {
+            StateTransition::IdentityKeyLimitsUpdate(IdentityKeyLimitsUpdateTransition::V0(
+                IdentityKeyLimitsUpdateTransitionV0 {
+                    total_budget,
+                    ..Default::default()
+                },
+            ))
+        }
+
+        fn moderation(action: Action) -> StateTransition {
+            StateTransition::ContractUserModeration(ContractUserModerationTransition::V0(
+                ContractUserModerationTransitionV0 {
+                    action,
+                    ..Default::default()
+                },
+            ))
+        }
+
+        fn claim() -> StateTransition {
+            StateTransition::ContractFeeClaim(ContractFeeClaimTransition::V0(Default::default()))
+        }
+
+        fn assert_codes(
+            transition: StateTransition,
+            expected: &[u32],
+            platform_version: &PlatformVersion,
+        ) {
+            assert_network_codes(transition, Network::Regtest, expected, platform_version)
+        }
+
+        fn assert_network_codes(
+            transition: StateTransition,
+            network: Network,
+            expected: &[u32],
+            platform_version: &PlatformVersion,
+        ) {
+            let result = transition
+                .validate_basic_structure(network, platform_version)
+                .unwrap();
+            assert_eq!(
+                result
+                    .errors
+                    .iter()
+                    .map(ErrorWithCode::code)
+                    .collect::<Vec<_>>(),
+                expected,
+                "protocol {} on {network:?}: {transition:?}",
+                platform_version.protocol_version
+            );
+        }
+
+        fn distribution_contract(
+            interval: u64,
+            platform_version: &PlatformVersion,
+        ) -> DataContractInSerializationFormat {
+            let mut contract =
+                get_data_contract_fixture(None, 1, platform_version.protocol_version)
+                    .data_contract_owned();
+            let mut token = TokenConfigurationV0::default_most_restrictive();
+            token.conventions = get_token_conventions_with_localizations_fixture(1);
+            token.distribution_rules.set_perpetual_distribution(Some(
+                TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                    distribution_type: RewardDistributionType::BlockBasedDistribution {
+                        interval,
+                        function: DistributionFunction::FixedAmount { amount: 1 },
+                    },
+                    distribution_recipient: TokenDistributionRecipient::Identity(Identifier::new(
+                        [1; 32],
+                    )),
+                }),
+            ));
+            contract.set_tokens([(0, TokenConfiguration::V0(token))].into());
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &contract,
+                platform_version,
+            )
+            .unwrap()
+        }
+
+        fn contracts(data_contract: DataContractInSerializationFormat) -> [StateTransition; 2] {
+            [
+                StateTransition::DataContractCreate(
+                    DataContractCreateTransitionV0 {
+                        data_contract: data_contract.clone(),
+                        identity_nonce: 1,
+                        user_fee_increase: 0,
+                        signature_public_key_id: 0,
+                        signature: Default::default(),
+                    }
+                    .into(),
+                ),
+                StateTransition::DataContractUpdate(
+                    DataContractUpdateTransitionV0 {
+                        data_contract,
+                        identity_contract_nonce: 1,
+                        user_fee_increase: 0,
+                        signature_public_key_id: 0,
+                        signature: Default::default(),
+                    }
+                    .into(),
+                ),
+            ]
+        }
+
+        fn check_contracts(platform_version: &PlatformVersion) {
+            let networks = [
+                (Network::Mainnet, 100),
+                (Network::Testnet, 5),
+                (Network::Devnet, 2),
+                (Network::Regtest, 1),
+            ];
+            for interval in [1, 2, 5, 100] {
+                let [create, update] = contracts(distribution_contract(interval, platform_version));
+                for (network, minimum) in networks {
+                    let expected: &[u32] = if interval < minimum { &[10272] } else { &[] };
+                    assert_network_codes(create.clone(), network, expected, platform_version);
+
+                    // From protocol version 16, state validation uses the stored contract
+                    // to check intervals only for tokens the update adds.
+                    let update_expected = if platform_version.protocol_version >= 16 {
+                        &[]
+                    } else {
+                        expected
+                    };
+                    assert_network_codes(
+                        update.clone(),
+                        network,
+                        update_expected,
+                        platform_version,
+                    );
+                }
+            }
+
+            // An update may carry a later contract version. Only creation requires version one.
+            let mut contract =
+                get_data_contract_fixture(None, 1, platform_version.protocol_version)
+                    .data_contract_owned();
+            contract.set_version(2);
+            let [create, update] = contracts(
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &contract,
+                    platform_version,
+                )
+                .unwrap(),
+            );
+            let old_version = PlatformVersion::get(1).unwrap();
+            let old_config =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &get_data_contract_fixture(None, 1, 1).data_contract_owned(),
+                    old_version,
+                )
+                .unwrap();
+            for (network, _) in networks {
+                assert_network_codes(create.clone(), network, &[10212], platform_version);
+                assert_network_codes(update.clone(), network, &[], platform_version);
+                let expected: &[u32] = if platform_version.protocol_version >= 12 {
+                    &[40002]
+                } else {
+                    &[]
+                };
+                for transition in contracts(old_config.clone()) {
+                    assert_network_codes(transition, network, expected, platform_version);
+                }
+            }
+        }
+
+        fn check_funding(platform_version: &PlatformVersion) {
+            // One fixed key, so every protocol version judges the same funding transaction.
+            let one_time_key = PrivateKey::from_byte_array(&[7; 32], Network::Testnet)
+                .expect("expected a private key");
+            let proof = raw_instant_asset_lock_proof_fixture(Some(one_time_key), None);
+            let identity_id = AssetLockProof::Instant(proof.clone())
+                .create_identifier()
+                .unwrap();
+            let check = |proof, expected: &[u32]| {
+                let asset_lock_proof = AssetLockProof::Instant(proof);
+                assert_codes(
+                    StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(
+                        IdentityTopUpTransitionV0 {
+                            asset_lock_proof: asset_lock_proof.clone(),
+                            ..Default::default()
+                        },
+                    )),
+                    expected,
+                    platform_version,
+                );
+                assert_codes(
+                    StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+                        IdentityCreateTransitionV0 {
+                            asset_lock_proof,
+                            identity_id,
+                            ..Default::default()
+                        },
+                    )),
+                    expected,
+                    platform_version,
+                );
+            };
+            check(proof.clone(), &[]);
+            let mut mismatch = proof.clone();
+            mismatch.instant_lock.txid = Txid::all_zeros();
+            check(mismatch, &[10502]);
+            let mut missing_output = proof.clone();
+            missing_output.output_index = 1;
+            check(missing_output, &[10505]);
+            let mut missing_payload = proof.clone();
+            missing_payload.transaction.special_transaction_payload = None;
+            missing_payload.instant_lock.txid = missing_payload.transaction.txid();
+            check(missing_payload, &[10509]);
+            let mut invalid_script = proof.clone();
+            let Some(TransactionPayload::AssetLockPayloadType(payload)) = invalid_script
+                .transaction
+                .special_transaction_payload
+                .as_mut()
+            else {
+                panic!("expected an asset lock")
+            };
+            payload.credit_outputs[0].script_pubkey = ScriptBuf::new();
+            invalid_script.instant_lock.txid = invalid_script.transaction.txid();
+            check(invalid_script, &[10510]);
+            if platform_version.protocol_version >= 11 {
+                let mut too_many = proof.clone();
+                too_many.transaction.input = vec![TxIn::default(); 101];
+                too_many.instant_lock.txid = too_many.transaction.txid();
+                check(too_many, &[10534]);
+            }
+            let create = |public_keys| {
+                StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+                    IdentityCreateTransitionV0 {
+                        asset_lock_proof: AssetLockProof::Instant(proof.clone()),
+                        public_keys,
+                        ..Default::default()
+                    },
+                ))
+            };
+            // Even a mismatched id must not mask the key count error.
+            assert_codes(
+                create(vec![IdentityPublicKeyInCreation::V0(Default::default()); 7]),
+                &[40205],
+                platform_version,
+            );
+            let wrong_id: &[u32] = if platform_version.protocol_version >= 15 {
+                &[10102]
+            } else {
+                &[]
+            };
+            assert_codes(create(vec![]), wrong_id, platform_version);
+        }
+
+        fn check_updates(platform_version: &PlatformVersion) {
+            let check = |disable_public_keys, add_public_keys, expected: &[u32]| {
+                assert_codes(
+                    StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                        IdentityUpdateTransitionV0 {
+                            disable_public_keys,
+                            add_public_keys,
+                            ..Default::default()
+                        },
+                    )),
+                    expected,
+                    platform_version,
+                )
+            };
+            let key = IdentityPublicKeyInCreation::V0(Default::default());
+            check(vec![0], vec![], &[]);
+            check(vec![], vec![], &[10526]);
+            check((0..11).collect(), vec![], &[40205]);
+            check(vec![0, 0], vec![], &[10501]);
+            check(vec![0; 11], vec![], &[40205, 10501]);
+            check(vec![0], vec![key.clone()], &[10516]);
+            check(vec![], vec![key.clone(); 7], &[40205]);
+            check(vec![], vec![key; 2], &[10501]);
+
+            let key = IdentityPublicKeyInCreationV1 {
+                key_type: KeyType::ECDSA_SECP256K1,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                ..Default::default()
+            };
+            check(
+                vec![],
+                vec![
+                    IdentityPublicKeyInCreation::V1(key.clone()),
+                    IdentityPublicKeyInCreation::V1(IdentityPublicKeyInCreationV1 {
+                        id: 1,
+                        ..key.clone()
+                    }),
+                ],
+                &[10500],
+            );
+            let added =
+                |key, code| check(vec![], vec![IdentityPublicKeyInCreation::V1(key)], &[code]);
+            added(
+                IdentityPublicKeyInCreationV1 {
+                    purpose: Purpose::TRANSFER,
+                    ..key.clone()
+                },
+                10519,
+            );
+            if platform_version.protocol_version >= 14 {
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        security_level: SecurityLevel::MASTER,
+                        total_budget: Some(1),
+                        ..key.clone()
+                    },
+                    10536,
+                );
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        total_budget: Some(0),
+                        ..key.clone()
+                    },
+                    10537,
+                );
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        key_type: KeyType::ECDSA_HASH160,
+                        ..key.clone()
+                    },
+                    10511,
+                );
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        key_type: KeyType::ML_KEM_768,
+                        ..key.clone()
+                    },
+                    10540,
+                );
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        key_type: KeyType::ECDSA_P384,
+                        ..key.clone()
+                    },
+                    10541,
+                );
+            }
+            if platform_version.protocol_version >= 16 {
+                added(
+                    IdentityPublicKeyInCreationV1 {
+                        expires_at: Some(1),
+                        ..key
+                    },
+                    10542,
+                );
+            }
+        }
+
+        fn check_withdrawals(platform_version: &PlatformVersion) {
+            let check = |withdrawal, expected: &[u32]| {
+                assert_codes(
+                    StateTransition::IdentityCreditWithdrawal(
+                        IdentityCreditWithdrawalTransition::V1(withdrawal),
+                    ),
+                    expected,
+                    platform_version,
+                )
+            };
+            let valid = IdentityCreditWithdrawalTransitionV1 {
+                amount: 3_000_000,
+                core_fee_per_byte: 1,
+                ..Default::default()
+            };
+            if platform_version.protocol_version <= 3 {
+                check(valid, &[10006]);
+                check(Default::default(), &[10006]);
+                return;
+            }
+            check(valid.clone(), &[]);
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    amount: 1,
+                    ..valid.clone()
+                },
+                &[10525],
+            );
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    amount: u64::MAX,
+                    ..valid.clone()
+                },
+                &[10525],
+            );
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    pooling: Pooling::Standard,
+                    ..valid.clone()
+                },
+                &[10523],
+            );
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    amount: 1,
+                    pooling: Pooling::Standard,
+                    ..valid.clone()
+                },
+                &[10525, 10523],
+            );
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    core_fee_per_byte: 4,
+                    ..valid.clone()
+                },
+                &[10522],
+            );
+            check(
+                IdentityCreditWithdrawalTransitionV1 {
+                    output_script: Some(CoreScript::new(ScriptBuf::new())),
+                    ..valid.clone()
+                },
+                &[10521],
+            );
+            if platform_version.protocol_version >= 14 {
+                check(
+                    IdentityCreditWithdrawalTransitionV1 {
+                        core_fee_per_byte: 10_946,
+                        ..valid.clone()
+                    },
+                    &[10522],
+                );
+                check(
+                    IdentityCreditWithdrawalTransitionV1 {
+                        amount: 1_000_000,
+                        ..valid
+                    },
+                    &[10525],
+                );
+            }
+        }
+
+        #[test]
+        fn should_keep_the_base_structure_answers_of_every_shipped_version() {
+            // Pin the node's ordered answers independently of the implementation it calls.
+            for version in 1..=LATEST_VERSION {
+                let platform_version = PlatformVersion::get(version).unwrap();
+                let check = |transition, expected: &[u32]| {
+                    assert_codes(transition, expected, platform_version)
+                };
+                let other = Identifier::new([1; 32]);
+                let transfer = |recipient_id, amount| {
+                    StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
+                        IdentityCreditTransferTransitionV0 {
+                            recipient_id,
+                            amount,
+                            ..Default::default()
+                        },
+                    ))
+                };
+                check(transfer(other, 100_000), &[]);
+                check(transfer(other, 99_999), &[10524]);
+                check(transfer(Default::default(), 0), &[10528]);
+                check_funding(platform_version);
+                check_updates(platform_version);
+                check_withdrawals(platform_version);
+                if version >= 9 {
+                    check_contracts(platform_version);
+                }
+                if version >= 14 {
+                    check(claim(), &[]);
+                    check(limits(Some(1)), &[]);
+                    check(limits(None), &[10539]);
+                    check(limits(Some(0)), &[10537]);
+                    check(moderation(Action::Unban { identity_id: other }), &[]);
+                    check(
+                        moderation(Action::Unban {
+                            identity_id: Default::default(),
+                        }),
+                        &[10901],
+                    );
+                    check(
+                        moderation(Action::Suspend {
+                            identity_id: other,
+                            until: u64::MAX,
+                            reason: Default::default(),
+                        }),
+                        &[10700],
+                    );
+                    check(
+                        moderation(Action::Ban {
+                            identity_id: other,
+                            reason: ContractModerationReason::from_text("x".repeat(1025)),
+                        }),
+                        &[10903],
+                    );
+                    check(
+                        moderation(Action::Ban {
+                            identity_id: other,
+                            reason: ContractModerationReason::default()
+                                .with_documents(vec![Default::default()]),
+                        }),
+                        &[10904],
+                    );
+                    check(
+                        moderation(Action::ChangeDocumentFields {
+                            document_type_name: "post".into(),
+                            document_id: other,
+                            fields: Default::default(),
+                            reason: Default::default(),
+                        }),
+                        &[10905],
+                    );
+                }
+            }
+        }
+
+        // Some node stages are enabled even before a generation exists. Compare consensus
+        // errors only where a generation is selected. Batch always has one, and votes have
+        // no structure rules at any version.
+        fn has_generation(
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> bool {
+            let slots = &platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions;
+            let slot = match transition {
+                StateTransition::Batch(_) | StateTransition::MasternodeVote(_) => return true,
+                StateTransition::IdentityCreate(_) => &slots.identity_create_state_transition,
+                StateTransition::IdentityUpdate(_) => &slots.identity_update_state_transition,
+                StateTransition::IdentityKeyLimitsUpdate(_) => {
+                    &slots.identity_key_limits_update_state_transition
+                }
+                StateTransition::IdentityTopUp(_) => &slots.identity_top_up_state_transition,
+                StateTransition::IdentityCreditWithdrawal(_) => {
+                    &slots.identity_credit_withdrawal_state_transition
+                }
+                StateTransition::IdentityCreditTransfer(_) => {
+                    &slots.identity_credit_transfer_state_transition
+                }
+                StateTransition::IdentityCreditTransferToAddresses(_) => {
+                    &slots.identity_credit_transfer_to_addresses_state_transition
+                }
+                StateTransition::DataContractCreate(_) => &slots.contract_create_state_transition,
+                StateTransition::DataContractUpdate(_) => &slots.contract_update_state_transition,
+                StateTransition::ContractUserModeration(_) => {
+                    &slots.contract_user_moderation_state_transition
+                }
+                StateTransition::ContractFeeClaim(_) => &slots.contract_fee_claim_state_transition,
+                StateTransition::IdentityCreateFromAddresses(_) => {
+                    &slots.identity_create_from_addresses_state_transition
+                }
+                StateTransition::IdentityTopUpFromAddresses(_) => {
+                    &slots.identity_top_up_from_addresses_state_transition
+                }
+                StateTransition::AddressCreditWithdrawal(_) => &slots.address_credit_withdrawal,
+                StateTransition::AddressFundingFromAssetLock(_) => {
+                    &slots.address_funds_from_asset_lock
+                }
+                StateTransition::AddressFundsTransfer(_) => &slots.address_funds_transfer,
+                StateTransition::Shield(_) => &slots.shield_state_transition,
+                StateTransition::ShieldedTransfer(_) => &slots.shielded_transfer_state_transition,
+                StateTransition::Unshield(_) => &slots.unshield_state_transition,
+                StateTransition::ShieldFromAssetLock(_) => {
+                    &slots.shield_from_asset_lock_state_transition
+                }
+                StateTransition::ShieldedWithdrawal(_) => {
+                    &slots.shielded_withdrawal_state_transition
+                }
+                StateTransition::IdentityCreateFromShieldedPool(_) => {
+                    &slots.identity_create_from_shielded_pool_state_transition
+                }
+                StateTransition::ShieldFromIdentity(_) => {
+                    &slots.shield_from_identity_state_transition
+                }
+                StateTransition::IdentityTopUpFromShieldedPool(_) => {
+                    &slots.identity_top_up_from_shielded_pool_state_transition
+                }
+                StateTransition::TokenShieldedTransferWithShieldedFee(_) => {
+                    &slots.token_shielded_transfer_with_shielded_fee_state_transition
+                }
+                StateTransition::TokenUnshieldWithShieldedFee(_) => {
+                    &slots.token_unshield_with_shielded_fee_state_transition
+                }
+                StateTransition::TokenPurchaseFromShieldedPool(_) => {
+                    &slots.token_purchase_from_shielded_pool_state_transition
+                }
+                StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
+                    &slots.private_document_create_from_shielded_pool_state_transition
+                }
+            };
+            slot.basic_structure.is_some()
+        }
+
+        #[test]
+        fn should_match_the_node_base_structure_errors_for_every_kind_and_generation() {
+            let mut transitions = transitions_with_signatures_or_bundles();
+            transitions.extend([
+                StateTransition::IdentityCreateFromAddresses(
+                    IdentityCreateFromAddressesTransition::V0(Default::default()),
+                ),
+                StateTransition::IdentityTopUpFromAddresses(
+                    IdentityTopUpFromAddressesTransition::V0(Default::default()),
+                ),
+                StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+                    Default::default(),
+                )),
+                StateTransition::AddressCreditWithdrawal(AddressCreditWithdrawalTransition::V0(
+                    Default::default(),
+                )),
+            ]);
+            let mut covered = BTreeSet::new();
+            for version in 1..=LATEST_VERSION {
+                let platform_version = PlatformVersion::get(version).unwrap();
+                for transition in &transitions {
+                    if !has_generation(transition, platform_version) {
+                        continue;
+                    }
+                    covered.insert(transition.state_transition_type() as u8);
+                    let node = transition
+                        .validate_basic_structure(Network::Testnet, platform_version)
+                        .unwrap();
+                    let client = transition
+                        .validate_base_structure(Network::Testnet, platform_version)
+                        .unwrap();
+                    assert_eq!(
+                        client.errors,
+                        node.errors,
+                        "{} at protocol {version}",
+                        transition.name()
+                    );
+                }
+            }
+            assert_eq!(
+                covered,
+                (0..=u8::MAX)
+                    .filter(|n| StateTransitionType::try_from(*n).is_ok())
+                    .collect()
+            );
+        }
+
+        #[test]
+        fn should_check_five_block_distributions_on_the_requested_network() {
+            let platform_version = PlatformVersion::latest();
+            let [create, update] = contracts(distribution_contract(5, platform_version));
+            for (transition, expected) in [(create, &[10272][..]), (update, &[])] {
+                let mainnet = transition
+                    .validate_base_structure(Network::Mainnet, platform_version)
+                    .unwrap();
+                assert_eq!(
+                    mainnet
+                        .errors
+                        .iter()
+                        .map(ErrorWithCode::code)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let testnet = transition
+                    .validate_base_structure(Network::Testnet, platform_version)
+                    .unwrap();
+                assert!(testnet.is_valid(), "{testnet:?}");
+            }
+        }
+
+        #[test]
+        fn should_skip_contract_rules_before_the_node_selects_a_generation() {
+            let transitions = contracts(distribution_contract(5, PlatformVersion::latest()));
+            for version in 1..=8 {
+                let platform_version = PlatformVersion::get(version).unwrap();
+                for transition in &transitions {
+                    assert!(transition
+                        .validate_base_structure(Network::Mainnet, platform_version)
+                        .unwrap()
+                        .is_valid());
+                    assert!(transition
+                        .validate_basic_structure(Network::Mainnet, platform_version)
+                        .unwrap()
+                        .is_valid());
+                }
+            }
+        }
+
+        #[test]
+        fn should_report_a_kind_with_no_selected_generation_as_not_active() {
+            let platform_version = PlatformVersion::get(13).unwrap();
+            for transition in [limits(None), moderation(Action::default()), claim()] {
+                assert!(transition.has_basic_structure_validation(platform_version));
+                assert!(matches!(
+                    transition.validate_basic_structure(Network::Regtest, platform_version),
+                    Err(Error::Execution(ExecutionError::VersionNotActive { .. }))
+                ));
+            }
+        }
+    }
 
     mod asset_lock_proof_structure {
         use super::*;
@@ -1030,6 +1789,7 @@ mod tests {
         use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
         use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
         use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+        use dpp::state_transition::StateTransitionBaseStructureValidation;
         use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
         use std::collections::BTreeMap;
 
@@ -1165,6 +1925,11 @@ mod tests {
                 let result = state_transition
                     .validate_basic_structure(Network::Testnet, platform_version)
                     .unwrap_or_else(|e| panic!("{} should validate basic structure: {}", name, e));
+
+                let client = state_transition
+                    .validate_base_structure(Network::Testnet, platform_version)
+                    .unwrap();
+                assert_eq!(client.errors, result.errors, "{name}");
 
                 assert_matches::assert_matches!(
                     result.errors.as_slice(),

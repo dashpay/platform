@@ -504,46 +504,43 @@ this trait to plug in its specific query construction, result processing, and
 depth limits.
 
 ```rust
-pub trait TrunkBranchSyncOps {
-    /// Module-specific mutable state carried through the scan.
-    type Context<'a>: Send where Self: 'a;
-
+pub trait TrunkBranchSyncOps: Send {
     /// Immutable config for parallel branch queries (cloned into each task).
     type BranchQueryConfig: Clone + Send + Sync + 'static;
 
     // Trunk
-    async fn execute_trunk_query(sdk, settings, context)
-        -> Result<(GroveTrunkQueryResult, u64, u64), Error>;
-    fn process_trunk_result(trunk_result, context, tracker) -> Result<(), Error>;
+    fn execute_trunk_query(&mut self, sdk, settings)
+        -> impl Future<Output = Result<TrunkQueryResponse, Error>> + Send;
+    fn process_trunk_result(&mut self, trunk_result, tracker)
+        -> impl Future<Output = Result<(), Error>> + Send;
 
     // Branch
-    fn branch_query_config(context) -> Self::BranchQueryConfig;
-    async fn execute_single_branch_query(sdk, config, key, depth, ...)
-        -> Result<GroveBranchQueryResult, Error>;
-    fn process_branch_result(branch_result, leaf_key, context, tracker)
-        -> Result<(), Error>;
+    fn branch_query_config(&self) -> Self::BranchQueryConfig;
+    fn execute_single_branch_query(sdk, config, params, settings, platform_version)
+        -> impl Future<Output = Result<GroveBranchQueryResult, Error>> + Send;
+    fn process_branch_result(&mut self, branch_result, leaf_key, tracker)
+        -> impl Future<Output = Result<(), Error>> + Send;
 
     // Limits and hooks
     fn depth_limits(platform_version) -> (u8, u8);
-    fn after_branch_iteration(trunk_result, context, tracker) { }
-    fn on_branch_query(context);
-    fn on_branch_failure(context);
-    fn on_elements_seen(context, count);
-    fn on_iteration(context, iteration);
-    fn set_checkpoint_height(context, height);
+    fn after_branch_iteration(&mut self, trunk_result, tracker)
+        -> impl Future<Output = ()> + Send { async {} }
+    fn on_branch_query(&mut self);
+    fn on_branch_failure(&mut self);
+    fn on_elements_seen(&mut self, count);
+    fn on_iteration(&mut self, iteration);
+    fn set_checkpoint_height(&mut self, height);
 }
 ```
 
-The two associated types deserve attention:
+The type that implements the trait holds the scan's mutable state. For addresses
+it borrows the address provider, the key-to-tag lookup and the result for one
+scan. Methods that update this state take `&mut self`. Every async method returns
+a `Send` future, so a scan can run on a task its caller spawns.
 
-- **`Context<'a>`** is a GAT (generic associated type) that carries mutable state
-  through the algorithm. For nullifiers, this holds the input keys and result sets.
-  For addresses, it holds the address provider, key-to-index mapping, and result.
-
-- **`BranchQueryConfig`** holds immutable parameters needed to construct branch
-  queries that must be sent to async tasks. For nullifiers, this is
-  `(pool_type, pool_identifier)`. For addresses, it is `()` since no extra parameters
-  are needed.
+Branch queries run concurrently. Each gets a clone of `BranchQueryConfig`, which
+holds the immutable parameters needed to construct the query. Address queries
+need no extra parameters, so their configuration is `()`.
 
 The `after_branch_iteration` hook allows the address sync module to implement gap-limit
 behavior: after each branch iteration, it checks if the provider has extended its
@@ -600,7 +597,7 @@ leaf:
 ### Address Balance Sync
 
 The address sync module (`platform/address_sync/`) implements `TrunkBranchSyncOps`
-as `AddressOps<P>` where `P: AddressProvider`.
+as `AddressSyncContext<'_, P>` where `P: AddressProvider`.
 
 The `AddressProvider` trait is implemented by wallets to supply:
 - The list of pending addresses to check
@@ -684,7 +681,7 @@ packages/rs-sdk/src/platform/
 │   │                 #   get_privacy_adjusted_leaves(), parallel execution
 │   └── tracker.rs    # KeyLeafTracker with reference counting
 ├── address_sync/
-│   ├── mod.rs        # AddressOps<P> impl, sync_address_balances(),
+│   ├── mod.rs        # AddressSyncContext<'_, P> impl, sync_address_balances(),
 │   │                 #   incremental_catch_up()
 │   ├── provider.rs   # AddressProvider trait
 │   └── types.rs      # AddressSyncConfig, AddressSyncResult, AddressFunds

@@ -178,7 +178,6 @@ fn should_restore_consumed_drain_operation_tombstones() {
                 },
             )
             .unwrap();
-        persister.flush(w).unwrap();
     }
     drop(persister);
     let reopened = reopen(&path);
@@ -539,7 +538,6 @@ fn should_restore_consumed_identity_top_ups_that_record_their_recipient() {
                 },
             )
             .unwrap();
-        persister.flush(w).unwrap();
     }
     drop(persister);
 
@@ -574,18 +572,16 @@ fn should_skip_a_conflicting_recipient_for_a_consumed_row_without_failing_the_st
         ..entry(outpoint, status)
     };
     let store = |rows: Vec<(OutPoint, AssetLockEntry)>| {
-        persister
-            .store(
-                w,
-                platform_wallet::changeset::PlatformWalletChangeSet {
-                    asset_locks: Some(AssetLockChangeSet {
-                        asset_locks: rows.into_iter().collect(),
-                        ..Default::default()
-                    }),
+        persister.store(
+            w,
+            platform_wallet::changeset::PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    asset_locks: rows.into_iter().collect(),
                     ..Default::default()
-                },
-            )
-            .and_then(|()| persister.flush(w))
+                }),
+                ..Default::default()
+            },
+        )
     };
     let mut consumed = unbound(paid, AssetLockStatus::Consumed);
     consumed.identity_recipient = Some(recipient);
@@ -814,36 +810,6 @@ fn should_read_a_completion_receipt_back_as_itself() {
     assert!(!persister.last_load_degradation().degraded);
 }
 
-/// Under `FlushMode::Manual` a stored lock is in the write buffer, not the
-/// committed table: the point read sees none until the flush.
-#[test]
-fn should_not_see_a_buffered_lock_until_its_flush() {
-    let (persister, _tmp, _path) = common::fresh_persister_with_mode(common::FlushMode::Manual);
-    let w = wid(0xAA);
-    ensure_wallet_meta(&persister, &w);
-    let buffered = op(0x42);
-    let mut cs = AssetLockChangeSet::default();
-    cs.asset_locks.insert(
-        buffered,
-        entry(buffered, AssetLockStatus::InstantSendLocked),
-    );
-    persister
-        .store(
-            w,
-            platform_wallet::changeset::PlatformWalletChangeSet {
-                asset_locks: Some(cs),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(persister.asset_lock_status(&w, &buffered).unwrap(), None);
-    persister.flush(w).unwrap();
-    assert_eq!(
-        persister.asset_lock_status(&w, &buffered).unwrap(),
-        Some(AssetLockStatus::InstantSendLocked)
-    );
-}
-
 fn store_locks(
     persister: &platform_wallet_storage::SqlitePersister,
     w: platform_wallet::wallet::platform_wallet::WalletId,
@@ -910,10 +876,6 @@ fn should_assign_only_the_identity_recipient_of_a_stored_row() {
             Some(PersistenceErrorKind::Constraint),
             "{refused:?}"
         );
-        assert!(
-            refused.left_buffer_committed(),
-            "a refusal after the buffer's commit dropped nothing: {refused:?}"
-        );
     }
     drop(persister);
 
@@ -930,41 +892,6 @@ fn should_assign_only_the_identity_recipient_of_a_stored_row() {
     );
     assert_eq!(locks[&0][&consumed].identity_recipient, None);
     assert!(!locks[&0].contains_key(&op(0x53)), "no row was inserted");
-}
-
-/// Under `FlushMode::Manual` an assignment first writes what was buffered
-/// before it, so a removal stored earlier (a sweep) lands first and the
-/// assignment finds no row, rather than the removal deleting a recipient
-/// reported as assigned. Nothing of a refused assignment stays buffered.
-#[test]
-fn should_write_buffered_changes_before_an_assignment() {
-    let (persister, _tmp, _path) = common::fresh_persister_with_mode(common::FlushMode::Manual);
-    let w = wid(0xB2);
-    ensure_wallet_meta(&persister, &w);
-    let swept = op(0x54);
-    let mut cs = AssetLockChangeSet::default();
-    cs.asset_locks
-        .insert(swept, unbound_entry(swept, AssetLockStatus::Broadcast));
-    store_locks(&persister, w, cs);
-    persister.flush(w).unwrap();
-    store_locks(
-        &persister,
-        w,
-        AssetLockChangeSet {
-            removed: [swept].into(),
-            ..Default::default()
-        },
-    );
-
-    let refused = persister
-        .assign_asset_lock_identity_recipient(w, swept, Identifier::from([0x33; 32]))
-        .expect_err("the swept row is gone");
-    assert!(
-        refused.left_buffer_committed(),
-        "the sweep before it was written, not dropped: {refused:?}"
-    );
-    assert!(!persister.buffer_has_changeset_for_test(&w));
-    assert_eq!(persister.asset_lock_status(&w, &swept).unwrap(), None);
 }
 
 fn platform_address_recipients(payee: u8) -> platform_wallet::changeset::PlatformAddressRecipients {
@@ -1257,7 +1184,6 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
                 },
             )
             .unwrap();
-        persister.flush(w).unwrap();
     }
     drop(persister);
 
@@ -1278,7 +1204,7 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
     );
 }
 
-/// A late live snapshot carrying the recipients, flushed after the
+/// A late live snapshot carrying the recipients, stored after the
 /// recipient-less `Consumed` one, leaves the row a folded write leaves: still
 /// consumed, with the recipients filled in and the higher minimum payout
 /// kept, so the tombstone is restored.
@@ -1305,7 +1231,6 @@ fn should_fill_late_recipients_on_a_consumed_row() {
                 },
             )
             .unwrap();
-        persister.flush(w).unwrap();
     }
     drop(persister);
 

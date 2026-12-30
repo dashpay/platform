@@ -135,6 +135,7 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_time_range_overlap_factor: None,
     max_time_range_ttl_seconds: None,
     min_time_range_ttl_drop_operations_per_write: None,
+    max_time_range_ttl_drops_per_block: None,
     min_document_ttl_seconds: None,
     max_document_ttl_seconds: None,
     max_document_expirations_per_block: 0,
@@ -156,4 +157,6 @@ pub const SYSTEM_LIMITS_V3: SystemLimits = SystemLimits {
     max_p2pqsh_keys: None,              // read only from protocol version 16
     max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
     max_temporary_classical_key_budget: None, // read only from protocol version 16
+    max_document_generated_bytes: None, // read only from protocol version 16
+    max_referenced_contracts_per_document: None, // read only from protocol version 16
 };

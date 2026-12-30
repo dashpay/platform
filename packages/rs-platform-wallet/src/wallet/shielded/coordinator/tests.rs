@@ -5,9 +5,10 @@ use crate::wallet::shielded::{
     activity::{
         compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
     },
+    dispatch::tests::RecordingHook,
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
-        record_pending_private_document_create, record_pending_token_purchase,
+        record_charged_fee, record_pending_private_document_create, record_pending_token_purchase,
         settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
@@ -2886,10 +2887,6 @@ impl PlatformWalletPersistence for RecordingPersistence {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
@@ -3367,6 +3364,66 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     drop(rounds);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pass copies the row it confirms and delivers the copy later. A fee proved in between, or
+/// while the host stores the copy, must be what the host is left with: no later scan finds it.
+#[tokio::test]
+async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
+    const FEE: u64 = 247_522_910;
+    for (case, proved_while_stored) in [("before the delivery", false), ("during it", true)] {
+        let dir = temp_dir(&format!("fee_after_copy_{proved_while_stored}"));
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let wallet_id: WalletId = [0x11; 32];
+        let id = SubwalletId::new(wallet_id, 0);
+        let recorder = Arc::new(RecordingPersistence::default());
+        let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+        let persister = WalletPersister::new(wallet_id, recorder.clone());
+        coordinator
+            .register_wallet(wallet_id, BTreeMap::from([(0, views)]), persister.clone())
+            .await
+            .unwrap();
+        let pending = fixtures::outgoing([0xF1; 32], ShieldedActivityKind::Shield, 1_000);
+        let confirmed = with_status(&pending, ShieldedActivityStatus::Confirmed, Some(2703));
+        coordinator
+            .store()
+            .write()
+            .await
+            .save_activity(id, &confirmed)
+            .unwrap();
+        let epoch = coordinator.store_epoch.watch();
+        let mut pass = ShieldedChangeSet::default();
+        pass.record_activity_entry(id, confirmed.clone());
+
+        let paid = ShieldedActivityEntry {
+            fee: Some(FEE),
+            ..confirmed.clone()
+        };
+        if proved_while_stored {
+            let store = Arc::clone(coordinator.store());
+            let paid = paid.clone();
+            *recorder.1.lock().unwrap() = Some(Box::new(move || {
+                if let Ok(mut store) = store.try_write() {
+                    store.save_activity(id, &paid).unwrap();
+                }
+            }));
+        } else {
+            let store = coordinator.store();
+            record_charged_fee(store, Some(&persister), id, &Some(pending), FEE).await;
+        }
+        coordinator.queue_pass_changeset(&epoch, pass).await;
+
+        let rounds = recorder.0.lock().unwrap();
+        let left = rounds
+            .iter()
+            .rev()
+            .find_map(|round| round.activity_entries.get(&id)?.last())
+            .unwrap();
+        assert_eq!(left, &paid, "proved {case}");
+        drop(rounds);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]
@@ -4183,6 +4240,328 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A shielded transfer's bytes, built on `anchor`.
+fn transfer_bytes(anchor: [u8; 32]) -> Vec<u8> {
+    StateTransition::from(ShieldedTransferTransitionV0 {
+        actions: vec![],
+        value_balance: 0,
+        anchor,
+        proof: vec![],
+        binding_signature: [0; 64],
+    })
+    .serialize_to_bytes()
+    .unwrap()
+}
+
+/// A spend saved before a crash or a cancelled send, whose hook never
+/// accepted it, is held until its anchor is pruned: a sync pass whose
+/// hook doesn't admit it never re-sends it, and once a set proves the
+/// anchor pruned the release frees its note and drops its record, so it
+/// is never sent.
+#[tokio::test]
+async fn should_hold_a_never_admitted_spend_until_its_anchor_is_pruned() {
+    let dir = temp_dir("never_admitted");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let nullifier = [0xCAu8; 32];
+    let anchor = [0xCBu8; 32];
+    let activity_id = [0xCCu8; 32];
+    let st_bytes = transfer_bytes(anchor);
+    {
+        let mut store = coordinator.store.write().await;
+        store.mark_pending(id, &nullifier).expect("reserved");
+        store
+            .set_pending_spend(id, &nullifier, anchor, activity_id, Some(10))
+            .expect("armed");
+        store
+            .arm_redrive(
+                id,
+                PendingRedrive {
+                    anchor_height: Some(10),
+                    ..fixtures::redrive(activity_id, anchor, vec![nullifier], st_bytes)
+                },
+            )
+            .expect("saved");
+    }
+    let hook = RecordingHook::new(false);
+    let pass = |recorded: HashSet<[u8; 32]>| {
+        let coordinator = &coordinator;
+        let hook = &hook;
+        async move {
+            super::super::operations::redrive_pending_spends(
+                &coordinator.sdk,
+                &coordinator.store,
+                Some(hook),
+                id,
+                &recorded,
+                10,
+                &CancellationToken::new(),
+            )
+            .await;
+        }
+    };
+
+    pass([anchor].into_iter().collect()).await;
+    assert_eq!(hook.asked().len(), 1);
+    let held = coordinator
+        .store
+        .read()
+        .await
+        .pending_redrives(id)
+        .expect("records");
+    assert_eq!(held.len(), 1, "held while its anchor is recorded");
+    assert_eq!(held[0].attempts, 0, "never sent");
+
+    let snapshot = coordinator
+        .store
+        .read()
+        .await
+        .stale_pending_spends(id)
+        .expect("stale_pending_spends")
+        .into_iter()
+        .map(|spend| (id, spend))
+        .collect::<Vec<_>>();
+    assert_eq!(snapshot.len(), 1, "its note stays reserved");
+    coordinator
+        .release_stranded_spends(
+            &coordinator.epoch_watch(),
+            snapshot,
+            PrunedAnchorEvidence {
+                recorded: &HashSet::new(),
+                height: 10,
+                scan_covered_height: Some(10),
+                heightless: None,
+            },
+        )
+        .await;
+    let store = coordinator.store.read().await;
+    assert!(store.stale_pending_spends(id).expect("stale").is_empty());
+    assert!(store.pending_redrives(id).expect("records").is_empty());
+    drop(store);
+
+    pass([anchor].into_iter().collect()).await;
+    assert_eq!(hook.asked().len(), 1, "released, it is never offered again");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync pass asks the coordinator's hook to admit each saved note spend
+/// it would re-broadcast, and sends none it refuses.
+#[tokio::test]
+async fn should_put_each_re_broadcast_of_a_sync_pass_to_the_coordinators_hook() {
+    use drive_proof_verifier::types::{
+        NoParamQuery, ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
+    };
+
+    const SET_HEIGHT: u64 = 50;
+    let anchor = [0xD2u8; 32];
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    let count = 2048
+        * u32::from(
+            sdk.version()
+                .drive_abci
+                .query
+                .shielded_queries
+                .max_query_chunks,
+        );
+    for chunk in 0..16 {
+        sdk.mock()
+            .expect_fetch(
+                ShieldedEncryptedNotesQuery {
+                    start_index: u64::from(count) * chunk,
+                    count,
+                },
+                Some(ShieldedEncryptedNotes {
+                    notes: Vec::new(),
+                    total_count: 0,
+                }),
+            )
+            .await
+            .expect("an empty chunk");
+    }
+    sdk.mock()
+        .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
+        .await
+        .expect("the anchor set");
+    sdk.mock()
+        .set_response_height_of::<ShieldedAnchors>(SET_HEIGHT)
+        .set_response_height_of::<ShieldedEncryptedNotes>(SET_HEIGHT);
+
+    let dir = temp_dir("pass_asks_hook");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("tree.sqlite");
+    let coordinator = NetworkShieldedCoordinator::new(
+        Arc::new(sdk),
+        Network::Testnet,
+        db_path.clone(),
+        fixtures::open_store(&db_path),
+    );
+    let wallet_id: WalletId = [0x11; 32];
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0u32, views)]),
+            WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .expect("register wallet");
+    let hook = Arc::new(RecordingHook::new(false));
+    coordinator
+        .set_shielded_dispatch(Arc::clone(&hook) as _)
+        .expect("set");
+    let id = SubwalletId::new(wallet_id, 0);
+    let nullifier = [0xD1u8; 32];
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .save_note(
+                id,
+                &ShieldedNote {
+                    position: 0,
+                    cmx: [0xD0; 32],
+                    nullifier,
+                    block_height: 1,
+                    is_spent: false,
+                    value: 1_000,
+                    note_data: vec![0u8; 115],
+                },
+            )
+            .expect("note");
+        store.mark_pending(id, &nullifier).expect("reserved");
+        store
+            .set_pending_spend(id, &nullifier, anchor, [0xD3; 32], Some(SET_HEIGHT - 5))
+            .expect("anchored");
+        store
+            .arm_redrive(
+                id,
+                PendingRedrive {
+                    anchor_height: Some(SET_HEIGHT - 5),
+                    ..fixtures::redrive([0xD3; 32], anchor, vec![nullifier], transfer_bytes(anchor))
+                },
+            )
+            .expect("record");
+    }
+
+    coordinator.sync(true, &CancellationToken::new()).await;
+
+    assert_eq!(hook.asked().len(), 1, "asked once");
+    let store = coordinator.store().read().await;
+    let records = store.pending_redrives(id).expect("records");
+    assert_eq!(records.len(), 1, "the record stays");
+    assert_eq!(records[0].attempts, 0, "not admitted, not sent");
+    assert!(
+        store.get_unspent_notes(id).expect("notes").is_empty(),
+        "its note stays reserved"
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record saved before records carried their anchor's height, its tries used up by a version
+/// that stopped after them: the first sync pass notes the height of a set that holds the anchor,
+/// and the passes from the next stretch of blocks on send the spend again.
+#[tokio::test]
+async fn should_send_an_old_exhausted_spend_again_in_a_later_sync_pass() {
+    use crate::broadcast_outcome::test_sdks::sdk_accepting;
+    use crate::wallet::shielded::rebroadcast_pace::{MAX_REBROADCASTS, REBROADCAST_REFILL_BLOCKS};
+    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use drive_proof_verifier::types::{
+        NoParamQuery, ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
+    };
+
+    const FIRST_HEIGHT: u64 = 50;
+    let tries = u32::try_from(MAX_REBROADCASTS).unwrap();
+    let anchor = [0xD2u8; 32];
+    let nullifier = [0xD1u8; 32];
+    let activity_id = [0xD3u8; 32];
+    let transition = StateTransition::from(ShieldedTransferTransitionV0 {
+        actions: vec![],
+        value_balance: 0,
+        anchor,
+        proof: vec![],
+        binding_signature: [0; 64],
+    });
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    let id = SubwalletId::new([0x11; 32], 0);
+    let dir = temp_dir("old_exhausted_spend");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let mut store = fixtures::open_store(dir.join("tree.sqlite"));
+        store
+            .arm_redrive(
+                id,
+                PendingRedrive {
+                    attempts: tries,
+                    ..fixtures::redrive(
+                        activity_id,
+                        anchor,
+                        vec![nullifier],
+                        transition.serialize_to_bytes().unwrap(),
+                    )
+                },
+            )
+            .unwrap();
+    }
+
+    for (height, sent, attempts) in [
+        (FIRST_HEIGHT, 0, tries),
+        (FIRST_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1, 0, tries),
+        (FIRST_HEIGHT + REBROADCAST_REFILL_BLOCKS, 1, tries + 1),
+    ] {
+        let mut sdk = sdk_accepting(&transition);
+        let count = 2048
+            * u32::from(
+                sdk.version()
+                    .drive_abci
+                    .query
+                    .shielded_queries
+                    .max_query_chunks,
+            );
+        for chunk in 0..16 {
+            sdk.mock()
+                .expect_fetch(
+                    ShieldedEncryptedNotesQuery {
+                        start_index: u64::from(count) * chunk,
+                        count,
+                    },
+                    Some(ShieldedEncryptedNotes {
+                        notes: Vec::new(),
+                        total_count: 0,
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+        sdk.mock()
+            .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
+            .await
+            .unwrap();
+        sdk.mock().set_response_height(height);
+        let coordinator = coordinator_with_one_wallet_on(&dir, sdk.clone()).await;
+
+        coordinator.sync(true, &CancellationToken::new()).await;
+
+        assert_eq!(
+            sdk.mock().request_count(&request).await,
+            sent,
+            "at height {height}"
+        );
+        let store = coordinator.store.read().await;
+        let records = store.pending_redrives(id).unwrap();
+        assert_eq!(records.len(), 1, "at height {height}");
+        assert_eq!(records[0].attempts, attempts, "at height {height}");
+        assert_eq!(records[0].anchor_height, Some(FIRST_HEIGHT));
+        assert_eq!(
+            store.stale_pending_spends(id).unwrap().len(),
+            1,
+            "its note stays reserved"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_set() {
     use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind};
@@ -4875,7 +5254,6 @@ fn host_statuses(
 ) -> Vec<ShieldedActivityStatus> {
     host.committed(&id.wallet_id)
         .into_iter()
-        .chain(host.buffered(&id.wallet_id))
         .flat_map(|changeset| changeset.shielded)
         .flat_map(|shielded| shielded.activity_entries.into_iter())
         .filter(|(owner, _)| *owner == id)
@@ -5342,12 +5720,11 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A host that buffers its writes answers a store before the row is on disk. The spend's saved
-/// record is dropped only once the Confirmed row is: when the flush fails, the record stays.
+/// The spend's saved record is dropped only once its Confirmed row is stored.
 #[tokio::test]
 async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_on_disk() {
-    for flush_fails in [false, true] {
-        let dir = temp_dir("confirmed_row_buffered");
+    for refused in [false, true] {
+        let dir = temp_dir("confirmed_row_refused");
         let (coordinator, host, id, _, row) =
             coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
         let record = saved_transfer(vec![LEFT_INPUT_NF], row.id);
@@ -5357,8 +5734,8 @@ async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_o
             store.arm_redrive(id, record.clone()).unwrap();
             store.get_note(id, &LEFT_INPUT_NF).unwrap().unwrap()
         };
-        if flush_fails {
-            host.fail_next_write(crate::changeset::PersistenceErrorKind::Transient);
+        if refused {
+            host.fail_next_store(crate::changeset::PersistenceErrorKind::Transient);
         }
         settle_affected_state_spend(
             coordinator.store(),
@@ -5386,8 +5763,8 @@ async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_o
             .await
             .pending_redrives(id)
             .unwrap();
-        assert_eq!(confirmed_on_disk, !flush_fails);
-        assert_eq!(records, if flush_fails { vec![record] } else { vec![] });
+        assert_eq!(confirmed_on_disk, !refused);
+        assert_eq!(records, if refused { vec![record] } else { vec![] });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -5591,5 +5968,51 @@ async fn should_sweep_every_account_whose_derivation_ran_when_another_account_s_
         row_status(&coordinator, second, &second_row.id).await,
         ShieldedActivityStatus::Failed
     );
+}
+
+#[tokio::test]
+async fn should_store_a_note_the_host_refused_before_the_position_that_covers_it() {
+    let dir = temp_dir("refused_note");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let views = coordinator.accounts.read().await[&id].clone();
+    let host = Arc::new(RecordingPersister::new());
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0, views)]),
+            fixtures::writer(wallet_id, &host),
+        )
+        .await
+        .unwrap();
+    host.clear_stored();
+    let epoch = coordinator.store_epoch.watch();
+    let note = fixtures::note([0x21; 32], [0x22; 32], 1_000, vec![]);
+    let mut found = ShieldedChangeSet::default();
+    found.record_note(id, note.clone());
+    found.record_synced_index(id, 1);
+    let mut later = ShieldedChangeSet::default();
+    later.record_synced_index(id, 2);
+
+    host.fail_next_store(PersistenceErrorKind::Transient);
+    coordinator.queue_pass_changeset(&epoch, found).await;
+    assert!(host.committed(&wallet_id).is_empty());
+    coordinator.queue_pass_changeset(&epoch, later).await;
+
+    let committed: Vec<ShieldedChangeSet> = host
+        .committed(&wallet_id)
+        .into_iter()
+        .filter_map(|changeset| changeset.shielded)
+        .collect();
+    assert_eq!(committed.len(), 2);
+    assert_eq!(
+        committed[0].notes_saved[&id]
+            .iter()
+            .map(|saved| saved.nullifier)
+            .collect::<Vec<_>>(),
+        [note.nullifier]
+    );
+    assert_eq!(committed[1].synced_indices[&id], 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

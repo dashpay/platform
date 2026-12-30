@@ -376,7 +376,7 @@ An entry of a private type whose `entrySize` is `E` bytes is
 | Offset | Length | Field |
 | --- | --- | --- |
 | 0 | 16 | `tag`, in clear |
-| 16 | 16 | `salt`, in clear, 16 fresh random bytes |
+| 16 | 16 | `salt`, in clear, 16 fresh random bytes, or computed by the type's own rule ([Writing](#writing)) |
 | 32 | `E - 32` | ChaCha20-Poly1305(`k`, nonce 0, `aad`, plaintext), with its 16-byte tag |
 
 ```text
@@ -476,10 +476,17 @@ the entry, a failed read) holds `H`, and so the documents, back with it.
 Read the bucket you write to, to the current height, first, and take the
 highest counter seen there from your identity under that application key plus
 one, or 0. A writer reads only that bucket, not the type's other buckets.
-Use a fresh salt for every entry, a retry included. Write under an exchange
-only once a proof shows it appended: an entry appended in a block before its
-exchange's may be passed over by a reader that judged it before reading that
-exchange. The one exception is an entry sent in the same transition as its
+Use a fresh random salt for every entry, a retry included, unless the type has a
+rule of its own that computes it. Such a rule takes the exchange ID, the bucket,
+the counter and the payload under a secret only the writer holds, so two
+payloads at one counter never share a salt, and the writer can tell its own
+entries from those the other party writes in its direction. DashPay's
+`privateContactRequestV2` has one
+([Contacts](../../book/src/dashpay/contacts.md#what-a-sender-puts-into-a-privatecontactrequestv2)).
+
+Write under an exchange only once a proof shows it appended: an entry appended
+in a block before its exchange's may be passed over by a reader that judged it
+before reading that exchange. The one exception is an entry sent in the same transition as its
 exchange ([What the chain stores](#what-the-chain-stores)). Both land in one
 block or neither does, so a reader that judges the entry has read the
 exchange. The writer still takes the risk described there, that both readers

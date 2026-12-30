@@ -18,9 +18,13 @@ async fn should_enforce_contract_bounds_in_execution_and_preserve_paid_failure_n
         "disabled",
         "mixed",
     ] {
-        let version = PlatformVersion::latest();
+        let version = if case == "mixed" {
+            PlatformVersion::get(15).unwrap()
+        } else {
+            PlatformVersion::latest()
+        };
         let platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let (mut identity, signer, signing_key) =
@@ -149,7 +153,7 @@ async fn should_enforce_contract_bounds_in_execution_and_preserve_paid_failure_n
             .unwrap();
         let execution = &result.execution_results()[0];
         match case {
-            // Protocol 14 still limits batches to one member; mixed batches must
+            // Protocol 15 limits batches to one member; mixed batches must
             // fail at basic validation before any bounds checks or fees.
             "mixed" => {
                 assert!(

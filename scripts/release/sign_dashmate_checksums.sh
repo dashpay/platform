@@ -361,6 +361,10 @@ gh release download "${TAG}" --repo "${REPO}" "${patterns[@]}" --dir "${DIR}" \
 # Every line, strictly, against the bytes downloaded: a missing package or other bytes fail.
 ( cd "${DIR}" && "${sha256[@]}" --check --strict SHA256SUMS ) || fail "the packages of ${TAG} do not match its SHA256SUMS"
 
+# Derive the installation permission from the approved local commit before either signing prompt.
+node "${SCRIPT_DIR}/release_metadata.mjs" "$COMMIT" "${TAG#v}" "${DIR}/dashmate-release.json" \
+  || fail "cannot verify release metadata against $COMMIT. Run git fetch and check the release files"
+
 # Checked again before signing, since the downloads can take a while.
 check_same_run fail "the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS was being signed; run this again"
 

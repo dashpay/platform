@@ -5,11 +5,12 @@ package org.dashfoundation.dashsdk.ffi
  * lifecycle and per-wallet accessors — mirrors
  * `rs-unified-sdk-jni/src/wallet_manager.rs`.
  *
- * [nativeCreate] takes the SDK handle plus the two Kotlin bridge objects
- * (persistence + event), builds the native persistence / event vtables
- * with boxed `GlobalRef` contexts, hands them — **with ownership** (the
- * vtables carry a `release_fn`) — to `platform_wallet_manager_create_with_sdk`,
- * and returns a boxed **bundle** pointer as a `jlong`. The native manager
+ * [nativeCreate] takes the SDK handle plus the Kotlin bridge objects
+ * (persistence, event, and optionally the pending operation store), builds
+ * the native vtables with boxed `GlobalRef` contexts, hands them — **with
+ * ownership** (the vtables carry a `release_fn`) — to
+ * `platform_wallet_manager_create_with_sdk_and_options`, and returns a
+ * boxed **bundle** pointer as a `jlong`. The native manager
  * frees each context box exactly once, when its last worker reference
  * drops; [nativeDestroy] shuts the manager down (bounded quiesce + join
  * of every callback-firing task) and a worker that straggles past it
@@ -33,12 +34,17 @@ internal object WalletManagerNative {
      *   [SdkNative.createAdaptive].
      * @param persistenceBridge the persistence callback receiver.
      * @param eventBridge the wallet-event / error receiver.
+     * @param pendingOperationStore where the manager keeps pending
+     *   operations, or null to keep them in memory (a restart then forgets
+     *   them). Native code owns its reference from the moment it reads the
+     *   store's table, also when the create then fails.
      * @return non-zero bundle handle, or 0 after a thrown exception.
      */
     external fun nativeCreate(
         sdkHandle: Long,
         persistenceBridge: NativePersistenceBridge,
         eventBridge: NativeWalletEventBridge,
+        pendingOperationStore: NativePendingOperationStoreBridge?,
     ): Long
 
     /** The raw manager `Handle` for a bundle (for sync / accessor calls). */
@@ -118,6 +124,27 @@ internal object WalletManagerNative {
     external fun createWalletFromMnemonicWithBirthHeight(
         managerHandle: Long,
         mnemonic: String,
+        network: Int,
+        createDefaultAccounts: Boolean,
+        hasBirthHeightOverride: Boolean,
+        birthHeightOverride: Int,
+        outWalletHandle: LongArray,
+        outWalletId: ByteArray,
+    )
+
+    /**
+     * [createWalletFromMnemonicWithBirthHeight] with the wallet's BIP-39
+     * [passphrase] (the "25th word"), taken as typed
+     * (`platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`).
+     * `null` or empty creates the wallet of the phrase alone; any other value
+     * creates a different wallet with a different id. Rust does not keep the
+     * passphrase and refuses one of 1024 UTF-8 bytes or more; one with a NUL
+     * is refused before the create (`InvalidParameter`).
+     */
+    external fun createWalletFromMnemonicWithPassphrase(
+        managerHandle: Long,
+        mnemonic: String,
+        passphrase: String?,
         network: Int,
         createDefaultAccounts: Boolean,
         hasBirthHeightOverride: Boolean,
@@ -791,6 +818,63 @@ internal object WalletManagerNative {
         coreSignerHandle: Long,
     ): ByteArray
 
+    /**
+     * The Platform addresses a tracked asset lock recorded when an external
+     * funding built it, as the recipient blob of
+     * [walletFundFromAssetLockTyped] in the wallet's order, or null when it
+     * records none or is not tracked; binds
+     * `platform_wallet_get_asset_lock_platform_address_recipients`.
+     */
+    external fun walletAssetLockPlatformAddressRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): ByteArray?
+
+    /**
+     * Resume an external Platform-address funding to the recipients its
+     * tracked lock recorded, without naming them; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * Same changeset blob return as [walletResumeFundFromAssetLock].
+     */
+    external fun walletResumeFundFromAssetLockToRecordedRecipients(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * Whether the external Platform-address funding tracked at the outpoint
+     * can no longer be paid; binds
+     * `platform_address_wallet_external_funding_is_unpayable`. Asks the
+     * network and blocks.
+     */
+    external fun walletExternalFundingIsUnpayable(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean
+
+    /**
+     * Take back an external Platform-address funding that can no longer be
+     * paid; binds
+     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * [confirmedRecipientsBlob] is the recipient blob of
+     * [walletFundFromAssetLockTyped]. Same changeset blob return as
+     * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
+     * so is empty here.
+     */
+    external fun walletRefundUnpayableExternalFunding(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
     /**
@@ -1086,15 +1170,15 @@ internal object WalletManagerNative {
     external fun spvStop(managerHandle: Long)
 
     /**
-     * The proTxHashes of every masternode in the current-tip deterministic
+     * The proTxHashes of every masternode in the accepted local deterministic
      * masternode list whose voting-key hash matches the 20-byte [votingKeyId]
      * (hash160 of a voting public key), as a flat `byte[]` of concatenated
      * 32-byte proTxHashes (internal byte order) — the caller splits into
      * 32-byte rows. Replaces dashj's
      * `MasternodeListManager.getMasternodesByVotingKey(votingKeyId)` used by
-     * contested-username voting. Returns an EMPTY (non-null) `byte[]` when the
-     * masternode list hasn't synced (SPV client not running / DML unavailable)
-     * or no masternode uses the key; throws only on a structural FFI error.
+     * contested-username voting. An empty array means no matching entry.
+     * Throws if the list is unavailable or fails SPV's freshness checks,
+     * or if the FFI call fails.
      * JNI symbol:
      * `Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_masternodesByVotingKey`;
      * bridges `platform_wallet_manager_masternodes_by_voting_key`.

@@ -128,6 +128,52 @@ describe('identities', () => {
     expect(native.registerIdentityWithFunding.mock.calls[0][2].keys).toBe(set.keys);
   });
 
+  it.each([
+    ['classical DashPay', 'prepareClassicalDashPayKeys', classicalDashPayRows],
+    ['key exchange', 'prepareKeyExchangeKeys', keyExchangeRows],
+  ] as const)('should pass the prepared %s keys to an identity update unchanged', async (_kind, prepare, rowsOf) => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    const rows = rowsOf();
+    native[prepare].mockResolvedValueOnce(rows);
+    native.updateIdentity.mockResolvedValueOnce(undefined);
+
+    const prepared = await api[prepare]('m', 'aa'.repeat(32), 'bb'.repeat(32));
+    await api.updateIdentity('m', 'aa'.repeat(32), 'bb'.repeat(32), {
+      addPublicKeys: prepared,
+      disablePublicKeyIds: [],
+    });
+
+    const args = native.updateIdentity.mock.calls[0][3];
+    expect(args.addPublicKeys).toBe(rows);
+    expect(args.addPublicKeys).toStrictEqual(rowsOf());
+  });
+
+  it("should reject a preparation of classical DashPay keys with the wallet's refusal unchanged", async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    const message = 'the network would refuse the keys in an identity update';
+    native.prepareClassicalDashPayKeys.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message,
+      userInfo: {
+        domain: 'wallet',
+        code: 119,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'notSent',
+        heldAssetLock: null,
+        retryable: false,
+        message,
+      },
+    });
+
+    const error = await api
+      .prepareClassicalDashPayKeys('m', 'aa'.repeat(32), 'bb'.repeat(32))
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ domain: 'wallet', code: 119, delivery: 'notSent', retryable: false });
+  });
+
   it("should register a provisioned identity's keys at the slot the wallet picked, unchanged", async () => {
     const native = nativeModuleOf('DashSdkIdentities');
     const provisioned: ProvisionedIdentity = {
@@ -284,4 +330,42 @@ function preparedKeySet(identityIndex: number): NewIdentityKeySet {
     takesClassicalDashPayKeys: false,
     fundingMinimumCredits: '1000',
   };
+}
+
+/** The classical DashPay pair, as `prepareClassicalDashPayKeys` returns it for an identity with keys 0 to 5. */
+function classicalDashPayRows(): IdentityKey[] {
+  return [1, 2].map((purpose) => ({
+    keyId: 5 + purpose,
+    keyType: 0,
+    purpose,
+    securityLevel: 3,
+    publicKey: '02'.concat(`c${purpose}`.repeat(32)),
+    readOnly: false,
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'cc'.repeat(32),
+      documentTypeName: 'contactRequest',
+    },
+    totalBudget: null,
+    expiresAt: null,
+  }));
+}
+
+/** The keys for key exchanges, as `prepareKeyExchangeKeys` returns them for an identity with keys 0 to 5. */
+function keyExchangeRows(): IdentityKey[] {
+  return [
+    { keyId: 6, keyType: 13, purpose: 2, publicKey: '04'.repeat(1233) },
+    { keyId: 7, keyType: 10, purpose: 0, publicKey: '03'.repeat(49) },
+  ].map((role) => ({
+    ...role,
+    securityLevel: 3,
+    readOnly: false,
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'dd'.repeat(32),
+      documentTypeName: 'keyExchange',
+    },
+    totalBudget: null,
+    expiresAt: null,
+  }));
 }

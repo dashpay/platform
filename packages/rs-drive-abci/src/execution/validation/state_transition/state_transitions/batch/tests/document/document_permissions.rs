@@ -1904,6 +1904,72 @@ mod document_permissions_tests {
         );
     }
 
+    /// The author's badge or item, priced at `price` when there is one
+    async fn priced(setup: &mut Setup, type_name: &str, price: Option<Credits>) -> Document {
+        let properties: &[(&str, Value)] = match type_name {
+            "badge" => &[("name", "Gold".into())],
+            _ => &[("name", "Lamp".into()), ("notes", "new".into())],
+        };
+        let (document, result) = setup.create(Who::Author, type_name, properties).await;
+        assert_successful(&result, "anyone creates it");
+        if let Some(price) = price {
+            let result = setup
+                .update_price_of(Who::Author, type_name, &document, price)
+                .await;
+            assert_successful(&result, "its owner prices it");
+        }
+        setup
+            .stored(type_name, document.id())
+            .expect("the document")
+    }
+
+    /// A badge names the editors as buyers and no rule of an item grants a purchase. A price of 0
+    /// is a listing like any other: it is free to those the rules let buy, and to no one else.
+    /// Without a price, a stranger who may turn out to be an editor is told that a badge is not
+    /// for sale, as the roles are read after the listing.
+    #[tokio::test]
+    async fn should_sell_at_zero_only_to_those_a_purchase_rule_permits() {
+        const NOT_FOR_SALE: u32 = 40108;
+        const NOT_PERMITTED: u32 = 40156;
+
+        for (type_name, price, who, refusal) in [
+            ("badge", Some(0), Who::Editor, None),
+            ("badge", Some(0), Who::Stranger, Some(NOT_PERMITTED)),
+            ("badge", None, Who::Editor, Some(NOT_FOR_SALE)),
+            ("badge", None, Who::Stranger, Some(NOT_FOR_SALE)),
+            ("item", Some(0), Who::Editor, Some(NOT_PERMITTED)),
+            ("item", Some(0), Who::Stranger, Some(NOT_PERMITTED)),
+            ("item", None, Who::Editor, Some(NOT_PERMITTED)),
+        ] {
+            let mut setup = Setup::new().await;
+            let document = priced(&mut setup, type_name, price).await;
+            let buyer = setup.member(who).id;
+
+            let result = setup
+                .purchase(who, type_name, &document, price.unwrap_or_default())
+                .await;
+
+            let case = format!("a {type_name} priced at {price:?} for {buyer}");
+            let stored = setup
+                .stored(type_name, document.id())
+                .expect("the document");
+            match (result.execution_results().as_slice(), refusal) {
+                ([StateTransitionExecutionResult::SuccessfulExecution { .. }], None) => {
+                    assert_eq!(stored.owner_id(), buyer, "{case}");
+                    assert_eq!(stored.get("$price"), None, "{case}");
+                }
+                (
+                    [StateTransitionExecutionResult::PaidConsensusError { error, .. }],
+                    Some(refusal),
+                ) => {
+                    assert_eq!(error.code(), refusal, "{case}: {error}");
+                    assert_eq!(stored, document, "{case}");
+                }
+                (other, _) => panic!("{case}: got {other:?}"),
+            }
+        }
+    }
+
     /// Check tx validates no state of an unsponsored price update, so the role lookup the
     /// block's decision makes is not in its estimate: check tx reserves an allowance for the
     /// one leaf of `@editors`, which `editorsBroker` names. An editor holding the estimate but
@@ -2640,8 +2706,8 @@ mod document_permissions_tests {
             .processing_fee;
         assert_eq!(
             bounds,
-            allowance + estimated_fetch,
-            "one allowance for the leaf and the estimated fetch of one other contract"
+            2 * allowance + estimated_fetch,
+            "allowances for the create and the leaf plus the estimated fetch of one other contract"
         );
         let (registry_fetch, _) = platform
             .drive

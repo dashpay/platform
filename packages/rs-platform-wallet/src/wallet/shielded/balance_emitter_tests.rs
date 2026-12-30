@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState},
-    balance_emitter::spawn_balance_emitter,
+    balance_emitter::run_balance_emitter,
     cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET},
     operations::mark_notes_pending,
     NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
@@ -104,14 +104,14 @@ impl Emitter {
     ) -> Self {
         let (sender, updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        let join = spawn_balance_emitter(
+        let join = tokio::spawn(run_balance_emitter(
             Arc::clone(coordinator),
             Arc::new(move |update: &ShieldedBalanceUpdate| {
                 before_delivery(update);
                 let _ = sender.send(update.clone());
             }),
             cancel.clone(),
-        );
+        ));
         Self {
             updates,
             cancel,
@@ -422,11 +422,11 @@ async fn should_keep_emitting_to_other_handlers_after_one_panics() {
         Arc::new(ChannelHandler(sender)) as Arc<dyn PlatformEventHandler>,
     ]));
     let cancel = CancellationToken::new();
-    let join = spawn_balance_emitter(
+    let join = tokio::spawn(run_balance_emitter(
         Arc::clone(&coordinator),
         Arc::new(move |update: &ShieldedBalanceUpdate| events.on_shielded_balance_changed(update)),
         cancel.clone(),
-    );
+    ));
     let mut emitter = Emitter {
         updates,
         cancel,
@@ -488,6 +488,42 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     let released = emitter.next().await;
     assert_eq!(ordinary_credits(&released), 100);
     assert_eq!(released.revision, reserved.revision + 1);
+    emitter.stop().await;
+}
+
+/// A payment that lands spends notes that were held already: only the held amount changes, and a
+/// host must still hear of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_emit_when_only_the_held_amount_changes() {
+    let coordinator = coordinator(&tree_path());
+    let wallet = [4; 32];
+    let id = SubwalletId::new(wallet, 0);
+    register(&coordinator, wallet, &[0]).await;
+    coordinator.mark_hydrated(wallet, true).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store.save_note(id, &note(1, 100)).unwrap();
+        store.save_note(id, &note(2, 7)).unwrap();
+    }
+    let mut emitter = Emitter::start(&coordinator);
+    let amounts = |update: &ShieldedBalanceUpdate| match &update.state {
+        ShieldedLocalBalanceState::Ready(snapshot) => {
+            let balance = snapshot.ordinary_balance().unwrap();
+            (balance.spendable_credits, balance.reserved_credits)
+        }
+        other => panic!("expected a ready ledger, got {other:?}"),
+    };
+    assert_eq!(amounts(&emitter.next().await), (107, 0));
+
+    let store = coordinator.store();
+    store.write().await.mark_pending(id, &[1; 32]).unwrap();
+    let held = emitter.next().await;
+    assert_eq!(amounts(&held), (7, 100));
+
+    assert!(store.write().await.mark_spent(id, &[1; 32]).unwrap());
+    let landed = emitter.next().await;
+    assert_eq!(amounts(&landed), (7, 0));
+    assert_eq!(landed.revision, held.revision + 1);
     emitter.stop().await;
 }
 

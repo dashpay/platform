@@ -142,6 +142,8 @@ fn wallet_drain_result(
 }
 
 /// Estimate a pooled drain without deriving addresses, signing or reserving inputs.
+/// Priced at the network's protocol version, which one proved read learns first
+/// when no answer has shown it yet.
 ///
 /// # Safety
 /// `wallet_id_bytes` points to 32 readable bytes; `out_preview` is writable.

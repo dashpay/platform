@@ -67,6 +67,35 @@ enum DashSdkSyncArguments {
         default: throw DashSdkBridgeError("\(name) must be 'owner' or 'transfer'")
         }
     }
+
+    /// `MasternodeKeyRole` from its contract name
+    /// (`DashSdkSyncMarshal.keyRoleName`). A name this version does not know
+    /// is refused here; which roles a call takes is Rust's to say.
+    static func keyRole(_ text: String, _ name: String) throws -> MasternodeKeyRole {
+        guard let role = MasternodeKeyRole.allCases.first(where: { DashSdkSyncMarshal.keyRoleName($0) == text })
+        else {
+            let names = MasternodeKeyRole.allCases.map { "'\(DashSdkSyncMarshal.keyRoleName($0))'" }
+            throw DashSdkBridgeError("\(name) must be one of \(names.joined(separator: ", "))")
+        }
+        return role
+    }
+
+    /// A required array of `MasternodeKeyRole` names, as the set the Swift
+    /// SDK takes.
+    static func keyRoles(_ value: Any?, _ name: String) throws -> Set<MasternodeKeyRole> {
+        guard let given = DashSdkArguments.given(value) else {
+            throw DashSdkBridgeError("\(name) is required")
+        }
+        guard let elements = given as? NSArray else {
+            throw DashSdkBridgeError("\(name) must be an array")
+        }
+        var roles = Set<MasternodeKeyRole>()
+        for (index, element) in elements.enumerated() {
+            let elementName = "\(name)[\(index)]"
+            roles.insert(try keyRole(try DashSdkArguments.string(element, elementName), elementName))
+        }
+        return roles
+    }
 }
 
 /// The Swift SDK's sync, ban list and masternode values as the plain shapes
@@ -226,5 +255,85 @@ enum DashSdkSyncMarshal {
         case .owner: return "owner"
         case .transfer: return "transfer"
         }
+    }
+
+    // MARK: - Tracked masternodes
+
+    /// `MasternodeKeyRole`, the name `DashSdkSyncArguments.keyRole` reads back.
+    static func keyRoleName(_ role: MasternodeKeyRole) -> String {
+        switch role {
+        case .owner: return "owner"
+        case .voting: return "voting"
+        case .operator: return "operator"
+        case .platformNode: return "platformNode"
+        case .ownerPayout: return "ownerPayout"
+        case .operatorPayout: return "operatorPayout"
+        }
+    }
+
+    /// `MasternodeLocatorMatchKind`.
+    static func matchKind(_ kind: MasternodeLocatorMatchKind) -> String {
+        switch kind {
+        case .proTxHash: return "proTxHash"
+        case .serviceAddress: return "serviceAddress"
+        case .key: return "key"
+        }
+    }
+
+    /// `MasternodePlatformLookup`.
+    static func platformLookup(_ lookup: MasternodePlatformLookup) -> String {
+        switch lookup {
+        case .notNeeded: return "notNeeded"
+        case .notRequested: return "notRequested"
+        case .done: return "done"
+        case .unavailable: return "unavailable"
+        }
+    }
+
+    /// `MasternodeKeyVerification`.
+    static func keyVerification(_ verification: MasternodeKeyVerification) -> String {
+        switch verification {
+        case .matches: return "matches"
+        case .doesNotMatch: return "doesNotMatch"
+        case .unverifiable: return "unverifiable"
+        }
+    }
+
+    /// `NativeMasternodeLocateMatch`. `proTxHash` keeps the wire order the
+    /// tracking calls take, as `masternode` writes it.
+    static func locateMatch(_ match: MasternodeLocateMatch) -> [String: Any] {
+        [
+            "proTxHash": DashSdkMarshal.hex(match.proTxHash),
+            "serviceAddress": DashSdkMarshal.orNull(match.serviceAddress),
+            "platformHTTPPort": DashSdkMarshal.orNull(match.platformHTTPPort.map { NSNumber(value: $0) }),
+            "operatorPublicKey": DashSdkMarshal.hex(match.operatorPublicKey),
+            "votingKeyId": DashSdkMarshal.hex(match.votingKeyId),
+            "platformNodeId": DashSdkMarshal.orNull(match.platformNodeId.map(DashSdkMarshal.hex)),
+            "isValid": match.isValid,
+            "isEvonode": match.isEvonode,
+            "matchedBy": matchKind(match.matchedBy),
+            "matchedKeys": match.matchedKeys.map(keyRoleName),
+            "inWalletId": DashSdkMarshal.orNull(match.inWalletId.map(DashSdkMarshal.hex)),
+            "alreadyTracked": match.alreadyTracked,
+        ]
+    }
+
+    /// `NativeMasternodeLocateResult`.
+    static func locateResult(_ result: MasternodeLocateResult) -> [String: Any] {
+        [
+            "matches": result.matches.map(locateMatch),
+            "platformLookup": platformLookup(result.platformLookup),
+            "platformError": DashSdkMarshal.orNull(result.platformError),
+        ]
+    }
+
+    /// `NativeMasternodeCapabilities`.
+    static func capabilities(_ capabilities: MasternodeCapabilities) -> [String: Any] {
+        [
+            "canWithdraw": capabilities.canWithdraw,
+            "canVote": capabilities.canVote,
+            "canUpdateService": capabilities.canUpdateService,
+            "identifiesPlatformNode": capabilities.identifiesPlatformNode,
+        ]
     }
 }

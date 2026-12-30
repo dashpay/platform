@@ -729,13 +729,13 @@ mod tests {
         assert!(context.discovered_addresses().is_empty());
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x11; 32], 1)
+                .get_quorum_public_key(106, [0x11; 32], 1)
                 .expect("current quorum key must be cached"),
             quorum_key(0x41)
         );
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x12; 32], 1)
+                .get_quorum_public_key(106, [0x12; 32], 1)
                 .expect("previous quorum key must be cached"),
             quorum_key(0x42)
         );
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(discovered, vec![(Some("203.0.113.5"), Some(1443))]);
         assert_eq!(
             context
-                .get_quorum_public_key(1, [0x21; 32], 1)
+                .get_quorum_public_key(106, [0x21; 32], 1)
                 .expect("current quorum key must be cached"),
             quorum_key(0x51)
         );
@@ -806,7 +806,7 @@ mod tests {
             .expect("the trusted context is the SDK's provider");
 
         let key = provider
-            .fetch_quorum_public_key(6, [0x13; 32], 1)
+            .fetch_quorum_public_key(106, [0x13; 32], 1)
             .expect("the trusted context must fetch keys newer than its prefetch")
             .await
             .expect("the quorum service answered");
@@ -930,7 +930,7 @@ mod wasm_tests {
         );
 
         let result = context
-            .fetch_quorum_public_key(6, [0x11; 32], 1)
+            .fetch_quorum_public_key(106, [0x11; 32], 1)
             .expect("the trusted context fetches keys")
             .await;
 

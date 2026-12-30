@@ -2,7 +2,10 @@ import { asValue } from 'awilix';
 import createDIContainer from '../../src/createDIContainer.js';
 import HomeDir from '../../src/config/HomeDir.js';
 
-describe('Local Network', function main() {
+const nodeCount = Number(process.env.MASTERNODES_COUNT ?? 3);
+const single = nodeCount === 1;
+
+describe(single ? 'Single-node local network' : 'Local Network', function main() {
   this.timeout(60 * 60 * 1000); // 60 minutes
   this.bail(true); // bail on first failure
 
@@ -76,9 +79,9 @@ describe('Local Network', function main() {
       const setupTask = setupLocalPresetTask();
 
       await setupTask.run({
-        nodeCount: 3,
+        nodeCount,
         debugLogs: true,
-        minerInterval: '2.5m',
+        minerInterval: single ? '10s' : '2.5m',
         isVerbose: true,
       });
 
@@ -98,6 +101,7 @@ describe('Local Network', function main() {
     after(async () => {
       // Store config group for further usage
       configGroup = configFile.getGroupConfigs(groupName);
+      expect(configGroup).to.have.length(single ? 1 : nodeCount + 1);
 
       container.register({
         configGroup: asValue(configGroup),
@@ -121,6 +125,16 @@ describe('Local Network', function main() {
 
   describe('restart', () => {
     it('should restart local network', async () => {
+      if (single) {
+        await container.resolve('stopNodeTask')(configGroup[0]).run({ isVerbose: true });
+        await container.resolve('startGroupNodesTask')(configGroup).run({
+          isVerbose: true,
+          waitForReadiness: true,
+        });
+        await assertLocalServicesRunning(configGroup);
+        return;
+      }
+
       // TODO: Refactor group restart command to extract group restart logic
       //  to restartGroupNodesTask function and use it here
       const restartNodeTask = await container.resolve('restartNodeTask');
@@ -147,7 +161,7 @@ describe('Local Network', function main() {
         const task = stopNodeTask(config);
         await task.run({
           isVerbose: true,
-          isForce: true,
+          isForce: !single,
         });
       }
 

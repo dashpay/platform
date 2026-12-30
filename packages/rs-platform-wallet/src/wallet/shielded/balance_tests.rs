@@ -497,6 +497,87 @@ async fn should_reject_restored_local_balance_overflow() {
     );
 }
 
+#[tokio::test]
+async fn should_show_the_credits_a_pending_spend_holds_until_it_settles() {
+    let path = tree_path();
+    let coordinator = NetworkShieldedCoordinator::new(
+        fixtures::mock_sdk(),
+        Network::Testnet,
+        path.clone(),
+        fixtures::open_store(path),
+    );
+    let wallet = [0x17; 32];
+    register(&coordinator, wallet, &[0]).await;
+    coordinator.mark_hydrated(wallet, true).await;
+    let id = SubwalletId::new(wallet, 0);
+    let note = |n: u8, value: u64| ShieldedNote {
+        position: u64::from(n),
+        ..fixtures::note([n; 32], [n; 32], value, vec![n; 115])
+    };
+    let amounts = || async {
+        let balance = ready(&coordinator, wallet)
+            .await
+            .ordinary_balance()
+            .unwrap();
+        (balance.spendable_credits, balance.reserved_credits)
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        for (n, value) in [(1, 12), (2, 1_000), (3, 30)] {
+            store.save_note(id, &note(n, value)).unwrap();
+        }
+    }
+    assert_eq!(amounts().await, (1_042, 0));
+
+    {
+        let mut store = coordinator.store().write().await;
+        store.mark_pending(id, &[2; 32]).unwrap();
+        store.mark_pending(id, &[3; 32]).unwrap();
+    }
+    assert_eq!(amounts().await, (12, 1_030), "held, not gone");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .clear_pending(id, &[3; 32])
+        .unwrap();
+    assert_eq!(amounts().await, (42, 1_000), "freed");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .mark_spent(id, &[2; 32])
+        .unwrap();
+    assert_eq!(amounts().await, (42, 0), "spent");
+}
+
+#[test]
+fn should_leave_identity_accounts_out_of_the_reserved_total() {
+    let identity_account = shielded_identity_account_index(0).unwrap();
+    let account = |reserved_credits| ShieldedLocalAccountBalance {
+        reserved_credits,
+        source: ShieldedBalanceSource::Restored,
+        ..ShieldedLocalAccountBalance::default()
+    };
+    let mut snapshot = ShieldedLocalBalanceSnapshot {
+        accounts: [
+            (0, account(7)),
+            (1, account(5)),
+            (identity_account, account(900)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    assert_eq!(snapshot.ordinary_balance().unwrap().reserved_credits, 12);
+    snapshot.accounts.insert(1, account(u64::MAX));
+    assert_matches!(
+        snapshot.ordinary_balance(),
+        Err(PlatformWalletError::ShieldedStoreError(_))
+    );
+}
+
 fn snapshot_of(spendable: &[(u32, u64)]) -> ShieldedLocalBalanceSnapshot {
     snapshot_with_sources(
         &spendable
@@ -534,6 +615,7 @@ fn should_leave_identity_accounts_out_of_the_ordinary_balance() {
         snapshot.ordinary_balance().unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 150,
+            reserved_credits: 0,
             established: true,
         }
     );
@@ -543,6 +625,7 @@ fn should_leave_identity_accounts_out_of_the_ordinary_balance() {
 fn should_report_an_established_zero_ordinary_balance_without_an_ordinary_account() {
     let zero = ShieldedOrdinaryBalance {
         spendable_credits: 0,
+        reserved_credits: 0,
         established: true,
     };
     assert_eq!(snapshot_of(&[]).ordinary_balance().unwrap(), zero);
@@ -586,6 +669,7 @@ fn should_not_establish_the_ordinary_balance_while_an_ordinary_account_has_no_hi
         snapshot.ordinary_balance().unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 100,
+            reserved_credits: 0,
             established: false,
         }
     );
@@ -610,6 +694,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
             .unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
+            reserved_credits: 0,
             established: false,
         }
     );
@@ -622,6 +707,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
             .unwrap(),
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
+            reserved_credits: 0,
             established: true,
         }
     );

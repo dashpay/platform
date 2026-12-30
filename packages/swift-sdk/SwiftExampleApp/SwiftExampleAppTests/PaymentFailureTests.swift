@@ -90,6 +90,57 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertEqual(PaymentFailure(SDKError.timeout("timeout")).action, .wait)
     }
 
+    /// A consensus code is shown, never read for the outcome: a rejection
+    /// Rust classed as maybe sent keeps the hold, the title and the
+    /// suggestion of any other maybe-sent failure.
+    func testShouldKeepAMaybeSentConsensusRejectionHeldAndShowItsCode() {
+        let failure = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.action, .wait)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertTrue(failure.releasableAfterReconciliation)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(
+            failure.message,
+            "\(PaymentFailure.Recovery.reconcile.suggestion) refused\n\nConsensus error code: 40156")
+    }
+
+    /// A failure Rust marked as Platform's refusal says so, with its code, in
+    /// place of "may have gone through"; its class, title, action and hold
+    /// are those of the unmarked failure.
+    func testShouldSayPlatformRefusedAFailureRustMarkedAndKeepItsHold() {
+        let marked = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        let error = PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: marked)
+        let failure = PaymentFailure(error)
+        let plain = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertTrue(failure.platformRefusal)
+        XCTAssertFalse(plain.platformRefusal)
+        XCTAssertEqual(
+            failure.message,
+            "Platform refused this. Check before trying again. refused\n\nConsensus error code: 40156")
+        XCTAssertEqual(failure.recovery, plain.recovery)
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.title, plain.title)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(failure.action, plain.action)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertEqual(failure.releasableAfterReconciliation, plain.releasableAfterReconciliation)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+    }
+
+    /// An SDK error carries no payment class, so its rejection stays unconfirmed.
+    func testShouldKeepAnSdkConsensusRejectionUnconfirmedAndShowItsCode() {
+        let error = SDKError.consensusRejection(PlatformConsensusError(code: 40156, kind: .state), "refused")
+        let failure = PaymentFailure(error)
+        XCTAssertEqual(failure.recovery, .unconfirmed)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+        XCTAssertEqual(failure.title, "Not confirmed")
+        XCTAssertEqual(failure.detail, "Rejected by Platform: refused\n\nConsensus error code: 40156")
+    }
+
     /// Every SDK error is a payment failure, with or without Rust's class: a
     /// wallet error with no class (the FFI's `Unknown` delivery decodes to
     /// none) is unconfirmed and holds its slot. Only the screen's own input
@@ -537,6 +588,43 @@ final class PaymentFailureTests: XCTestCase {
     private static func failure(_ payment: PlatformPaymentClass?) -> Error {
         guard let payment else { return SDKError.timeout("timeout") }
         return PlatformWalletError.walletOperation("refused", payment: payment)
+    }
+
+    /// Rust offers a lock rebuilt from the chain another slot when Platform
+    /// has an identity at the first. The resume there replaces the refused
+    /// attempt, which nothing else could take off the list; a resume that does
+    /// not run, and the hold of another lock, leave every entry.
+    @MainActor
+    func testShouldDropARefusedAttemptOnceItsLockIsResumedAtAnotherSlot() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xA6, count: 32)
+        let otherLockHeld = PlatformPaymentClass(delivery: .lockHeld(Self.other), isRetryable: false)
+        for (index, lock, payment) in [(0, Self.held, Self.lockHeld), (5, Self.other, otherLockHeld)] as [
+            (UInt32, AssetLockBuiltOutPoint, PlatformPaymentClass)
+        ] {
+            let refused = coordinator.startRegistration(
+                walletId: walletId, identityIndex: index, resuming: lock
+            ) {
+                throw Self.failure(payment)
+            }
+            try await Self.waitUntil { if case .failed = refused.phase { return true }; return false }
+        }
+        func slots() -> Set<UInt32> { Set(coordinator.controllers.keys.map(\.identityIndex)) }
+
+        _ = coordinator.startRegistration(walletId: walletId, identityIndex: 5, resuming: Self.held) {
+            XCTFail("another lock holds the slot")
+            return Data()
+        }
+        XCTAssertEqual(slots(), [0, 5])
+
+        let identityId = Data(repeating: 0x5B, count: 32)
+        let resumed = coordinator.startRegistration(
+            walletId: walletId, identityIndex: 1, resuming: Self.held
+        ) {
+            identityId
+        }
+        XCTAssertEqual(slots(), [1, 5])
+        try await Self.waitUntil { resumed.phase == .completed(identityId: identityId) }
     }
 
     /// A resume on a slot whose registration may have left runs nothing, so

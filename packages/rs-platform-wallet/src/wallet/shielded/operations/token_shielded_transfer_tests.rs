@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_without_answers,
     test_support::prelude::*,
     wallet::shielded::{
+        dispatch::{tests::RecordingHook, DispatchedNote, ShieldedDispatchKind},
         file_store::FileBackedShieldedStore,
         token_pool::{insert_note_for_test, TokenPoolNote},
     },
@@ -327,8 +329,19 @@ async fn transfer_with_outcome(
     fee_note: &ShieldedNote,
     outcome: Result<StateTransitionProofResult, SpendFailure>,
 ) -> WalletResult<ShieldedTokenSpendOutcome> {
+    transfer_through(store, None, fee_note, || outcome).await
+}
+
+/// A pool-paid token transfer of 5 up to its broadcast, which `broadcast` answers, with `hook`
+/// as the host's.
+async fn transfer_through(
+    store: &Arc<RwLock<FileBackedShieldedStore>>,
+    hook: Option<&dyn ShieldedDispatch>,
+    fee_note: &ShieldedNote,
+    broadcast: impl FnOnce() -> Result<StateTransitionProofResult, SpendFailure>,
+) -> WalletResult<ShieldedTokenSpendOutcome> {
     let entry = pending_transfer_entry(fee_note);
-    let (_, mut token_reservation) =
+    let (token_notes, mut token_reservation) =
         reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3).unwrap();
     let mut reservation = {
         let mut locked = store.write().await;
@@ -348,6 +361,10 @@ async fn transfer_with_outcome(
     let result = save_spend_then_broadcast(
         store,
         None,
+        hook.map(|hook| SpendDispatch {
+            hook,
+            token_notes: &token_notes,
+        }),
         subwallet(),
         &pending_entry,
         [7; 32],
@@ -359,7 +376,7 @@ async fn transfer_with_outcome(
         None,
         None,
         || Ok(()),
-        move || std::future::ready(outcome),
+        || std::future::ready(broadcast()),
     )
     .await;
     settle_token_pool_spend(
@@ -395,6 +412,58 @@ async fn settled_state(
     (status, fee_reserved, token_holder, records)
 }
 
+/// A pool-paid token transfer is put to the host's hook with both sides of what it spends, and a
+/// refusal sends nothing and frees the fee note, the token note and the record.
+#[tokio::test]
+async fn should_send_no_token_transfer_a_dispatch_hook_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let fee_note = credit_note(1_000_000_000_000, 0);
+    let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
+    let hook = RecordingHook::new(false);
+    let error = transfer_through(&store, Some(&hook), &fee_note, || panic!("never broadcast"))
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::ShieldedDispatchRefused { .. });
+    assert_eq!(
+        settled_state(&store).await,
+        (ShieldedActivityStatus::Failed, false, None, 0)
+    );
+    let shown = hook.shown();
+    let [payload] = shown.as_slice() else {
+        panic!("shown once, got {shown:?}")
+    };
+    assert_eq!(
+        payload.kind,
+        ShieldedDispatchKind::TokenTransfer {
+            token_id: token_id().to_buffer()
+        }
+    );
+    assert_eq!(payload.activity_id, [0xE2; 32]);
+    assert_eq!(payload.selected_notes, [DispatchedNote::from(&fee_note)]);
+    assert_eq!(
+        payload.token_spend.as_ref().unwrap().selected_notes,
+        [DispatchedNote::from(&token_note(10, 0))]
+    );
+}
+
+/// A pool-paid token transfer whose hook accepts it goes on to its broadcast.
+#[tokio::test]
+async fn should_broadcast_a_token_transfer_its_dispatch_hook_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fee_note = credit_note(1_000_000_000_000, 0);
+    let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
+    let hook = RecordingHook::new(true);
+    let outcome = transfer_through(&store, Some(&hook), &fee_note, || {
+        assert_eq!(hook.shown().len(), 1, "the hook runs before the broadcast");
+        Ok(StateTransitionProofResult::VerifiedShieldedNullifiers(
+            vec![],
+        ))
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome, ShieldedTokenSpendOutcome::Submitted);
+}
+
 #[tokio::test]
 async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     let dir = tempfile::tempdir().unwrap();
@@ -428,6 +497,7 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_SHIELDED_TRANSFER_OPERATION,
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             },
         )),
     )
@@ -812,4 +882,53 @@ async fn should_preview_archive_spends_at_position_zero_with_exact_fee_notes() {
         assert_eq!((preview.fee, preview.fee_notes), (fee, 1));
         assert_nothing_held(&store, 1).await;
     }
+}
+
+#[tokio::test]
+async fn should_quote_a_token_spend_at_the_network_s_version_before_any_other_proved_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with(
+        &dir,
+        &[credit_note(1_000_000_000_000, 0)],
+        &[token_note(10, 0)],
+    )
+    .await;
+    let v14 = PlatformVersion::get(14).unwrap();
+    let latest = PlatformVersion::latest();
+    let kind = TokenPoolSpendKind::Unshield;
+    let quote = |sdk: dash_sdk::Sdk| {
+        let store = &store;
+        async move {
+            token_pool_spend_preview_for(&sdk, store, subwallet(), token_id(), 0, kind, 5)
+                .await
+                .unwrap()
+                .fee
+        }
+    };
+    assert!(quoted_token_fee(kind, 5, v14) < quoted_token_fee(kind, 5, latest));
+
+    let behind = fixtures::sdk_behind_its_network(14, latest.protocol_version).await;
+    assert_eq!(quote(behind).await, quoted_token_fee(kind, 5, latest));
+
+    // No node answers: the preview still does, at the version the SDK starts from.
+    let offline = SdkBuilder::new_mock()
+        .with_initial_version(v14)
+        .build()
+        .unwrap();
+    assert_eq!(quote(offline).await, quoted_token_fee(kind, 5, v14));
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_stop_waiting_for_a_node_that_never_answers() {
+    let (sdk, _node) = cold_sdk_without_answers();
+    let version = sdk.protocol_version_number();
+    let started = tokio::time::Instant::now();
+
+    learn_network_version(&sdk).await;
+
+    let waited = started.elapsed();
+    assert!(waited >= NETWORK_VERSION_WAIT, "{waited:?}");
+    assert!(waited < NETWORK_VERSION_WAIT * 2, "{waited:?}");
+    assert_eq!(sdk.protocol_version_number(), version);
+    assert_eq!(sdk.protocol_version_info().verified_version, None);
 }

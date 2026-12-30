@@ -82,12 +82,6 @@ impl PlatformWalletPersistence for NoopPersister {
     fn load(&self) -> Result<ClientStartState, platform_wallet::changeset::PersistenceError> {
         Ok(ClientStartState::default())
     }
-    fn flush(
-        &self,
-        _wallet_id: WalletId,
-    ) -> Result<(), platform_wallet::changeset::PersistenceError> {
-        Ok(())
-    }
 }
 
 struct NoopEventHandler;
@@ -364,7 +358,7 @@ async fn run_flow(
             None,
         )
         .await?;
-        idw.refresh_identity(&buyer_id).await?;
+        idw.refresh_identity(&buyer_id, None).await?;
     }
 
     // Fresh uncontested label per run: contains digits (timestamp) so it
@@ -423,7 +417,7 @@ async fn run_flow(
     );
 
     // 4. Purchase at the confirmed price.
-    idw.refresh_identity(&buyer_id).await?;
+    idw.refresh_identity(&buyer_id, None).await?;
     let bought = idw
         .purchase_dpns_name(&buyer_id, &label, PRICE_FINAL, &signer)
         .await?;

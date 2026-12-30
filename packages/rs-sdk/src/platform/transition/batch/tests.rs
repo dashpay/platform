@@ -389,6 +389,29 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
 }
 
 #[tokio::test]
+async fn should_refuse_an_invalid_batch_before_reserving_a_nonce() {
+    // No nonce fetch is registered: reaching the reservation fails another way.
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let (key, signer) = signer();
+    let BatchItem::Token(TokenTransition::Mint(TokenMintTransition::V0(mut empty))) =
+        mint(0, Some(OWNER))
+    else {
+        unreachable!("a mint")
+    };
+    empty.amount = 0;
+    let error = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(BatchItem::Token(TokenTransition::Mint(empty.into())))
+        .build_at(&sdk, &key, &signer, None, &version())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, BatchError::Refused(_)), "{error:?}");
+}
+
+#[tokio::test]
 async fn should_bind_the_document_id_to_the_reserved_nonce() {
     let sdk = sdk(5).await;
     let version = version();
@@ -1917,7 +1940,12 @@ async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() 
         public_note: None,
         group: None,
     };
-    let error = ResolvedBatch::resolve(&sdk, OWNER, vec![token(1), token(2)])
+    let cap = sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = (1..=u64::from(cap) + 1).map(token).collect();
+    let error = ResolvedBatch::resolve(&sdk, OWNER, items)
         .await
         .unwrap_err();
     // The refusal the builder's count check gives, before any read.

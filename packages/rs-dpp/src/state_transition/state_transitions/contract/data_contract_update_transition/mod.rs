@@ -27,6 +27,8 @@ mod serialize;
 mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 mod v0;
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod validate_base_structure;
 mod version;
 
 pub use fields::*;

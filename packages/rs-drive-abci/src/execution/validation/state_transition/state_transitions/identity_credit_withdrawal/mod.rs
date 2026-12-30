@@ -1,8 +1,9 @@
 #[cfg(test)]
+mod basic_structure_tests;
+#[cfg(test)]
 mod destination_tests;
 mod nonce;
 pub(crate) mod signature_purpose_matches_requirements;
-mod structure;
 mod transform_into_action;
 
 use dpp::address_funds::PlatformAddress;
@@ -11,6 +12,7 @@ use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
@@ -27,9 +29,6 @@ use crate::rpc::core::CoreRPCLike;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v0::IdentityCreditWithdrawalStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v1::IdentityCreditWithdrawalStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v2::IdentityCreditWithdrawalStateTransitionStateValidationV2;
-use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v0::IdentityCreditWithdrawalStateTransitionStructureValidationV0;
-use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v1::IdentityCreditWithdrawalStateTransitionStructureValidationV1;
-use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v2::IdentityCreditWithdrawalStateTransitionStructureValidationV2;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
@@ -89,7 +88,7 @@ impl StateTransitionActionTransformer for IdentityCreditWithdrawalTransition {
 impl StateTransitionBasicStructureValidationV0 for IdentityCreditWithdrawalTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -99,18 +98,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditWithdrawalTrans
             .identity_credit_withdrawal_state_transition
             .basic_structure
         {
-            Some(0) => {
-                // Returns not supported
-                self.validate_basic_structure_v0(platform_version)
-            }
-            Some(1) => self.validate_basic_structure_v1(platform_version),
-            Some(2) => self.validate_basic_structure_v2(platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity credit withdrawal transition: validate_basic_structure"
-                    .to_string(),
-                known_versions: vec![0, 1, 2],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity credit withdrawal transition: validate_basic_structure"
                     .to_string(),

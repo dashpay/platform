@@ -8,8 +8,9 @@ use dashcore::OutPoint;
 use crate::{
     changeset::{
         AssetLockChangeSet, AssetLockEntry, ContactChangeSet, ContactRequestEntry,
-        IdentityChangeSet, IdentityEntry, PlatformAddressChangeSet, ReceivedContactRequestKey,
-        SentContactRequestKey, TokenBalanceChangeSet,
+        DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry, IdentityChangeSet,
+        IdentityEntry, PlatformAddressChangeSet, ReceivedContactRequestKey, SentContactRequestKey,
+        TokenBalanceChangeSet,
     },
     wallet::{
         asset_lock::tracked::AssetLockStatus,
@@ -89,6 +90,44 @@ fn apply_identity_insert_then_remove() {
     info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(info.identity_manager.identity_count(), 1);
     assert!(info.identity_manager.identity(&id_b).is_some());
+}
+
+#[test]
+fn should_not_keep_a_name_row_of_an_identity_the_same_changeset_removes() {
+    let mut wallet = build_test_wallet();
+    let mut info = empty_info(&wallet);
+    let (removed, kept) = (identifier(1u8), identifier(2u8));
+    let row = |owner| DpnsNameStateEntry {
+        document_id: identifier(3u8),
+        wallet_identity_id: owner,
+        label: "Alice".to_string(),
+        normalized_label: "a11ce".to_string(),
+        normalized_parent_domain_name: "dash".to_string(),
+        price: None,
+        status: DpnsNameSaleStatus::Owned,
+        created_at_ms: None,
+        updated_at_ms: None,
+        transferred_at_ms: None,
+        last_synced_at_ms: 1,
+    };
+    let cs = PlatformWalletChangeSet {
+        identities: Some(IdentityChangeSet {
+            removed: [removed].into(),
+            ..Default::default()
+        }),
+        dpns_name_states: Some(DpnsNameStateChangeSet {
+            names: [removed, kept].map(|id| (row(id).key(), row(id))).into(),
+            removed: Default::default(),
+        }),
+        ..Default::default()
+    };
+
+    info.apply_changeset(&mut wallet, cs).unwrap();
+
+    assert_eq!(
+        info.dpns_name_states.into_values().collect::<Vec<_>>(),
+        [row(kept)]
+    );
 }
 
 #[test]

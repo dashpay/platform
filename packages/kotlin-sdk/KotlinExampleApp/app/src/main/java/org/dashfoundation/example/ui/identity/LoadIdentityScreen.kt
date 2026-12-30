@@ -66,6 +66,7 @@ import org.dashfoundation.example.navigation.QrScanner
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.voting.wireOrderProTxHash
 import org.dashfoundation.example.util.Base58

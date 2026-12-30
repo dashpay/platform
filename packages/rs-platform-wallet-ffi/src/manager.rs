@@ -1387,7 +1387,7 @@ mod tests {
         _wallet_id: *const u8,
         _rows: *const crate::dpns_name_state_persistence::DpnsNameStateFFI,
         _rows_count: usize,
-        _removed_ptr: *const [u8; 32],
+        _removed_ptr: *const crate::dpns_name_state_persistence::DpnsNameStateKeyFFI,
         _removed_count: usize,
     ) -> i32 {
         0

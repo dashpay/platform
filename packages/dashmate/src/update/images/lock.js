@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { validProtocol } from '../release/metadata.js';
 import { DIGEST, VERSION, verifyImage, PAYLOAD_LIMIT } from './verify.js';
 
 export const firstParty = {
@@ -9,7 +10,9 @@ export const firstParty = {
 
 export function loadImageLock(directory = new URL('../../../', import.meta.url), scopes = undefined) {
   const lock = JSON.parse(fs.readFileSync(new URL('image-lock.json', directory)));
-  if (lock.version !== 1 || !['deb', 'npm', 'helper'].includes(lock.flavor)
+  if ((lock.protocolVersion !== undefined && !validProtocol(lock.protocolVersion))
+    || (lock.unattended !== undefined && lock.unattended !== false)
+    || lock.version !== 1 || !['deb', 'npm', 'helper'].includes(lock.flavor)
     || typeof lock.images?.core?.minimum !== 'string' || !VERSION.test(lock.images.core.minimum)) {
     throw new Error('Corrupt image lock');
   }

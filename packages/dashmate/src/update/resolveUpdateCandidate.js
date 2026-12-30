@@ -12,7 +12,7 @@ import {
   readCappedBody,
   sanitizeForLog,
 } from '../util/remoteInput.js';
-import { AUTO_UPDATE_MODES, isFinalRelease, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
+import { UPDATE_SCOPES, isFinalRelease, isUpdateWithinScope } from './autoUpdatePolicy.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
 import { debVersionToApplicationVersion, DEB_VERSION_REGEX } from './debVersion.js';
 import {
@@ -557,7 +557,7 @@ function readAptVersions(stdout) {
   return versions;
 }
 
-async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, prerelease, suites }) {
+async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, prerelease, below, suites }) {
   const details = { ...aptDetails, newerOutsidePolicy: null };
   const versions = readAptVersions(stdout);
   const installed = versions.find((row) => row.packageVersion === details.installedPackageVersion);
@@ -597,6 +597,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, 
       || !cleanSources(row)) {
       continue;
     }
+    if (below && !(await isDebVersionGreater(runCommand, below, row.packageVersion))) { continue; }
     const newer = await isDebVersionGreater(runCommand, row.packageVersion, installed.packageVersion);
     if (newer === null) {
       return unknown(
@@ -607,7 +608,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, 
     if (!newer) {
       continue;
     }
-    if (!prerelease && !isUpdateWithinPolicy(base.currentVersion, version, policy, true)) {
+    if (!prerelease && !isUpdateWithinScope(base.currentVersion, version, policy, true)) {
       if (details.newerOutsidePolicy === null || semver.gt(version, details.newerOutsidePolicy)) {
         details.newerOutsidePolicy = version;
       }
@@ -653,7 +654,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, 
  * @param {Object} options
  * @return {Promise<UpdateCandidate>}
  */
-async function resolveFromApt(base, { runCommand, policy, prerelease, suites }) {
+async function resolveFromApt(base, { runCommand, policy, prerelease, below, suites }) {
   const details = {
     installedPackageVersion: null,
     // set when apt reported an Installed field that is not a package version, since that field
@@ -709,7 +710,7 @@ async function resolveFromApt(base, { runCommand, policy, prerelease, suites }) 
   }
 
   if (policy !== undefined) {
-    return resolveAptPolicy(base, stdout, details, { runCommand, policy, prerelease, suites });
+    return resolveAptPolicy(base, stdout, details, { runCommand, policy, prerelease, below, suites });
   }
 
   const candidateField = readPolicyField(stdout, 'Candidate');
@@ -993,8 +994,8 @@ async function resolveNpmPolicy(base, {
   const current = semver.parse(base.currentVersion);
   const available = versions.filter((version) => isFinalRelease(version) && semver.gt(version, current))
     .sort(semver.rcompare);
-  const selected = available.find((version) => isUpdateWithinPolicy(current, version, policy));
-  details.newerOutsidePolicy = available.find((version) => !isUpdateWithinPolicy(current, version, policy)) ?? null;
+  const selected = available.find((version) => isUpdateWithinScope(current, version, policy));
+  details.newerOutsidePolicy = available.find((version) => !isUpdateWithinScope(current, version, policy)) ?? null;
 
   return describeCandidate(base, parseVersion(selected) ?? base.currentVersion, selected ? 1 : 0, {
     ...properties, packageVersion: selected ?? null,
@@ -1222,7 +1223,7 @@ export default async function resolveUpdateCandidate(options = {}) {
       detect = detectInstallMethod,
       registryUrl = null,
       distTag = NPM_DIST_TAG,
-      policy, prerelease, suites,
+      policy, prerelease, below, suites,
     } = options;
 
     base.currentVersion = currentVersion;
@@ -1249,7 +1250,7 @@ export default async function resolveUpdateCandidate(options = {}) {
       );
     }
 
-    if (policy !== undefined && !AUTO_UPDATE_MODES.slice(1).includes(policy)) {
+    if (policy !== undefined && !UPDATE_SCOPES.includes(policy)) {
       throw new Error('Invalid automatic update policy');
     }
 
@@ -1266,7 +1267,7 @@ export default async function resolveUpdateCandidate(options = {}) {
         );
       }
 
-      return await resolveFromApt(base, { runCommand, policy, prerelease, suites });
+      return await resolveFromApt(base, { runCommand, policy, prerelease, below, suites });
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {

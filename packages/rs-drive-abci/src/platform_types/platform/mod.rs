@@ -261,22 +261,34 @@ impl<C> Platform<C> {
                 }
             }
 
-            // A loaded checkpoint is timed by its block, as one that this run makes is,
-            // where the state saved with it was read above and names a block. The scan
-            // times it by the modification time of its directory, which is no record of
-            // the block.
-            let timed_by_block: BTreeMap<_, _> = checkpoints
+            // A proof needs the platform state of its checkpoint, and address queries read the
+            // latest checkpoint only, so one without a state would fail them all. It is deleted:
+            // pruning only visits registered checkpoints, and a leftover one would keep the
+            // database's old files on disk for good.
+            //
+            // The scan times a checkpoint by its directory's modification time, which is when the
+            // database was last opened, while checkpoints are scheduled by block time.
+            let usable_checkpoints: BTreeMap<_, _> = checkpoints
                 .iter()
-                .map(|(height, loaded)| {
-                    let timestamp_ms = time_of_a_loaded_checkpoint(
-                        checkpoint_platform_states.get(height).map(Arc::as_ref),
-                        loaded.timestamp_ms,
-                    );
-                    let timed = CheckpointInfo::new(timestamp_ms, Arc::clone(&loaded.checkpoint));
-                    (*height, timed)
+                .filter_map(|(&block_height, info)| {
+                    let Some(state) = checkpoint_platform_states.get(&block_height) else {
+                        tracing::warn!(
+                            block_height,
+                            "deleting a checkpoint without a readable platform state"
+                        );
+                        info.checkpoint.mark_for_deletion();
+                        return None;
+                    };
+                    let timestamp_ms = state
+                        .last_committed_block_time_ms()
+                        .unwrap_or(info.timestamp_ms);
+                    Some((
+                        block_height,
+                        CheckpointInfo::new(timestamp_ms, Arc::clone(&info.checkpoint)),
+                    ))
                 })
                 .collect();
-            drive.checkpoints.store(Arc::new(timed_by_block));
+            drive.checkpoints.store(Arc::new(usable_checkpoints));
 
             return Platform::open_with_client_saved_state::<P>(
                 drive,
@@ -372,15 +384,6 @@ impl<C> Platform<C> {
     }
 }
 
-/// The time of a checkpoint that a start loaded: its block's, where the state saved with it
-/// was read and names a block, and else the time the scan gave it, which is the
-/// modification time of its directory, or 0 where the scan could read none.
-fn time_of_a_loaded_checkpoint(saved_state: Option<&PlatformState>, scanned_time_ms: u64) -> u64 {
-    saved_state
-        .and_then(|state| state.last_committed_block_time_ms())
-        .unwrap_or(scanned_time_ms)
-}
-
 impl<C> Drop for Platform<C> {
     fn drop(&mut self) {
         tracing::trace!("platform is shutting down");
@@ -459,57 +462,6 @@ mod tests {
             .build_with_mock_rpc();
         let state = tp.state.load();
         assert_eq!(state.current_protocol_version_in_consensus(), first);
-    }
-
-    /// A checkpoint that a start loaded has its block's time where the state saved with it
-    /// names a block, and exactly the time the scan gave it where the state names none or
-    /// no state was read.
-    #[test]
-    fn a_loaded_checkpoint_has_its_blocks_time_and_else_the_time_the_scan_gave_it() {
-        use dpp::block::block_info::BlockInfo;
-        use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
-        use dpp::block::extended_block_info::ExtendedBlockInfo;
-
-        let block_time = 1_700_000_000_123;
-        let latest = PlatformVersion::latest().protocol_version;
-        let no_block = PlatformState::default_with_protocol_versions(
-            latest,
-            latest,
-            &PlatformConfig::default_testnet(),
-        )
-        .expect("a state with no block");
-        let mut at_a_block = no_block.clone();
-        at_a_block.set_last_committed_block_info(Some(ExtendedBlockInfo::V0(
-            ExtendedBlockInfoV0 {
-                basic_info: BlockInfo {
-                    time_ms: block_time,
-                    height: 7,
-                    core_height: 100,
-                    epoch: Default::default(),
-                },
-                app_hash: [0; 32],
-                quorum_hash: [0; 32],
-                block_id_hash: [0; 32],
-                proposer_pro_tx_hash: [0; 32],
-                signature: [0; 96],
-                round: 0,
-            },
-        )));
-
-        for scanned_time in [0, 946_684_800_000, block_time + 1, u64::MAX] {
-            assert_eq!(
-                time_of_a_loaded_checkpoint(Some(&at_a_block), scanned_time),
-                block_time
-            );
-            assert_eq!(
-                time_of_a_loaded_checkpoint(Some(&no_block), scanned_time),
-                scanned_time
-            );
-            assert_eq!(
-                time_of_a_loaded_checkpoint(None, scanned_time),
-                scanned_time
-            );
-        }
     }
 
     #[test]

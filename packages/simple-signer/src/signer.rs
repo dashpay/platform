@@ -9,6 +9,9 @@ use dpp::dashcore::key::rand::SeedableRng;
 use dpp::dashcore::signer;
 use dpp::ed25519_dalek::Signer as BlsSigner;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::{
+    ecdsa_p384_private_key, ml_dsa_65_ecdsa_p384_private_key,
+};
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
@@ -85,13 +88,42 @@ impl Debug for SimpleSigner {
 }
 
 impl SimpleSigner {
-    /// Add a key to the signer
+    /// Add a key to the signer, with its private key of whatever size the key's type has. It
+    /// replaces a private key of another size the signer held for the key.
     pub fn add_identity_public_key(
         &mut self,
         public_key: IdentityPublicKey,
-        private_key: [u8; 32],
+        private_key: impl AsRef<[u8]>,
     ) {
-        self.private_keys.insert(public_key, private_key);
+        let private_key = private_key.as_ref();
+        match private_key.try_into() {
+            Ok(private_key) => {
+                self.private_keys_of_other_sizes.remove(&public_key);
+                self.private_keys.insert(public_key, private_key);
+            }
+            Err(_) => self
+                .add_identity_public_key_with_private_key_bytes(public_key, private_key.to_vec()),
+        }
+    }
+
+    /// Add a key a transition of this block creates, with its private key of whatever size the
+    /// key's type has: one of 32 bytes is held apart until [`Self::commit_block_keys`], one of
+    /// another size is held with the others from now on, as `private_keys_of_other_sizes` says.
+    pub fn add_identity_public_key_in_creation(
+        &mut self,
+        public_key: IdentityPublicKey,
+        private_key: impl AsRef<[u8]>,
+    ) {
+        let private_key = private_key.as_ref();
+        match private_key.try_into() {
+            Ok(private_key) => {
+                self.private_keys_of_other_sizes.remove(&public_key);
+                self.private_keys_in_creation
+                    .insert(public_key, private_key);
+            }
+            Err(_) => self
+                .add_identity_public_key_with_private_key_bytes(public_key, private_key.to_vec()),
+        }
     }
 
     /// Add a key whose private key is not 32 bytes to the signer: an ECDSA_P384 key and its 48
@@ -101,6 +133,9 @@ impl SimpleSigner {
         public_key: IdentityPublicKey,
         private_key: Vec<u8>,
     ) {
+        // `sign` looks among the 32 byte keys first.
+        self.private_keys.remove(&public_key);
+        self.private_keys_in_creation.remove(&public_key);
         self.private_keys_of_other_sizes
             .insert(public_key, private_key);
     }
@@ -271,8 +306,8 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                 "{:?} not found in the signer",
                 identity_public_key
             )))?;
-        // Every key type that signs but ECDSA_P384 and ML_DSA_65_ECDSA_P384 has a 32 byte
-        // private key.
+        // Every key type that signs but ECDSA_P384, ML_DSA_65_ECDSA_P384 and
+        // ML_DSA_65_ECDSA_P384_HASH256 has a 32 byte private key.
         let private_key_of_32_bytes: Option<&[u8; 32]> = private_key.try_into().ok();
         let wrong_size = || ProtocolError::PrivateKeySizeError {
             got: private_key.len() as u32,
@@ -330,17 +365,23 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
             .map_err(|e| ProtocolError::Generic(e.to_string())),
             // The 48 byte scalar.
             KeyType::ECDSA_P384 => {
-                let private_key = ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                let private_key = ecdsa_p384_private_key(private_key)?;
                 ecdsa_p384::sign(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
             // The 32 byte seed, then the 48 byte scalar.
             KeyType::ML_DSA_65_ECDSA_P384 => {
-                let private_key = ml_dsa_65_ecdsa_p384::private_key_from_slice(private_key)
-                    .map_err(|e| ProtocolError::Generic(e.to_string()))?;
+                let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
                 ml_dsa_65_ecdsa_p384::sign(data, private_key)
+                    .map(Into::into)
+                    .map_err(|e| ProtocolError::Generic(e.to_string()))
+            }
+            // The same private key, and the public key in front of the signature: the identity
+            // holds only its hash.
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                let private_key = ml_dsa_65_ecdsa_p384_private_key(private_key)?;
+                ml_dsa_65_ecdsa_p384::sign_with_public_key(data, private_key)
                     .map(Into::into)
                     .map_err(|e| ProtocolError::Generic(e.to_string()))
             }
@@ -424,7 +465,7 @@ impl Signer<IdentityPublicKey> for SimpleSigner {
                     InvalidIdentityPublicKeyTypeError::new(key.key_type()),
                 ))
             }
-            KeyType::ML_DSA_65_ECDSA_P384 => {
+            KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
                 // An identity key signs under another context than a witness of a `P2pqkh`
                 // address does, so an identity key gives no address witness
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
@@ -638,7 +679,18 @@ mod tests {
 
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
-        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 48,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
     }
 
     /// An ML_DSA_65_ECDSA_P384 key signs with its 80 byte seed and scalar, held apart from the
@@ -669,7 +721,92 @@ mod tests {
 
         let mut with_a_short_private_key = SimpleSigner::default();
         with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
-        assert!(sign_now(&with_a_short_private_key, &key, b"message").is_err());
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 80,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// An ML_DSA_65_ECDSA_P384_HASH256 key signs with the same 80 bytes as the key it is the
+    /// hash of, and its signature carries that key: it verifies against the hash.
+    #[test]
+    fn should_sign_with_an_ml_dsa_65_ecdsa_p384_hash256_key_and_carry_the_public_key() {
+        let private_key = [0x21; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key = key_of(
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&private_key)
+                .expect("expected the hash of the public key")
+                .to_vec(),
+        );
+        let mut signer = signer_holding_a_private_key();
+        assert!(!signer.can_sign_with(&key));
+        signer.add_identity_public_key_with_private_key_bytes(key.clone(), private_key.to_vec());
+        assert!(signer.can_sign_with(&key));
+
+        let signature = sign_now(&signer, &key, b"message").expect("expected to sign");
+        assert_eq!(
+            ml_dsa_65_ecdsa_p384::verify_data_signature_with_public_key(
+                b"message",
+                signature.as_slice(),
+                key.data().as_slice()
+            ),
+            Ok(())
+        );
+
+        let mut with_a_short_private_key = SimpleSigner::default();
+        with_a_short_private_key.add_identity_public_key(key.clone(), [0x21; 32]);
+        let refused =
+            sign_now(&with_a_short_private_key, &key, b"message").expect_err("expected a refusal");
+        assert!(
+            matches!(
+                *refused,
+                ProtocolError::PrivateKeyWrongSizeError {
+                    expected: 80,
+                    got: 32
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// Adding a key again replaces the private key held for it, whatever the size of either and
+    /// whichever way it is added: `sign` never finds the one from before.
+    #[test]
+    fn should_replace_a_private_key_of_another_size_when_a_key_is_added_again() {
+        let private_key = [0x21; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+        let key = key_of(
+            KeyType::ML_DSA_65_ECDSA_P384,
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&private_key)
+                .expect("expected a public key"),
+        );
+        let held = |signer: &SimpleSigner| {
+            (
+                signer.private_keys.contains_key(&key),
+                signer.private_keys_in_creation.contains_key(&key),
+                signer.private_keys_of_other_sizes.contains_key(&key),
+            )
+        };
+
+        let mut signer = SimpleSigner::default();
+        signer.add_identity_public_key(key.clone(), [0x21; 32]);
+        signer.add_identity_public_key_in_creation(key.clone(), [0x21; 32]);
+        assert_eq!(held(&signer), (true, true, false));
+        assert!(sign_now(&signer, &key, b"message").is_err());
+
+        signer.add_identity_public_key_in_creation(key.clone(), private_key);
+        assert_eq!(held(&signer), (false, false, true));
+        assert!(sign_now(&signer, &key, b"message").is_ok());
+
+        signer.add_identity_public_key(key.clone(), [0x21; 32]);
+        assert_eq!(held(&signer), (true, false, false));
     }
 
     /// Printing a signer shows which public keys it holds and none of their private keys, of

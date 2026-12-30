@@ -14,6 +14,11 @@ const CORE_FULLNODE_REPLY = 'error code: -32603\nerror message:\nThis node does 
 // dash-cli returns the absolute RPC error code, truncated to one byte by Linux.
 const CORE_FULLNODE_EXIT = 32603 % 256;
 
+// Docker can omit the trailing slash. Keep every path component as reported.
+function withoutTrailingSlash(directory) {
+  return directory.length > 1 && directory.endsWith('/') ? directory.slice(0, -1) : directory;
+}
+
 export function assertRunningReplicas(running, expected) {
   const counts = new Map();
   for (const { Service: service } of running) {
@@ -27,15 +32,25 @@ export function assertRunningReplicas(running, expected) {
   }
 }
 
-function stoppedExpected(containers, expected) {
+function checkBeforeRestart({ containers, running }, expected, recovering) {
+  if (recovering.length) {
+    assertRunningReplicas(running, { core: 1, dashmate_helper: 1 });
+    for (const service of recovering) {
+      const instances = containers.filter(({ Service }) => Service === service);
+      if (!expected[service] || instances.length !== expected[service]
+        || instances.some(({ State }) => !['running', 'restarting'].includes(State))) {
+        throw new Error(`The node is only partially running. Cannot recover ${service}.`);
+      }
+    }
+  }
   const stopped = new Set(
     containers
       .filter(({ State: state }) => state !== 'running')
       .map(({ Service: service }) => service),
   );
-  return Object.fromEntries(
-    Object.entries(expected).filter(([name]) => stopped.has(name)),
-  );
+  assertRunningReplicas(running, Object.fromEntries(
+    Object.entries(expected).filter(([name]) => stopped.has(name) && !recovering.includes(name)),
+  ));
 }
 
 /**
@@ -195,7 +210,7 @@ export async function probeUpdatedNode(
  */
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
-  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop,
+  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop, recovering = [],
   expectedImage = DASHMATE_HELPER_DOCKER_IMAGE,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
@@ -221,7 +236,7 @@ export default async function restartUpdatedNode(config, {
   if (!(expected.core > 0 && expected.dashmate_helper > 0)) {
     throw new Error('The target Compose config must start Core and the Dashmate helper before it can be applied.');
   }
-  assertRunningReplicas(initial.running, stoppedExpected(initial.containers, expected));
+  checkBeforeRestart(initial, expected, recovering);
 
   await assertPlatformCanStart(config);
   assertGatewayCanStart();
@@ -247,6 +262,7 @@ export default async function restartUpdatedNode(config, {
   }
 
   let releasePins;
+  const unconfirmedHome = new Error('The running node does not show that it was started from this home, and another home does not answer. The node was left running.');
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
@@ -260,7 +276,7 @@ export default async function restartUpdatedNode(config, {
       }
       return guarded.status;
     }
-    assertRunningReplicas(guarded.running, stoppedExpected(guarded.containers, expected));
+    checkBeforeRestart(guarded, expected, recovering);
     if (config.get('core.masternode.enable') === false) {
       await withAbort(dkgSignal, () => assertLiveCoreIsFullnode(config, dockerCompose, dkgSignal));
     }
@@ -286,6 +302,22 @@ export default async function restartUpdatedNode(config, {
               imagePins.set(config.getName(), pins);
             }
             assertGatewayCanStart({ beforeStop: true });
+            // A copied home can name the same project. Check again after the DKG wait,
+            // before recording a restart or stopping any container.
+            if (flags['auto-update'] && process.env.DASHMATE_AUTO_UPDATE_SILENT_HOME === '1') {
+              const containers = await dockerCompose.getContainersList(config, { signal: dkgSignal }).catch(() => {
+                dkgSignal?.throwIfAborted();
+                return [];
+              });
+              const helpers = containers.filter((item) => item.Service === 'dashmate_helper'
+                && item.State === 'running' && !isOneOffContainer(item));
+              const home = withoutTrailingSlash(homeDir.getPath());
+              if (helpers.length !== 1 || !helpers[0].Mounts?.some(({ Source }) => (
+                typeof Source === 'string' && withoutTrailingSlash(Source) === home
+              ))) {
+                throw unconfirmedHome;
+              }
+            }
             onBeforeStop?.(boundary, expected);
           },
         }),
@@ -322,6 +354,9 @@ export default async function restartUpdatedNode(config, {
     }
 
     return { state: 'restarted', message: null };
+  } catch (error) {
+    if (error === unconfirmedHome) { return { state: 'skipped', message: error.message }; }
+    throw error;
   } finally {
     await releasePins?.();
     if (!compromised) {

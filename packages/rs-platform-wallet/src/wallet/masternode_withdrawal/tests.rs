@@ -34,7 +34,7 @@ use dpp::{
 use std::{cell::Cell, str::FromStr};
 
 const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
-const WITHDRAWN: u64 = 1_000_000;
+const WITHDRAWN: u64 = 3_000_000;
 
 fn unavailable() -> dash_sdk::Error {
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
@@ -191,6 +191,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
     let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
         identity_id: Identifier::from(WITHDRAWN_FROM),
         amount: WITHDRAWN,
+        core_fee_per_byte: 1,
         nonce: 4,
         ..Default::default()
     }

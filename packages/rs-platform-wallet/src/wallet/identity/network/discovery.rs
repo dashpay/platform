@@ -3,11 +3,12 @@
 use crate::WalletResult;
 use std::collections::BTreeMap;
 
-use dash_sdk::platform::identity_keys::look_up_identity_index;
-use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::{Identity, KeyID};
+use key_wallet::account::AccountType;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use zeroize::Zeroizing;
 
 use crate::changeset::KeyWithBreadcrumb;
@@ -16,9 +17,9 @@ use crate::wallet::identity::crypto::signs_with_derived_identity_key;
 use crate::wallet::identity::network::contact_requests::budget_spent;
 use crate::BlockTime;
 
-use super::identity_handle::derive_identity_private_key_from_seed;
+use super::identity_handle::{derive_identity_private_key_from_seed, master_key_from_seed};
 use super::master_key_lookup::{
-    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
+    identity_for_index, look_up_by_seed, warn_of_identities_left_out, IdentityForIndex,
     ResidentMasterKeys,
 };
 use super::*;
@@ -148,7 +149,7 @@ impl IdentityWallet {
     /// resident-wallet derive fails with `External signable wallet has no private key`. The caller
     /// resolves the wallet's mnemonic into `seed` on demand (see the FFI resolver path) and hands
     /// it in here; the hashes are the ones a key-resident wallet with the same seed is looked up by
-    /// (`master_key_lookup::seed_master_key_hashes`), so a rescan finds the same identities. A
+    /// (`master_key_lookup::look_up_by_seed`), so a rescan finds the same identities. A
     /// found key of the hardened tree or the P-384 tree gets its breadcrumb here too: both trees
     /// start from the seed.
     pub async fn discover_from_seed(
@@ -170,6 +171,9 @@ impl IdentityWallet {
             .await
     }
 
+    /// The keys to store for `identity`, fetched for this wallet's slot `identity_index`, each with
+    /// a breadcrumb when the wallet derives it there. They are the ones
+    /// [`IdentityManager::keys_to_store_with`] gives.
     pub(crate) async fn derive_key_breadcrumbs(
         &self,
         identity: &Identity,
@@ -177,6 +181,13 @@ impl IdentityWallet {
         network: key_wallet::Network,
         seed: Option<&[u8; 64]>,
     ) -> WalletResult<Vec<KeyWithBreadcrumb>> {
+        let keys = {
+            let state = self.core.ledger().read().await?;
+            state.identity_manager.keys_to_store_with(identity)
+        };
+        let mut identity = identity.clone();
+        identity.set_public_keys(keys);
+        let identity = &identity;
         let mut candidate_private_keys: BTreeMap<KeyID, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
             Some(_) => None,
@@ -222,6 +233,105 @@ impl IdentityWallet {
             network,
             &candidate_private_keys,
         ))
+    }
+
+    /// Registers the top-up account of the identity found at `identity_index` unless the wallet
+    /// holds it, so the Core scan finds the top-ups made before this wallet was restored: their
+    /// addresses are then not handed out again, and one that never finished can be resumed. `seed`
+    /// derives the account's key for a wallet that holds none.
+    ///
+    /// Adding the account rewinds the scan to the wallet's birth, once per identity. The identity's
+    /// first top-up would do the same, but only after it took an address the scan had not checked.
+    ///
+    /// Best-effort: the identity is found either way, and finding it again retries this.
+    pub(super) async fn watch_earlier_top_ups(&self, identity_index: u32, seed: Option<&[u8; 64]>) {
+        let registered = async {
+            let registration_index =
+                ChildIndex::new(identity_index).map_err(PlatformWalletError::identity_failure(
+                    "Invalid identity index for a top-up account",
+                ))?;
+            let account_type = AccountType::IdentityTopUp { registration_index };
+            let mut durable_cursors = self.asset_locks.durable_cursors.lock().await;
+            let mut state = self.core.ledger().write().await?;
+            let (wallet, info) = state.wallet_mut_and_info_mut();
+            if info
+                .core_wallet
+                .accounts
+                .identity_topup
+                .contains_key(&registration_index)
+            {
+                return Ok(());
+            }
+            let account_xpub = seed
+                .map(|seed| {
+                    let path = account_type.derivation_path(wallet.network);
+                    master_key_from_seed(wallet.network, seed)?
+                        .derive_priv(&path)
+                        .map(|key| ExtendedPubKey::from_priv(&key))
+                        .map_err(PlatformWalletError::identity_failure(
+                            "Failed to derive the top-up account key",
+                        ))
+                })
+                .transpose()?;
+            self.asset_locks.register_identity_topup_account(
+                wallet,
+                info,
+                registration_index,
+                account_xpub,
+                &mut durable_cursors,
+            )
+        }
+        .await;
+        if let Err::<(), PlatformWalletError>(error) = registered {
+            tracing::warn!(
+                identity_index,
+                %error,
+                "the found identity's top-up account was not registered; its earlier top-ups \
+                 are not seen until its next one"
+            );
+        }
+    }
+
+    /// Binds the shielded accounts of the identities found, so the shielded scan finds the payments
+    /// made to them before this wallet was restored: what a username's address or a contact's was
+    /// paid. Without it they would stay unseen until the next bind, at the app's next start. The
+    /// keys are derived from `seed`, or from the wallet's own where it holds one. Nothing for a
+    /// wallet with no shielded side, whose first bind binds them all.
+    ///
+    /// Best-effort: the identities are found either way, and the next bind retries this.
+    pub(super) async fn watch_earlier_private_payments(&self, seed: Option<&[u8; 64]>) {
+        #[cfg(not(feature = "shielded"))]
+        let _ = seed;
+        #[cfg(feature = "shielded")]
+        {
+            let bound = async {
+                let Some(wallet) = self.operations.contact_shielded_addresses.wallet() else {
+                    return Ok(());
+                };
+                let resident_seed = match seed {
+                    Some(_) => None,
+                    None => self
+                        .core
+                        .ledger()
+                        .read()
+                        .await?
+                        .wallet()
+                        .wallet_seed_bytes(),
+                };
+                let Some(seed) = seed.or(resident_seed.as_deref()) else {
+                    return Ok(());
+                };
+                Box::pin(wallet.bind_found_identities(seed)).await
+            }
+            .await;
+            if let Err::<(), PlatformWalletError>(error) = bound {
+                tracing::warn!(
+                    %error,
+                    "the shielded accounts of the found identities were not bound; private \
+                     payments to them are not seen until the next bind"
+                );
+            }
+        }
     }
 
     async fn discover_inner(
@@ -272,31 +382,27 @@ impl IdentityWallet {
                 // is only held to read the resident key material; the hashes
                 // are derived without it (an SLH-DSA key pair takes some
                 // ten milliseconds).
-                let hashes = match source {
+                let lookup = match source {
                     KeyHashSource::ResidentWallet => {
                         let resident = {
                             let state = self.core.ledger().read().await?;
                             ResidentMasterKeys::of(state.wallet(), network, identity_index)?
                         };
-                        resident.into_hashes(network, identity_index)?
+                        resident
+                            .look_up(&self.core.sdk, network, identity_index)
+                            .await?
                     }
                     KeyHashSource::Seed(seed) => {
-                        seed_master_key_hashes(seed, network, identity_index)?
+                        look_up_by_seed(&self.core.sdk, seed, network, identity_index).await?
                     }
                 };
 
-                let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
-                for (key_type, e) in &lookup.unanswered {
-                    tracing::warn!(
-                        "Failed to query identity at index {} by its {} master key: {}",
-                        identity_index,
-                        key_type,
-                        e
-                    );
-                }
-
                 if lookup.found.is_empty() {
                     match lookup.unanswered.into_iter().next() {
+                        // Asking again would read no further, so that is no failed probe
+                        None if lookup.too_many_holders || !lookup.unverified.is_empty() => {
+                            tally.record_used_by_another()
+                        }
                         None => tally.record_miss(),
                         Some((_, e)) => tally.record_failure(identity_index, e),
                     }
@@ -333,7 +439,11 @@ impl IdentityWallet {
                         tokio::task::yield_now().await;
 
                         let mut info_guard = self.core.ledger().write().await?;
-                        let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
+                        // One the wallet only observed is new to it as its own.
+                        let is_new = info_guard
+                            .identity_manager
+                            .wallet_identity(&wallet_id, &identity_id)
+                            .is_none();
                         let index_taken = info_guard
                             .identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
@@ -346,8 +456,8 @@ impl IdentityWallet {
                             );
                         } else {
                             if is_new {
-                                info_guard.identity_manager.add_identity_unstored(
-                                    identity.clone(),
+                                info_guard.identity_manager.take_into_wallet(
+                                    &identity,
                                     identity_index,
                                     wallet_id,
                                 )?;
@@ -358,7 +468,6 @@ impl IdentityWallet {
                                 .managed_identity_mut(&identity_id)
                             {
                                 managed.status = IdentityStatus::Active;
-                                managed.wallet_id = Some(wallet_id);
                                 // Breadcrumbs for every re-derivable key (not just the
                                 // MASTER key) so the client (iOS Keychain) can
                                 // re-derive each signing key's private key — without
@@ -383,7 +492,18 @@ impl IdentityWallet {
                             }
                         }
                         drop(info_guard);
+                        self.read_nonces_again(&identity_id).await;
 
+                        if !index_taken {
+                            self.watch_earlier_top_ups(
+                                identity_index,
+                                match source {
+                                    KeyHashSource::Seed(seed) => Some(seed),
+                                    KeyHashSource::ResidentWallet => None,
+                                },
+                            )
+                            .await;
+                        }
                         if is_new && !index_taken {
                             discovered.push(identity);
                         }
@@ -422,6 +542,15 @@ impl IdentityWallet {
         let published = self
             .publish_scan_verdict(tally.verdict(start_index, probed_through))
             .await;
+
+        // Before the scan's own error is returned: it can have found identities first
+        if published {
+            self.watch_earlier_private_payments(match source {
+                KeyHashSource::Seed(seed) => Some(seed),
+                KeyHashSource::ResidentWallet => None,
+            })
+            .await;
+        }
 
         scan_outcome?;
         if !published {
@@ -498,7 +627,7 @@ impl IdentityWallet {
             identity_scan_state: Some(recorded),
             ..Default::default()
         };
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister.store_or_owe(changeset) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 transient = e.is_transient(),
@@ -536,6 +665,12 @@ impl ScanTally {
 
     fn record_sighting(&mut self) {
         self.identities_seen += 1;
+        self.consecutive_misses = 0;
+    }
+
+    /// An identity names the wallet's key at the index without being the wallet's. The index is
+    /// used, so it ends no search, but no identity of the wallet was seen.
+    fn record_used_by_another(&mut self) {
         self.consecutive_misses = 0;
     }
 

@@ -17,17 +17,21 @@ import SwiftDashSDK
 /// with the live `PersistentAssetLock` row (queried via `@Query` on
 /// `(walletId, identityIndex)`, driven by `statusRaw`); shielded-pool
 /// funding has no asset lock and is driven by `phase` + elapsed time
-/// since `lastSubmittedAt` (the Halo 2 proof is the long pole).
+/// since `lastSubmittedAt` (the Halo 2 proof is the long pole);
+/// Platform-address funding has one step, driven by `phase` alone.
 @MainActor
 final class IdentityRegistrationController: ObservableObject {
     /// How this registration is funded. Drives which step set the
     /// progress view renders: the asset-lock funding paths (Core /
-    /// Platform-Payment / resume) emit a `PersistentAssetLock` row and
+    /// resume) emit a `PersistentAssetLock` row and
     /// walk the build → IS/CL → register steps; the shielded-pool path
     /// (Type-20 IdentityCreateFromShieldedPool) has no asset lock — its
-    /// long pole is the Halo 2 proof — so it needs its own step set.
+    /// long pole is the Halo 2 proof — so it needs its own step set; a
+    /// registration paid from the wallet's Platform addresses has no asset
+    /// lock either and is one call, so it shows one step.
     enum FundingKind: Equatable {
         case assetLock
+        case platformAddresses
         case shieldedPool
     }
 
@@ -71,7 +75,22 @@ final class IdentityRegistrationController: ObservableObject {
         /// held (see `isActive`) and the entry must linger in Pending
         /// Registrations until the identity row appears via the next
         /// sync and the user dismisses it.
-        case unconfirmed(identityId: Data, message: String)
+        ///
+        /// `refused`: Rust marked it as Platform's refusal. The slot is held
+        /// all the same, and `unconfirmedGuidance(refused:)` says so.
+        case unconfirmed(identityId: Data, message: String, refused: Bool = false)
+
+        /// What the views say below an `.unconfirmed` result.
+        static func unconfirmedGuidance(refused: Bool) -> String {
+            if refused {
+                return "Nothing proves that the refused transition never reached the network, so the "
+                    + "slot stays held. Do NOT re-submit: a duplicate registration could burn funds."
+            }
+            return "The transition may have reached the network, but its result couldn't be confirmed. "
+                + "If it went through, the identity above will appear in the Identities tab after a "
+                + "later sync. Do NOT re-submit: the slot is held to prevent burning funds against a "
+                + "duplicate registration."
+        }
 
         /// Whether the controller is currently holding its slot
         /// against a fresh registration. Used by the Resumable
@@ -84,8 +103,8 @@ final class IdentityRegistrationController: ObservableObject {
         ///
         /// `.completed` is NOT active here: by the time the
         /// controller flips to `.completed` the persister has
-        /// (or is about to) write a `PersistentIdentity` row,
-        /// which the identity-slot anti-join already covers.
+        /// (or is about to) write a `PersistentIdentity` row, and
+        /// Rust no longer lists the used lock as unfinished.
         /// `.failed` is NOT active either: its lock resurfaces for
         /// selection, and what may run on the slot again is decided by
         /// `permitsSubmit` from the failure's payment class.
@@ -174,6 +193,10 @@ final class IdentityRegistrationController: ObservableObject {
     /// unchanged.
     let fundingKind: FundingKind
 
+    /// The asset lock the most recent `submit` call resumes, `nil` for a
+    /// fresh registration.
+    private(set) var resuming: AssetLockBuiltOutPoint?
+
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
     /// purge ~30s after the success transition).
@@ -196,6 +219,19 @@ final class IdentityRegistrationController: ObservableObject {
     /// support clean abort), but the field lets future work hang
     /// off the same shape.
     private var task: Task<Void, Never>?
+
+    /// The refusal this registration ended with because earlier registration
+    /// locks are unfinished, `nil` for any other phase. Nothing was built at
+    /// its slot, which Rust has freed: the failure is `.notSent`, so it holds
+    /// no slot here either.
+    var refusalBesideUnfinishedLocks: UnfinishedLockRefusal? {
+        guard case .failed(let failure) = phase, !failure.unfinishedLocks.isEmpty else { return nil }
+        return UnfinishedLockRefusal(
+            payment: .registration,
+            walletId: walletId,
+            outPoints: failure.unfinishedLocks
+        )
+    }
 
     init(
         walletId: Data,
@@ -246,6 +282,7 @@ final class IdentityRegistrationController: ObservableObject {
         body: @escaping () async throws -> Data
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
+        self.resuming = resuming
         phase = .inFlight
         // Clear any stage attribution carried over from a previous failed
         // attempt before this one runs.
@@ -267,7 +304,9 @@ final class IdentityRegistrationController: ObservableObject {
                     self?.terminalAt = Date()
                     self?.phase = .unconfirmed(
                         identityId: unconfirmed.identityId,
-                        message: unconfirmed.message
+                        // Starts with Platform's refusal when Rust marked it as one.
+                        message: PlatformRefusalText.ownDescription(of: unconfirmed),
+                        refused: PlatformRefusalText.isPlatformRefusal(unconfirmed)
                     )
                 }
             } catch {

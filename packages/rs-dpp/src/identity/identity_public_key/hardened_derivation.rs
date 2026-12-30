@@ -35,10 +35,11 @@ impl KeyType {
     /// The key-wallet tree an identity key of this type is derived in from a wallet's BIP39 seed:
     /// the hardened tree, under Platform's number for the key type, for `ML_DSA_65`, `ML_KEM_768`,
     /// `ML_KEM_1024`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384`,
-    /// `ML_DSA_44` and `ML_KEM_768_ECDH_P384`; the P-384 tree for `ECDSA_P384`. `None` for a key
-    /// type neither tree derives: the secp256k1 family, which BIP32 derives, BLS, and the script
-    /// hash. The match is exhaustive on purpose:
-    /// a key type added later does not compile until it is placed.
+    /// `ML_DSA_44`, `ML_KEM_768_ECDH_P384` and `ML_DSA_65_ECDSA_P384_HASH256`; the P-384 tree for
+    /// `ECDSA_P384`. `None` for a key type neither tree derives: the secp256k1 family, which BIP32
+    /// derives, BLS and the script hash. Each key type has a branch of its own, so no key pair is
+    /// derived for two types, not even for a key and its hashed form. The match is exhaustive on
+    /// purpose: a key type added later does not compile until it is placed.
     pub fn seed_derivation_tree(&self) -> Option<SeedDerivationTree> {
         match self {
             KeyType::ML_DSA_65 => Some(SeedDerivationTree::Hardened(HardenedKeyType::MlDsa65)),
@@ -57,6 +58,9 @@ impl KeyType {
             KeyType::ECDSA_P384 => Some(SeedDerivationTree::P384),
             KeyType::ML_KEM_768_ECDH_P384 => Some(SeedDerivationTree::Hardened(
                 HardenedKeyType::MlKem768EcdhP384,
+            )),
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => Some(SeedDerivationTree::Hardened(
+                HardenedKeyType::MlDsa65EcdsaP384Hash256,
             )),
             KeyType::ECDSA_SECP256K1
             | KeyType::BLS12_381
@@ -128,9 +132,9 @@ pub fn p384_identity_key_path(
 /// at `identity_index` and `key_index`, at [`hardened_identity_key_path`], with key-wallet's
 /// `derivation_hardened::derive_private_key`. The result is the private key in the form dpp
 /// takes it (`KeyType::private_key_size`): the 32 byte seed of an ML-DSA-65 or SLH-DSA key pair,
-/// the 64 byte seed `d || z` of an ML-KEM key pair, for `ML_DSA_65_ECDSA_P384` the 32 byte
-/// ML-DSA-65 seed then the 48 byte P-384 scalar, or for `ML_KEM_768_ECDH_P384` the 64 byte
-/// ML-KEM seed then the 48 byte P-384 scalar. Both halves of a composite key are derived for
+/// the 64 byte seed `d || z` of an ML-KEM key pair, for `ML_DSA_65_ECDSA_P384` and
+/// `ML_DSA_65_ECDSA_P384_HASH256` the 32 byte ML-DSA-65 seed then the 48 byte P-384 scalar, or for
+/// `ML_KEM_768_ECDH_P384` the 64 byte ML-KEM seed then the 48 byte P-384 scalar. Both halves of a composite key are derived for
 /// that key type alone: neither is the key of another type at the same path. Refused for a key type the hardened tree does
 /// not derive, `ECDSA_P384` included ([`derive_seed_tree_identity_private_key`] derives every
 /// type of both trees). Wiped on drop.
@@ -295,6 +299,16 @@ mod tests {
                 "cd79273adbea172b73ee63e1c44ec50c3f831be26b0bebbefc97cb7cf711d079db805d18ca5b34bd3b2b6ab30d249b20da8935f707fc46a784db2fe17a6e43c785e360bdf41297398181173f9b97bd12383aca44fc057e24af041a389e5daa9dba369a68464edbedd19a9f7a9ac6c5c9",
                 "77b5088be5a4ce7594f7cdb928ff81948c600c80e6d63382f4817d62f5b64b79",
             ),
+            (
+                Network::Mainnet,
+                KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+                0,
+                0,
+                "m/9'/5'/5'/0'/14'/0'/0'",
+                "0cc92ec9e84604cc1e97922895f81490c3a0788045b2f51db80206afa73f7fc693449d68b82f570afc151b81eae9f0eb6defe4b08084368c3e4b2d27cc09d3ea9a6dcad31ce7c825bc26a9c0212522f6",
+                // An ML_DSA_65_ECDSA_P384_HASH256 identity key holds the SHA-256 of the public key.
+                "891a193b50a9cfe5a0593254265d5edca926fbaa91394df1674f3dfdc7b4cf45",
+            ),
         ] {
             let key_path = match key_type.seed_derivation_tree() {
                 Some(SeedDerivationTree::Hardened(_)) => {
@@ -326,8 +340,10 @@ mod tests {
 
             let data = public_key_data(key_type, &derived);
             let derived_public_key = match key_type {
-                // The compressed point, and the hash an ML_DSA_65_HASH256 key holds.
-                KeyType::ECDSA_P384 | KeyType::ML_DSA_65_HASH256 => hex::encode(&data),
+                // The compressed point, and the hash a hashed key holds.
+                KeyType::ECDSA_P384
+                | KeyType::ML_DSA_65_HASH256
+                | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => hex::encode(&data),
                 _ => hex::encode(hash_single(&data)),
             };
             assert_eq!(derived_public_key, public_key, "{key_type}");
@@ -482,6 +498,7 @@ mod tests {
             KeyType::ECDSA_P384,
             KeyType::ML_DSA_65_ECDSA_P384,
             KeyType::ML_KEM_768_ECDH_P384,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         ] {
             let testnet =
                 derive_seed_tree_identity_private_key(&seed(), Network::Testnet, key_type, 1, 2)

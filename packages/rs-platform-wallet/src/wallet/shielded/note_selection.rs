@@ -19,9 +19,10 @@ use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
 use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
-    compute_shielded_identity_balance_write_fee, compute_shielded_identity_create_fee,
-    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
-    compute_shielded_withdrawal_fee, compute_token_purchase_from_shielded_pool_fee,
+    compute_private_document_create_targets_fee, compute_shielded_identity_balance_write_fee,
+    compute_shielded_identity_create_fee, compute_shielded_identity_top_up_fee,
+    compute_shielded_unshield_fee, compute_shielded_withdrawal_fee,
+    compute_token_purchase_from_shielded_pool_fee,
     compute_token_shielded_transfer_with_shielded_fee_fee,
     compute_token_unshield_with_shielded_fee_fee, is_allowed_identity_create_denomination,
     max_shielded_actions_per_transition, SerializedAction,
@@ -301,6 +302,38 @@ pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
     )
 }
 
+/// The most stores one private document create appends to
+/// (`max_private_document_targets_per_transition`), which a saved [`ShieldedFeeKind`] holds.
+const MAX_PRIVATE_DOCUMENT_TARGETS: usize = 4;
+
+/// How many entries of which size a private document create appends to each of its stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivateDocumentTargetSizes {
+    sizes: [(u32, u32); MAX_PRIVATE_DOCUMENT_TARGETS],
+    len: usize,
+}
+
+impl PrivateDocumentTargetSizes {
+    /// `sizes`, each store's entry count and entry size in order. `None` for none, or for more
+    /// stores than a transition appends to.
+    pub fn new(sizes: impl IntoIterator<Item = (u32, u32)>) -> Option<Self> {
+        let mut kept = Self {
+            sizes: [(0, 0); MAX_PRIVATE_DOCUMENT_TARGETS],
+            len: 0,
+        };
+        for size in sizes {
+            *kept.sizes.get_mut(kept.len)? = size;
+            kept.len += 1;
+        }
+        (kept.len > 0).then_some(kept)
+    }
+
+    /// Each store's entry count and entry size, in order.
+    pub fn as_slice(&self) -> &[(u32, u32)] {
+        &self.sizes[..self.len]
+    }
+}
+
 /// Which consensus fee formula the wallet must reserve notes against for a spend.
 ///
 /// The flat shielded fee charged at execution time differs by transition: ShieldedTransfer is
@@ -335,6 +368,9 @@ pub enum ShieldedFeeKind {
         /// The bytes of each, the private type's `entrySize`.
         entry_size: u32,
     },
+    /// `compute_private_document_create_targets_fee`: a PrivateDocumentCreateFromShieldedPool
+    /// appending to several stores (the base once, plus each store's entries as they pay alone).
+    PrivateDocumentCreateForTargets(PrivateDocumentTargetSizes),
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool.
     ///
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool. The action count
@@ -474,6 +510,14 @@ impl ShieldedFeeKind {
                 entry_size,
                 platform_version,
             ),
+            ShieldedFeeKind::PrivateDocumentCreateForTargets(targets) => {
+                let sizes: Vec<(usize, u32)> = targets
+                    .as_slice()
+                    .iter()
+                    .map(|(entry_count, entry_size)| (*entry_count as usize, *entry_size))
+                    .collect();
+                compute_private_document_create_targets_fee(num_actions, &sizes, platform_version)
+            }
             ShieldedFeeKind::TokenPurchase => {
                 compute_token_purchase_from_pool_fee(num_actions, platform_version)
             }
@@ -779,6 +823,29 @@ fn sweep_amount(
                 required: fee.saturating_add(1),
             })
         }
+    }
+}
+
+/// The fee of a shielded transfer that spends one note, at `platform_version`. A note that holds no
+/// more cannot be spent without another.
+pub(super) fn lone_note_transfer_fee(platform_version: &PlatformVersion) -> WalletResult<Credits> {
+    SelectionFee::from(ShieldedFeeKind::Base)
+        .fee(SPEND_MIN_ACTIONS, SpendAmount::Net(1), platform_version)
+        .map_err(PlatformWalletError::shielded_build)
+}
+
+/// What a shielded transfer sweeping `unspent` delivers at `platform_version`
+/// ([`ShieldedSpendAmount::Sweep`]): 0 when there is nothing to send, or the fee takes all of it.
+pub(super) fn transferable_amount(
+    unspent: &[ShieldedNote],
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    match sweep_amount(unspent, ShieldedFeeKind::Base.into(), platform_version) {
+        Err(
+            PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. },
+        ) => Ok(0),
+        amount => amount,
     }
 }
 

@@ -29,7 +29,8 @@ SOURCES = 'etc/apt/sources.list.d/dashmate.sources'
 KEYRING = 'etc/apt/keyrings/dashmate-archive-keyring.gpg'
 PREFERENCES = 'etc/apt/preferences.d/dashmate.pref'
 SYSTEMD = 'usr/lib/systemd/system'
-UNITS = ['dashmate-auto-update@.timer', 'dashmate-auto-update@.service']
+UNITS = ['dashmate-auto-update.timer', 'dashmate-auto-update.service',
+         'dashmate-auto-update@.timer', 'dashmate-auto-update@.service']
 APT_HOOK = 'usr/lib/dashmate/apt-hook'
 APT_HOOK_CONFIG = 'etc/apt/apt.conf.d/90dashmate-verify'
 LINTIAN_OVERRIDES = 'usr/share/lintian/overrides/dashmate'
@@ -360,34 +361,43 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertEqual(sorted(p.name for p in self.dist.iterdir()), [deb.name])
                 self.assertEqual(deb.read_bytes(), contents)
 
-    def test_should_ship_inert_auto_update_units_and_maintainer_scripts(self):
+    def test_should_ship_host_timer_and_registration_units_and_maintainer_scripts(self):
         self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
         result = self.rewrite('5.2.0-dev.1')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for deb in self.dist.glob('*.deb'):
-            timer, service = [payload_file(deb, f'{SYSTEMD}/{unit}').decode() for unit in UNITS]
+            timer, service, registration, noop = [payload_file(deb, f'{SYSTEMD}/{unit}').decode() for unit in UNITS]
+            self.assertEqual(timer.split('[Timer]')[1], registration.split('[Timer]')[1])
+            self.assertIn('ExecStart=/bin/true', noop.splitlines())
+            self.assertNotIn('auto-update --', noop)
+            self.assertNotIn('[Install]', service)
             for directive in ['OnCalendar=00/6:00:00', 'RandomizedDelaySec=6h',
                               'FixedRandomDelay=true', 'Persistent=true']:
                 self.assertIn(directive, timer.splitlines())
             for directive in ['Type=oneshot', 'WorkingDirectory=/',
-                              'ExecStart=/usr/bin/dashmate auto-update --user %i',
+                              'ExecStart=/usr/bin/dashmate auto-update --all-homes',
                               'TimeoutStartSec=5h45m']:
                 self.assertIn(directive, service.splitlines())
             self.assertNotIn('StateDirectory=', service)
             postinst, mode = control_member(deb, 'postinst')
             self.assertEqual(mode, 0o755)
             self.assertIn('systemctl daemon-reload', postinst)
+            self.assertIn('deb-systemd-helper --quiet was-enabled', postinst)
+            self.assertIn('deb-systemd-invoke start', postinst)
             for verb in ['start', 'stop', 'restart', 'enable']:
                 self.assertNotIn(f'systemctl {verb}', postinst)
             prerm, mode = control_member(deb, 'prerm')
             self.assertEqual(mode, 0o755)
             self.assertIn('= remove', prerm)
-            self.assertIn('systemctl disable --now --no-reload', prerm)
+            self.assertIn('deb-systemd-invoke stop', prerm)
             self.assertNotIn('= upgrade', prerm)
             postrm, mode = control_member(deb, 'postrm')
             self.assertEqual(mode, 0o755)
             self.assertIn('purge', postrm)
-            self.assertIn('systemctl disable', postrm)
+            self.assertIn('deb-systemd-helper purge', postrm)
+            for script in [postinst, prerm, postrm]:
+                self.assertIn('DPKG_ROOT', script)
+                self.assertIn('dashmate-auto-update.timer', script)
             self.assertIn('/var/lib/dashmate-auto-update', postrm)
 
     def test_should_ship_the_stable_source_its_keyring_and_the_pin_in_every_deb(self):

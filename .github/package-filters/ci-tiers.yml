@@ -30,6 +30,7 @@ rust-inputs:
   - .github/scripts/check-wallet-closure.py
   - .github/scripts/check-crypto-wrappers.py
   - .github/scripts/rust-test-scope.py
+  - .github/scripts/run-tests-of.sh
   - .github/runner-requirements.json
   - .github/runner-requirements.arm64.json
   - .github/scripts/runner-image.py
@@ -87,7 +88,6 @@ js:
   - packages/dapi-grpc/**
   - packages/dash-spv/**
   - packages/dashmate/**
-  - packages/platform-test-suite/**
   - packages/wallet-lib/**
   - packages/*-contract/**
 
@@ -109,18 +109,10 @@ js-dependencies:
   - .yarn/**
   - yarn.config.cjs
 
-# What the end-to-end test suite drives the network with.
-legacy-js-sdk:
-  - packages/js-dapi-client/**
-  - packages/js-dash-sdk/**
-  - packages/js-grpc-common/**
-  - packages/dash-spv/**
-  - packages/wallet-lib/**
-  - packages/wasm-dpp/**
-
-test-suite:
-  - packages/platform-test-suite/**
-  - .github/workflows/tests-test-suite.yml
+platform-test-suite:
+  - packages/rs-test-suite/**
+  - scripts/configure_e2e.sh
+  - .github/workflows/tests-platform-test-suite.yml
 
 # What the local network is made of. The rest of dashmate has its unit and
 # integration tests: in the 60 days to 2026-12-22 the network test failed 109
@@ -137,8 +129,11 @@ e2e:
   - Dockerfile
   - packages/dapi/.env.example
   - packages/rs-drive-abci/.env.local
+  - scripts/get_local_seed.sh
+  - packages/dashmate/scripts/resolve-local-core.js
   - scripts/setup_local_network.sh
-  - scripts/configure_test_suite.sh
+  - scripts/configure_legacy_js_faucet.sh
+  - scripts/configure_e2e.sh
   - scripts/configure_dotenv.sh
   - scripts/dashmate/volumes/**
   - .github/actions/docker/**
@@ -160,9 +155,14 @@ functional:
 
 # What .github/scripts/tests/release covers.
 release-scripts:
+  - .github/workflows/tests-dashmate.yml
   - .github/scripts/tests/release/**
+  - .github/scripts/run-tests-parallel.py
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
+  - .github/workflows/kotlin-sdk-build.yml
+  - .github/workflows/full-ci.yml
+  - .github/scripts/check-release-full-ci.py
   - *planner
   - .github/actions/macos-sign-notarize/**
   - packages/dashmate/deb/**
@@ -173,6 +173,8 @@ release-scripts:
   - scripts/release/**
   - packages/dashmate/src/update/release/**
   - packages/dashmate/src/update/installVerifiedPackage.js
+  - packages/dashmate/src/update/packagePolicy.js
+  - packages/dashmate/src/update/autoUpdatePolicy.js
   - packages/dashmate/src/update/debVersion.js
   - packages/dashmate/src/commands/apt-verify.js
   - packages/dashmate/release-keys/**

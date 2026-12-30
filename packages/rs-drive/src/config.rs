@@ -18,6 +18,10 @@ pub const DEFAULT_QUERY_LIMIT: u16 = 100;
 pub const DEFAULT_MAX_QUERY_LIMIT: u16 = 100;
 /// Default maximum number of contracts in cache
 pub const DEFAULT_DATA_CONTRACTS_CACHE_SIZE: u64 = 500;
+/// Default maximum memory, in bytes, the contracts of one contract cache are estimated to
+/// hold: 256 MiB, in which 500 contracts like the ones registered on mainnet and testnet fit
+/// several times over
+pub const DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 /// The default length of an epoch in seconds: mainnet's, and the node's `ExecutionConfig`
 /// default
 pub const DEFAULT_EPOCH_TIME_LENGTH_S: u64 = 788400;
@@ -265,6 +269,19 @@ pub struct DriveConfig {
     #[cfg_attr(feature = "serde", serde(skip, default = "default_open_checkpoints"))]
     pub open_checkpoints: u32,
 
+    /// Maximum memory, in bytes, the contracts of the global cache, and those of the block
+    /// candidate cache, are estimated to hold. A contract builds to far more than the bytes
+    /// it is stored in, so the number of contracts alone does not bound the memory a cache
+    /// takes. A contract estimated over this is not cached.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "default_data_contracts_cache_memory_bytes",
+            deserialize_with = "from_str_or_number"
+        )
+    )]
+    pub data_contracts_cache_memory_bytes: u64,
+
     /// GroveDB visualizer address
     #[cfg(feature = "grovedbg")]
     #[cfg_attr(
@@ -434,6 +451,10 @@ const fn default_open_checkpoints() -> u32 {
     DEFAULT_OPEN_CHECKPOINTS
 }
 
+const fn default_data_contracts_cache_memory_bytes() -> u64 {
+    DEFAULT_DATA_CONTRACTS_CACHE_MEMORY_BYTES
+}
+
 /// The default grovedb visualizer_address
 pub fn default_grovedb_visualizer_address() -> std::net::SocketAddr {
     "127.0.0.1:8083".parse().unwrap()
@@ -457,6 +478,7 @@ impl Default for DriveConfig {
             grovedb_lignindb_sync: default_lignindb_sync(),
             grovedb_lignindb_reserve_bytes: default_lignindb_reserve_bytes(),
             open_checkpoints: default_open_checkpoints(),
+            data_contracts_cache_memory_bytes: default_data_contracts_cache_memory_bytes(),
             #[cfg(feature = "grovedbg")]
             grovedb_visualizer_address: default_grovedb_visualizer_address(),
             #[cfg(feature = "grovedbg")]

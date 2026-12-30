@@ -95,6 +95,44 @@ fn aggregate_single_registration() {
     assert_eq!(mn.tx_count, 1);
 }
 
+/// A ProRegTx that creates its own collateral names it with an all-zero transaction id.
+#[test]
+fn should_name_the_registration_as_the_collateral_it_creates() {
+    let named = decode_tx(PROREG_HEX);
+    let mut own = named.clone();
+    let Some(TransactionPayload::ProviderRegistrationPayloadType(payload)) =
+        &mut own.special_transaction_payload
+    else {
+        panic!("ProRegTx");
+    };
+    let external = payload.collateral_outpoint;
+    payload.collateral_outpoint.txid = dashcore::Txid::all_zeros();
+
+    for (tx, txid) in [(&named, external.txid), (&own, own.txid())] {
+        let expected = Some((txid.to_byte_array(), external.vout));
+        let records = aggregate_masternodes([(100, 0, tx)].into_iter(), unavailable_dml);
+        assert_eq!(records[0].collateral, expected);
+        assert_eq!(provider_payload_fields(tx).collateral, expected);
+    }
+}
+
+/// Core refuses a registration that names an output it does not have, so there is nothing to show.
+#[test]
+fn should_name_no_collateral_for_an_output_the_registration_does_not_have() {
+    let mut tx = decode_tx(PROREG_HEX);
+    let outputs = tx.output.len() as u32;
+    let Some(TransactionPayload::ProviderRegistrationPayloadType(payload)) =
+        &mut tx.special_transaction_payload
+    else {
+        panic!("ProRegTx");
+    };
+    payload.collateral_outpoint = dashcore::OutPoint::new(dashcore::Txid::all_zeros(), outputs);
+
+    assert_eq!(provider_payload_fields(&tx).collateral, None);
+    let records = aggregate_masternodes([(100, 0, &tx)].into_iter(), unavailable_dml);
+    assert_eq!(records[0].collateral, None);
+}
+
 #[test]
 fn aggregate_update_only_masternode() {
     let ups = decode_tx(PROUPSERV_HEX);

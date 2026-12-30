@@ -239,6 +239,7 @@ impl From<PutSettingsInput> for PutSettings {
             });
 
         PutSettings {
+            local_validation: Default::default(),
             request_settings: input.request.into(),
             wait_timeout: input.wait_timeout_ms.map(Duration::from_millis),
             user_fee_increase: input.user_fee_increase,

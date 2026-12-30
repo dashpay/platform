@@ -135,9 +135,18 @@ final class AddressTransitionMarshallingTests: XCTestCase {
     /// which the mock fails.
     func testShouldTakeAPostQuantumChangeOutputWithItsAmount() throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
+        // A post-quantum output is refused before the nonces are fetched at
+        // the protocol version an unverified mock starts at.
+        XCTAssertTrue(dash_sdk_mock_verify_latest_protocol_version(sdk.handle))
+        // Enough above the change for the smallest withdrawal.
+        let funded = Addresses.AddressTransferInput(
+            addressBytes: input.addressBytes,
+            amount: 100_000_000,
+            privateKey: input.privateKey
+        )
         let message = failureMessage {
             try sdk.addresses.withdrawFunds(
-                inputs: [input],
+                inputs: [funded],
                 coreAddress: coreAddress,
                 changeOutput: Addresses.AddressTransferOutput(addressBytes: p2pqkh, amount: 600_000)
             )
@@ -151,6 +160,9 @@ final class AddressTransitionMarshallingTests: XCTestCase {
     /// bounds) and reaches the broadcast, which the mock fails.
     func testShouldChargeAnAssetLockTopUpFeeToTheRemainder() throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
+        // A post-quantum output is refused before the broadcast at the
+        // protocol version an unverified mock starts at.
+        XCTAssertTrue(dash_sdk_mock_verify_latest_protocol_version(sdk.handle))
         let message = failureMessage {
             try sdk.addresses.topUpAddressFromAssetLock(
                 proofType: .chain,

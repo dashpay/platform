@@ -5,9 +5,11 @@
 //! than pass what it did not check. It still loads a system contract at those versions, and
 //! checks a contract and a document as a node does from protocol version 15.
 
+use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::{full_validation_is_built_in, DataContract, DataContractFactory};
 use dpp::platform_value::{platform_value, Identifier, Value};
@@ -15,6 +17,8 @@ use dpp::serialization::{
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
     PlatformSerializableWithPlatformVersion,
 };
+use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+use dpp::state_transition::{StateTransition, StateTransitionBaseStructureValidation};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::{PlatformVersion, ProtocolVersion, LATEST_VERSION};
 use dpp::ProtocolError;
@@ -291,4 +295,31 @@ fn should_load_the_system_contracts_at_every_protocol_version() {
             );
         }
     }
+}
+
+#[test]
+fn should_validate_contract_create_base_structure_at_protocol_version_15() {
+    let platform_version = version(15);
+    // The format 0 fixture holds a generation 0 config. Registration at 15 requires generation 1.
+    let mut contract = contract_at(note(), true, 15).unwrap();
+    contract.rebuild_at(platform_version).unwrap();
+    let data_contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &contract,
+        platform_version,
+    )
+    .unwrap();
+    let transition = StateTransition::DataContractCreate(
+        DataContractCreateTransitionV0 {
+            data_contract,
+            identity_nonce: 1,
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into(),
+    );
+    let result = transition
+        .validate_base_structure(Network::Mainnet, platform_version)
+        .unwrap();
+    assert!(result.is_valid(), "{:?}", result.errors);
 }

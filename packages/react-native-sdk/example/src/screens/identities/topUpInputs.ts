@@ -1,8 +1,6 @@
 /**
- * Which Platform addresses pay a top-up. The SDK leaves the choice to its
- * caller (`topUpIdentityFromAddresses`), and both reference apps make the
- * same one: `buildInputs` in SwiftExampleApp's `TopUpIdentityView`,
- * `packInputs` in KotlinExampleApp's `TopUpIdentityScreen`.
+ * Which P2PKH addresses pay a `topUpIdentityFromAddresses`, whose inputs its
+ * caller picks. Rust picks them for `topUpIdentityFromAccountAddresses`.
  */
 import type {
   AddressCredits,

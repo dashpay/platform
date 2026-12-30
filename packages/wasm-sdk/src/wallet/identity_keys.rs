@@ -352,13 +352,20 @@ impl WasmSdk {
     /// Finds the identities a wallet's seed registered, on the SDK's network: for each identity
     /// index from `startIndex` on, it looks up the identity holding the MASTER key derived
     /// there (key id 0), a proved query by the key's unique hash, and stops after `gapLimit`
-    /// indices in a row hold none. The index is looked up by the `ML_DSA_65` key
+    /// indices in a row hold none. The index is looked up by the `ML_DSA_65_ECDSA_P384` key
     /// `newIdentityKeys` registers, by the secp256k1 key of a wallet's BIP32 identity path
     /// (every identity a wallet registered before protocol version 16 carries it), and by a
-    /// MASTER key of each other post-quantum signature type the seed derives and Platform
-    /// indexes by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`). Resolves
-    /// to the identities found, in index order, each with its index. Identities registered at
-    /// the same index with MASTER keys of different types are all returned, under that index.
+    /// MASTER key of each other type the seed derives and Platform takes a new MASTER key of
+    /// (`SLH_DSA_SHA2_128S`). Where none of these finds an identity, it is looked up by the hash of
+    /// the secp256k1 key (`ECDSA_HASH160`), which older versions of Dash Evo Tool registered, and
+    /// by a hashed composite key (`ML_DSA_65_ECDSA_P384_HASH256`).
+    /// Anyone can register an identity naming a hash, so one found by it is returned only when the
+    /// seed gives every key that can sign for it; its index counts as used either way. No more than
+    /// 101 identities holding one hash are read: one beyond them is not returned, and nothing in
+    /// the result says so. Resolves to the identities found, in index order, each with its index.
+    /// Identities registered at the same index with MASTER keys of different types are returned
+    /// under that index, except one found only by a hash, which is not looked for where another was
+    /// found.
     ///
     /// Finding an identity is not having its keys: `identitySignerFromSeed` signs with the keys
     /// of the seed's own trees, and holds none for an identity registered with the BIP32
@@ -366,8 +373,10 @@ impl WasmSdk {
     ///
     /// Each index costs a key pair and a proved query for each of those key types, the
     /// queries sent together, for every index from `startIndex` to the end of the first run of
-    /// `gapLimit` empty indices. The nodes answering learn the hash of each MASTER key asked
-    /// for, the empty indices included, so they can link the identities found in one search.
+    /// `gapLimit` empty indices, and an index where these find nothing one query more for each
+    /// of the two hashes, and one for each identity that holds one. The nodes answering learn the
+    /// hash of each MASTER key asked for, the empty indices included, so they can link the
+    /// identities found in one search.
     #[wasm_bindgen(
         js_name = "findIdentitiesFromSeed",
         unchecked_return_type = "Array<FoundIdentity>"

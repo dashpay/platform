@@ -6,11 +6,8 @@
 
 use key_wallet::account::account_collection::AccountCollection;
 use key_wallet::account::{Account, AccountType};
-use key_wallet::managed_account::address_pool::{
-    AddressPool, AddressPoolType, KeySource, PublicKeyType,
-};
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::managed_account_type::ManagedAccountType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -18,20 +15,18 @@ use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use dashcore::transaction::special_transaction::TransactionPayload;
-
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
 use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
 use platform_wallet::registered_collaterals;
-use platform_wallet::wallet::address_pool_restore::derive_through;
-
-use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, PlatformNodePoolError};
+use platform_wallet::wallet::address_pool_restore::{
+    credit_output_scripts, derive_through, extend_funding_pools_past_paid,
+};
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::{OwningAccount, StaleContact, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -95,111 +90,20 @@ fn ecdsa_accounts(
     Ok(accounts)
 }
 
-/// Restore pre-derived platform-node public keys from typed address-pool rows.
-///
-/// The account's `AbsentHardened` EdDSA entries cannot be regenerated from a
-/// watch-only xpub, so they round-trip verbatim through
-/// [`core_pool::load_typed_pool_entries`].
-pub(crate) fn restore_provider_platform_node_pool(
-    wallet_info: &mut ManagedWalletInfo,
-    conn: &rusqlite::Connection,
-    wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
-    network: Network,
-    ctx: &LoadCtx,
-) -> Result<(), WalletStorageError> {
-    if wallet_info.accounts.provider_platform_keys.is_none() {
-        return Ok(());
-    }
-
-    let entries = core_pool::load_typed_pool_entries(
-        conn,
-        wallet_id,
-        &AccountType::ProviderPlatformKeys,
-        AddressPoolType::AbsentHardened,
-    )?;
-    if entries.is_empty() {
-        return Ok(());
-    }
-
-    // `reserved_at` is not consumed here: `core_pool::restore_pools` runs next
-    // and overlays each row's reservation state on the entries inserted below.
-    for (index, script_bytes, public_key, used) in entries {
-        let PublicKeyType::EdDSA(public_key) = public_key else {
-            return Err(WalletStorageError::blob_decode(
-                "provider platform pool row does not carry an EdDSA public key",
-            ));
-        };
-        let public_key = public_key.try_into().map_err(|_| {
-            WalletStorageError::blob_decode(
-                "provider platform pool row has the wrong EdDSA public-key length",
-            )
-        })?;
-        let script_pubkey = dashcore::ScriptBuf::from_bytes(script_bytes);
-        // Same condition `core_pool`/`core_state` tolerate as
-        // `LoadSite::UndecodableAddressScript`, so it must be tolerable here
-        // too — otherwise the crate tolerates an undecodable script in two
-        // readers and aborts on it in a third. Doubly worth it here: this
-        // error `?`-propagates out of `load()`'s per-wallet loop, so one
-        // damaged wallet would abort the load of EVERY wallet in the file, and
-        // the data at stake is a re-derivable cache of pre-derived
-        // platform-node public keys — no funds, no identity, no address-reuse
-        // guard. If anything in this crate should degrade rather than fail,
-        // it is this.
-        let address = match dashcore::Address::from_script(&script_pubkey, network) {
-            Ok(address) => address,
-            Err(e) => {
-                ctx.tolerate_at(
-                    LoadSite::UndecodableAddressScript,
-                    SiteCoords {
-                        wallet_id: Some(*wallet_id),
-                        account_type: &AccountType::ProviderPlatformKeys,
-                        contact: None,
-                        affected: 1,
-                        detail: Some(&AddressPoolType::AbsentHardened),
-                    },
-                    WalletStorageError::from(e),
-                )?;
-                continue;
-            }
-        };
-        insert_platform_node_pool_entry(wallet_info, network, index, address, public_key, used)
-            .map_err(|error| match error {
-                PlatformNodePoolError::NoManagedAccount => {
-                    WalletStorageError::blob_decode("provider platform account is not managed")
-                }
-                PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
-                    "provider platform account has no AbsentHardened pool",
-                ),
-                PlatformNodePoolError::InvalidChildIndex { index, source }
-                | PlatformNodePoolError::PoolRefused { index, source } => {
-                    tracing::error!(
-                        wallet_id = %hex::encode(wallet_id),
-                        account_type = %AccountType::ProviderPlatformKeys,
-                        pool_type = ?AddressPoolType::AbsentHardened,
-                        address_index = index,
-                        "provider platform pool row refused; its wallet does not load"
-                    );
-                    WalletStorageError::AccountRecordInvalid { e: source }
-                }
-            })?;
-    }
-    Ok(())
-}
-
 /// Move the window of each asset-lock funding pool past every address a lock
-/// stored on chain pays, as sync moved it on seeing the lock.
+/// stored on chain pays ([`extend_funding_pools_past_paid`]).
 ///
 /// Runs after [`core_pool::restore_pools`] has restored these pools from
-/// their rows. Their credit outputs never appear as on-chain UTXOs, so no
-/// scan rediscovers them, and older writers dropped the addresses sync
-/// derived: a pool stored before [`core_pool::insert_derived_funding_address`]
-/// existed may hold only used addresses, and the next lock would have no
-/// address to sign with. Used marks alone do not move the window: an index
+/// their rows. Their credit outputs never appear as on-chain UTXOs, and older
+/// writers dropped the addresses sync derived: a pool stored before
+/// [`core_pool::insert_derived_funding_address`] existed may hold only used
+/// addresses, and the next lock would have no address to sign with. An index
 /// marked used by a lock that never reached the chain is cleared when the
-/// wallet hands it back ([`core_pool::release_unsent_address`]); one that
-/// stays marked is left so, and a pool used up that way refuses the next
-/// lock rather than build it past the addresses a recovery from scratch
-/// scans, where it could not be found again.
+/// wallet hands it back ([`core_pool::release_unsent_address`]).
+///
+/// [`core_pool::restore_pools`]: crate::sqlite::schema::core_pool::restore_pools
+/// [`core_pool::insert_derived_funding_address`]: crate::sqlite::schema::core_pool::insert_derived_funding_address
+/// [`core_pool::release_unsent_address`]: crate::sqlite::schema::core_pool::release_unsent_address
 pub(crate) fn extend_funding_pools_past_locks_on_chain(
     wallet: &Wallet,
     wallet_info: &mut ManagedWalletInfo,
@@ -208,75 +112,20 @@ pub(crate) fn extend_funding_pools_past_locks_on_chain(
     ctx: &LoadCtx,
 ) -> Result<(), WalletStorageError> {
     let paid_on_chain = funding_scripts_on_chain(records);
-    if paid_on_chain.is_empty() {
-        return Ok(());
-    }
-    for account_type in funding_account_types(wallet_info) {
-        let key_source = wallet.key_source_for_account(account_type);
-        let Some(managed) = funding_account_mut(wallet_info, &account_type) else {
-            continue;
-        };
-        for pool in managed.address_pools_mut() {
-            extend_past_funding_locks_on_chain(
-                pool,
-                &key_source,
-                &paid_on_chain,
-                &account_type,
-                wallet_id,
-                ctx,
-            )?;
-        }
+    for pool in extend_funding_pools_past_paid(wallet, wallet_info, &paid_on_chain) {
+        ctx.tolerate_at(
+            LoadSite::RehydrationMaintainGapLimit,
+            SiteCoords {
+                wallet_id: Some(*wallet_id),
+                account_type: &pool.account_type,
+                contact: None,
+                affected: 1,
+                detail: Some(&pool.pool_type),
+            },
+            WalletStorageError::RehydrationGapLimitFailed { source: pool.error },
+        )?;
     }
     Ok(())
-}
-
-/// Every asset-lock funding account `wallet_info` holds.
-fn funding_account_types(wallet_info: &ManagedWalletInfo) -> Vec<AccountType> {
-    let accounts = &wallet_info.accounts;
-    let mut account_types = Vec::new();
-    if accounts.identity_registration.is_some() {
-        account_types.push(AccountType::IdentityRegistration);
-    }
-    account_types.extend(accounts.identity_topup.keys().map(|registration_index| {
-        AccountType::IdentityTopUp {
-            registration_index: *registration_index,
-        }
-    }));
-    if accounts.identity_topup_not_bound.is_some() {
-        account_types.push(AccountType::IdentityTopUpNotBoundToIdentity);
-    }
-    if accounts.identity_invitation.is_some() {
-        account_types.push(AccountType::IdentityInvitation);
-    }
-    if accounts.asset_lock_address_topup.is_some() {
-        account_types.push(AccountType::AssetLockAddressTopUp);
-    }
-    if accounts.asset_lock_shielded_address_topup.is_some() {
-        account_types.push(AccountType::AssetLockShieldedAddressTopUp);
-    }
-    account_types
-}
-
-/// The managed account of one asset-lock funding account type.
-fn funding_account_mut<'a>(
-    wallet_info: &'a mut ManagedWalletInfo,
-    account_type: &AccountType,
-) -> Option<&'a mut ManagedAccountType> {
-    let accounts = &mut wallet_info.accounts;
-    match account_type {
-        AccountType::IdentityRegistration => accounts.identity_registration.as_mut(),
-        AccountType::IdentityTopUp { registration_index } => {
-            accounts.identity_topup.get_mut(registration_index)
-        }
-        AccountType::IdentityTopUpNotBoundToIdentity => accounts.identity_topup_not_bound.as_mut(),
-        AccountType::IdentityInvitation => accounts.identity_invitation.as_mut(),
-        AccountType::AssetLockAddressTopUp => accounts.asset_lock_address_topup.as_mut(),
-        AccountType::AssetLockShieldedAddressTopUp => {
-            accounts.asset_lock_shielded_address_topup.as_mut()
-        }
-        _ => None,
-    }
-    .map(|account| account.managed_account_type_mut())
 }
 
 /// The credit-output scripts of the asset locks among `records` that reached
@@ -286,64 +135,8 @@ fn funding_scripts_on_chain(records: &[TransactionRecord]) -> HashSet<dashcore::
     records
         .iter()
         .filter(|record| !matches!(record.context, TransactionContext::Mempool))
-        .filter_map(
-            |record| match &record.transaction.special_transaction_payload {
-                Some(TransactionPayload::AssetLockPayloadType(payload)) => {
-                    Some(payload.credit_outputs.iter())
-                }
-                _ => None,
-            },
-        )
-        .flatten()
-        .map(|output| output.script_pubkey.clone())
+        .flat_map(|record| credit_output_scripts(&record.transaction))
         .collect()
-}
-
-/// Mark used each address of `pool` that a lock on chain pays, and derive the
-/// pool's gap past the highest of them, as sync did on seeing the lock;
-/// repeated until no newly derived address is paid. The window never moves
-/// past addresses that only a stored used mark says were handed out.
-fn extend_past_funding_locks_on_chain(
-    pool: &mut AddressPool,
-    key_source: &KeySource,
-    paid_on_chain: &HashSet<dashcore::ScriptBuf>,
-    account_type: &AccountType,
-    wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
-    ctx: &LoadCtx,
-) -> Result<(), WalletStorageError> {
-    let mut scanned_from = 0;
-    loop {
-        let paid: Vec<(u32, dashcore::Address)> = pool
-            .addresses()
-            .range(scanned_from..)
-            .filter(|(_, info)| paid_on_chain.contains(&info.address.script_pubkey()))
-            .map(|(index, info)| (*index, info.address.clone()))
-            .collect();
-        let Some(highest_paid) = paid.iter().map(|(index, _)| *index).max() else {
-            return Ok(());
-        };
-        for (_, address) in &paid {
-            pool.mark_used(address);
-        }
-        scanned_from = pool.highest_generated().map_or(0, |highest| highest + 1);
-        let target = highest_paid.saturating_add(pool.gap_limit());
-        if let Err(e) = derive_through(pool, key_source, target) {
-            return ctx.tolerate_at(
-                LoadSite::RehydrationMaintainGapLimit,
-                SiteCoords {
-                    wallet_id: Some(*wallet_id),
-                    account_type,
-                    contact: None,
-                    affected: 1,
-                    detail: Some(&pool.pool_type()),
-                },
-                WalletStorageError::RehydrationGapLimitFailed { source: e },
-            );
-        }
-        if pool.highest_generated().map_or(0, |highest| highest + 1) == scanned_from {
-            return Ok(());
-        }
-    }
 }
 
 /// Apply the keyless persisted core-state projection onto a
@@ -568,10 +361,12 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
         .collect();
     let mut withheld: BTreeMap<AccountType, usize> = BTreeMap::new();
     let mut withhold = |utxo: &key_wallet::Utxo| match stale.get(&utxo.address) {
-        Some(contact) => {
+        Some(StaleContact::AmongLiveRows(contact)) => {
             *withheld.entry(*contact).or_default() += 1;
             false
         }
+        // Expected: the coin is the contact's, as it was before they replaced the key.
+        Some(StaleContact::Retired) => false,
         None => true,
     };
 
@@ -1663,6 +1458,7 @@ mod tests {
     use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
     thread_local! {
         pub(super) static DISCOVERY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1682,8 +1478,8 @@ mod tests {
     #[test]
     fn watch_only_rebuild_round_trips_manifest_and_id() {
         let seed = [3u8; 64];
-        let w = Wallet::from_seed_bytes(
-            seed,
+        let w = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1743,8 +1539,8 @@ mod tests {
     fn watch_only_rebuild_restores_provider_key_accounts() {
         use platform_wallet::changeset::{ProviderKeyAccountEntry, ProviderKeyExtendedPubKey};
 
-        let w = Wallet::from_seed_bytes(
-            [3u8; 64],
+        let w = Wallet::from_seed(
+            Seed::new([3u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1787,8 +1583,8 @@ mod tests {
     fn watch_only_rebuild_rejects_provider_curve_type_mismatch() {
         use platform_wallet::changeset::{ProviderKeyAccountEntry, ProviderKeyExtendedPubKey};
 
-        let w = Wallet::from_seed_bytes(
-            [3u8; 64],
+        let w = Wallet::from_seed(
+            Seed::new([3u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1838,8 +1634,8 @@ mod tests {
         use std::collections::HashSet;
 
         let seed = [7u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -1997,8 +1793,8 @@ mod tests {
         use std::collections::HashMap;
 
         let seed = [11u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2163,8 +1959,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [12u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([12u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2269,8 +2065,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [13u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([13u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2347,8 +2143,8 @@ mod tests {
         };
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [15u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([15u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2434,8 +2230,8 @@ mod tests {
         use key_wallet::Address;
         use std::collections::HashMap;
 
-        let wallet = Wallet::from_seed_bytes(
-            [14u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([14u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2541,8 +2337,8 @@ mod tests {
         use std::collections::HashSet;
 
         let seed = [13u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2578,8 +2374,8 @@ mod tests {
         // Foreign address: derive from a completely different wallet seed so
         // it cannot be resolved from this wallet's xpub.
         let foreign_addr = {
-            let fw = Wallet::from_seed_bytes(
-                [99u8; 64],
+            let fw = Wallet::from_seed(
+                Seed::new([99u8; 64]),
                 Network::Testnet,
                 WalletAccountCreationOptions::Default,
             )
@@ -2710,7 +2506,7 @@ mod tests {
             None,
         );
         let seed = [11u8; 64];
-        let wallet = Wallet::from_seed_bytes(seed, Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new(seed), Network::Testnet, opts).unwrap();
         assert!(
             !wallet.accounts.coinjoin_accounts.is_empty(),
             "fixture must have a CoinJoin account"
@@ -2836,8 +2632,8 @@ mod tests {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
         use key_wallet::{Address, Utxo};
 
-        let wallet = Wallet::from_seed_bytes(
-            [5u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([5u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -2950,8 +2746,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
         use platform_wallet::changeset::CoreChangeSet;
 
-        let wallet = Wallet::from_seed_bytes(
-            [42u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([42u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3125,8 +2921,8 @@ mod tests {
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
         use key_wallet::Address;
 
-        let wallet = Wallet::from_seed_bytes(
-            [61u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([61u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3240,8 +3036,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
         use std::collections::HashSet;
 
-        let wallet = Wallet::from_seed_bytes(
-            [21u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([21u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3377,7 +3173,7 @@ mod tests {
             BTreeSet::new(),
             Some(vec![AccountType::IdentityRegistration]),
         );
-        let wallet = Wallet::from_seed_bytes([23u8; 64], Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new([23u8; 64]), Network::Testnet, opts).unwrap();
         let manifest = manifest_for(&wallet);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
         assert!(
@@ -3449,7 +3245,7 @@ mod tests {
             BTreeSet::new(),
             Some(vec![AccountType::IdentityRegistration]),
         );
-        let wallet = Wallet::from_seed_bytes([24u8; 64], Network::Testnet, opts).unwrap();
+        let wallet = Wallet::from_seed(Seed::new([24u8; 64]), Network::Testnet, opts).unwrap();
         let manifest = manifest_for(&wallet);
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 1);
         assert!(wallet_info.accounts.all_funding_accounts().is_empty());
@@ -3482,8 +3278,8 @@ mod tests {
         use dashcore::BlockHash;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
-        let wallet = Wallet::from_seed_bytes(
-            [5u8; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([5u8; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3563,8 +3359,8 @@ mod tests {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3806,8 +3602,8 @@ mod tests {
         use key_wallet::{Address, Utxo};
 
         let seed = [37u8; 64];
-        let wallet = Wallet::from_seed_bytes(
-            seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -3944,7 +3740,7 @@ mod tests {
                 BTreeSet::new(),
                 None,
             );
-            let wallet = Wallet::from_seed_bytes([seed; 64], Network::Testnet, opts).unwrap();
+            let wallet = Wallet::from_seed(Seed::new([seed; 64]), Network::Testnet, opts).unwrap();
             let manifest = manifest_for(&wallet);
             (wallet, manifest)
         }

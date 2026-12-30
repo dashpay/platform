@@ -25,9 +25,9 @@
 //!   then, once all 16 are paid, one chosen uniformly at random for each payment
 //!   ([`private_contact_request_v2_root_to_pay`]).
 //!
-//! The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until it
-//! is, a request carries nothing payable there in `addressRoots`, and a client must not pay
-//! them. A request's optional `shieldedAddress` is a separate destination, paid on Platform from
+//! The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202), and until
+//! it is, anyone can spend one. So no root is given out to pay, whatever it holds
+//! ([`AddressRootNotPayable`]). A request's optional `shieldedAddress` is a separate destination, paid on Platform from
 //! the shielded pool, and does not wait for it.
 //!
 //! The SDK carries `accountReference` and `autoAcceptProof` as the wallet gives them: how a
@@ -36,13 +36,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::{CryptoRng, RngCore};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::encode_private_document_payload;
 use dpp::data_contract::DataContract;
 use dpp::platform_value::{BinaryData, Identifier, Value};
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use platform_encryption::PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN;
+use zeroize::Zeroizing;
 
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 
@@ -54,7 +58,9 @@ use crate::platform::private_document_exchange::{
     seal_private_document_with_exchange, ExchangeChannelId, ExchangeDocumentReader,
     ExchangeDocumentRequest, ExchangeDocumentSealError, ExchangeSecret, ExchangeTagKey,
 };
-use crate::platform::private_document_scan::read_private_document_payload;
+use crate::platform::private_document_scan::{
+    read_private_document_payload, validate_private_document_properties,
+};
 use crate::platform::{Fetch, ProtocolRequirement};
 use crate::{Error, Sdk};
 
@@ -129,6 +135,33 @@ impl PrivateContactRequestV2 {
             properties.insert(SHIELDED_ADDRESS.to_string(), Value::Bytes(address.to_vec()));
         }
         properties
+    }
+
+    /// What the request's entry opens to (`ExchangeEntryOutcome::Opened`): the type's properties of
+    /// `contract` (DashPay v4), encoded, without the envelope's version, length or padding.
+    pub fn to_payload(&self, contract: &DataContract) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let document_type = contract
+            .document_type_for_name(PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+            .map_err(ProtocolError::from)?;
+        Ok(Zeroizing::new(encode_private_document_payload(
+            document_type,
+            self.to_properties(),
+        )?))
+    }
+
+    /// Checks the request against the type's schema in `contract`, as sealing does: for a writer
+    /// that signs or pays for something else before it seals. The reason is given when refused.
+    pub fn validate(
+        &self,
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), String> {
+        validate_private_document_properties(
+            contract,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            &self.to_properties(),
+            platform_version,
+        )
     }
 
     /// The request the type's `properties` hold: exactly 16 roots, a `shieldedAddress` of 43
@@ -288,8 +321,11 @@ pub fn private_contact_request_v2_buckets_to_read(
 /// `contract`'s `privateContactRequestV2` store, keyed by `exchange`, for the exchange's own
 /// bucket ([`private_contact_request_v2_bucket`] of `exchange_bucket`), at the writer's
 /// `counter` there: its next one after reading the bucket to the current height
-/// (`ExchangeDocumentReader::next_counter` of its own channel). `salt` must be 16 fresh random
-/// bytes for every entry, never reused. Seal only once a proof shows the exchange appended.
+/// (`ExchangeDocumentReader::next_counter` of its own channel). `salt` is the one the sender's
+/// `platform_encryption::ContactRequestV2Keys::entry_salt` gives for the exchange, the bucket, the
+/// counter and the SHA-256 of [`PrivateContactRequestV2::to_payload`]: with any other, the sender's
+/// own wallet does not take the request for its own. The same request sealed again at the same
+/// counter is the same entry. Seal only once a proof shows the exchange appended.
 ///
 /// Refused as `seal_private_document_with_exchange` refuses: a contract without the private
 /// type, or properties its schema refuses (a field out of its bounds).
@@ -386,23 +422,72 @@ pub fn add_private_contact_request_v2_channels(
     })
 }
 
-/// Which of a contact's 16 address roots to pay next, by the convention every client shares:
-/// the lowest root not paid yet, and once all 16 are paid, one chosen uniformly at random for
-/// each payment. `paid[i]` is whether the payer's wallet has seen an output paying root `i`
-/// (`OP_2 <root>`), in the mempool or on chain: the payer's wallet fills it from what it has
-/// seen paid to the contact's addresses, its own payments and any other. `rng` must be a
-/// cryptographically secure random number generator.
+/// Whether Dash Core checks a signature where an `OP_2 <root>` output is spent. It does not yet on
+/// mainnet or testnet: the rule comes with the deployment `pqai` (dashpay/dips#202).
 ///
-/// The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until
-/// it is, there is nothing to pay there.
+/// One switch for two things, which must not go on separately. Setting it to `true`:
+///
+/// - gives payers a contact's address roots to pay ([`private_contact_request_v2_root_to_pay`]), and
+/// - makes the wallet send its contact requests through a key exchange wherever both identities hold
+///   the keys for one, and one of DashPay's older types otherwise. Until then it prefers the older
+///   types, the only ones that give a key Dash Core can pay.
+///
+/// It holds for every network at once. Set it only in a release whose wallet can watch, pay and
+/// spend these outputs, once the deployment is active: before that anyone can spend such an output.
+pub const ROOT_OUTPUTS_ARE_ACTIVE: bool = false;
+
+/// Why no root of a request can be paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AddressRootNotPayable {
+    /// To a node that does not know the output type yet, such an output needs no signature: whoever
+    /// sees it can spend it. This holds for every root, also for one the contact has the keys of.
+    #[error("Dash Core does not protect an output to a contact's address root yet: anyone could spend it")]
+    OutputNotActive,
+    /// The request gives no Core address: its roots are zeros, as in those sent before wallets
+    /// derived them. Nobody has a key for one.
+    #[error("the contact request gives no Core address to pay")]
+    NoAddress,
+}
+
+/// The root to pay next of a contact's 16, by the convention every client shares: the lowest root
+/// not paid yet, and once all 16 are paid, one chosen uniformly at random for each payment.
+/// `paid[i]` is whether the payer's wallet has seen an output paying root `i` (`OP_2 <root>`), in
+/// the mempool or on chain: the payer's wallet fills it from what it has seen paid to the contact's
+/// addresses, its own payments and any other. `rng` must be a cryptographically secure random
+/// number generator.
+///
+/// **Refused for every root today** ([`AddressRootNotPayable::OutputNotActive`]). Take the root to
+/// pay from here and from nowhere else, so that the refusal holds until Dash Core activates the
+/// output, and the one of a zero root ([`AddressRootNotPayable::NoAddress`]) after that.
 pub fn private_contact_request_v2_root_to_pay<R: RngCore + CryptoRng>(
+    roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
     paid: &[bool; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
     rng: &mut R,
-) -> usize {
+) -> Result<AddressRoot, AddressRootNotPayable> {
+    root_to_pay(ROOT_OUTPUTS_ARE_ACTIVE, roots, paid, rng)
+}
+
+fn root_to_pay<R: RngCore + CryptoRng>(
+    outputs_are_active: bool,
+    roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
+    paid: &[bool; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
+    rng: &mut R,
+) -> Result<AddressRoot, AddressRootNotPayable> {
+    if !outputs_are_active {
+        return Err(AddressRootNotPayable::OutputNotActive);
+    }
     // 16 divides 2^32, so the remainder of a uniform u32 is uniform
-    paid.iter()
-        .position(|paid| !paid)
-        .unwrap_or_else(|| rng.next_u32() as usize % PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS)
+    let root = roots
+        .iter()
+        .zip(paid)
+        .find_map(|(root, paid)| (!paid).then_some(*root))
+        .unwrap_or_else(|| {
+            roots[rng.next_u32() as usize % PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS]
+        });
+    if root == [0; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN] {
+        return Err(AddressRootNotPayable::NoAddress);
+    }
+    Ok(root)
 }
 
 /// The gRPC method a page of the store is read with.
@@ -432,6 +517,24 @@ impl Sdk {
         bucket: u16,
         start_position: u64,
     ) -> Result<PrivateDocumentEntries, Error> {
+        self.fetch_private_contact_request_v2_page_with_metadata(
+            contract_id,
+            bucket,
+            start_position,
+        )
+        .await
+        .map(|(page, _)| page)
+    }
+
+    /// [`Self::fetch_private_contact_request_v2_page`] with the metadata of the block the page is
+    /// proved at. The page holds every entry appended up to that block that its positions reach,
+    /// so a writer that read to its end knows what it has not written up to there.
+    pub async fn fetch_private_contact_request_v2_page_with_metadata(
+        &self,
+        contract_id: Identifier,
+        bucket: u16,
+        start_position: u64,
+    ) -> Result<(PrivateDocumentEntries, ResponseMetadata), Error> {
         self.establish_protocol_requirement(
             ProtocolRequirement {
                 protocol_version: KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
@@ -452,14 +555,15 @@ impl Sdk {
             start_position,
         )
         .in_bucket(bucket);
-        PrivateDocumentEntries::fetch(self, query)
-            .await?
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "no page of bucket {bucket} of the private contact requests through a key \
-                     exchange from position {start_position}"
-                ))
-            })
+        let (page, metadata) =
+            PrivateDocumentEntries::fetch_with_metadata(self, query, None).await?;
+        let page = page.ok_or_else(|| {
+            Error::Generic(format!(
+                "no page of bucket {bucket} of the private contact requests through a key \
+                 exchange from position {start_position}"
+            ))
+        })?;
+        Ok((page, metadata))
     }
 }
 

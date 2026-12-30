@@ -16,6 +16,16 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletError::payment_delivery` and `is_retryable`; never derive
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
+- **No new lock beside an unfinished one.** A registration is refused while any
+  registration lock of the wallet is unfinished, a top-up while an unfinished
+  lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
+  still execute, and then both pay. The user resumes a lock of
+  `IdentityWallet::unfinished_locks`, or agrees to a warning that names them
+  all; the host then passes each to `IdentityWallet::acknowledge_unfinished_lock`
+  and starts a new payment. An agreement lasts until the wallet is loaded again.
+  A refused registration has given its slot back, so the new one provisions a
+  slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
+  not refused.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
   holds the lowest slot no stored identity, unconsumed registration lock or
   other hold takes and Platform has no identity at, and derives the keys there.
@@ -31,9 +41,62 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletManager::configure_shielded` succeeds, a wallet that may have
   an unresolved private payment refuses every contact request
   (`PrivateContactPaymentsNotRestored`).
+- **A wallet has a shielded side once a bind of it has begun.** From then on a
+  public or first-version private contact request of an identity whose slot the
+  seed proves carries a shielded address, or is refused before it is sent. Only
+  a network whose contract has no field for the address still takes one without.
+  A request waits for a first bind that runs. A host that binds in steps, or asks for the
+  seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
+- **What an identity is paid privately is in its own shielded account.** The wallet's shielded
+  balance leaves it out, and a spend draws from one account. Finding an identity
+  (`IdentityWallet::discover`, `load_identity_by_index`) binds its account where the wallet is
+  bound, so that the scan finds earlier payments; without a bind the next one does.
+  `PlatformWallet::received_shielded_payments` names whose address was paid, which is not who paid.
+- **A wallet keeps its signed batches in its manager's shielded store.**
+  `PlatformWalletManager::configure_shielded` gives the store to every wallet
+  of the manager, the ones it holds and the ones created or loaded later, with
+  no `bind_shielded` and no seed. A later bind uses the same store, and a
+  wallet of the manager binds on no other coordinator: configure first, then
+  bind. A wallet handle does not keep the store or its file open by itself.
+  The manager's coordinator owns it, as does a caller that keeps the `Arc`
+  from `PlatformWallet::pending_batch_store`; once the last owner releases
+  it, the wallet has no store (`PendingBatchStoreUnavailable`). Only this
+  automatic store needs the `shielded` feature. In any build a host can
+  attach a durable store of its own (`PlatformWallet::set_pending_batch_store`);
+  from then on the wallet writes its unresolved batches only there.
+- **Read the contact requests through key exchanges before an older one.** Where
+  two identities may share a key exchange, a `contactRequest` or
+  `privateContactRequest` to the contact, and the route that would name one, are
+  refused (`PrivateContactStoreNotRead`) until
+  `IdentityWallet::sync_private_contact_requests_v2` has run in this process: a
+  restored wallet does not know what it sent. Ask
+  `IdentityWallet::contact_request_route` which kind to send.
+- **A contact code belongs to the identity that showed it.** Showing one for requests through a key
+  exchange records it in the shielded store of this device. `DashPayView::requests_from_contact_code`
+  tells the pending requests that came from a recorded code, for a host to show them first. They wait
+  for the user like any other: nothing is paid without a tap.
 - **Recover with a resync, not a removal.** `PlatformWalletManager::resync_wallet`
   rewinds the scans and deletes nothing. Removing a wallet drops the signed
   records that resolve an uncertain shielded payment.
+- **A saved scan height is checked once.** Releases up to 5.1 could save a
+  wallet as scanned to the tip although its scan began at a checkpoint above
+  its birth height. When SPV starts, or a wallet is loaded while it runs, a
+  wallet the host holds as scanned through stored filters that began above its
+  birth height has its Core scan rewound, as a resync does for that part. The
+  file `<SPV storage directory>.scan-check`, beside that directory, keeps the
+  height the filters began at and the wallets already judged, so a wallet is
+  not judged by filters stored later, nor rewound again once it is listed.
+  Keep the file while the wallets are kept. Three limits:
+  - No scan goes below the sync floor (mainnet's HD activation height, or a
+    start height the host passes). While that floor is at or above the height
+    the filters began at, such a wallet is not rewound and not listed, and a
+    start with a lower floor judges it again.
+  - While the file cannot be read, nothing is checked, and while it cannot be
+    written, no wallet is rewound.
+  - A wallet whose listing fails right after its rewind was stored is rewound
+    once more at a later start.
+
+  A start and a stop of SPV wait for a check that is storing a rewind.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

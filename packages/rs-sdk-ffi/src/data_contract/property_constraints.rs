@@ -21,10 +21,12 @@
 //!
 //! Both take the contract as its platform serialization: the bytes a client
 //! keeps beside a fetched contract, which it also hands
-//! `dash_sdk_add_known_contracts`. They read it at the SDK's protocol version,
-//! the version the SDK builds and sends documents at, so a client refreshing
-//! that version sees the rules consensus applies: before protocol version 14 a
-//! document type carries none.
+//! `dash_sdk_add_known_contracts`. They read it at the SDK's protocol version
+//! only, the version the SDK builds and sends documents at, so a client
+//! refreshing that version sees the rules consensus applies: before protocol
+//! version 14 a document type carries none. Unlike that function they try no
+//! later version, so a contract only a later one reads is refused until the SDK
+//! has learned it.
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -93,8 +95,7 @@ const PROPERTY_CONSTRAINTS_KEYWORD: &str = "propertyConstraints";
 /// does every document type when the SDK's protocol version is below 14.
 ///
 /// The contract is read from its platform serialization at the SDK's protocol
-/// version, as `dash_sdk_add_known_contracts` reads it, without re-validating
-/// it.
+/// version and no later one, without re-validating it.
 ///
 /// Errors: `InvalidParameter` for a null or empty argument or a document type
 /// name that is not UTF-8, `SerializationError` for bytes that are not a
@@ -175,8 +176,7 @@ pub unsafe extern "C" fn dash_sdk_data_contract_get_property_constraints(
 /// so below protocol version 14).
 ///
 /// The contract is read from its platform serialization at the SDK's protocol
-/// version, as `dash_sdk_add_known_contracts` reads it, without re-validating
-/// it.
+/// version and no later one, without re-validating it.
 ///
 /// Errors: `InvalidParameter` for a null or empty argument, text that is not
 /// UTF-8, properties that are not a JSON object, or properties no document can
@@ -258,8 +258,8 @@ pub unsafe extern "C" fn dash_sdk_data_contract_check_property_constraints(
 }
 
 /// Read the contract a caller holds as its platform serialization, at
-/// `platform_version` (the SDK's) and without re-validating it: the way
-/// `dash_sdk_add_known_contracts` and the token transitions read one.
+/// `platform_version` (the SDK's) and without re-validating it: the way the
+/// token transitions read one.
 ///
 /// # Safety
 /// - `serialized_contract` must be non-null and point to `serialized_contract_len` readable bytes.

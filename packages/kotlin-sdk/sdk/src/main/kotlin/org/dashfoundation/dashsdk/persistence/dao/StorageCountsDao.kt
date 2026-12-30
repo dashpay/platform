@@ -55,6 +55,8 @@ interface StorageCountsDao {
 
     @Query("SELECT COUNT(*) FROM pending_inputs") fun countPendingInputs(): Flow<Long>
 
+    @Query("SELECT COUNT(*) FROM pending_operations") fun countPendingOperations(): Flow<Long>
+
     @Query("SELECT COUNT(*) FROM tokens") fun countTokens(): Flow<Long>
 
     @Query("SELECT COUNT(*) FROM token_balances") fun countTokenBalances(): Flow<Long>
@@ -63,6 +65,12 @@ interface StorageCountsDao {
     fun countTokenHistoryEvents(): Flow<Long>
 
     @Query("SELECT COUNT(*) FROM platform_addresses") fun countPlatformAddresses(): Flow<Long>
+
+    @Query("SELECT COUNT(*) FROM platform_p2pqkh_addresses")
+    fun countPlatformP2pqkhAddresses(): Flow<Long>
+
+    @Query("SELECT COUNT(*) FROM tracked_masternodes")
+    fun countTrackedMasternodes(): Flow<Long>
 
     /**
      * The Platform Addresses data category: the classical address rows and the stored

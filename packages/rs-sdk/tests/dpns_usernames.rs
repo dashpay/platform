@@ -176,34 +176,6 @@ async fn test_contested_queries() {
         }
     }
 
-    println!("\nTesting get_contested_dpns_identity_votes...");
-    let test_masternode_id = Identifier::from_string(
-        "4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF",
-        dpp::platform_value::string_encoding::Encoding::Base58,
-    );
-
-    if let Ok(masternode_id) = test_masternode_id {
-        let votes = sdk
-            .get_contested_dpns_identity_votes(masternode_id, Some(5), None)
-            .await;
-
-        match votes {
-            Ok(vote_list) => {
-                println!(
-                    "Masternode {} has voted on {} contested names",
-                    masternode_id,
-                    vote_list.len()
-                );
-                for name in vote_list {
-                    println!("  - {}", name.label);
-                }
-            }
-            Err(e) => {
-                println!("Expected error - identity may not be a masternode: {}", e);
-            }
-        }
-    }
-
     println!("\nTesting get_current_dpns_contests...");
     let current_contests = sdk.get_current_dpns_contests(None, None, Some(10)).await;
     match current_contests {

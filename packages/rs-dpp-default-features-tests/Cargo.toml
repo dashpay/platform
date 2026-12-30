@@ -51,6 +51,7 @@ required-features = ["client-validation"]
 # loaded as an SDK loads them
 client-validation = [
   "dpp/validation",
+  "dpp/state-transition-validation",
   "dpp/factories",
   "dpp/system_contracts",
   "dpp/dpns-contract",

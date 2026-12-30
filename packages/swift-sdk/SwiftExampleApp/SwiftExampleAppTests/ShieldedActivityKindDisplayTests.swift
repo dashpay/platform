@@ -47,6 +47,25 @@ final class ShieldedActivityKindDisplayTests: XCTestCase {
         XCTAssertEqual(ShieldedActivityKindDisplay.icon(14), "person.badge.plus")
     }
 
+    // MARK: - What a restored wallet cannot tell
+
+    func testShouldTreatOnlyARebuiltSpendWithoutAnAmountAsUnknown() {
+        func unknown(_ tag: Int, _ amount: UInt64, hasFee: Bool = false) -> Bool {
+            ShieldedActivityKindDisplay.amountIsUnknown(tag: tag, amount: amount, hasFee: hasFee)
+        }
+        XCTAssertTrue(unknown(7, 0))
+        XCTAssertFalse(unknown(7, 1), "the notes told the amount")
+        XCTAssertFalse(unknown(7, 0, hasFee: true), "recorded when it was paid, and it moved no value")
+        XCTAssertFalse(unknown(3, 0))
+    }
+
+    func testShouldShowNoRecordedTimeWhenItIsUnknown() {
+        XCTAssertNil(ShieldedActivityKindDisplay.recordedDate(createdAtMs: 0))
+        XCTAssertEqual(
+            ShieldedActivityKindDisplay.recordedDate(createdAtMs: 1_796_000_000_500),
+            Date(timeIntervalSince1970: 1_796_000_000.5))
+    }
+
     // MARK: - Fee-only spend note
 
     func testShouldSayTheFeeLeftThePoolOnceConfirmed() {

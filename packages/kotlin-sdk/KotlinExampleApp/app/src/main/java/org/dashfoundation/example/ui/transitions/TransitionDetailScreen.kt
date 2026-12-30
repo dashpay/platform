@@ -62,9 +62,11 @@ import org.dashfoundation.example.services.transitions.DedicatedTransition
 import org.dashfoundation.example.services.transitions.StateTransitionDefinitions
 import org.dashfoundation.example.services.transitions.TransitionInput
 import org.dashfoundation.example.services.transitions.TransitionInputType
+import org.dashfoundation.example.ui.components.BackArrow
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.contracts.ParsedContract
@@ -140,7 +142,14 @@ fun TransitionDetailScreen(transitionKey: String, navController: NavHostControll
     var resultIsError by remember { mutableStateOf(false) }
 
     if (definition == null) {
-        Scaffold(topBar = { TopAppBar(title = { Text("Transition") }) }) { padding ->
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Transition") },
+                    navigationIcon = { BackArrow(navController) },
+                )
+            },
+        ) { padding ->
             Text(
                 "Unknown transition.",
                 modifier = Modifier.padding(padding).padding(24.dp),
@@ -485,11 +494,12 @@ private fun decodeHex32(input: String): ByteArray? {
  * Render one input by its [TransitionInputType] — `TransitionInputView.swift`.
  * Identity / token / contract / document-type pickers are live Room-backed
  * pickers (falling back to plain id entry when the device has no rows to
- * offer); document ids stay free text.
+ * offer); document ids stay free text. No screenshots while a private key
+ * field is there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TransitionInputField(
+internal fun TransitionInputField(
     input: TransitionInput,
     textValue: String,
     boolValue: Boolean,
@@ -500,6 +510,7 @@ private fun TransitionInputField(
     onTextChange: (String) -> Unit,
     onBoolChange: (Boolean) -> Unit,
 ) {
+    if (input.isPrivateKey) HoldSecureWindow()
     val tag = "transition.${input.name}"
     when (input.type) {
         TransitionInputType.CHECKBOX -> {

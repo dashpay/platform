@@ -34,6 +34,7 @@ use drive::grovedb::{
 use futures::stream::{FuturesUnordered, StreamExt};
 use rs_dapi_client::RequestSettings;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use tracing::{debug, warn};
 
 /// Alias for leaf boundary keys used in trunk/branch queries.
@@ -72,23 +73,15 @@ pub struct BranchQueryParams {
 /// trait to supply its specific query construction, result processing, and
 /// depth limits.
 ///
-/// # Associated types
+/// # Scan state and configuration
 ///
-/// - [`Context`](Self::Context) carries module-specific mutable state (result
-///   sets, providers, lookup maps) through the algorithm.
+/// - The implementing type is the scan's own mutable state. A scan that reports into
+///   borrowed values is a struct of `&mut` references, as the address sync's is.
 /// - [`BranchQueryConfig`](Self::BranchQueryConfig) holds immutable parameters
 ///   needed for branch query construction that must be sent to async tasks
 ///   (e.g. `pool_type` / `pool_identifier` for nullifiers).
-#[allow(async_fn_in_trait)]
-pub trait TrunkBranchSyncOps {
-    /// Module-specific mutable context carried through the scan.
-    ///
-    /// For addresses: holds `(&mut P, &mut HashMap, &mut AddressSyncResult)`.
-    type Context<'a>: Send
-    where
-        Self: 'a;
-
-    /// Immutable configuration extracted from the context before spawning
+pub trait TrunkBranchSyncOps: Send {
+    /// Immutable configuration extracted from the scan before spawning
     /// parallel branch queries.  Must be cheaply cloneable and `Send + Sync`.
     ///
     /// For nullifiers: `(u32, Option<[u8; 32]>)` (pool_type, pool_identifier).
@@ -98,11 +91,11 @@ pub trait TrunkBranchSyncOps {
     // ── Trunk query ──────────────────────────────────────────────
 
     /// Execute the trunk query and return the tree result with blockchain metadata.
-    async fn execute_trunk_query(
+    fn execute_trunk_query(
+        &mut self,
         sdk: &Sdk,
         settings: RequestSettings,
-        context: &mut Self::Context<'_>,
-    ) -> Result<TrunkQueryResponse, Error>;
+    ) -> impl Future<Output = Result<TrunkQueryResponse, Error>> + Send;
 
     // ── Trunk result processing ──────────────────────────────────
 
@@ -114,19 +107,19 @@ pub trait TrunkBranchSyncOps {
     ///
     /// Async so implementations can await `AddressProvider` callbacks that
     /// mutate internal state (e.g. acquiring async locks).
-    async fn process_trunk_result(
+    fn process_trunk_result(
+        &mut self,
         trunk_result: &GroveTrunkQueryResult,
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
-    ) -> Result<(), Error>;
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     // ── Branch query config ──────────────────────────────────────
 
-    /// Extract the branch query configuration from the context.
+    /// Extract the branch query configuration from the scan.
     ///
     /// Called once before the branch query loop begins. The returned value
     /// is cloned into each parallel branch query task.
-    fn branch_query_config(context: &Self::Context<'_>) -> Self::BranchQueryConfig;
+    fn branch_query_config(&self) -> Self::BranchQueryConfig;
 
     // ── Branch query ─────────────────────────────────────────────
 
@@ -134,13 +127,13 @@ pub trait TrunkBranchSyncOps {
     ///
     /// The `config` parameter carries module-specific data needed to
     /// construct the request (e.g. pool config for nullifiers).
-    async fn execute_single_branch_query(
+    fn execute_single_branch_query(
         sdk: &Sdk,
         config: &Self::BranchQueryConfig,
         params: BranchQueryParams,
         settings: RequestSettings,
         platform_version: &PlatformVersion,
-    ) -> Result<GroveBranchQueryResult, Error>;
+    ) -> impl Future<Output = Result<GroveBranchQueryResult, Error>> + Send;
 
     // ── Branch result processing ─────────────────────────────────
 
@@ -158,12 +151,12 @@ pub trait TrunkBranchSyncOps {
     ///
     /// Async so implementations can await `AddressProvider` callbacks that
     /// mutate internal state (e.g. acquiring async locks).
-    async fn process_branch_result(
+    fn process_branch_result(
+        &mut self,
         branch_result: &GroveBranchQueryResult,
         leaf_key: &[u8],
-        context: &mut Self::Context<'_>,
         tracker: &mut KeyLeafTracker,
-    ) -> Result<(), Error>;
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     // ── Depth limits ─────────────────────────────────────────────
 
@@ -180,29 +173,30 @@ pub trait TrunkBranchSyncOps {
     ///
     /// Async so implementations can await provider queries that resolve from
     /// an async store (though the default provided here is a no-op).
-    async fn after_branch_iteration(
+    fn after_branch_iteration(
+        &mut self,
         _trunk_result: &GroveTrunkQueryResult,
-        _context: &mut Self::Context<'_>,
         _tracker: &mut KeyLeafTracker,
-    ) {
+    ) -> impl Future<Output = ()> + Send {
+        async {}
     }
 
     // ── Metrics hooks ────────────────────────────────────────────
 
-    /// Increment the branch query count in the context's metrics.
-    fn on_branch_query(context: &mut Self::Context<'_>);
+    /// Increment the branch query count in the scan's metrics.
+    fn on_branch_query(&mut self);
 
-    /// Record a branch query failure in the context's metrics.
-    fn on_branch_failure(context: &mut Self::Context<'_>);
+    /// Record a branch query failure in the scan's metrics.
+    fn on_branch_failure(&mut self);
 
-    /// Add to the total elements seen count in the context's metrics.
-    fn on_elements_seen(context: &mut Self::Context<'_>, count: usize);
+    /// Add to the total elements seen count in the scan's metrics.
+    fn on_elements_seen(&mut self, count: usize);
 
-    /// Set the iteration count in the context's metrics.
-    fn on_iteration(context: &mut Self::Context<'_>, iteration: usize);
+    /// Set the iteration count in the scan's metrics.
+    fn on_iteration(&mut self, iteration: usize);
 
-    /// Set the checkpoint height in the context's result.
-    fn set_checkpoint_height(context: &mut Self::Context<'_>, height: u64);
+    /// Set the checkpoint height in the scan's result.
+    fn set_checkpoint_height(&mut self, height: u64);
 }
 
 // ── Shared algorithm ─────────────────────────────────────────────────
@@ -219,10 +213,10 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
     max_iterations: usize,
     max_concurrent: usize,
     request_settings: RequestSettings,
-    context: &mut Ops::Context<'_>,
+    ops: &mut Ops,
 ) -> Result<(u64, u64), Error> {
     // Step 1: Execute trunk query
-    let trunk_response = Ops::execute_trunk_query(sdk, request_settings, context).await?;
+    let trunk_response = ops.execute_trunk_query(sdk, request_settings).await?;
     let TrunkQueryResponse {
         trunk: trunk_result,
         height: checkpoint_height,
@@ -236,15 +230,16 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
     // encoding, the address tree's item-only structure, or branch verification
     // method versions or depth bounds change.
     let platform_version = verifier_version(sdk.version(), protocol_version);
-    Ops::set_checkpoint_height(context, checkpoint_height);
+    ops.set_checkpoint_height(checkpoint_height);
 
     // Step 2: Process trunk result
     let mut tracker = KeyLeafTracker::new();
-    Ops::process_trunk_result(&trunk_result, context, &mut tracker).await?;
+    ops.process_trunk_result(&trunk_result, &mut tracker)
+        .await?;
 
     // Step 3: Iterative branch queries
     let (min_query_depth, max_query_depth) = Ops::depth_limits(platform_version);
-    let branch_config = Ops::branch_query_config(context);
+    let branch_config = ops.branch_query_config();
 
     // Leaves whose targets an ancestor's branch did not move: they are
     // asked for by their own key from then on, so the scan goes on.
@@ -253,7 +248,7 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
     let mut iterations = 0;
     while !tracker.is_empty() && iterations < max_iterations {
         iterations += 1;
-        Ops::on_iteration(context, iterations);
+        ops.on_iteration(iterations);
 
         let queries = plan_branch_queries(
             &tracker,
@@ -280,7 +275,7 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
             &branch_config,
             &queries,
             checkpoint_height,
-            context,
+            ops,
             max_concurrent,
             request_settings,
             platform_version,
@@ -293,18 +288,20 @@ pub async fn run_full_tree_scan<Ops: TrunkBranchSyncOps>(
             // place of. Their targets are registered under the leaves, not
             // under the key that was asked for.
             for leaf_key in &query.leaves {
-                Ops::process_branch_result(&branch_result, leaf_key, context, &mut tracker).await?;
+                ops.process_branch_result(&branch_result, leaf_key, &mut tracker)
+                    .await?;
                 // An ancestor's branch can end before it reaches below the
                 // leaf, and then leaves the leaf's targets where they were.
                 if *leaf_key != query.key && tracker.has_keys_for_leaf(leaf_key) {
                     ask_directly.insert(leaf_key.clone());
                 }
             }
-            Ops::on_elements_seen(context, branch_result.elements.len());
+            ops.on_elements_seen(branch_result.elements.len());
         }
 
         // Post-iteration hook (gap-limit extension for addresses)
-        Ops::after_branch_iteration(&trunk_result, context, &mut tracker).await;
+        ops.after_branch_iteration(&trunk_result, &mut tracker)
+            .await;
     }
 
     if iterations >= max_iterations {
@@ -450,7 +447,7 @@ pub fn plan_branch_queries(
 /// Execute branch queries in parallel with concurrency limiting.
 ///
 /// The `branch_config` carries immutable data needed by each branch query
-/// (cloned into each spawned future). The `context` is only used for metrics
+/// (cloned into each spawned future). This function uses `ops` only for metrics
 /// updates in the main task after futures complete.
 #[allow(clippy::too_many_arguments)]
 async fn execute_branch_queries_parallel<Ops: TrunkBranchSyncOps>(
@@ -458,7 +455,7 @@ async fn execute_branch_queries_parallel<Ops: TrunkBranchSyncOps>(
     branch_config: &Ops::BranchQueryConfig,
     queries: &[BranchQueryPlan],
     checkpoint_height: u64,
-    context: &mut Ops::Context<'_>,
+    ops: &mut Ops,
     max_concurrent: usize,
     settings: RequestSettings,
     platform_version: &PlatformVersion,
@@ -487,12 +484,12 @@ async fn execute_branch_queries_parallel<Ops: TrunkBranchSyncOps>(
             if let Some(result) = futures.next().await {
                 match result {
                     Ok((key, branch_result)) => {
-                        Ops::on_branch_query(context);
+                        ops.on_branch_query();
                         results.push((key, branch_result));
                     }
                     Err(e) => {
                         warn!("Branch query failed: {:?}", e);
-                        Ops::on_branch_failure(context);
+                        ops.on_branch_failure();
                     }
                 }
             }
@@ -503,12 +500,12 @@ async fn execute_branch_queries_parallel<Ops: TrunkBranchSyncOps>(
     while let Some(result) = futures.next().await {
         match result {
             Ok((key, branch_result)) => {
-                Ops::on_branch_query(context);
+                ops.on_branch_query();
                 results.push((key, branch_result));
             }
             Err(e) => {
                 warn!("Branch query failed: {:?}", e);
-                Ops::on_branch_failure(context);
+                ops.on_branch_failure();
             }
         }
     }

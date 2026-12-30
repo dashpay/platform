@@ -173,7 +173,7 @@ Contract group checks slot into the existing [validation pipeline](../state-tran
 
 ### Basic Structure (Unpaid)
 
-`contract_group_basic_structure_error` in `packages/rs-drive-abci/src/execution/validation/state_transition/state_transitions/data_contract_create/basic_structure/v2/mod.rs` runs after the existing contract checks and returns the first violation it finds, in this order:
+`contract_group_basic_structure_error` in `packages/rs-dpp/src/state_transition/state_transitions/contract/data_contract_create_transition/validate_base_structure/v2.rs` runs after the existing contract checks and returns the first violation it finds, in this order:
 
 1. If the transition registers a group, its `admins`, when any, must number at most `max_contract_group_admins` (16) and must not include the signer, who is the owner.
 2. `name`, when present, must be 1 to `max_contract_group_name_length` (64) characters. `description`, when present, 1 to `max_contract_group_description_length` (256). Lengths count characters, not bytes.
@@ -181,8 +181,6 @@ Contract group checks slot into the existing [validation pipeline](../state-tran
 4. For each membership: a `DocumentType` member must name a document type of the created contract, and a `Token` member must name a token position the contract defines.
 5. No `(group id, member)` pair may repeat.
 6. A document type or token membership is redundant, and rejected, when the whole contract joins the same group in the same transition.
-
-It is a free function rather than a method on the transition because drive-abci cannot add inherent methods to a type defined in dpp; the orphan rule forbids it.
 
 ### State (Paid)
 

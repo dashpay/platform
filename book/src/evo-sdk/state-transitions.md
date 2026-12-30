@@ -34,7 +34,7 @@ import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
 const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
 
 // Check the keys at the protocol version the network runs before funding anything: a network
-// before protocol version 16 refuses ML_DSA_65 keys, and from 16 a classical master key.
+// before protocol version 16 refuses post-quantum keys, and from 16 a classical master key.
 await sdk.identities.checkCreateKeys(publicKeys);
 
 // Fund an asset lock in Dash Core, then:
@@ -71,8 +71,8 @@ stops after `gapLimit` (default 5) indices in a row hold none. An index is looke
 - the `ML_DSA_65_ECDSA_P384` MASTER key `newIdentityKeys` registers;
 - the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
   before protocol version 16 carries;
-- a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
-  by its hash (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`).
+- a MASTER key of each other type the seed derives and Platform takes a new MASTER key of
+  (`SLH_DSA_SHA2_128S`).
 
 The Rust wallet finds identities by the same rule, so both agree on which identity indices a
 seed has used. An identity found is one that carries the key as its MASTER key. Identities

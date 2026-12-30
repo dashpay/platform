@@ -24,16 +24,107 @@ internal object KeyExchangesNative {
      * Read the contact requests through a key exchange for every identity of
      * the wallet, the key exchanges first
      * (`platform_wallet_sync_private_contact_requests_v2`). What it tracks
-     * reaches Room through the persister; no handles cross. Returns the eleven
-     * counters
+     * reaches Room through the persister; no handles cross. Returns the twelve
+     * numbers
      * [org.dashfoundation.dashsdk.tokens.Dashpay.KeyExchangeContactSyncResult.of]
-     * reads. Blocking.
+     * takes, the last one the read's disposition: 1 complete, 2 blocked until
+     * something else changes, 3 read again (`KEY_EXCHANGE_READ_*`). Blocking.
      */
     external fun syncContactRequests(
         walletHandle: Long,
         coreSignerHandle: Long,
         secretStoreHandle: Long,
     ): LongArray?
+
+    /**
+     * How [identityId] sends a contact request to [contactId] now, or replies
+     * to one from it (`platform_wallet_get_contact_request_route`):
+     * [org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.of] reads
+     * the number. A null [contactId] asks for the identity's own side only.
+     * Blocking (network).
+     */
+    external fun contactRequestRoute(walletHandle: Long, identityId: ByteArray, contactId: ByteArray?): Int
+
+    /**
+     * How the latest contact requests between [identityId], an identity of the
+     * wallet, and [contactId] went
+     * (`platform_wallet_manager_get_latest_contact_requests`): the kind of the
+     * latest one sent, of the latest one received, and whether another one can
+     * follow, the numbers
+     * [org.dashfoundation.dashsdk.wallet.LatestContactRequests.of] reads. In
+     * builds with shielded support only. No network, but it waits while the
+     * shielded store is written.
+     */
+    external fun latestContactRequests(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+        contactId: ByteArray,
+    ): LongArray?
+
+    /**
+     * Whether a contact request through a key exchange to [contactId] is being
+     * paid for, or was and is not read back yet, off a managed-identity handle,
+     * which is a snapshot (`managed_identity_is_key_exchange_request_pending`).
+     */
+    external fun managedIdentityContactRequestPending(identityHandle: Long, contactId: ByteArray): Boolean
+
+    /**
+     * Send a contact request through a key exchange, paid from [account]'s
+     * shielded notes (`platform_wallet_manager_send_private_contact_request_v2`).
+     * [intent] is a
+     * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent]'s number.
+     * Returns the request's handle (destroy it with
+     * [TokensNative.contactRequestDestroy]) and a
+     * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome]'s number.
+     * Blocks for the Halo 2 proof. Only in a library built with `shielded`.
+     */
+    external fun sendContactRequest(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        intent: Int,
+        accountLabel: String?,
+    ): LongArray?
+
+    /**
+     * Send a first contact request through a key exchange to
+     * [recipientIdentityId], the owner of the scanned contact [code]
+     * (`platform_wallet_manager_send_private_contact_request_v2_from_code`).
+     * Pays, blocks, returns and is built in as [sendContactRequest].
+     */
+    external fun sendContactRequestFromCode(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        code: String,
+    ): LongArray?
+
+    /**
+     * Accept the incoming request [requestHandle], of any type, with a request
+     * through a key exchange paid from [account]'s shielded notes, or by
+     * adopting the one already sent
+     * (`platform_wallet_manager_accept_contact_request_v2`). Returns the
+     * `EstablishedContact` handle: destroy it with
+     * [TokensNative.establishedContactDestroy]. Blocks for the Halo 2 proof.
+     * Only in a library built with `shielded`.
+     */
+    external fun acceptContactRequest(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        requestHandle: Long,
+    ): Long
 
     /**
      * Drop the wrapping key Rust holds for the wallet's session
