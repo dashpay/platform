@@ -2313,7 +2313,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// round to a further winner while its own funding TXO is still
     /// unresolved. Such a row is no longer linked to anything, so it is
     /// found by the scalar `spendingTxid` it was re-pointed to — the
-    /// caller's once-per-round scan hands them over as `unlinked` —
+    /// caller's once-per-round scan hands them over as `unlinked`,
     /// and carried the rest of the chain: deleted if this round finally
     /// frees its outpoint, re-pointed at the new winner if not. The stamp
     /// moves ONLY when this sweep has a block context; a mempool-context
@@ -2411,10 +2411,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
 
         // Chained-sweep continuation. What names the loser on an outpoint the
-        // loop above settled got its verdict there; the rest are tombstones on
-        // outpoints the loser's stored inputs do not name — a claim an earlier
-        // sweep held for a survivor other than the winner — or, when `row` is
-        // nil, every tombstone and detached claim.
+        // loop above settled got its verdict there. Left are tombstones on
+        // outpoints the loser's stored inputs do not name (a claim an earlier
+        // sweep held for a survivor other than the winner). When `row` is nil,
+        // every tombstone and detached claim is left.
         for pending in unlinked
         where !pending.isDeleted && settled.insert(pending.outpoint).inserted {
             left.append(contentsOf: settleSweptInput(
@@ -3080,7 +3080,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// the sweep phase's once-per-round scan found: those rows are about to
     /// be re-pointed by scalar, and the re-point must never be followed by
     /// a first-touch store-only fetch of the same key (see `roundIndex`).
-    /// One keyed fetch per outpoint not yet touched this round — they are a
+    /// One keyed fetch per outpoint not yet touched this round. They are a
     /// small residue, and this runs only on a round that carries sweeps.
     private func primePendingInputIndex(outpoints: Set<Data>) {
         guard roundIndex != nil else { return }

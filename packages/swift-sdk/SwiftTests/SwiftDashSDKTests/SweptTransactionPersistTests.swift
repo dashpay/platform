@@ -1187,7 +1187,7 @@ final class SweptTransactionPersistTests: XCTestCase {
         try context.save()
     }
 
-    /// Hold and release are per wallet — order 1: wallet B's callback, the
+    /// Hold and release are per wallet. Order 1: wallet B's callback, the
     /// one that releases nothing, runs first. It deletes the shared row
     /// outright, holds B's own Q and leaves P, wallet A's, as A knew it: the
     /// winner's block is nothing A recorded. Wallet A's later callback finds
@@ -1536,8 +1536,8 @@ final class SweptTransactionPersistTests: XCTestCase {
     /// computed from the loser's and the winner's inputs, the same for
     /// every wallet). A release only ever touches the releasing wallet's
     /// own rows: the first callback (A's) deletes its own released row,
-    /// leaves B's — neither A's released set nor the winner's block is the
-    /// authority on B's claim — and deletes the loser; B's callback then
+    /// leaves B's (neither A's released set nor the winner's block is the
+    /// authority on B's claim) and deletes the loser; B's callback then
     /// applies its own release by outpoint against that claim. Nothing is left behind: no row, no
     /// pending entry of either wallet's.
     func testEachWalletsReleaseReachesItsOwnPendingRowOnASharedLoser() throws {
