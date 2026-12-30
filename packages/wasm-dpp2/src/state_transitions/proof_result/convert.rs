@@ -13,6 +13,10 @@ use super::data_contract::{
     VerifiedDataContractWasm,
 };
 use super::document::VerifiedDocumentsWasm;
+use super::fee_shares::{
+    VerifiedContractFeeShareClaimWasm, VerifiedContractFeeShareOfferWasm,
+    VerifiedContractFeeSharePurchaseWasm, VerifiedContractFeeShareTransferWasm,
+};
 use super::helpers::{
     action_status_to_string, build_address_infos_map, build_nullifier_map, doc_to_wasm,
 };
@@ -39,7 +43,7 @@ use super::token::{
 };
 use super::voting::{VerifiedMasternodeVoteWasm, VerifiedNextDistributionWasm};
 use crate::IdentifierWasm;
-use crate::error::{WasmDppError, WasmDppResult};
+use crate::error::WasmDppResult;
 use crate::utils::JsMapExt;
 use dpp::data_contract::config::moderation::ContractModerationListStatus;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -93,7 +97,11 @@ export type StateTransitionProofResultType =
   | VerifiedPartialIdentityWithShieldedNullifiers
   | VerifiedCreatedIdentity
   | VerifiedCreatedIdentityWithAddressInfos
-  | VerifiedCreatedIdentityWithShieldedNullifiers;
+  | VerifiedCreatedIdentityWithShieldedNullifiers
+  | VerifiedContractFeeShareClaim
+  | VerifiedContractFeeShareTransfer
+  | VerifiedContractFeeShareOffer
+  | VerifiedContractFeeSharePurchase;
 "#;
 
 #[wasm_bindgen]
@@ -515,29 +523,17 @@ pub fn convert_proof_result(
             build_nullifier_map(nullifiers),
         )
         .into(),
-        // The claim of a holding of a contract's fee shares (from protocol version 16). It
-        // has no JavaScript type until the SDKs take fee shares.
-        StateTransitionProofResult::VerifiedContractFeeShareClaim(..) => {
-            return Err(WasmDppError::generic(
-                "the proof result of a fee share claim is not supported yet",
-            ));
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(state) => {
+            VerifiedContractFeeShareClaimWasm::from(state).into()
         }
-        // The transfer of fee shares, likewise.
-        StateTransitionProofResult::VerifiedContractFeeShareTransfer(..) => {
-            return Err(WasmDppError::generic(
-                "the proof result of a fee share transfer is not supported yet",
-            ));
+        StateTransitionProofResult::VerifiedContractFeeShareTransfer(state) => {
+            VerifiedContractFeeShareTransferWasm::from(state).into()
         }
-        // The setting of a price and the purchase of fee shares, likewise.
-        StateTransitionProofResult::VerifiedContractFeeShareOffer(..) => {
-            return Err(WasmDppError::generic(
-                "the proof result of a fee share offer is not supported yet",
-            ));
+        StateTransitionProofResult::VerifiedContractFeeShareOffer(state) => {
+            VerifiedContractFeeShareOfferWasm::from(state).into()
         }
-        StateTransitionProofResult::VerifiedContractFeeSharePurchase(..) => {
-            return Err(WasmDppError::generic(
-                "the proof result of a fee share purchase is not supported yet",
-            ));
+        StateTransitionProofResult::VerifiedContractFeeSharePurchase(state) => {
+            VerifiedContractFeeSharePurchaseWasm::from(state).into()
         }
     };
 

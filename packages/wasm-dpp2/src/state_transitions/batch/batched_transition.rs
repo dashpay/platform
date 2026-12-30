@@ -3,6 +3,7 @@ use crate::identifier::{IdentifierLikeJs, IdentifierWasm};
 use crate::impl_from_for_extern_type;
 use crate::impl_wasm_type_info;
 use crate::state_transitions::batch::document_transition::DocumentTransitionWasm;
+use crate::state_transitions::batch::share_transition::ShareTransitionWasm;
 use crate::state_transitions::batch::token_transition::TokenTransitionWasm;
 use crate::utils::get_class_type;
 use dpp::prelude::Identifier;
@@ -10,7 +11,9 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
-use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::{
+    ShareTransition, ShareTransitionV0Methods,
+};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{
     TokenTransition, TokenTransitionV0Methods,
 };
@@ -19,7 +22,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 #[wasm_bindgen(typescript_custom_section)]
 const BATCHED_TRANSITION_TYPES_TS: &str = r#"
-export type BatchedTransitionLike = DocumentTransition | TokenTransition;
+export type BatchedTransitionLike = DocumentTransition | TokenTransition | ShareTransition;
 "#;
 
 /// Extern type for flexible BatchedTransition input
@@ -32,7 +35,8 @@ extern "C" {
 impl_from_for_extern_type!(
     BatchedTransitionLikeJs,
     DocumentTransitionWasm,
-    TokenTransitionWasm
+    TokenTransitionWasm,
+    ShareTransitionWasm
 );
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +73,9 @@ impl BatchedTransitionWasm {
             "DocumentTransition" => Ok(BatchedTransitionWasm(BatchedTransition::Document(
                 DocumentTransition::from(DocumentTransitionWasm::try_from(&js_transition)?),
             ))),
+            "ShareTransition" => Ok(BatchedTransitionWasm(BatchedTransition::Share(
+                ShareTransition::from(ShareTransitionWasm::try_from(&js_transition)?),
+            ))),
             _ => Err(WasmDppError::invalid_argument("Invalid transition type")),
         }
     }
@@ -82,11 +89,9 @@ impl BatchedTransitionWasm {
             BatchedTransition::Token(token_transition) => {
                 Ok(TokenTransitionWasm::from(token_transition.clone()).into())
             }
-            // A fee share transition (from protocol version 16). It has no JavaScript type
-            // until the SDKs take fee shares.
-            BatchedTransition::Share(_) => Err(WasmDppError::generic(
-                "a fee share transition is not supported yet",
-            )),
+            BatchedTransition::Share(share_transition) => {
+                Ok(ShareTransitionWasm::from(share_transition.clone()).into())
+            }
         }
     }
 
