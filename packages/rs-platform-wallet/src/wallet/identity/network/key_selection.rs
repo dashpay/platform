@@ -88,6 +88,9 @@ pub enum SigningScope<'a> {
         contract_id: Identifier,
         position: TokenContractPosition,
     },
+    /// A batch acting on the fee shares of `contract_id`: a transfer, the setting of a price
+    /// or a purchase.
+    FeeShares { contract_id: Identifier },
 }
 
 /// What a key's contract bounds say about signing in a [`SigningScope`].
@@ -173,6 +176,22 @@ impl SigningScope<'_> {
                     members: vec![member],
                 },
             },
+            // dpp's rule for a fee share item, which no contract group covers.
+            (SigningScope::FeeShares { contract_id }, Some(bounds)) => {
+                match bounds.check_fee_share_operation(contract_id) {
+                    BatchedTransitionBoundsCheck::Allowed => SigningBoundsCheck::Allowed,
+                    BatchedTransitionBoundsCheck::Denied => SigningBoundsCheck::Denied,
+                    BatchedTransitionBoundsCheck::RequiresContractGroupMembership {
+                        contract_group_id,
+                        contract_id,
+                        member,
+                    } => SigningBoundsCheck::RequiresContractGroupMemberships {
+                        contract_group_id,
+                        contract_id,
+                        members: vec![member],
+                    },
+                }
+            }
         }
     }
 }

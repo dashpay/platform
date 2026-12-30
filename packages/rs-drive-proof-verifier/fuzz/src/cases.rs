@@ -817,6 +817,17 @@ fn moderation_cases(contracts: &Contracts) -> Vec<Case> {
             },
         )
     };
+    let fee_share_offers = |name, start_after: Option<[u8; 32]>, limit| {
+        case::<ContractFeeShareOffers, GetContractFeeShareOffersRequest>(
+            name,
+            get_contract_fee_share_offers_request::GetContractFeeShareOffersRequestV0 {
+                contract_id: team.clone(),
+                start_after: start_after.map(Vec::from),
+                limit: Some(limit),
+                prove: true,
+            },
+        )
+    };
     vec![
         case::<ContractModerationListStatuses, GetContractModerationStatusRequest>(
             "contract-moderation-status",
@@ -885,6 +896,12 @@ fn moderation_cases(contracts: &Contracts) -> Vec<Case> {
         fee_share_holding("contract-fee-share-holding-of-another", ABSENT),
         fee_share_holders("contract-fee-share-holders", None),
         fee_share_holders("contract-fee-share-holders-after", Some(IDENTITIES[1])),
+        // The first and the third holder offer shares
+        fee_share_offers("contract-fee-share-offers", None, 2),
+        // One offer, then the end of the offers
+        fee_share_offers("contract-fee-share-offers-after", Some(IDENTITIES[0]), 2),
+        // A page of one that ends before the last offer
+        fee_share_offers("contract-fee-share-offers-first", None, 1),
     ]
 }
 

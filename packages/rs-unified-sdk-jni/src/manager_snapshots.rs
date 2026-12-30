@@ -53,7 +53,7 @@ use std::ptr;
 const WALLET_IDENTITY_ROW_LEN: usize = 36;
 
 /// The 32-byte wallet id of `wallet_id`; throws and returns `None` otherwise.
-fn read_wallet_id(env: &mut JNIEnv, wallet_id: &JByteArray) -> Option<[u8; 32]> {
+pub(crate) fn read_wallet_id(env: &mut JNIEnv, wallet_id: &JByteArray) -> Option<[u8; 32]> {
     let bytes = match env.convert_byte_array(wallet_id) {
         Ok(bytes) => bytes,
         Err(_) => {

@@ -1041,6 +1041,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// The error does not say which. Either way a host must not treat the state as cleared and must
     /// not go on to clear its own platform address rows: it calls this again, once sync is idle or
     /// the registration has finished. Resetting a wallet twice is harmless.
+    ///
+    /// [`PlatformAddressStateBusy`](crate::error::PlatformWalletError::PlatformAddressStateBusy),
+    /// which is worth a retry too, when a search for a wallet's `P2pqkh` addresses
+    /// ([`PlatformAddressSyncManager::discover_p2pqkh_addresses`]) did not end within half a
+    /// minute of being told to: that wallet and the ones after it are not reset. A search is
+    /// ended by the reset and writes nothing after it.
     pub async fn reset_platform_address_sync_state(&self) -> WalletResult<()> {
         let _clearing = self
             .registry

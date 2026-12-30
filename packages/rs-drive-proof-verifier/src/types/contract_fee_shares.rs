@@ -1,19 +1,23 @@
 //! Contract fee share query results and the wire conversions the proved and unproved paths share:
 //! one identity's holding of a contract's fee shares with everything that says what it is owed
-//! ([`ContractFeeShareHoldingState`]), and one page of the holders of a contract
-//! ([`ContractFeeShareHolders`], read with a [`ContractFeeShareHoldersQuery`]).
+//! ([`ContractFeeShareHoldingState`]), one page of the holders of a contract
+//! ([`ContractFeeShareHolders`], read with a [`ContractFeeShareHoldersQuery`]), and one page of
+//! its open offers of shares for sale ([`ContractFeeShareOffers`], read with a
+//! [`ContractFeeShareOffersQuery`]).
 
 use crate::types::contract_moderation::{identifier_from_request, identifier_from_response};
 use crate::types::RetrievedObjects;
 use crate::Error;
 use dapi_grpc::platform::v0::get_contract_fee_share_holders_response::ContractFeeShareHolder as ContractFeeShareHolderProto;
 use dapi_grpc::platform::v0::get_contract_fee_share_holding_response::ContractFeeShareHoldingState as ContractFeeShareHoldingStateProto;
+use dapi_grpc::platform::v0::get_contract_fee_share_offers_response::ContractFeeShareOffer as ContractFeeShareOfferProto;
 use dapi_grpc::platform::v0::ContractFeeShareHolding as ContractFeeShareHoldingProto;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
 pub use drive::drive::contract::fee_pots::types::{
     ContractFeeShareHolder, ContractFeeShareHoldersQuery, ContractFeeShareHolding,
-    ContractFeeShareHoldingState, ContractFeeShareOwedError, FeeSharesAccountingError,
+    ContractFeeShareHoldingState, ContractFeeShareOffer, ContractFeeShareOffersQuery,
+    ContractFeeShareOwedError, ContractFeeShareSellerOffer, FeeSharesAccountingError,
     FeeSharesIndex, FeeSharesPaidOut,
 };
 use drive::drive::Drive;
@@ -23,10 +27,107 @@ use drive::drive::Drive;
 /// has an empty first page, and one that declares them never does.
 pub type ContractFeeShareHolders = RetrievedObjects<Identifier, ContractFeeShareHolding>;
 
+/// One page of the open offers of a contract's fee shares for sale, in seller id order, each
+/// with the shares offered and the price of one. A page shorter than the limit is the last one.
+/// A contract that declares no fee shares has an empty first page, and so has one nobody sells
+/// shares of.
+///
+/// The order is the sellers', the only one the offers are stored in: no page comes sorted by
+/// price, and the cheapest offer of a contract is found by reading every page.
+pub type ContractFeeShareOffers = RetrievedObjects<Identifier, ContractFeeShareOffer>;
+
 /// The page size a holders request without a limit asks for, which is also the largest page a
 /// node returns: the platform version's `max_returned_elements`, the number the node reads too.
 pub fn default_contract_fee_share_holders_limit(platform_version: &PlatformVersion) -> u16 {
     platform_version.drive_abci.query.max_returned_elements
+}
+
+/// The page size an offers request without a limit asks for, which is also the largest page a
+/// node returns: the same number as for the holders.
+pub fn default_contract_fee_share_offers_limit(platform_version: &PlatformVersion) -> u16 {
+    platform_version.drive_abci.query.max_returned_elements
+}
+
+/// The Drive query of an offers request.
+pub fn offers_query_from_request(
+    start_after: Option<&[u8]>,
+    limit: Option<u32>,
+    platform_version: &PlatformVersion,
+) -> Result<ContractFeeShareOffersQuery, Error> {
+    let query = ContractFeeShareOffersQuery {
+        start_after: start_after
+            .map(|bytes| identifier_from_request(bytes, "start_after"))
+            .transpose()?,
+        // A limit no u16 holds is past every bound, and is refused as the largest u16 is.
+        limit: limit.map_or(
+            default_contract_fee_share_offers_limit(platform_version),
+            |limit| u16::try_from(limit).unwrap_or(u16::MAX),
+        ),
+    };
+    // The bounds the node enforced, from the one place they are written.
+    Drive::check_contract_fee_share_offers_query(&query, platform_version).map_err(|error| {
+        Error::RequestError {
+            error: error.to_string(),
+        }
+    })?;
+    Ok(query)
+}
+
+/// A page of offers as the collection the SDK returns.
+pub fn offers_from_page(page: Vec<ContractFeeShareSellerOffer>) -> ContractFeeShareOffers {
+    page.into_iter()
+        .map(|entry| (entry.seller_id, Some(entry.offer)))
+        .collect()
+}
+
+/// The offers of an unproved response. A page is in seller id order, after the cursor and no
+/// longer than the limit, so a response that is not is refused: paging over it could miss
+/// offers or never end.
+pub fn offers_from_response(
+    offers: Vec<ContractFeeShareOfferProto>,
+    query: &ContractFeeShareOffersQuery,
+) -> Result<ContractFeeShareOffers, Error> {
+    if offers.len() > usize::from(query.limit) {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "{} fee share offers returned, the query asked for at most {}",
+                offers.len(),
+                query.limit
+            ),
+        });
+    }
+    let mut previous = query.start_after;
+    let page = offers
+        .into_iter()
+        .map(|offer| {
+            let seller_id =
+                identifier_from_response(&offer.seller_id, "fee share offer seller id")?;
+            if previous.is_some_and(|previous| seller_id <= previous) {
+                return Err(Error::ResponseDecodeError {
+                    error: format!("the fee share offer of {seller_id} is out of order"),
+                });
+            }
+            previous = Some(seller_id);
+            Ok(ContractFeeShareSellerOffer {
+                seller_id,
+                offer: ContractFeeShareOffer {
+                    shares: offer.shares,
+                    price_per_share: offer.price_per_share,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(offers_from_page(page))
+}
+
+/// The offer of `seller_id` in the page [`ContractFeeShareOffersQuery::of_seller`] asks for:
+/// that page holds the first offer at or after the seller, so the seller's own when it has
+/// one, and another seller's or nothing when it has none.
+pub fn offer_of_seller(
+    page: &ContractFeeShareOffers,
+    seller_id: &Identifier,
+) -> Option<ContractFeeShareOffer> {
+    page.get(seller_id).copied().flatten()
 }
 
 /// The Drive query of a holders request.
@@ -314,6 +415,109 @@ mod tests {
                 .expect_err("expected the page to be refused");
             assert!(error.to_string().contains(needle), "{needle}: {error}");
         }
+    }
+
+    fn offer_proto(seed: u8) -> ContractFeeShareOfferProto {
+        ContractFeeShareOfferProto {
+            seller_id: vec![seed; 32],
+            shares: u32::from(seed),
+            price_per_share: u64::MAX - u64::from(seed),
+        }
+    }
+
+    #[test]
+    fn should_read_a_page_of_offers_of_an_unproved_response() {
+        let query = ContractFeeShareOffersQuery {
+            start_after: Some(id(3)),
+            limit: 2,
+        };
+        let page = offers_from_response(vec![offer_proto(4), offer_proto(9)], &query)
+            .expect("expected the page to be read");
+        assert_eq!(page.keys().copied().collect::<Vec<_>>(), [id(4), id(9)]);
+        assert_eq!(
+            page[&id(9)],
+            Some(ContractFeeShareOffer {
+                shares: 9,
+                price_per_share: u64::MAX - 9,
+            })
+        );
+        assert!(offers_from_response(vec![], &query)
+            .expect("expected an empty page to be read")
+            .is_empty());
+
+        let short_id = ContractFeeShareOfferProto {
+            seller_id: vec![4; 31],
+            ..offer_proto(4)
+        };
+        for (refused, needle) in [
+            (
+                vec![offer_proto(4), offer_proto(5), offer_proto(6)],
+                "at most 2",
+            ),
+            (vec![offer_proto(9), offer_proto(4)], "out of order"),
+            (vec![offer_proto(4), offer_proto(4)], "out of order"),
+            (vec![offer_proto(3)], "out of order"),
+            (vec![short_id], "32 byte"),
+        ] {
+            let error =
+                offers_from_response(refused, &query).expect_err("expected the page to be refused");
+            assert!(error.to_string().contains(needle), "{needle}: {error}");
+        }
+    }
+
+    #[test]
+    fn should_read_an_offers_request_under_the_bounds_of_the_node() {
+        let version = PlatformVersion::latest();
+        let most = default_contract_fee_share_offers_limit(version);
+        assert_eq!(
+            offers_query_from_request(None, None, version).expect("expected a query"),
+            ContractFeeShareOffersQuery {
+                start_after: None,
+                limit: most,
+            }
+        );
+        assert_eq!(
+            offers_query_from_request(Some(&[3; 32]), Some(1), version).expect("expected a query"),
+            ContractFeeShareOffersQuery {
+                start_after: Some(id(3)),
+                limit: 1,
+            }
+        );
+        for (start_after, limit) in [
+            (None, Some(0)),
+            (None, Some(u32::from(most) + 1)),
+            // Not taken for the 1 its lowest 16 bits hold.
+            (None, Some(65_537)),
+            (Some([3; 31].as_slice()), None),
+        ] {
+            let error = offers_query_from_request(start_after, limit, version)
+                .expect_err("expected the request to be refused");
+            assert!(matches!(error, Error::RequestError { .. }), "{error:?}");
+        }
+    }
+
+    /// The page asked for one seller holds the first offer at or after it: the seller's own, or
+    /// a later seller's, which is not the seller's offer.
+    #[test]
+    fn should_tell_a_sellers_offer_from_the_offer_of_a_later_seller() {
+        let query = ContractFeeShareOffersQuery::of_seller(id(4));
+        let own = offers_from_response(vec![offer_proto(4)], &query).expect("expected a page");
+        assert_eq!(
+            offer_of_seller(&own, &id(4)).map(|offer| offer.shares),
+            Some(4)
+        );
+        let later = offers_from_response(vec![offer_proto(9)], &query).expect("expected a page");
+        assert_eq!(offer_of_seller(&later, &id(4)), None);
+        let none = offers_from_response(vec![], &query).expect("expected a page");
+        assert_eq!(offer_of_seller(&none, &id(4)), None);
+        // An offer at the cursor itself is before the page, and refused.
+        let mut before = [4; 32];
+        before[31] = 3;
+        let at_the_cursor = ContractFeeShareOfferProto {
+            seller_id: before.to_vec(),
+            ..offer_proto(4)
+        };
+        assert!(offers_from_response(vec![at_the_cursor], &query).is_err());
     }
 
     #[test]
