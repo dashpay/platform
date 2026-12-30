@@ -1273,6 +1273,109 @@ async fn should_execute_two_transfers_of_one_holder_in_one_batch() {
     setup.assert_the_books_balance(1_000_000, 3_000_000, tx);
 }
 
+/// The most items a batch takes at protocol version 16, ten, all transfers of one holder: the
+/// least balance check tx admits the batch with, on arrival and on recheck, pays for it in the
+/// block, every item is applied against what the ones before it left, and one proof shows what
+/// the ten leave.
+#[tokio::test]
+async fn should_execute_and_prove_a_batch_of_as_many_transfers_as_a_batch_takes() {
+    let platform_version = version();
+    let most = usize::from(
+        platform_version
+            .system_limits
+            .max_transitions_in_documents_batch,
+    );
+    assert_eq!(most, 10);
+    for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+        let setup = Setup::new([600_000, 300_000, 100_000]).await;
+        setup.fill(3_000_000, None);
+        // To a newcomer first, which costs the storage of a holding, then to everyone in turn
+        let recipients = [&setup.stranger, &setup.partner_a, &setup.partner_b];
+        let items: Vec<(Identifier, u32)> = (0..most)
+            .map(|index| (recipients[index % 3].id(), 10_000 + index as u32))
+            .collect();
+        let moved: u32 = items.iter().map(|(_, shares)| shares).sum();
+        let batch = setup.transfers(&setup.owner, &items).await;
+
+        let admitted = |balance: Credits| {
+            setup.set_credits(&setup.owner, balance);
+            setup
+                .check_tx_codes(&batch, level, platform_version)
+                .is_empty()
+        };
+        let (mut refused, mut enough) = (0, setup.credits(&setup.owner, None));
+        assert!(admitted(enough));
+        while enough - refused > 1 {
+            let middle = refused + (enough - refused) / 2;
+            if admitted(middle) {
+                enough = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        assert!(refused > 0, "check tx admits the batch for nothing");
+        setup.set_credits(&setup.owner, enough);
+
+        let transaction = setup.platform.drive.grove.start_transaction();
+        let tx = Some(&transaction);
+        let credits_before = setup.credits_in_trees(&transaction);
+        let result = setup
+            .process_block(&[&batch], NOW, &transaction, platform_version)
+            .remove(0);
+        assert!(
+            matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            ),
+            "{level:?}: admitted with {enough} credits and the block answered {result:?}"
+        );
+        let gas = gas(&result);
+        assert!(gas <= enough, "{level:?}: {gas} spent of {enough}");
+        assert_eq!(credits_before - setup.credits_in_trees(&transaction), gas);
+        // The first item settled the sender at the index, and nine more took shares from it
+        assert_eq!(
+            setup.holding(&setup.owner, tx),
+            held(600_000 - moved, 3, 1_800_000)
+        );
+        let received = |recipient: &Actor| -> u32 {
+            items
+                .iter()
+                .filter(|(id, _)| *id == recipient.id())
+                .map(|(_, shares)| shares)
+                .sum()
+        };
+        assert_eq!(
+            setup.holding(&setup.stranger, tx),
+            held(received(&setup.stranger), 3, 0)
+        );
+        assert_eq!(
+            setup.holding(&setup.partner_a, tx),
+            held(300_000 + received(&setup.partner_a), 3, 900_000)
+        );
+        assert_eq!(
+            setup.holding(&setup.partner_b, tx),
+            held(100_000 + received(&setup.partner_b), 3, 300_000)
+        );
+        setup.assert_the_books_balance(1_000_000, 3_000_000, tx);
+        setup.commit(transaction);
+
+        let proof = setup.prove(&batch, platform_version);
+        let (root_hash, outcome) = setup
+            .verify(&batch, &proof, &setup.contract, platform_version)
+            .expect("expected the proof to verify");
+        assert_eq!(root_hash, setup.root_hash());
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.into_result()
+        else {
+            panic!("expected the final state of the batch");
+        };
+        assert_eq!(state.items.len(), most);
+        assert!(state
+            .items
+            .iter()
+            .all(|item| item.kind == BatchItemKind::ShareTransfer && item.entries.len() == 3));
+    }
+}
+
 /// Shares go there and back in one block: the owner's batch hands shares to a partner, and
 /// the partner's batch, later in the block, hands some back in two items. Every item sees
 /// the holdings as the items before it left them.

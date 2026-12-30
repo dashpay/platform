@@ -947,8 +947,14 @@ mod tests {
         )
         .await
         .expect("expected the contract create");
-        let (mut outcome, codes) = run_block(outcome, vec![create], 2).await;
+        let (mut outcome, codes) = run_block(outcome, vec![create.clone()], 2).await;
         assert_eq!(codes, vec![0], "the contract is created");
+        assert_proved(
+            outcome.abci_app.platform,
+            &create,
+            &contract,
+            platform_version,
+        );
         let contract = outcome
             .abci_app
             .platform
