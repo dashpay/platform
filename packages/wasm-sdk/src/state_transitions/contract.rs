@@ -1491,17 +1491,25 @@ impl WasmSdk {
     ) -> Result<ContractFeeClaimResult, WasmSdkError> {
         // The proof of a claim is read with the contract: who a whole pot pays, and whether
         // the owner pot belongs to the holders of fee shares. Both can change by a contract
-        // update, so the contract is fetched again, whatever copy is cached, before anything
-        // is paid for, and this SDK's contract cache holds what the claim is read with.
-        self.refresh_contract(contract_id).await?;
-
-        // Whether the claim is of a whole pot or of a holding is not judged here: the Rust
-        // SDK sends the one claim there is, and reads from the proof and the receipt which of
-        // the two the network executed. A contract can gain its fee shares between the fetch
-        // above and the block that takes the claim, and in that very block.
-        Ok(identity
+        // update, so the Rust SDK fetches the contract again, whatever copy is held, before
+        // it takes a nonce, and registers it with the context provider, which is this SDK's
+        // contract cache. That is the one fetch of a claim: none is made here. A contract
+        // that does not exist ends the claim there, with nothing signed.
+        //
+        // Whether the claim is of a whole pot or of a holding is not judged here either: the
+        // Rust SDK sends the one claim there is, and reads from the proof and the receipt
+        // which of the two the network executed. A contract can gain its fee shares between
+        // that fetch and the block that takes the claim, and in that very block.
+        let claimed = identity
             .claim_contract_fees(self.inner_sdk(), contract_id, pot, None, signer, settings)
-            .await?)
+            .await;
+        // What the Rust SDK registered is in the cache, not in the store a later page load
+        // starts from: it is stored here, as a contract this binding fetches itself is,
+        // whether the claim went through or not.
+        if let Some(fetched) = self.get_cached_contract(&contract_id) {
+            self.cache_contract(fetched.as_ref().clone());
+        }
+        Ok(claimed?)
     }
 }
 
