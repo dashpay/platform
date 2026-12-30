@@ -32,8 +32,14 @@ fn should_hand_every_unchanged_indexed_array_member_to_the_new_history_document_
     assert_history_handover(false, true);
 }
 
+/// In generation 2 of the update, which protocol version 15 selects, and in the latest one.
 fn assert_history_handover(migrated: bool, indexed_array: bool) {
-    let current = PlatformVersion::get(15).unwrap();
+    for current in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+        assert_history_handover_at(current, migrated, indexed_array);
+    }
+}
+
+fn assert_history_handover_at(current: &PlatformVersion, migrated: bool, indexed_array: bool) {
     let initial = if migrated {
         PlatformVersion::get(14).unwrap()
     } else {

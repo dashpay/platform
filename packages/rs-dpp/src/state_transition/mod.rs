@@ -1350,9 +1350,7 @@ impl DataContractInSerializationFormat {
 const NO_VERSION: RangeInclusive<ProtocolVersion> = 1..=0;
 
 /// The active range of a batch carrying a fee share item: from the version fee shares start
-/// at. It holds no version while that one is above the latest, which is until a protocol
-/// version selects fee shares.
-#[allow(clippy::reversed_empty_ranges)]
+/// at.
 const FEE_SHARE_ITEM_VERSIONS: RangeInclusive<ProtocolVersion> =
     CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
 
@@ -1519,15 +1517,15 @@ impl StateTransition {
             ));
         }
         // A contract declaring fee shares is active only where the version tables select them
-        // (`validate_fee_shares`), which no protocol version does yet. Nothing changes below
-        // protocol version 16: only a version 3 config holds fee shares, and the range above
-        // has already refused every transition carrying one there (format 3 starts at 16,
-        // formats 0 and 1 carry a version 3 config at no version).
+        // (`validate_fee_shares`), which is from protocol version 16. Nothing changes below
+        // it: only a version 3 config holds fee shares, and the range above has already
+        // refused every transition carrying one there (format 3 starts at 16, formats 0 and 1
+        // carry a version 3 config at no version).
         //
         // So is a batch carrying a fee share item. The range above has already refused it on
-        // every protocol version a network runs, with the outcome of software that cannot
-        // decode the item; this refuses it under a mock version, which the range does not
-        // bind, that does not select fee shares.
+        // every protocol version up to 15, with the outcome of software that cannot decode
+        // the item, and every protocol version from 16 selects fee shares; this refuses it
+        // under a mock version, which the range does not bind, that does not select them.
         if (self.declares_fee_shares() || self.carries_a_share_transition())
             && !ContractFeeShares::is_active_at(platform_version)
         {
@@ -1609,11 +1607,10 @@ impl StateTransition {
             }
             StateTransition::Batch(batch_transition) => {
                 // A fee share item (the `share` kind) exists where the version tables select fee
-                // shares, which is from the version named here once one does. Binaries from
-                // before the kind cannot decode it, so an earlier version rejects the batch
-                // without charging, exactly as they do. It is asked first: no other member is
-                // from a later version, so the batch is active where this one is. Until a
-                // protocol version selects fee shares the range holds no version at all.
+                // shares, which is from the version named here (16). Binaries from before the
+                // kind cannot decode it, so an earlier version rejects the batch without
+                // charging, exactly as they do. It is asked first: no other member is from a
+                // later version, so the batch is active where this one is.
                 if batch_carries_a_share_transition(batch_transition) {
                     return FEE_SHARE_ITEM_VERSIONS;
                 }
@@ -5676,19 +5673,19 @@ mod tests {
         }
     }
 
-    /// No protocol version selects fee shares yet. A contract create or update declaring them
-    /// decodes only under the test version that does: protocol version 16 refuses it as not
-    /// active by its version tables, naming fee shares, and every earlier version refuses the
-    /// format 3 contract that carries it, as it always did. The same contract without fee
-    /// shares is active from 16.
+    /// Fee shares exist from protocol version 16. A contract create or update declaring them
+    /// decodes from 16, and every earlier version refuses the format 3 contract that carries
+    /// it, as it always did: the same contract without fee shares is active from 16 too. A
+    /// mock version built on protocol version 15, which the range does not bind, refuses it
+    /// by its version tables, naming fee shares.
     #[test]
-    fn should_refuse_a_contract_transition_declaring_fee_shares_as_not_active_on_every_protocol_version(
+    fn should_refuse_a_contract_transition_declaring_fee_shares_as_not_active_before_protocol_version_16(
     ) {
         use crate::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
         use crate::data_contract::config::fee_shares::ContractFeeShareAllocation;
         use crate::data_contract::config::v3::DataContractConfigV3;
         use crate::serialization::PlatformSerializable;
-        use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
+        use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
 
         let Ok(DataContractInSerializationFormat::V3(mut in_format_3)) =
             DataContractInSerializationFormat::try_from_data_contract_for_storage(
@@ -5732,8 +5729,9 @@ mod tests {
             )),
         ];
         for transition in transitions {
-            // The range speaks for the format alone: the version tables decide fee shares
+            // The range speaks for the format, which starts where fee shares do
             assert_eq!(transition.active_version_range(), 16..=LATEST_VERSION);
+            assert_eq!(CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION, 16);
             let bytes =
                 PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
             for protocol_version in 1..=LATEST_VERSION {
@@ -5743,6 +5741,14 @@ mod tests {
                     &bytes,
                     platform_version,
                 );
+                if protocol_version >= 16 {
+                    assert_eq!(
+                        decoded.expect("a version from 16 decodes the transition"),
+                        transition,
+                        "protocol version {protocol_version}"
+                    );
+                    continue;
+                }
                 let Err(ProtocolError::StateTransitionError(StateTransitionIsNotActiveError {
                     state_transition_type,
                     active_version_range,
@@ -5751,28 +5757,29 @@ mod tests {
                 else {
                     panic!("protocol version {protocol_version}: {decoded:?}");
                 };
+                // Refused for its format, as before fee shares existed
                 assert_eq!(current_protocol_version, protocol_version);
-                if protocol_version < 16 {
-                    // Refused for its format, as before fee shares existed
-                    assert_eq!(state_transition_type, transition.name());
-                    assert_eq!(active_version_range, 16..=LATEST_VERSION);
-                } else {
-                    assert_eq!(state_transition_type, CONTRACT_FEE_SHARES_FEATURE_NAME);
-                    assert_eq!(
-                        *active_version_range.start(),
-                        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
-                    );
-                    assert!(!active_version_range.contains(&protocol_version));
-                }
+                assert_eq!(state_transition_type, transition.name());
+                assert_eq!(active_version_range, 16..=LATEST_VERSION);
             }
-            assert_eq!(LATEST_VERSION, 16);
 
             let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
                 &bytes,
-                &TEST_PLATFORM_V10,
-            )
-            .expect("the test version selecting fee shares decodes the transition");
-            assert_eq!(decoded, transition);
+                &TEST_PLATFORM_V4,
+            );
+            let Err(ProtocolError::StateTransitionError(StateTransitionIsNotActiveError {
+                state_transition_type,
+                active_version_range,
+                ..
+            })) = decoded
+            else {
+                panic!("the mock version: {decoded:?}");
+            };
+            assert_eq!(state_transition_type, CONTRACT_FEE_SHARES_FEATURE_NAME);
+            assert_eq!(
+                *active_version_range.start(),
+                CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+            );
         }
     }
 

@@ -1,7 +1,7 @@
 //! The registration of an identity paid by an asset lock: the call a host makes. It is on the whole
 //! wallet, which reaches the pending operations too.
 
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::transition::put_identity::PutIdentityWithWaitResult;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::KeyID;
 use dpp::version::PlatformVersion;
@@ -13,6 +13,7 @@ use crate::wallet::identity::network::{
     refuse_keys_the_network_refuses_now, refuse_keys_without_a_master, FundedRegistration,
     IdentityKeySeedResolver, RegisteredAtSlot, RegistrationFunding,
 };
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -114,6 +115,13 @@ impl PlatformWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// # The evidence
+    ///
+    /// The identity comes with what the wait for the identity create established
+    /// ([`WriteStep::IdentityCreate`]). A resume that takes in the identity an earlier attempt
+    /// registered sent nothing and waited for nothing, and says so
+    /// ([`AbsentWait::EarlierResultAdopted`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
@@ -124,7 +132,7 @@ impl PlatformWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<Written<Identity>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ExtendedPubKeySigner + Send + Sync,
@@ -139,7 +147,7 @@ impl PlatformWallet {
             settings,
         )
         .await
-        .map(|registered| registered.identity)
+        .map(|registered| registered.map(|registered| registered.identity))
     }
 
     /// [`Self::register_identity_with_funding`], returning the slot of the identity too: a resume
@@ -155,7 +163,7 @@ impl PlatformWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> WalletResult<RegisteredAtSlot>
+    ) -> WalletResult<Written<RegisteredAtSlot>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ExtendedPubKeySigner + Send + Sync,
@@ -180,7 +188,15 @@ impl PlatformWallet {
             .await?
             {
                 RegistrationFunding::Funded(funded) => funded,
-                RegistrationFunding::Registered(registered) => return Ok(registered),
+                RegistrationFunding::Registered(registered) => {
+                    return Ok(Written {
+                        value: registered,
+                        evidence: WriteEvidence::absent(
+                            WriteStep::IdentityCreate,
+                            AbsentWait::EarlierResultAdopted,
+                        ),
+                    })
+                }
             };
             self.outbox().reached(Stage::LockProved);
 
@@ -196,7 +212,7 @@ impl PlatformWallet {
                 balance: 0,
                 revision: 0,
             });
-            let identity = self
+            let waited = self
                 .asset_locks()
                 .with_funded_lock(Some(out_point), async {
                     // Again before submitting, at the version the network proves now: waiting for
@@ -227,7 +243,7 @@ impl PlatformWallet {
                                 let (placeholder, path) = (&placeholder, &path);
                                 async move {
                                     placeholder
-                                        .put_to_platform_and_wait_for_response_with_signer(
+                                        .put_to_platform_and_wait_for_response_with_signer_with_wait_result(
                                             self.sdk(),
                                             proof,
                                             path,
@@ -251,19 +267,16 @@ impl PlatformWallet {
                 })
                 .await?;
 
-            self.identity()
-                .finish_accepted_registration(
-                    &identity,
+            Ok(self
+                .identity()
+                .settle_accepted_registration(
+                    waited,
                     identity_index,
                     Some(out_point),
                     key_seed,
                     seed_verified,
                 )
-                .await;
-            Ok(RegisteredAtSlot {
-                identity,
-                identity_index,
-            })
+                .await)
         }
         .await;
         self.identity()

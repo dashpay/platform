@@ -24,12 +24,11 @@ use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 
-/// The platform version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn fee_shares_version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 fn id(byte: u8) -> Identifier {

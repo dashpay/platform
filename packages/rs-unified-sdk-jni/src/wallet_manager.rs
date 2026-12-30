@@ -54,7 +54,8 @@ use crate::dpns_marketplace::read_id32 as read_named_id32;
 use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
 use crate::pending_operation_store::{release_unused, store_callbacks};
 use crate::persistence::{
-    build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
+    build_extension, build_vtable, restrict_account_writers, restrict_payment_writer,
+    slice_or_empty, KotlinPersistenceCtx,
 };
 use crate::platform_address_amounts::with_address_wallet;
 use crate::support::{
@@ -255,18 +256,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_n
 /// The persistence a manager is created with from a Kotlin
 /// `NativePersistenceBridge`: the bridge's declared capabilities, a vtable
 /// over a boxed context holding a global reference to it (with the account
-/// writers it does not override removed), and the extension its overrides
+/// and payment writers it does not override removed), and the extension its overrides
 /// wire. `nativeCreate` creates its manager from it and
 /// `nativeEffectivePersistenceCapabilityBits` asks what that manager would
 /// attest, so the two cannot drift apart.
-struct BridgePersistence {
+pub(crate) struct BridgePersistence {
     /// The boxed context the vtable points at. Its `release_fn` frees it
     /// once a manager (or `effective_persistence_capabilities`) takes the
     /// vtable; a caller that hands it to neither frees it.
-    context: *mut KotlinPersistenceCtx,
-    callbacks: PersistenceCallbacks,
-    extension: PersistenceCallbacksExtension,
-    declared: PersistenceCapabilitiesFFI,
+    pub(crate) context: *mut KotlinPersistenceCtx,
+    pub(crate) callbacks: PersistenceCallbacks,
+    pub(crate) extension: PersistenceCallbacksExtension,
+    pub(crate) declared: PersistenceCapabilitiesFFI,
 }
 
 /// Build [`BridgePersistence`] for `persistence_bridge`. The backend's
@@ -275,7 +276,10 @@ struct BridgePersistence {
 /// subclass stays fail-closed even though JNI wires a structurally complete
 /// callback table. Throws and returns `None` when the declaration cannot be
 /// read or the global reference made.
-fn bridge_persistence(env: &mut JNIEnv, persistence_bridge: &JObject) -> Option<BridgePersistence> {
+pub(crate) fn bridge_persistence(
+    env: &mut JNIEnv,
+    persistence_bridge: &JObject,
+) -> Option<BridgePersistence> {
     let version = match env
         .call_method(
             persistence_bridge,
@@ -318,6 +322,7 @@ fn bridge_persistence(env: &mut JNIEnv, persistence_bridge: &JObject) -> Option<
     let context = Box::into_raw(Box::new(KotlinPersistenceCtx::new(global)));
     let mut callbacks: PersistenceCallbacks = build_vtable(context as *mut c_void);
     restrict_account_writers(env, persistence_bridge, &mut callbacks);
+    restrict_payment_writer(env, persistence_bridge, &mut callbacks);
     let extension = build_extension(env, persistence_bridge);
     Some(BridgePersistence {
         context,

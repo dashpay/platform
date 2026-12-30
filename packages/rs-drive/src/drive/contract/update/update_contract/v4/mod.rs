@@ -30,8 +30,6 @@ impl Drive {
     /// created with them: one holding per allocation. A contract that already declared fee
     /// shares keeps its tree as it is: the declaration never changes
     /// (`DataContractConfig::validate_update` 3), and the holdings say who holds what since.
-    /// No protocol version admits a contract that declares fee shares yet, so no update on a
-    /// network takes this branch.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_contract_add_operations_v4(
         &self,

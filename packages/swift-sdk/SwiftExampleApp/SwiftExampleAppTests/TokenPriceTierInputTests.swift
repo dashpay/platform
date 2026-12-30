@@ -19,7 +19,6 @@ final class TokenPriceTierInputTests: XCTestCase {
     /// re-evaluation feed each other without end: opening the Set Price form
     /// froze the app.
     func testShouldStartEveryFormWithTheSameSingleEmptyRow() {
-        XCTAssertEqual(TokenPriceTierInput.initialRows, TokenPriceTierInput.initialRows)
         XCTAssertEqual(TokenPriceTierInput.initialRows, [row("", "")])
     }
 

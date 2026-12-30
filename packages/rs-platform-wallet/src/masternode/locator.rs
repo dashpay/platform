@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use dash_sdk::platform::types::identity::NonUniquePublicKeyHashQuery;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dashcore::blockdata::script::Script;
 use dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dashcore::{Network, PrivateKey, PublicKey};
@@ -688,7 +688,9 @@ impl MasternodeLocator {
                     key_hash: candidate.key_id,
                     after,
                 };
-                let identity = Identity::fetch(self.sdk.as_ref(), query)
+                // Anyone can register an identity with the hash: one of many keys must not
+                // hide the others
+                let (identity, _) = fetch_large_identity(self.sdk.as_ref(), query, None)
                     .await
                     .map_err(|e| e.to_string())?;
                 let Some(identity) = identity else {

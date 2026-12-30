@@ -1277,9 +1277,9 @@ export function contactPaymentSpendableBalance(managerId: ManagerId, walletId: W
 
 /**
  * Stores the identity's DashPay payment history from the wallet's state, so
- * {@link dashPayPayments} reads it, and returns it. The recurring DashPay sync
- * does not store payments: call this after a send and when showing a
- * contact's history.
+ * {@link dashPayPayments} reads it, and returns it. The wallet stores a payment
+ * by itself when it records or changes one: call this when rows may be missing,
+ * such as before showing a contact's history.
  * iOS: `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`,
  * which rejects for an identity no loaded wallet holds.
  * Android: `PlatformWalletManager.refreshDashPayPayments(walletId, identityId)`,

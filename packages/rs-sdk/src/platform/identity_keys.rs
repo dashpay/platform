@@ -403,7 +403,7 @@ mod derivation {
     };
     use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::{NonUniquePublicKeyHashQuery, PublicKeyHash};
-    use crate::platform::Fetch;
+    use crate::platform::types::identity_with_keys::fetch_large_identity;
     use crate::{Error, Sdk};
     #[cfg(feature = "key-exchange-contract")]
     use dpp::identity::KeyID;
@@ -1165,7 +1165,7 @@ mod derivation {
         let answers = join_all(hashes.iter().map(|asked| async move {
             (
                 asked,
-                Identity::fetch_with_metadata(sdk, PublicKeyHash(asked.hash), None).await,
+                fetch_large_identity(sdk, PublicKeyHash(asked.hash), None).await,
             )
         }))
         .await;
@@ -1300,7 +1300,9 @@ mod derivation {
                 key_hash: asked.hash,
                 after,
             };
-            match Identity::fetch_with_metadata(sdk, query, None).await {
+            // Anyone can register an identity with the hash: one of many keys must not hide the
+            // others
+            match fetch_large_identity(sdk, query, None).await {
                 Ok((Some(identity), metadata)) => {
                     after = Some(identity.id().to_buffer());
                     if names_master_key(&identity, asked) {
@@ -2906,6 +2908,30 @@ mod tests {
                 found,
                 vec![(0, identity_at(0).id()), (2, identity_at(2).id())]
             );
+        }
+
+        /// An identity of more keys than a plain fetch returns is found like any other, and does
+        /// not end the search for the ones after it.
+        #[tokio::test]
+        async fn should_find_an_identity_of_many_keys_and_the_ones_after_it() {
+            use crate::platform::types::identity_with_keys::WHOLE_IDENTITY_MAX_KEYS;
+
+            let mut large = identity_at(0);
+            for key_id in 100..=100 + WHOLE_IDENTITY_MAX_KEYS as u32 {
+                large.public_keys_mut().insert(key_id, foreign_key(key_id));
+            }
+            let mut sdk = mock_sdk();
+            for (identity_index, identity) in [(0, large.clone()), (1, identity_at(1))] {
+                let at_index = [(NEW_IDENTITY_MASTER_KEY_TYPE, identity)];
+                expect_lookups(&mut sdk, identity_index, &at_index).await;
+            }
+            expect_lookups(&mut sdk, 2, &[]).await;
+
+            let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))
+                .await
+                .expect("searches");
+            let found: Vec<Identifier> = found.iter().map(|found| found.identity.id()).collect();
+            assert_eq!(found, vec![large.id(), identity_at(1).id()]);
         }
 
         /// An identity registered with a MASTER key of the other post-quantum type Platform

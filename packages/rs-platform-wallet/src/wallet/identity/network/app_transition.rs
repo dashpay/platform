@@ -15,6 +15,7 @@ use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits_at;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::codes::ErrorWithCode;
@@ -326,7 +327,7 @@ impl IdentityWallet {
             .map_err(|error| AppTransitionError::Unsupported(error.to_string()))?;
 
         let held = self.identity_held_for_app(&owner_id).await?;
-        let (identity, metadata) = Identity::fetch_with_metadata(sdk, owner_id, None)
+        let (identity, metadata) = fetch_large_identity(sdk, owner_id, None)
             .await
             .map_err(read_failed)?;
         let identity =

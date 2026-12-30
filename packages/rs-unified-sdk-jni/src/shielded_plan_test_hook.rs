@@ -20,7 +20,7 @@ use crate::support::guard;
 use jni::objects::JClass;
 use jni::sys::jobject;
 use jni::JNIEnv;
-use platform_wallet_ffi::ShieldedSpendPlanFFI;
+use platform_wallet_ffi::{ShieldedSpendPlanFFI, SHIELDED_SPEND_PLAN_MAX_NOTES};
 use std::ptr;
 
 /// TEST ONLY — see the module doc. Returns the Kotlin plan transport for a
@@ -47,6 +47,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedPlanTestHook_
             total_debited: 50_000_000_005,
             note_count: 6,
             digest,
+            // Kotlin's plan does not carry the nullifiers.
+            nullifiers: [[0; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES],
         };
         shielded_spend_plan_to_java(env, &plan)
     })

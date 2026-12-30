@@ -38,7 +38,6 @@ use dpp::state_transition::batch_transition::share_transfer_transition::{
     ShareTransferTransition, ShareTransferTransitionV0,
 };
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::batch::KeyInfoPath;
 use grovedb::EstimatedLayerCount;
@@ -49,9 +48,9 @@ const SENDER: u8 = 0x41;
 const HOLDER: u8 = 0x42;
 const NEWCOMER: u8 = 0x43;
 
-/// The platform version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn fee_shares_version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 fn id(byte: u8) -> Identifier {

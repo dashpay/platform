@@ -107,6 +107,17 @@ The contracts are on the types they bind. These rules span more than one type:
     once more at a later start.
 
   A start and a stop of SPV wait for a check that is storing a rewind.
+- **A write returns the evidence of its waits.** A method that waits for a
+  state transition's result returns `Written`: its value beside a
+  `WriteEvidence` with one entry per transition of the write, in the order they
+  were sent, each named by its `WriteStep`. An entry is what this call's wait
+  established (the proof guarantee, the owner's balance, the metadata, the
+  verified receipt and, from protocol version 16, the state before the
+  transition's block), or the reason this call has none (`AbsentWait`): the
+  result of an earlier call was taken over, or proved reads showed the outcome
+  after the wait returned nothing. The evidence is never read again from the
+  network and never made up. The identity credit writes (registration, top-up,
+  credit transfer, withdrawal) return it; the other writes follow.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

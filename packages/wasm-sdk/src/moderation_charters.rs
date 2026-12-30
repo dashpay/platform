@@ -16,7 +16,8 @@ use dash_sdk::platform::moderation_charters::{
     CharterDocumentsPage, JoinRequestInput, ModerationCharterRequest, ModerationTeam,
     ResignationRequestInput,
 };
-use dash_sdk::platform::{Document, Fetch, Identifier, Identity};
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
+use dash_sdk::platform::{Document, Identifier, Identity};
 use js_sys::{Array, Map};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsValue;
@@ -231,8 +232,9 @@ impl WasmSdk {
                 WasmSdkError::invalid_argument("writer must be an Identity or an identity id")
             })?
             .into();
-        Identity::fetch(self.as_ref(), id)
+        fetch_large_identity(self.as_ref(), id, None)
             .await?
+            .0
             .ok_or_else(|| WasmSdkError::not_found(format!("writer identity {id} not found")))
     }
 }
