@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
@@ -159,6 +160,25 @@ sealed class DashSdkError(
      */
     val refusalReceipt: VerifiedTransactionReceipt?
         get() = native?.refusalReceipt
+
+    /**
+     * The verified state of the refused transition's keys around the block
+     * that refused it, `null` when the native layer verified none: what those
+     * keys held at the block before [refusalReceipt]'s block
+     * ([RefusalStateAroundBlock.before]) and at that block
+     * ([RefusalStateAroundBlock.after]). It comes only with [refusalReceipt].
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_state_around_block`),
+     * never decided here.
+     *
+     * The pair shows what the block changed in those keys, the other
+     * transitions of that block included; the cost of the refusal alone is
+     * [VerifiedTransactionReceipt.gasUsed]. It settles nothing, as the receipt
+     * does not: on a [StateTransitionResultUnconfirmed] the outcome is still
+     * unconfirmed. `null` when the node sent no pair, which is an ordinary
+     * answer, and for every platform-wallet result.
+     */
+    val refusalStateAroundBlock: RefusalStateAroundBlock?
+        get() = native?.refusalStateAroundBlock
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)

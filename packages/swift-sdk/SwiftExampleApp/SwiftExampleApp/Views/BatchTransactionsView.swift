@@ -563,7 +563,7 @@ private struct BatchErrorSections: View {
                 Text(refusal.hint.message)
                     .font(.caption)
                     .foregroundColor(.secondary)
-            case let .missingDetail(code, message, itemIndex, receipt, provedIncludedPaid, _):
+            case let .missingDetail(code, message, itemIndex, receipt, provedIncludedPaid, _, _):
                 Text("Refused with code \(code)")
                 LabeledContent("Proved included and paid", value: provedIncludedPaid ? "yes" : "no")
                 if let receipt {

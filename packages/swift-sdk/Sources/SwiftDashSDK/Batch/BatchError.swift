@@ -134,6 +134,14 @@ public struct BatchRefusal: Sendable, Equatable {
     /// Why the batch was refused and at which item. No proof covers it, with
     /// or without a receipt.
     public let hint: NodeHint
+    /// The verified state of the batch's keys around the receipt's block, as
+    /// Rust read it beside the receipt (`BatchRefusal::state_around_block`):
+    /// what they held at the block before (`before`) and at that block
+    /// (`after`). It shows what the block changed in those keys, the other
+    /// transitions of that block included; the cost of the batch alone is
+    /// `receipt.gasUsed`. `nil` without a receipt and when the node sent no
+    /// pair.
+    public let stateAroundBlock: RefusalStateAroundBlock?
 
     /// The unproved account of a refusal: the node's report, or the SDK's own
     /// check when it refused the batch before sending it.
@@ -163,10 +171,16 @@ public struct BatchRefusal: Sendable, Equatable {
         }
     }
 
-    public init(receipt: VerifiedTransactionReceipt?, provedIncludedPaid: Bool, hint: NodeHint) {
+    public init(
+        receipt: VerifiedTransactionReceipt?,
+        provedIncludedPaid: Bool,
+        hint: NodeHint,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
+    ) {
         self.receipt = receipt
         self.provedIncludedPaid = provedIncludedPaid
         self.hint = hint
+        self.stateAroundBlock = stateAroundBlock
     }
 }
 
@@ -193,14 +207,17 @@ public enum BatchError: Error, Sendable, Equatable {
     case refused(BatchRefusal, intent: BatchIntent?)
     /// Platform refused the batch with `code`, without a consensus error this
     /// SDK could read. `message` and `itemIndex` are the node's unverified
-    /// hint; `receipt` and `provedIncludedPaid` are proved.
+    /// hint; `receipt` and `provedIncludedPaid` are proved, and so is
+    /// `stateAroundBlock`, the state around the receipt's block as
+    /// `BatchRefusal.stateAroundBlock` holds it.
     case missingDetail(
         code: UInt32,
         message: String,
         itemIndex: UInt32?,
         receipt: VerifiedTransactionReceipt?,
         provedIncludedPaid: Bool,
-        intent: BatchIntent?
+        intent: BatchIntent?,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
     )
     /// The call promised proved execution, which a batch's proof does not
     /// give.
@@ -244,7 +261,7 @@ public enum BatchError: Error, Sendable, Equatable {
         switch self {
         case .insufficientBalance(_, _, let intent),
              .refused(_, let intent),
-             .missingDetail(_, _, _, _, _, let intent),
+             .missingDetail(_, _, _, _, _, let intent, _),
              .executionNotProved(_, let intent):
             return intent
         case .unresolvedAfterSigning(_, let intent),
@@ -286,7 +303,7 @@ extension BatchError: LocalizedError {
                 ? " The receipt proves it was included and paid (code \(refusal.receipt?.code ?? 0))."
                 : ""
             detail = "Batch refused\(item) (unproved: \(refusal.hint.message), code \(refusal.hint.consensusCode)).\(proved)"
-        case let .missingDetail(code, message, itemIndex, _, provedIncludedPaid, _):
+        case let .missingDetail(code, message, itemIndex, _, provedIncludedPaid, _, _):
             let item = itemIndex.map { " at item \($0)" } ?? ""
             let proved = provedIncludedPaid ? " The receipt proves it was included and paid." : ""
             detail = "Batch refused with code \(code)\(item) (node's report, unverified: \(message)).\(proved)"
@@ -452,7 +469,8 @@ extension BatchError {
                     consensusKind: try e.optionalString("consensus_kind"),
                     message: try e.string("message"),
                     itemIndex: try e.optionalUInt32("item_index"),
-                    documentActionNotPermitted: detail))
+                    documentActionNotPermitted: detail),
+                stateAroundBlock: RefusalStateAroundBlock(batchRefusal: e))
             return .refused(refusal, intent: intent)
         case (2, "missing_detail"):
             return .missingDetail(
@@ -461,7 +479,8 @@ extension BatchError {
                 itemIndex: try e.optionalUInt32("item_index"),
                 receipt: try e.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
                 provedIncludedPaid: try e.bool("proved_included_paid"),
-                intent: intent)
+                intent: intent,
+                stateAroundBlock: RefusalStateAroundBlock(batchRefusal: e))
         case (3, "execution_not_proved"):
             return .executionNotProved(message: try e.string("message"), intent: intent)
         default:

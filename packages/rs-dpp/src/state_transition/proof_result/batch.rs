@@ -17,7 +17,7 @@ use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
 use platform_value::Identifier;
 
 /// Affected state only. No intermediate states or per-item execution verdicts.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -29,7 +29,7 @@ pub struct VerifiedBatchFinalState {
     pub batch_entries: Vec<StateEntry>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -40,7 +40,7 @@ pub struct BatchItemResult {
     pub entries: Vec<StateEntry>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -50,7 +50,7 @@ pub struct StateEntry {
     pub state: EntryState,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -155,7 +155,7 @@ impl From<BatchedTransitionRef<'_>> for BatchItemKind {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
@@ -241,7 +241,7 @@ pub enum StateKey {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)

@@ -41,6 +41,30 @@ internal object BatchJson {
         runCatching { json.decodeFromString<VerifiedTransactionReceipt>(it) }.getOrNull()
     }
 
+    /**
+     * The JSON rs-sdk-ffi writes for the state around a refusal's block
+     * (`refusal_state_around_block_to_json`): `before` and `after`, each in a
+     * verified shape of [StateBeforeBlockVerification]. `null` for none, or
+     * for text that does not decode as one: an unreadable pair must not
+     * replace the error it came with.
+     */
+    fun refusalStateAroundBlockOrNull(text: String?): RefusalStateAroundBlock? = text?.let {
+        runCatching { json.parseToJsonElement(it).jsonObject.refusalStateAroundBlock() }.getOrNull()
+    }
+
+    private fun JsonObject.refusalStateAroundBlock(): RefusalStateAroundBlock = RefusalStateAroundBlock(
+        before = field<JsonObject>("before").stateBeforeBlock(),
+        after = field<JsonObject>("after").stateBeforeBlock(),
+    )
+
+    /**
+     * A refused batch's `state_around_block`, in the shape
+     * [refusalStateAroundBlockOrNull] reads, or `null` for none or for one
+     * that does not decode: an unreadable pair must not replace the refusal.
+     */
+    private fun JsonObject.batchStateAroundBlockOrNull(): RefusalStateAroundBlock? =
+        runCatching { optional<JsonObject>("state_around_block")?.refusalStateAroundBlock() }.getOrNull()
+
     fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
         TransitionPair(
             transaction = field<String>("transaction").hexToByteArray(),
@@ -139,12 +163,14 @@ internal object BatchJson {
                     receipt = error.field("receipt"),
                     provedIncludedPaid = error.field("proved_included_paid"),
                     hints = json.decodeFromJsonElement(error),
+                    stateAroundBlock = error.batchStateAroundBlockOrNull(),
                 ),
                 intent,
             )
             2 to "missing_detail" -> BatchError.MissingDetail(
                 error.field("code"), error.field("message"), error.field("item_index"),
                 error.field("receipt"), error.field("proved_included_paid"), intent,
+                stateAroundBlock = error.batchStateAroundBlockOrNull(),
             )
             3 to "execution_not_proved" -> BatchError.ExecutionNotProved(error.field("message"), intent)
             else -> BatchError.Other(kind.first, error, intent)
