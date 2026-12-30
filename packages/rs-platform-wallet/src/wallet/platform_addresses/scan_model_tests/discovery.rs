@@ -997,7 +997,46 @@ async fn should_limit_the_wait_without_progress_and_not_the_wait_in_all() {
         matches!(refused, Err(PlatformWalletError::AddressSync(_))),
         "{refused:?}"
     );
-    assert!(began.elapsed() >= Duration::from_secs(120));
+    let waited = began.elapsed();
+    assert!(
+        (Duration::from_secs(120)..Duration::from_secs(121)).contains(&waited),
+        "{waited:?}"
+    );
+    drop(another_pass);
+}
+
+/// A shutdown gives a search a few seconds to end, so it must end a wait for a pass that holds
+/// the wallet, and not only be seen between two steps.
+#[tokio::test(start_paused = true)]
+async fn should_end_a_search_that_waits_for_the_wallet_when_the_manager_shuts_down() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let another_pass = platform.provider.write().await;
+    let (stop, closed) = (no_stop(), no_stop());
+    let ends = P2pqkhDiscoveryEnds {
+        stop: &stop,
+        closed: &closed,
+    };
+    let began = tokio::time::Instant::now();
+    let (ended, ()) = tokio::join!(
+        platform.discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            ends,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            no_pass,
+        ),
+        async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            closed.stop();
+        }
+    );
+    assert_eq!(
+        ended.expect("the search ends well").end,
+        P2pqkhDiscoveryEnd::SyncClosed
+    );
+    let waited = began.elapsed();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
     drop(another_pass);
 }
 
