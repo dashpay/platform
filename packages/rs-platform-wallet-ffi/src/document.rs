@@ -20,9 +20,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Create + broadcast a new document on `contract_id`'s
 /// `document_type_name`, owned by `owner_identity_id`, signed via the
@@ -78,17 +78,24 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    create_document(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        properties_json,
-        contest_fund,
-        signer_handle,
-        out_document_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_create_document_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            create_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                properties_json,
+                contest_fund,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -115,20 +122,25 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer_with_wait_r
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        create_document(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            properties_json,
-            contest_fund,
-            signer_handle,
-            out_document_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_create_document_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            create_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                properties_json,
+                contest_fund,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -286,17 +298,24 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    replace_document(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        properties_json,
-        signer_handle,
-        out_document_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_replace",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            replace_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -323,20 +342,25 @@ pub unsafe extern "C" fn platform_wallet_document_replace_with_wait_result(
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        replace_document(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            properties_json,
-            signer_handle,
-            out_document_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_replace",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            replace_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -431,15 +455,22 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
-    delete_document(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        signer_handle,
-        out_document_id,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            delete_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
     )
 }
 
@@ -464,18 +495,23 @@ pub unsafe extern "C" fn platform_wallet_document_delete_with_wait_result(
     out_document_id: *mut u8,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        delete_document(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            signer_handle,
-            out_document_id,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_delete",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            delete_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -567,16 +603,23 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
-    delete_document_by_values(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        properties_json,
-        signer_handle,
-        out_document_id,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_delete_by_values",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            delete_document_by_values(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
     )
 }
 
@@ -602,19 +645,24 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values_with_wait_res
     out_document_id: *mut u8,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        delete_document_by_values(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            properties_json,
-            signer_handle,
-            out_document_id,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_delete_by_values",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            delete_document_by_values(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                properties_json,
+                signer_handle,
+                out_document_id,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -816,15 +864,22 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
     signer_handle: *mut SignerHandle,
     out: *mut DocumentEraseOutcomeFFI,
 ) -> PlatformWalletFFIResult {
-    erase_document_and_observe(
-        wallet_handle,
-        submitting_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        signer_handle,
-        out,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_erase_and_observe",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            erase_document_and_observe(
+                wallet_handle,
+                submitting_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out,
+                evidence,
+            )
+        },
     )
 }
 
@@ -849,18 +904,23 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe_with_wait_re
     out: *mut DocumentEraseOutcomeFFI,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        erase_document_and_observe(
-            wallet_handle,
-            submitting_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            signer_handle,
-            out,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_erase_and_observe",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            erase_document_and_observe(
+                wallet_handle,
+                submitting_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                signer_handle,
+                out,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -940,17 +1000,24 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    transfer_document(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        recipient_id,
-        signer_handle,
-        out_document_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            transfer_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                recipient_id,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -977,20 +1044,25 @@ pub unsafe extern "C" fn platform_wallet_document_transfer_with_wait_result(
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        transfer_document(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            recipient_id,
-            signer_handle,
-            out_document_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_transfer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            transfer_document(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                recipient_id,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -1095,17 +1167,24 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    set_document_price(
-        wallet_handle,
-        owner_identity_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        price,
-        signer_handle,
-        out_document_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            set_document_price(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -1132,20 +1211,25 @@ pub unsafe extern "C" fn platform_wallet_document_set_price_with_wait_result(
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        set_document_price(
-            wallet_handle,
-            owner_identity_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            price,
-            signer_handle,
-            out_document_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_set_price",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            set_document_price(
+                wallet_handle,
+                owner_identity_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -1245,17 +1329,24 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    purchase_document(
-        wallet_handle,
-        purchaser_id,
-        contract_id,
-        document_type_name,
-        document_id,
-        price,
-        signer_handle,
-        out_document_id,
-        out_document_json,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_document_purchase",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            purchase_document(
+                wallet_handle,
+                purchaser_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
     )
 }
 
@@ -1282,20 +1373,25 @@ pub unsafe extern "C" fn platform_wallet_document_purchase_with_wait_result(
     out_document_json: *mut *mut c_char,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        purchase_document(
-            wallet_handle,
-            purchaser_id,
-            contract_id,
-            document_type_name,
-            document_id,
-            price,
-            signer_handle,
-            out_document_id,
-            out_document_json,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_document_purchase",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            purchase_document(
+                wallet_handle,
+                purchaser_id,
+                contract_id,
+                document_type_name,
+                document_id,
+                price,
+                signer_handle,
+                out_document_id,
+                out_document_json,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of

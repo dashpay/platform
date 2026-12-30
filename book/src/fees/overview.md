@@ -112,6 +112,19 @@ Signature verification adds a fixed cost per algorithm:
 | ECDSA hash160 | 15,500 |
 | BIP13 script hash | 300,000 |
 | EdDSA ed25519 hash160 | 3,500 |
+| `ML_DSA_44` | 60,000 |
+| `ML_DSA_65` | 100,000 |
+| `ML_DSA_65_HASH256` | 105,000 |
+| `SLH_DSA_SHA2_128S` | 75,000 |
+| `ECDSA_P384` | 400,000 |
+| `ML_DSA_65_ECDSA_P384` | 500,000 |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 505,000 |
+
+The last seven are the signing key types of protocol version 16. Verification
+is the small part of what a post-quantum signature costs there. Its bytes pay
+the [archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, 3,312
+with the length that precedes it, which is 22,356,000 credits in the legacy
+form and 2,795,328 in the split form.
 
 Hashing costs scale with the number of blocks processed:
 
@@ -144,9 +157,40 @@ emergency switch is free; this changes neither.
 
 ## Minimum Fees
 
-Every state transition type has a minimum fee that must be met regardless of the
-actual computation cost. This prevents zero-cost spam. The minimums are defined
-in `StateTransitionMinFees`:
+Every state transition type has a minimum: an amount its payer must be able to
+cover before the transition is executed. A transition whose payer cannot cover
+it is refused without a fee. This keeps a transition that cannot pay out of a
+block.
+
+The minimum is not the fee. The fee is what execution meters (state storage,
+the [archive fee](#archive-fee) and processing), and it can be above or below
+the minimum. Measured in Drive's tests at protocol version 16:
+
+| Transition | Minimum | Fee charged |
+|---|---|---|
+| Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
+| Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
+| Credit withdrawal from an identity, naming its output script | 400,000,000 | 212,338,030 |
+
+A withdrawal that takes its address from a transfer key of the identity
+instead pays 212,237,830 when one key is read and 218,307,050 when 256 are, the
+most a withdrawal may read (`max_transfer_keys_read_for_withdrawal`).
+
+`StateTransitionMinFees` holds the base amounts. At protocol version 16 the
+check adds to them:
+
+- A transfer or a withdrawal must also cover its amount.
+- A batch must also cover the credits it spends (document purchases and the
+  collateral of contested creates), the compute fee of the shielded bundles it
+  carries, what its `user_fee_increase` adds to the base amount and that
+  compute fee, and the flat fee of each multiple-choice proposal.
+- A batch of more than one item must cover the archive fee of the whole signed
+  batch as well, and its signer must cover all of it even when its items ask
+  the contract owner to pay the gas. A batch of one item that asks for that is
+  checked as [Gas paid by the contract owner](#gas-paid-by-the-contract-owner)
+  describes.
+
+The base amounts:
 
 ### Identity-Based Transitions (protocol versions 1--9)
 

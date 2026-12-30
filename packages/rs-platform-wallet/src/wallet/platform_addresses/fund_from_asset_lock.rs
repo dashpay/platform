@@ -8,6 +8,7 @@ use crate::wallet::asset_lock::orchestration::{
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 use crate::wallet::{PlatformAddressWallet, PlatformWallet};
+use crate::write_evidence::{split_typed_wait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
@@ -83,6 +84,14 @@ impl PlatformAddressWallet {
     /// This operation is **not cancellation-safe**. Dropping the future loses fee bumps but does
     /// not cancel a submitted transition. The tracked lock retains its last observed status. Resume
     /// that outpoint rather than building a replacement.
+    ///
+    /// # The evidence
+    ///
+    /// A funding is one state transition, and it succeeds only once its wait returned: what
+    /// changed comes with what that wait established
+    /// ([`WriteStep::AddressFundingFromAssetLock`]). When the transition was submitted again
+    /// with a ChainLock proof, the evidence is of the submission whose wait returned. So it is
+    /// for a resume, an external funding and a refund, which are the same transition.
     #[allow(clippy::too_many_arguments)]
     pub async fn fund_from_asset_lock<S, AS>(
         &self,
@@ -94,7 +103,7 @@ impl PlatformAddressWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -153,7 +162,7 @@ impl PlatformAddressWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -200,7 +209,7 @@ impl PlatformAddressWallet {
         address_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -301,7 +310,9 @@ impl PlatformAddressWallet {
     ///
     /// A refund that executed and could not be stored fails with
     /// [`PlatformWalletError::Persistence`], also as maybe sent. The lock is final in memory;
-    /// calling again in this session stores the record and submits nothing.
+    /// calling again in this session stores the record and submits nothing. That second call
+    /// sent no state transition and waited for none, so its evidence has no step
+    /// ([`WriteEvidence::none`]): the refund's wait was the first call's.
     ///
     /// A lock whose Core transaction was never sent (`Built`) is sent by the refund, as by a
     /// resume: an earlier attempt may have sent it without the wallet learning so.
@@ -329,7 +340,7 @@ impl PlatformAddressWallet {
         address_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -339,7 +350,12 @@ impl PlatformAddressWallet {
                 .record_asset_lock_refund(&out_point)
                 .await
                 .map_err(PlatformWalletError::after_dispatch)?;
-            return Ok(PlatformAddressChangeSet::default());
+            // This call sent nothing: an earlier one of this session sent the refund and
+            // proved it executed, and only its record was left to store.
+            return Ok(Written {
+                value: PlatformAddressChangeSet::default(),
+                evidence: WriteEvidence::none(),
+            });
         }
         let (recorded, payable) = self.recorded_recipients_and_payable(out_point).await?;
         if payable || recorded != *confirmed_recipients {
@@ -521,7 +537,7 @@ impl PlatformAddressWallet {
         address_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -555,7 +571,7 @@ impl PlatformAddressWallet {
         ownership: RecipientOwnership<'_>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
         authority: ExistingLockAuthority,
-    ) -> WalletResult<PlatformAddressChangeSet>
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -759,27 +775,30 @@ impl PlatformAddressWallet {
 
     /// Records what an accepted address funding established: the proved balances, then the end
     /// of the lock that paid for it, `Consumed` or, for a refund, `Refunded`. A refund that no
-    /// evidence shows executed keeps its lock and fails as maybe sent.
+    /// evidence shows executed keeps its lock and fails as maybe sent. What changed comes back
+    /// with what the funding's wait established ([`WriteStep::AddressFundingFromAssetLock`]),
+    /// on every path that succeeds.
     async fn settle_address_funding(
         &self,
         ownership: RecipientOwnership<'_>,
         tracked_out_point: Option<OutPoint>,
         addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
         waited: TypedWaitResult<AddressInfos>,
-    ) -> WalletResult<PlatformAddressChangeSet> {
-        validate_address_infos_complete(addresses, &waited.value)
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let (address_infos, wait) = split_typed_wait(waited);
+        validate_address_infos_complete(addresses, &address_infos)
             .map_err(PlatformWalletError::after_dispatch)?;
 
         let (cs, persisted) = self
             .reconcile_address_infos_with_persistence(
-                &waited.value,
-                waited.metadata.height,
+                &address_infos,
+                wait.metadata.height,
                 "fund from asset lock",
             )
             .await;
 
         if matches!(ownership, RecipientOwnership::RefundOf(_)) {
-            if !waited.is_execution_proved() {
+            if !wait.is_execution_proved() {
                 return Err(
                     PlatformWalletError::Sdk(dash_sdk::Error::ExecutionNotProved(
                         "the balance of the refund address is proved, and nothing shows that the \
@@ -797,7 +816,7 @@ impl PlatformAddressWallet {
                     .await
                     .map_err(PlatformWalletError::after_dispatch)?;
             }
-            return Ok(cs);
+            return Ok(funded(cs, wait));
         }
 
         if let Some(out_point) = tracked_out_point {
@@ -808,7 +827,7 @@ impl PlatformAddressWallet {
                      was not durably stored; the lock is not marked Consumed \
                      rather than pairing a Consumed lock with stale balance rows on disk"
                 );
-                return Ok(cs);
+                return Ok(funded(cs, wait));
             }
             // Platform accepted the top-up. A local write failure must not suggest the caller
             // can safely send another payment.
@@ -834,7 +853,18 @@ impl PlatformAddressWallet {
             }
         }
 
-        Ok(cs)
+        Ok(funded(cs, wait))
+    }
+}
+
+/// What an address funding changed, with what the wait for its transition established.
+fn funded(
+    changed: PlatformAddressChangeSet,
+    wait: WaitResult,
+) -> Written<PlatformAddressChangeSet> {
+    Written {
+        value: changed,
+        evidence: WriteEvidence::waited(WriteStep::AddressFundingFromAssetLock, wait),
     }
 }
 

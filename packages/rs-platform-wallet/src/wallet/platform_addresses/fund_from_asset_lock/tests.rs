@@ -1094,7 +1094,7 @@ async fn tracked_lock_fixture(
 }
 
 impl TrackedLockFixture {
-    async fn generic_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
+    async fn generic_resume(&self) -> WalletResult<Written<PlatformAddressChangeSet>> {
         Box::pin(self.platform.fund_from_asset_lock(
             AssetLockFunding::FromExistingAssetLock {
                 out_point: self.out_point,
@@ -1111,7 +1111,7 @@ impl TrackedLockFixture {
         .await
     }
 
-    async fn shielded_remainder(&self) -> WalletResult<PlatformAddressChangeSet> {
+    async fn shielded_remainder(&self) -> WalletResult<Written<PlatformAddressChangeSet>> {
         Box::pin(self.platform.fund_from_shielded_remainder_asset_lock(
             self.out_point,
             0,
@@ -1131,7 +1131,7 @@ impl TrackedLockFixture {
     }
 }
 
-fn reached_resume(result: WalletResult<PlatformAddressChangeSet>) -> bool {
+fn reached_resume(result: WalletResult<Written<PlatformAddressChangeSet>>) -> bool {
     let Err(error) = result else {
         return false;
     };
@@ -1906,7 +1906,7 @@ impl RecordedLockFixture {
         }
     }
 
-    async fn owned_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
+    async fn owned_resume(&self) -> WalletResult<Written<PlatformAddressChangeSet>> {
         let mut owned = self.recipients.clone();
         owned.retain(|_, amount| amount.is_none());
         Box::pin(self.wallet.platform().fund_from_asset_lock(
@@ -1925,7 +1925,7 @@ impl RecordedLockFixture {
     async fn external_resume(
         &self,
         recipients: BTreeMap<PlatformAddress, Option<Credits>>,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         Box::pin(self.wallet.platform().fund_from_asset_lock_external(
             self.resume(),
             0,
@@ -1938,7 +1938,7 @@ impl RecordedLockFixture {
         .await
     }
 
-    async fn recorded_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
+    async fn recorded_resume(&self) -> WalletResult<Written<PlatformAddressChangeSet>> {
         Box::pin(
             self.wallet
                 .platform()
@@ -2296,7 +2296,7 @@ impl RecordedLockFixture {
     async fn refund(
         &self,
         confirmed: &PlatformAddressRecipients,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         Box::pin(self.wallet.platform().refund_unpayable_external_funding(
             self.out_point,
             confirmed,
@@ -2544,6 +2544,15 @@ fn waited_for(
     }
 }
 
+/// The evidence a funding returns when `waited` is what its wait returned: that wait, whole,
+/// under the funding's step.
+fn evidence_of(waited: TypedWaitResult<AddressInfos>) -> WriteEvidence {
+    WriteEvidence::waited(
+        WriteStep::AddressFundingFromAssetLock,
+        split_typed_wait(waited).1,
+    )
+}
+
 /// The proof of an address funding shows a balance, which someone else's payment to the same
 /// address could have made. A refund gives its lock up only when a verified receipt shows that it
 /// executed, and the row then says the recorded recipients were not paid; without one, or with
@@ -2574,7 +2583,10 @@ async fn should_give_up_a_refunded_lock_only_when_the_refund_is_proved_to_have_e
             wm.info(&fixture.wallet.wallet_id()).tracked_asset_locks[&fixture.out_point].clone()
         };
         if executed {
-            settled.expect("the refund executed");
+            assert_eq!(
+                settled.expect("the refund executed").evidence,
+                evidence_of(waited_for(own, receipt_code))
+            );
             assert_eq!(row.status, AssetLockStatus::Refunded);
             assert_eq!(row.platform_address_recipients, Some(recorded));
         } else {
@@ -2592,7 +2604,7 @@ async fn should_give_up_a_refunded_lock_only_when_the_refund_is_proved_to_have_e
 
 impl RecordedLockFixture {
     /// Settles a refund to the wallet's own address that a verified receipt shows executed.
-    async fn settle_proved_refund(&self) -> WalletResult<PlatformAddressChangeSet> {
+    async fn settle_proved_refund(&self) -> WalletResult<Written<PlatformAddressChangeSet>> {
         let platform = self.wallet.platform();
         let own = platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
@@ -2654,8 +2666,11 @@ async fn should_store_an_executed_refund_on_a_second_call_when_the_first_store_f
     }
 
     fixture.persister.refuse_stores(None);
-    // `NullAssetLockSigner` panics when it is asked to sign: nothing is submitted.
-    fixture.refund(&recorded).await.unwrap();
+    // `NullAssetLockSigner` panics when it is asked to sign: nothing is submitted. The call
+    // that only stores the record sent no transition and waited for none: no step.
+    let stored = fixture.refund(&recorded).await.unwrap();
+    assert_eq!(stored.evidence, WriteEvidence::none());
+    assert_eq!(stored.value, PlatformAddressChangeSet::default());
     assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
     assert_matches!(
         fixture.refund(&recorded).await,
@@ -2694,9 +2709,14 @@ async fn should_record_an_executed_refund_whose_balance_could_not_be_stored() {
         .persister
         .fail_next_store(PersistenceErrorKind::Fatal);
 
-    fixture.settle_proved_refund().await.unwrap();
+    let refunded = fixture.settle_proved_refund().await.unwrap();
 
     assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    assert_eq!(refunded.evidence.steps().len(), 1);
+    assert!(refunded
+        .evidence
+        .wait_of(WriteStep::AddressFundingFromAssetLock)
+        .is_some_and(|wait| wait.is_execution_proved()));
     assert_eq!(
         fixture
             .wallet
@@ -2715,7 +2735,7 @@ async fn should_record_a_paid_external_funding_as_consumed() {
     let fixture = recorded_lock_fixture().await;
     let payee = p2pkh(EXTERNAL_PAYEE);
 
-    fixture
+    let paid = fixture
         .wallet
         .platform()
         .settle_address_funding(
@@ -2727,11 +2747,42 @@ async fn should_record_a_paid_external_funding_as_consumed() {
         .await
         .unwrap();
 
+    // The evidence is the wait's as it came: here one with no receipt.
+    assert_eq!(paid.evidence, evidence_of(waited_for(payee, None)));
     let wm = fixture.wallet.wallet_manager().read().await;
     assert_eq!(
         wm.info(&fixture.wallet.wallet_id()).tracked_asset_locks[&fixture.out_point].status,
         AssetLockStatus::Consumed
     );
+}
+
+/// A funding whose proved balance could not be stored keeps its lock unconsumed, and succeeds
+/// all the same: Platform took it. It returns the evidence of its wait on that path too.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_funding_whose_balance_could_not_be_stored() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    let platform = fixture.wallet.platform();
+    let own = platform
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .unwrap();
+    fixture
+        .persister
+        .fail_next_store(PersistenceErrorKind::Fatal);
+
+    let funded = platform
+        .settle_address_funding(
+            RecipientOwnership::AllOwned,
+            Some(fixture.out_point),
+            &BTreeMap::from([(own, None)]),
+            waited_for(own, Some(0)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(funded.evidence, evidence_of(waited_for(own, Some(0))));
+    fixture.assert_untouched().await;
 }
 
 /// A refund takes only an unconsumed external funding that recorded its recipients, on a backend
