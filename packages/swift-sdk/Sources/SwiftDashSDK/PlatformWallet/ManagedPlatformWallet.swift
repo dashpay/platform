@@ -3639,13 +3639,17 @@ extension ManagedPlatformWallet {
     /// still derives the sender's ECDH private key from the wallet
     /// seed Rust-side. Watch-only wallets will fail at that step
     /// until a follow-up FFI pushes ECDH across as well.
+    ///
+    /// `intent` is the user's to say. The outcome says whether this call sent the
+    /// request the contact now has.
     public func sendContactRequest(
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
-    ) async throws -> ContactRequest {
+    ) async throws -> ContactRequestOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         // Resolver-backed core signer: the contact-request crypto (friendship
@@ -3662,9 +3666,10 @@ extension ManagedPlatformWallet {
         let accountLabel = accountLabel
         let autoAcceptProof = autoAcceptProof
 
-        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
             // `withExtendedLifetime` keeps both the document signer and the
             // resolver alive across the synchronous FFI call — the optimizer
             // can otherwise drop them mid-call and a vtable callback would
@@ -3683,12 +3688,14 @@ extension ManagedPlatformWallet {
                                         handle,
                                         senderBp.baseAddress!,
                                         recipientBp.baseAddress!,
+                                        intent.ffi,
                                         labelPtr,
                                         bytesPtr,
                                         UInt(autoAcceptProof.count),
                                         signerHandle,
                                         coreSigner.handle,
-                                        &outHandle
+                                        &outHandle,
+                                        &outcome
                                     )
                                 }
                             } else {
@@ -3696,12 +3703,14 @@ extension ManagedPlatformWallet {
                                     handle,
                                     senderBp.baseAddress!,
                                     recipientBp.baseAddress!,
+                                    intent.ffi,
                                     labelPtr,
                                     nil,
                                     0,
                                     signerHandle,
                                     coreSigner.handle,
-                                    &outHandle
+                                    &outHandle,
+                                    &outcome
                                 )
                             }
                         }
@@ -3714,10 +3723,11 @@ extension ManagedPlatformWallet {
                 }
             }
             try result.check()
-            return outHandle
+            // The request may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+            }
         }.value
-
-        return ContactRequest(handle: requestHandle)
     }
 
     /// The text of the contact code that
@@ -3738,12 +3748,15 @@ extension ManagedPlatformWallet {
     /// another way is refused as `.invalidParameter`, with nothing sent:
     /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
     /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
-    /// says whether the request carries the proof that it came from the code.
+    /// says whether the request carries the proof that it came from the code; one
+    /// already sent is returned as it was sent. `intent` is as for
+    /// `sendContactRequest`.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
+        intent: ContactRequestIntent,
         signer: KeychainSigner
-    ) async throws -> ContactRequest {
+    ) async throws -> ContactRequestOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
         let coreSigner = MnemonicResolver()
@@ -3751,9 +3764,10 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
-        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
+            var outcome = UInt8.max
             let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
                     uri.withCString { uriPtr in
@@ -3761,18 +3775,21 @@ extension ManagedPlatformWallet {
                             handle,
                             senderBp.baseAddress!,
                             uriPtr,
+                            intent.ffi,
                             signerHandle,
                             coreSigner.handle,
-                            &outHandle
+                            &outHandle,
+                            &outcome
                         )
                     }
                 }
             }
             try result.check()
-            return outHandle
+            // The request may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+            }
         }.value
-
-        return ContactRequest(handle: requestHandle)
     }
 
     // MARK: - DashPay invitations (DIP-13)
@@ -5095,6 +5112,17 @@ extension ManagedPlatformWallet {
     /// Architecturally aligned with `registerDpnsName(...signer:)` —
     /// no signing happens via the wallet's own seed Rust-side, so
     /// watch-only wallets work end-to-end on this path.
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`), as a
+    /// withdrawal is (`withdrawCredits`). While its outcome is not known, a
+    /// second transfer of the same sender, whoever it is to, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier transfer of this
+    /// sender turned out to have executed; calling again transfers again.
+    /// After an error whose `payment` class is `.maybeSent`, a node's own
+    /// refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
     public func transferCredits(
         fromIdentityId: Identifier,
         toIdentityId: Identifier,
@@ -5682,11 +5710,11 @@ extension ManagedPlatformWallet {
 
     /// The bounds the network holds a temporary classical key to, as
     /// `temporaryClassicalKeyBounds()` reports them (a temporary classical
-    /// key as dpp defines one, such as a login key shared with another
-    /// device). Both values come from Rust, which reads them from the
-    /// tables of the protocol version the network runs; `nil` means the
-    /// network holds such a key to no bound of that kind (before protocol
-    /// version 16).
+    /// key as dpp defines one: an ECDSA P-384 key above MEDIUM with an
+    /// expiry; an ECDSA secp256k1 key with an expiry is not one). Both values
+    /// come from Rust, which reads them from the tables of the protocol
+    /// version the network runs; `nil` means the network holds such a key to
+    /// no bound of that kind (before protocol version 16).
     public struct TemporaryClassicalKeyBounds: Equatable, Sendable {
         /// Longest the key may last, in milliseconds, counted from the time
         /// of the block that adds the key or moves its expiry.
@@ -7242,6 +7270,16 @@ extension ManagedPlatformWallet {
     /// `newIdentityFundingMinimumCredits(includeDashPayKeys:)` gives the
     /// figure ahead of time.
     ///
+    /// Throws `PlatformWalletError.unfinishedAssetLocks`, with nothing built,
+    /// while any registration lock of the wallet is unfinished, whatever its
+    /// slot: that registration may still execute, and then both pay. The slot
+    /// at `identityIndex` is free again then. Resume the earlier lock
+    /// (`unfinishedAssetLocks()` says how), or, once the user agreed to a
+    /// warning that names the locks, acknowledge each
+    /// (`acknowledgeUnfinishedAssetLock`), provision a slot and its keys again
+    /// and call with those: a new payment. Of two registrations started at
+    /// once, one is refused this way.
+    ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
     public func registerIdentityWithFunding(
@@ -7264,12 +7302,14 @@ extension ManagedPlatformWallet {
         // The resolver's vtable callback fetches the mnemonic from
         // Keychain, derives the priv key at the credit-output path,
         // signs the digest, and zeroes — atomic per call. No priv
-        // key ever lives in Rust memory across operations. Once Platform
-        // accepted the identity, Rust reads the seed through the same
-        // resolver once more, to check the registered keys it does not
+        // key ever lives in Rust memory across operations. Rust reads the
+        // seed through the same resolver at two more points: before the
+        // lock is built, for each earlier registration lock Platform proves
+        // used, to take its identity into the wallet; and once Platform
+        // accepted the identity, to check the registered keys it does not
         // stamp with a derivation breadcrumb by type alone (ML_DSA_65)
-        // against the seed; that read is inside the synchronous call
-        // below, so `withExtendedLifetime` covers it.
+        // against the seed. Both reads are inside the synchronous call
+        // below, so `withExtendedLifetime` covers them.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
             () -> (Identifier, ManagedIdentity) in
@@ -7504,6 +7544,14 @@ extension ManagedPlatformWallet {
     /// amount never reaches here). Returns the identity's post-transition
     /// credit balance; the local `ManagedIdentity` balance is updated inside
     /// the FFI call.
+    ///
+    /// Throws `PlatformWalletError.unfinishedAssetLocks`, with nothing built,
+    /// while an unfinished lock of the wallet pays this identity: that top-up
+    /// may still execute, and then both pay. Resume it with
+    /// `resumeTopUpToRecordedRecipient`, or, once the user agreed to a warning
+    /// that names the locks, acknowledge each
+    /// (`acknowledgeUnfinishedAssetLock`) and call again: a new payment. Of two
+    /// top-ups of one identity started at once, one is refused this way.
     public func topUpIdentityWithFunding(
         identityId: Data,
         amountDuffs: UInt64,
@@ -7658,6 +7706,11 @@ extension ManagedPlatformWallet {
     public struct IdentityTopUpResult: Equatable, Sendable {
         public let identityId: Data
         public let newBalance: UInt64
+
+        public init(identityId: Data, newBalance: UInt64) {
+            self.identityId = identityId
+            self.newBalance = newBalance
+        }
     }
 
     /// Top up someone else's identity — `identityId` (32 bytes), one this
@@ -7672,8 +7725,9 @@ extension ManagedPlatformWallet {
     ///
     /// Refused before anything is built: an amount below Platform's top-up
     /// minimum (`invalidParameter`), an identity Platform does not know
-    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`),
-    /// and a store that does not declare
+    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`), an
+    /// unfinished lock of the wallet that pays the same identity
+    /// (`unfinishedAssetLocks`, see below), and a store that does not declare
     /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
     /// with atomic changesets and asset-lock funding indices.
     ///
@@ -7699,10 +7753,15 @@ extension ManagedPlatformWallet {
     /// the record and never resume that outpoint; a new call cannot pay twice,
     /// and the error's `payment?.isRetryable` says whether the store's failure
     /// was transient or a permanent refusal.
-    /// A failure for which no outpoint was reported is safe to retry, except
-    /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
-    /// before funding another. Once an outpoint was reported, do not retry
-    /// with a new lock, or the identity may be paid twice, except as listed:
+    /// A failure for which no outpoint was reported is safe to retry, with two
+    /// exceptions. `transactionBroadcastUnconfirmed`: check the tracked locks
+    /// for one before funding another. `unfinishedAssetLocks`: this call paid
+    /// nothing, but an earlier lock pays the identity and may still execute;
+    /// resume it, or, once the user agreed to a warning that names the locks,
+    /// acknowledge each (`acknowledgeUnfinishedAssetLock`), and a new call then
+    /// pays a second time when the earlier top-up executes too. Once an
+    /// outpoint was reported, do not retry with a new lock, or the identity
+    /// may be paid twice, except as listed:
     /// - `transactionBroadcastRejected`: Core rejected the lock and it was
     ///   removed with its inputs released; a new call is safe.
     /// - `assetLockAbandonedBeforeSend`: the lock was removed before anything
@@ -7931,7 +7990,7 @@ extension ManagedPlatformWallet {
     }
 
     /// The FFI outpoint for a 32-byte wire-order txid and an output index.
-    private static func outPointFFI(txid: Data, vout: UInt32) -> OutPointFFI {
+    static func outPointFFI(txid: Data, vout: UInt32) -> OutPointFFI {
         OutPointFFI(txid: byteTuple32(txid), vout: vout)
     }
 }

@@ -2,7 +2,7 @@
 
 SwiftData schemas become supported history when a build reaches App Store
 distribution. TestFlight uploads capture provenance and a synthetic SQLite
-fixture, but do not by themselves register a released schema. The accepted frozen V1 remains unchanged. Historical V2 is now reconstructed
+fixture, but do not by themselves register a released schema. The accepted frozen V1 keeps its stored shape and its fixture. Historical V2 is now reconstructed
 from `52e8d4ec68f0c772313fa1bbef223fb1eabbf1cc`; all 35 entity hashes and the
 model checksum match the observed App Store 9.0.2 database. Active models are
 V3. Other intermediate development shapes remain unsupported.
@@ -42,6 +42,14 @@ writes no marker, so the next load reads the transactions still without a
 row again. A missing row means "not yet accounted", never zero. Once the
 marker is set, later loads skip the read. Deleting a wallet deletes its rows;
 deleting a transaction cascades to them.
+
+V7 also adds three optional attributes to `PersistentWallet`:
+`dashpayBackfillFloor`, `dashpayBackfillRewoundFrom` and
+`dashpayBackfillCovered`. Together they hold Rust's record of the DashPay
+backfill, written by `on_persist_wallet_dashpay_backfill_fn` in the round that
+stores the lowered `syncedHeight` and handed back when the wallet is loaded, so
+a relaunch does not scan the same blocks again. Migrated rows start with `nil`,
+which hands back no record: the first launch scans once more and stores one.
 
 V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
 `(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
@@ -98,7 +106,7 @@ own error while leaving the store untouched.
 
 ## Legacy stores before the release registry
 
-Frozen V1 and its fixture remain unchanged. They describe the accepted baseline,
+Frozen V1 keeps its stored shape, and its fixture remains unchanged. They describe the accepted baseline,
 but do not establish the exact schema shipped by the first App Store binary.
 Some older app sources created an unversioned `Schema(modelTypes)` and omitted
 the explicit migration plan; those databases still report version `1.0.0`.
@@ -304,6 +312,25 @@ standard Swift/Foundation names are assumed not to be shadowed by application
 types. It does not prove custom encoding or helper-method behavior, so native
 captured-store hash/index checks and code review remain required.
 
+A generated snapshot file keeps what a store depends on and nothing else: each
+model's stored properties as written (macros, type, optionality and default),
+its `#Index` and `#Unique` declarations, its initializers and the helpers they
+call. Value types a model stores inline are copied whole. Methods, computed
+properties and extensions are left out: no store depends on them.
+
+For a released version these never change: the stored shape, the fixture, the
+source commit and the registry entry. The generated text may change only with
+a change to `freeze_schema_models.py` that regenerates every version in the
+same pull request, and only while `DashReleasedSchemaTests` and
+`DashModelMigrationTests` still find each version equal to its fixture in
+checksum, entity hashes, SQLite indexes and archived model. The generator
+refuses a model it cannot reduce safely (a `@Transient` property, a property
+observer, a nested type, a conformance, an initializer in an extension). It
+keeps a helper an initializer reaches through `Self.`, `self.`, the model's
+name or a call. A helper an initializer reads only by its bare name is left
+out, and the snapshot then fails to compile. In both cases extend the
+generator; never edit a generated file.
+
 A released snapshot has its own namespace, for example `DashSchemaSnapshotV3`.
 It is not automatically registered alongside identical current models. When
 changing the structure after a release, explicitly register the historical
@@ -314,8 +341,8 @@ indexes associates another App Store version with the existing snapshot.
 If development changes while Apple reviews a build, freezing still uses the
 uploaded commit. CI must expose any missing migration or incompatible current
 models; reconcile the next version and migration in the draft PR before merging.
-Never roll development back automatically and never change a released fixture
-or snapshot to make a test pass. A changed structure under an already released
+Never roll development back automatically and never change a released fixture,
+or the stored shape of a snapshot, to make a test pass. A changed structure under an already released
 schema number is an error, including changes to SQLite indexes (which entity
 hashes alone do not cover).
 

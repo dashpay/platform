@@ -29,15 +29,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Serve this manager's SPV quorum keys through `lease` until
     /// [`Self::shutdown`].
     pub fn serve_spv_quorums(&self, lease: SpvSourceLease) {
-        let source = Arc::new(SpvQuorumSource::new(
+        lease.publish(Arc::new(SpvQuorumSource::new(
             Arc::clone(&self.spv_manager),
             self.sdk.network,
-        ));
-        let published = Arc::clone(&source);
-        lease.publish(
-            source as Arc<dyn ContextProvider>,
-            Arc::new(move || published.readiness()),
-        );
+        )));
         *self
             .spv_quorum_lease
             .lock()

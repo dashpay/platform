@@ -39,6 +39,7 @@ final class ReceivedShieldedPaymentsTests: XCTestCase {
             ffi.movable_credits = 6
             ffi.unspent_from_contacts = 7
             ffi.is_established = true
+            ffi.is_every_contact_known = true
             return try ReceivedShieldedPayments(ffi: ffi)
         }
         func expected(_ paidTo: PaidShieldedAddress, firstSeen: Date? = nil) -> ReceivedShieldedPayment {
@@ -49,8 +50,8 @@ final class ReceivedShieldedPaymentsTests: XCTestCase {
         XCTAssertEqual(
             received,
             ReceivedShieldedPayments(
-                isEstablished: true, isAccountProved: false, loneTransferFee: 5, movableCredits: 6,
-                unspentFromContacts: 7,
+                isEstablished: true, isAccountProved: false, isEveryContactKnown: true, loneTransferFee: 5,
+                movableCredits: 6, unspentFromContacts: 7,
                 payments: [
                     expected(.ofContact(Self.contact), firstSeen: Date(timeIntervalSince1970: 1.7)),
                     expected(.ofUnknownContact),
@@ -61,6 +62,7 @@ final class ReceivedShieldedPaymentsTests: XCTestCase {
     func testShouldReadNoPaymentsFromAnEmptyStruct() throws {
         let received = try ReceivedShieldedPayments(ffi: ReceivedShieldedPaymentsFFI())
         XCTAssertFalse(received.isEstablished)
+        XCTAssertFalse(received.isEveryContactKnown)
         XCTAssertEqual(received.payments, [])
     }
 

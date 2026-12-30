@@ -152,6 +152,15 @@ final class ContactRequestReads: ObservableObject {
         let notice: ContactRequestReadNotice?
         /// The same for each identity whose own requests the read missed.
         var missed: [AnyHashable: ContactRequestReadNotice] = [:]
+        /// Those whose private requests were read to the end, whatever came of the public
+        /// ones: a request through a key exchange that was not settled needs no more.
+        var readPrivately: Set<AnyHashable> = []
+
+        /// Why the private requests of `identity` may be missing some, nil once they were
+        /// read to the end.
+        func textOfPrivateRead(of identity: AnyHashable) -> String? {
+            readPrivately.contains(identity) ? nil : state(of: identity).text(isListEmpty: false)
+        }
 
         func state(of identity: AnyHashable) -> State {
             if let notice = missed[identity] ?? notice {
@@ -180,7 +189,8 @@ final class ContactRequestReads: ObservableObject {
     }
 
     /// Runs `read` for `identities`.
-    func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async {
+    @discardableResult
+    func read(for identities: Set<AnyHashable>, _ read: () async -> Outcome) async -> Outcome {
         var numbers: [AnyHashable: Int] = [:]
         for identity in identities {
             reads[identity, default: Reads()].running += 1
@@ -197,6 +207,7 @@ final class ContactRequestReads: ObservableObject {
             }
             reads[identity] = read
         }
+        return outcome
     }
 }
 
@@ -251,6 +262,7 @@ struct ContactRequestReadCalls {
         let loaded = Set((try? await loadedIdentities()) ?? [])
         await syncEveryWallet()
         var issues = await syncPrivateRequests()
+        let isReadPrivately = issues.isEmpty
         var missed = PublicRequestsMissed()
         do {
             missed = try await syncPublicRequests()
@@ -263,18 +275,23 @@ struct ContactRequestReadCalls {
             notice: ContactRequestReadNotice(issues),
             missed: readFor.compactMapValues { identityId in
                 missed.issue(of: identityId).flatMap { ContactRequestReadNotice(issues + [$0]) }
-            })
+            },
+            readPrivately: isReadPrivately ? Set(readFor.keys) : [])
     }
 }
 
 /// Reads what Requests and Contacts show, for every identity of `identity`'s
-/// wallet.
+/// wallet. Gives why the private ones of `identity` may be missing some
+/// (`Outcome.textOfPrivateRead`).
 @MainActor
-func refreshContactRequests(of identity: PersistentIdentity, walletManager: PlatformWalletManager) async {
+@discardableResult
+func refreshContactRequests(
+    of identity: PersistentIdentity, walletManager: PlatformWalletManager
+) async -> String? {
     let walletId = identity.wallet?.walletId
     var identities: [AnyHashable: Data] = [identity.persistentModelID: identity.identityId]
     for other in identity.wallet?.identities ?? [] { identities[other.persistentModelID] = other.identityId }
-    await ContactRequestReads.shared.read(for: Set(identities.keys)) {
+    let outcome = await ContactRequestReads.shared.read(for: Set(identities.keys)) {
         guard let wallet = walletId.flatMap({ walletManager.wallet(for: $0) }) else {
             await attachOrStartSync(walletManager)
             return ContactRequestReads.Outcome(readFor: [], notice: ContactRequestReadNotice(
@@ -290,11 +307,10 @@ func refreshContactRequests(of identity: PersistentIdentity, walletManager: Plat
             syncPrivateRequests: { await privateContactRequestIssues(wallet) })
         let start = ContactRequestActivity.shared.moment
         let outcome = await calls.read(for: identities)
-        for (row, identityId) in identities where outcome.state(of: row) == .complete {
-            ContactRequestActivity.shared.endRefusals(of: identityId, readAt: start)
-        }
+        ContactRequestActivity.shared.noteRead(outcome, of: identities, readAt: start)
         return outcome
     }
+    return outcome.textOfPrivateRead(of: identity.persistentModelID)
 }
 
 /// Says at the top of a list that its requests are being read, or that some may

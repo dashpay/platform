@@ -1142,6 +1142,7 @@ async fn should_refuse_to_resume_an_unbound_top_up_lock_to_another_identity() {
             AssetLockFundingType::IdentityTopUp,
             0,
             Some(AssetLockRecipient::Identity(identity)),
+            None,
             &ctx.signer,
             None,
         )

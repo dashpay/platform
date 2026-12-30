@@ -144,10 +144,10 @@ export const cases: ForwardCase[] = [
   forward('buildAutoAcceptQr', [M, W, I, ''], 'buildAutoAcceptQr', [M, W, I, ''], 'dash:?du=alice', 'empty username'),
   forward(
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef'],
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef'],
-    undefined,
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
+    'sent',
   ),
   forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
     code: 'dash:?du=alice&dapk=abcd',

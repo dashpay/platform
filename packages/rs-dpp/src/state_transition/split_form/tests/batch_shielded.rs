@@ -638,7 +638,7 @@ fn should_agree_on_the_sighash_of_every_shielded_batch_variant() {
             BatchTransition::V0(BatchTransitionV0 {
                 transitions: vec![match document.clone() {
                     BatchedTransition::Document(doc) => doc,
-                    BatchedTransition::Token(_) => unreachable!(),
+                    BatchedTransition::Token(_) | BatchedTransition::Share(_) => unreachable!(),
                 }],
                 signature_public_key_id: 7,
                 signature: vec![0x55; 65].into(),

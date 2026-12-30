@@ -22,7 +22,9 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::address_funds::AddressFundsFeeStrategyStep::{DeductFromInput, ReduceOutput};
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::identity::IdentityV0;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::address_funding_from_asset_lock_transition::{
@@ -83,12 +85,21 @@ pub(super) fn estimate(
 }
 
 async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
-    let owner = sender(p, 45, dash_to_credits!(1.0));
     let recipient = sender(p, 60, dash_to_credits!(1.0));
+    transfers_to(p, recipient.identity.id()).await
+}
+
+/// A transfer to `recipient_id` in the legacy and in the split form, its sender's id and the id
+/// of the key that signed it
+async fn transfers_to(
+    p: &mut Platform,
+    recipient_id: Identifier,
+) -> (RawStateTransition, RawStateTransition, Identifier, u32) {
+    let owner = sender(p, 45, dash_to_credits!(1.0));
     let key = &owner.transfer_key;
     let st = transfer(
         owner.identity.id(),
-        recipient.identity.id(),
+        recipient_id,
         1_000_000,
         1,
         key.id(),
@@ -264,6 +275,45 @@ async fn should_recheck_an_ordinary_signing_key_after_disabling_it() {
         let result = check(&p, &raw, Recheck, VERSION);
         assert_eq!(result.code, 20006);
         unpaid(result);
+    }
+}
+
+/// Drive refuses either form of a transfer while its recipient does not exist, at both levels,
+/// and admits the same bytes once it does: neither form's refusal is cached here. Tenderdash,
+/// which these tests do not run, keeps its own cache of refused transactions.
+#[tokio::test]
+async fn should_refuse_either_form_of_a_transfer_until_its_recipient_exists() {
+    let mut p = platform();
+    let recipient_id = Identifier::new([0x22; 32]);
+    let (legacy, split, ..) = transfers_to(&mut p, recipient_id).await;
+    let missing = ConsensusError::from(IdentityNotFoundError::new(recipient_id)).code();
+    for raw in [&legacy, &split] {
+        for level in [FirstTimeCheck, Recheck] {
+            let result = check(&p, raw, level, VERSION);
+            assert_eq!(result.code, missing);
+            unpaid(result);
+        }
+    }
+    p.drive
+        .add_new_identity(
+            IdentityV0 {
+                id: recipient_id,
+                public_keys: BTreeMap::new(),
+                balance: 0,
+                revision: 0,
+            }
+            .into(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            VERSION,
+        )
+        .unwrap();
+    for raw in [&legacy, &split] {
+        for level in [FirstTimeCheck, Recheck] {
+            assert_eq!(check(&p, raw, level, VERSION).code, 0);
+        }
     }
 }
 

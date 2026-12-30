@@ -108,7 +108,7 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         publicError: Error? = nil,
         privateIssues: [ContactRequestReadIssue] = [],
         in reads: ContactRequestReads? = nil
-    ) async -> (states: [AnyHashable: State], calls: [String]) {
+    ) async -> (states: [AnyHashable: State], calls: [String], outcome: ContactRequestReads.Outcome) {
         let reads = reads ?? ContactRequestReads()
         var made: [String] = []
         let calls = ContactRequestReadCalls(
@@ -124,8 +124,40 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
                 return missed
             },
             syncPrivateRequests: { made.append("private"); return privateIssues })
-        await reads.read(for: Set(identities.keys)) { await calls.read(for: identities) }
-        return (identities.keys.reduce(into: [:]) { $0[$1] = reads.state(of: $1) }, made)
+        let outcome = await reads.read(for: Set(identities.keys)) { await calls.read(for: identities) }
+        return (identities.keys.reduce(into: [:]) { $0[$1] = reads.state(of: $1) }, made, outcome)
+    }
+
+    /// A rotation that may be on its way ends once the private requests were read and the
+    /// wallet says that another can follow. A public read that failed beside it keeps
+    /// **Pay privately** off, and has no part in that.
+    func testShouldSettleARotationByTheReadOfThePrivateRequestsAlone() async {
+        let pair = ContactRequestPair(identityId: Data([1]), contactId: Data([9]))
+        let error = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
+        func isSettled(by outcome: ContactRequestReads.Outcome) -> Bool {
+            let activity = ContactRequestActivity()
+            activity.keepRefusal(
+                .mayHaveGoneThrough, error: error, of: pair, holds: PrivateRepliesPendingSnapshot(), isRotation: true)
+            XCTAssertNotNil(activity.unsettledRotationText(of: pair))
+            activity.noteRead(outcome, of: identities, readAt: activity.moment)
+            activity.acceptAnswer(
+                .init(sent: .throughKeyExchange, received: .none, rotation: .possible), of: pair,
+                askedAt: activity.moment)
+            return activity.unsettledRotationText(of: pair) == nil
+        }
+
+        for read in [
+            await refresh(), await refresh(publicError: offline), await refresh(missed: .init(notRead: [Data([1])])),
+            await refresh(missed: .init(notSaved: [Data([1])])), await refresh(missed: .init(isAll: true)),
+        ] {
+            XCTAssertTrue(isSettled(by: read.outcome), "\(read.states)")
+            XCTAssertNil(read.outcome.textOfPrivateRead(of: "row a"))
+        }
+        let failed = await refresh(privateIssues: [.known("left some")])
+        XCTAssertFalse(isSettled(by: failed.outcome))
+        XCTAssertEqual(failed.outcome.textOfPrivateRead(of: "row a"), "left some")
+        let notLoaded = await refresh(loaded: [Data([2])])
+        XCTAssertFalse(isSettled(by: notLoaded.outcome), "read for another identity")
     }
 
     /// Rust answers a read that had no identity to read for as one that left

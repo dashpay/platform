@@ -305,6 +305,13 @@ struct AddContactView: View {
                 closingNotice?.title ?? "",
                 isPresented: .constant(closingNotice != nil)
             ) {
+                if let recipient = resolvedRecipient, let way = closingNotice?.sendsAgain {
+                    Button("Send again") {
+                        closingNotice = nil
+                        send(to: recipient, again: way)
+                    }
+                    .accessibilityIdentifier("dashpay.addContact.sendAgain")
+                }
                 Button("Done") { dismiss() }
                     .accessibilityIdentifier("dashpay.addContact.submitted.done")
             } message: {
@@ -816,10 +823,15 @@ struct AddContactView: View {
     }
 
     /// `held` for a contact that is held already: its mark alone would not tell
-    /// the user what the wallet answered.
-    private func send(to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil) {
+    /// the user what the wallet answered. `again` for another request of an older
+    /// type, the way the notice named with its price.
+    private func send(
+        to recipient: Identifier, repeating held: ContactRequestActivity.Submission? = nil,
+        again: ContactRequestActivity.Submission.Way? = nil
+    ) {
         // Fixed at the tap: the form can change while the route is read again.
-        let sendPrivately = self.sendPrivately
+        let sendPrivately = again.map { $0 == .privately } ?? self.sendPrivately
+        let intent: ContactRequestIntent = again == nil ? .first : .again
         guard let route = routeState.route else { return }
         let submission = held ?? submission(
             .request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
@@ -838,22 +850,37 @@ struct AddContactView: View {
                 case .classical:
                     // Both older sends sign with the same identity signer.
                     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+                    let sent: ContactRequestOutcome
                     if sendPrivately {
-                        _ = try await walletManager.sendPrivateContactRequest(
+                        sent = try await walletManager.sendPrivateContactRequest(
                             walletId: wallet.walletId,
                             resolver: MnemonicResolver(),
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
+                            intent: intent,
                             accountLabel: label,
                             signer: signer
                         )
                     } else {
-                        _ = try await wallet.sendContactRequest(
+                        sent = try await wallet.sendContactRequest(
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
+                            intent: intent,
                             accountLabel: label,
                             signer: signer
                         )
+                    }
+                    if case .alreadySent = sent {
+                        onSent(recipient, username)
+                        do {
+                            let between = try wallet.managedIdentity(identityId: identity.identityId)
+                                .privateContact(contactId: recipient)
+                            closingNotice = .alreadySent(offeringAgain: submission, isPrivatePair: between != nil)
+                        } catch {
+                            // Not known which kind the wallet would take: none is offered
+                            closingNotice = .alreadySent
+                        }
+                        return
                     }
                 case .keyExchange:
                     // Adding a contact is a first request: one already sent

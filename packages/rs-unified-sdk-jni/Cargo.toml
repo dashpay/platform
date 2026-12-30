@@ -38,6 +38,9 @@ platform-wallet = { path = "../rs-platform-wallet", optional = true }
 android_logger = "0.14"
 
 [dev-dependencies]
+# The marshalling test of a refusal's JSON in `results.rs` builds the SDK error
+# rs-sdk-ffi converts; dash-sdk is in the graph through rs-sdk-ffi already.
+dash-sdk = { path = "../rs-sdk" }
 # The unit tests in `persistence.rs` and `tx_decode.rs`.
 dashcore = { workspace = true }
 # Anchors the cross-language golden-fixture test to the canonical DashPay

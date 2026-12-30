@@ -190,7 +190,13 @@ export interface Spec extends TurboModule {
   paymentAddressSupport(managerId: string, walletId: string): Promise<NativeDashPayPaymentAddressSupport>;
   paymentAddressBytes(kind: string, text: string, network: string): Promise<string>;
   buildAutoAcceptQr(managerId: string, walletId: string, identityId: string, username: string): Promise<string>;
-  sendContactRequestFromQr(managerId: string, walletId: string, senderIdentityId: string, uri: string): Promise<void>;
+  sendContactRequestFromQr(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    uri: string,
+    intent: string,
+  ): Promise<string>;
   showContactCode(
     managerId: string,
     walletId: string,

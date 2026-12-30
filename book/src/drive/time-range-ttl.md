@@ -139,22 +139,27 @@ declares no `ttl`, is removed without a drain.
 that creates a tree under a TTL'd grid, or a queue entry, pays its removal
 as processing when it creates it
 (`Drive::add_time_range_ttl_write_operations`):
-`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (500,000
+`FeeTimeRangeTtlVersion::cleanup_processing_cost_per_tree` (1,800,000
 credits), plus `cleanup_processing_cost_per_tree_path_level` (50,000) for
 every tree on the path from the root of the state to where it is created,
-plus `cleanup_processing_cost_per_ranked_tree` (1,200,000) for a group of a
-ranked index. The numbers come from what the fee schedule prices a removal
+plus `cleanup_processing_cost_per_ranking` (3,200,000) for every ranking its
+removal rewrites. A ranked property orders its groups by one aggregate or by
+several, each a ranking, and the removal of a group, or of any tree under it,
+rewrites the group's row in every one. The numbers come from what the fee schedule prices a removal
 at: taking the tree's element out of its parent, the hashes of every tree
-above it, and under a ranked index the rewrite of the ordering. A write
+above it, and under a ranked property the rewrite of its rankings. A write
 into trees that already exist creates none and pays nothing more. A cost
 estimate cannot read state, so it counts every tree the write could create;
 the estimate stays an upper bound.
 
 A removal also costs more the more groups its window holds by then, which
-nobody knows when a group is created. The numbers cover windows of tens of
-groups with a fifth or more to spare and windows of a few hundred about
-evenly; beyond that a removal costs more than was prepaid for it. The limit
-per block, not the price, is what bounds the work.
+nobody knows when a group is created, and the longer the values of the
+groups are. The numbers are one flat price sized for a large window, a
+million groups of 32 byte values (the size of an identifier): a group of a
+smaller window prepays more than its removal costs, about three times as
+much at 40 groups, and one of a larger window, or with longer values in a
+very large one, less. The limit per block, not the price, is what bounds the
+work.
 
 **Windows created before protocol version 16** have no queue entry. One
 gets an entry when a write adds a tree to it, which the write pays for with
@@ -213,6 +218,18 @@ An index-only window declaring `outlivesDelete` is not touched by a user
 delete at all: its entries stay until this cleanup drops their bucket, and
 the delete carries no `$createdAt` when only such windows involve it (see
 [Index-Only Document Types](index-only-document-types.md#entries-that-outlive-a-delete-outlivesdelete)).
+
+**Indexes that share windows** — several indexes over one grid share the
+trees of the properties they have in common below it. When a document
+changes, each TTL'd index sees the operations the others queued for the same
+change, as indexes without a TTL do, from protocol version 16 on
+(`update_document_for_contract_operations` 3). So a tree they share is
+created, kept or removed once. At protocol versions 14 and 15 only an index
+the document leaves (`skipIfAbsent`) sees them. A tree the others share can
+then stay behind empty until its window is drained, and a replace that
+changes a shared property and also brings the document into an index that
+skipped it can fail with an internal error, because one index removes a tree
+another writes into.
 
 **Per-index semantics** — TTL removes entries from *this index only*.
 An indexOnly like whose windowed entries expire keeps counting in the
@@ -320,7 +337,8 @@ Removal after each block, the queue of windows and the prepaid removal are
 protocol version 16: the `time_range_ttl` document methods of
 `DRIVE_VERSION_V11`, `drain_expired_time_range_windows` in
 `DRIVE_ABCI_METHOD_VERSIONS_V12`, `max_time_range_ttl_drops_per_block` in
-`SYSTEM_LIMITS_V6` and the `time_range_ttl` group of the fee schedule. The
+`SYSTEM_LIMITS_V6` and the `time_range_ttl` group of the fee schedule. So is
+`update_document_for_contract_operations` 3. The
 queue is created with the initial state from that version and on its first
 block for a chain that upgrades.
 

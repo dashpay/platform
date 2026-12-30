@@ -181,6 +181,12 @@ struct ShieldedActivityListView: View {
     @Query private var identities: [PersistentIdentity]
     @State private var selected: PersistentShieldedActivity?
     @StateObject private var recovery = ShieldedIdentityDebitRecoveryModel()
+    @StateObject private var contactMeta = DashPayContactMetaStore()
+    /// Whose address each received private payment was paid to. The rows do not
+    /// hold it: the wallet tells it from the contact requests it knows now.
+    @State private var origins: [Data: PrivatePaymentOrigin] = [:]
+    @State private var originReads = 0
+    @ObservedObject private var requestReads = ContactRequestReads.shared
     @State private var checkStatus: ShieldedCheckNowStatus = .idle
 
     init(walletId: Data) {
@@ -281,7 +287,14 @@ struct ShieldedActivityListView: View {
         }
         .navigationTitle("Shielded Activity")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0) }
+        .sheet(item: $selected) { ShieldedActivityDetailView(entry: $0, originText: originText(of: $0)) }
+        .task(id: OriginInputs(
+            isBound: walletManager.isShieldedBound(walletId: walletId), names: walletIdentities.map(\.displayName),
+            rows: entries.count, reads: originReads,
+            requests: walletIdentities.map { requestReads.state(of: $0.persistentModelID) })
+        ) {
+            await loadOrigins()
+        }
         // Keyed by manager and wallet: a replaced manager resets the list.
         .task(id: RecoveryReadScope(manager: ObjectIdentifier(walletManager), walletId: walletId)) {
             await loadRecoveryRecords()
@@ -292,6 +305,7 @@ struct ShieldedActivityListView: View {
         // pass can toggle between two observations.
         .onReceive(walletManager.$lastShieldedSyncEvent.dropFirst()) { event in
             if ShieldedSyncEventScope.covers(event, walletId: walletId) {
+                originReads += 1
                 Task { await loadRecoveryRecords() }
             }
         }
@@ -313,6 +327,62 @@ struct ShieldedActivityListView: View {
 
     private func loadRecoveryRecords() async {
         await recovery.load(walletManager: walletManager, walletId: walletId)
+    }
+
+    private struct OriginInputs: Equatable {
+        /// Before the wallet is bound there is nothing to read yet.
+        let isBound: Bool
+        let names: [String]
+        let rows: Int
+        let reads: Int
+        /// The contact requests tell whose address a payment was paid to.
+        let requests: [ContactRequestReads.State]
+    }
+
+    /// Reads the origins, and again after a pause while the wallet is busy.
+    ///
+    /// The wallet says which identities it has and what their contacts are called, and
+    /// no stored row of a contact: a wallet belongs to one network, and the app keeps
+    /// one row for an identity, which the wallets of two networks can both write.
+    private func loadOrigins() async {
+        let (manager, walletId) = (walletManager, walletId)
+        guard manager.isShieldedBound(walletId: walletId), let wallet = manager.wallet(for: walletId),
+              let held = try? wallet.inMemoryIdentityIds()
+        else {
+            origins = [:]
+            return
+        }
+        let rows = walletIdentities
+        let names = Dictionary(uniqueKeysWithValues: Set(held).map { identityId in
+            (identityId, rows.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId))
+        })
+        while !Task.isCancelled {
+            if let read = try? await privatePaymentOrigins(of: names, read: {
+                try await manager.receivedShieldedPayments(walletId: walletId, identityId: $0)
+            }, contactName: { contactName($1, of: $0, by: wallet) }) {
+                if !Task.isCancelled { origins = read }
+                return
+            }
+            try? await Task.sleep(for: ShieldedTipBalanceState.busyRetryDelay)
+        }
+    }
+
+    /// Whose address the payment of `entry` was paid to, nil for any other row.
+    private func originText(of entry: PersistentShieldedActivity) -> String? {
+        origins.origin(kindTag: entry.kindTag, noteCmxs: entry.noteCmxs)?.text
+    }
+
+    private func contactName(_ contactId: Data, of identityId: Data, by wallet: ManagedPlatformWallet) -> String {
+        let contact = try? wallet.managedIdentity(identityId: identityId).getEstablishedContact(contactId: contactId)
+        // The names kept on this device are by network, which this wallet's row has
+        let network = walletIdentities.first { $0.identityId == identityId }?.wallet?.network
+        return dashPayKnownContactName(
+            alias: (try? contact?.getAlias()) ?? nil,
+            profileDisplayName: dashPayCachedProfile(
+                wallet: wallet, ownerIdentityId: identityId, contactId: contactId)?.displayName,
+            dpnsLabel: network.flatMap {
+                contactMeta.dpnsHint(network: $0, owner: identityId, contact: contactId)
+            }) ?? shortIdentityId(contactId)
     }
 
     /// The app's existing manual shielded sync; it syncs every bound wallet.
@@ -337,6 +407,12 @@ struct ShieldedActivityListView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ShieldedActivityKindDisplay.label(entry.kindTag))
                         .font(.subheadline.weight(.medium))
+                    if let origin = originText(of: entry) {
+                        Text(origin)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("shieldedActivity.origin")
+                    }
                     if let memo = entry.memoText {
                         Text(memo)
                             .font(.caption)
@@ -386,6 +462,8 @@ struct ShieldedActivityListView: View {
 /// residual) carries a clarifying footnote.
 struct ShieldedActivityDetailView: View {
     let entry: PersistentShieldedActivity
+    /// Whose address a received private payment was paid to (`PrivatePaymentOrigin`).
+    var originText: String?
     @Environment(\.dismiss) private var dismiss
 
     private var statusText: String {
@@ -486,6 +564,17 @@ struct ShieldedActivityDetailView: View {
                     if entry.hasBlockHeight {
                         LabeledContent("Block Height", value: "\(entry.blockHeight)")
                     }
+                }
+
+                if let originText {
+                    Section("Paid to") {
+                        Text(originText)
+                        Text("Whoever knows this address can pay it, so this does not prove who paid. The payment "
+                            + "arrived in the private balance of the identity, not in the wallet's shielded balance.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityIdentifier("shieldedActivity.detail.origin")
                 }
 
                 if let memo = entry.memoText {

@@ -84,6 +84,7 @@ mod tests {
     use crate::test_support::prelude::*;
     use crate::test_support::signing::{wallet_with_signing_keys_on, MismatchedStoredKeys};
     use crate::BlockTime;
+    use dpp::util::ecdsa_p384;
 
     const EXPIRES_AT: TimestampMillis = 1_800_000_000_000;
     const PROVED_TIME: TimestampMillis = EXPIRES_AT - 60 * 60 * 1000;
@@ -96,7 +97,10 @@ mod tests {
             contract_bounds: None,
             key_type,
             read_only: false,
-            data: BinaryData::new(vec![3; 33]),
+            data: BinaryData::new(match key_type {
+                KeyType::ECDSA_P384 => ecdsa_p384::public_key_from_private_key(&[3; 48]).unwrap(),
+                _ => vec![3; 33],
+            }),
             disabled_at: None,
         })
         .with_limits(Some(1_000), expires_at)
@@ -108,7 +112,7 @@ mod tests {
         let lifetime = TemporaryClassicalKeyBounds::at(latest)
             .max_lifetime_ms
             .expect("the latest version bounds the lifetime");
-        let temporary = key(KeyType::ECDSA_SECP256K1, Some(EXPIRES_AT));
+        let temporary = key(KeyType::ECDSA_P384, Some(EXPIRES_AT));
         assert_eq!(
             latest_expiry(&temporary, Some(PROVED_TIME), latest).unwrap(),
             Some(PROVED_TIME + lifetime)
@@ -121,7 +125,7 @@ mod tests {
 
     #[test]
     fn should_report_no_latest_expiry_where_the_network_has_no_bound() {
-        let temporary = key(KeyType::ECDSA_SECP256K1, Some(EXPIRES_AT));
+        let temporary = key(KeyType::ECDSA_P384, Some(EXPIRES_AT));
         let before = PlatformVersion::get(15).unwrap();
         assert_eq!(latest_expiry(&temporary, None, before).unwrap(), None);
 
@@ -147,7 +151,7 @@ mod tests {
                 .unwrap();
             managed
                 .identity
-                .add_public_key(key(KeyType::ECDSA_SECP256K1, Some(EXPIRES_AT)));
+                .add_public_key(key(KeyType::ECDSA_P384, Some(EXPIRES_AT)));
             managed.last_synced_keys_block_time = Some(BlockTime::new(1, 1, PROVED_TIME));
         }
         wallet

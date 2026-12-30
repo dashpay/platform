@@ -16,6 +16,7 @@ use crate::wallet::address_pool_restore::{
 };
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::unsettled_spends::replay_unsettled_lock_spends;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::network::{
     drop_replaced_accounts_of_broken_channels, widen_receive_window, DashPayView,
@@ -62,7 +63,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// # Errors
     ///
     /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the persister cannot
-    /// produce the snapshot, and [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
+    /// produce the snapshot, or, as a transient failure, when it has yet to follow a chain fork of a
+    /// wallet removed since: the snapshot would hold the replaced blocks. Returns
+    /// [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
     /// wallet in the snapshot cannot have its platform-address state rebuilt. A persisted wallet
     /// whose id disagrees with its own key material, or one the inner [`WalletManager`] refuses, is
     /// neither a read nor a restore failure and stays
@@ -182,6 +185,27 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 tracked_asset_locks.extend(account_locks);
             }
 
+            // After the sends, so a payment that took a lock's input first keeps it. The locks are
+            // not added to `pending_resends`: the host's catch-up sends them.
+            let mut replayed_lock_spends = BTreeMap::new();
+            if !tracked_asset_locks.is_empty() {
+                let replay = replay_unsettled_lock_spends(
+                    &mut wallet,
+                    &mut wallet_info,
+                    &tracked_asset_locks,
+                )
+                .await;
+                tracing::info!(
+                    wallet_id = %hex::encode(expected_wallet_id),
+                    replayed = replay.replayed.len(),
+                    settled = replay.settled,
+                    inputs_gone = replay.inputs_gone,
+                    contested = replay.contested,
+                    "load: replayed unsettled asset lock spends"
+                );
+                replayed_lock_spends = replay.replayed;
+            }
+
             let wallet_id = wallet.compute_wallet_id();
 
             for pool in extend_funding_pools_past_paid(
@@ -240,6 +264,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 tracked_asset_locks,
                 dashpay_backfill,
                 funding_issuance_floors,
+                replayed_lock_spends,
                 ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             // A marker suppresses the startup rebuild. Discard it if any pooled address is not
@@ -307,6 +332,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 {
                     already_registered.push(wallet_id);
                     continue 'load;
+                }
+                if let Err(e) = self.refuse_a_store_behind_a_fork(&wallet_id) {
+                    load_error = Some(e);
+                    break 'load;
                 }
                 if !reread && durable_cursors.contains_key(&wallet_id) {
                     let persister = Arc::clone(&self.persister);
@@ -1124,6 +1153,9 @@ mod contact_account_load_tests;
 
 #[cfg(test)]
 mod funding_pool_load_tests;
+
+#[cfg(test)]
+mod asset_lock_input_load_tests;
 
 #[cfg(test)]
 mod masternode_collateral_load_tests;

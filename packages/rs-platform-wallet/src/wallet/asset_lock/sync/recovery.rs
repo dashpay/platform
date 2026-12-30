@@ -16,8 +16,9 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
 use super::super::orchestration::verified_network_version;
-use crate::changeset::changeset::AssetLockChangeSet;
+use crate::changeset::{AssetLockChangeSet, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::address_pool_restore::mark_funding_addresses_paid_by;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
@@ -80,6 +81,9 @@ impl AssetLockCatchUpReport {
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Blocking version of [`recover_asset_lock`](Self::recover_asset_lock).
     ///
+    /// The key the lock is funded to counts as used from here on, as it does once sync sees the
+    /// lock: a later lock funded to it would share it, and a voucher's key is handed out.
+    ///
     /// Uses `tokio::sync::RwLock::blocking_write` / `blocking_read` — must NOT
     /// be called from within a tokio async context.
     #[allow(clippy::too_many_arguments)]
@@ -125,13 +129,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             None => self.resolve_status_with_in_memory(in_memory_record, account_index, &out_point),
         };
 
-        let cs = {
+        // A build in flight stores its own picture of the pools, which must not come after the
+        // used mark stored here.
+        let _build_persist_guard = self.operations.build_persist_serial.blocking_lock();
+        let changes = {
             let Ok(mut info) = self.core.ledger().blocking_write() else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
                 return;
             }
+            let marked_used = mark_funding_addresses_paid_by(&tx, &mut info.core_wallet);
             let lock = TrackedAssetLock {
                 platform_address_recipients: None,
                 operation_id: None,
@@ -150,9 +158,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut cs = AssetLockChangeSet::default();
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
-            cs
+            PlatformWalletChangeSet {
+                core: (!marked_used.is_empty()).then(|| CoreChangeSet {
+                    addresses_marked_used: marked_used,
+                    ..Default::default()
+                }),
+                asset_locks: Some(cs),
+                ..Default::default()
+            }
         };
-        self.queue_asset_lock_changeset(cs);
+        if let Err(error) = self.persister.store_or_owe(changes) {
+            tracing::error!(%out_point, %error, "an imported asset lock is not stored");
+        }
     }
 
     fn resolve_status_with_in_memory(
@@ -750,7 +767,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 )
                 .await?
             {
-                self.queue_asset_lock_changeset(changes);
+                self.queue_changeset(changes);
             }
         }
 
@@ -975,11 +992,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ));
             }
         };
-        let credit_output = asset_lock_payload.credit_outputs.first().ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "AssetLockPayload has no credit outputs".to_string(),
-            )
-        })?;
+        // A lock rebuilt from the chain need not be the first output of its transaction.
+        let credit_output = asset_lock_payload
+            .credit_outputs
+            .get(lock.out_point.vout as usize)
+            .ok_or_else(|| {
+                PlatformWalletError::AssetLockTransaction(format!(
+                    "AssetLockPayload has no credit output for {}",
+                    lock.out_point
+                ))
+            })?;
 
         let address = DashAddress::from_script(&credit_output.script_pubkey, self.core.sdk.network)
             .map_err(|e| {

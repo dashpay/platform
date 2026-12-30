@@ -57,11 +57,19 @@ fn addable_key_types_at(
         }
     }
     // Stable, so each part keeps dpp's order, but for the first entry at MASTER, which a client
-    // preselects: the type the wallet registers a new identity's MASTER key with.
+    // preselects: the type the wallet registers a new identity's MASTER key with. Where the
+    // network holds new classical keys to exceptions (from protocol version 16), the classical
+    // types it still takes come after the post-quantum ones, so a client never preselects a
+    // classical type where a post-quantum one serves.
+    let classical_last = IdentityPublicKey::new_classical_keys_are_refused(platform_version);
     addable.sort_by_key(|entry| {
         let registered_at_master = security_level == SecurityLevel::MASTER
             && entry.key_type == NEW_IDENTITY_MASTER_KEY_TYPE;
-        (!entry.lasting, !registered_at_master)
+        (
+            classical_last && !entry.key_type.is_post_quantum(),
+            !entry.lasting,
+            !registered_at_master,
+        )
     });
     Ok(addable)
 }
@@ -119,7 +127,9 @@ impl IdentityWallet {
     ///
     /// The types that make a lasting key come first, then the temporary ones, each part in
     /// dpp's order (`KeyType::all_key_types`), but at MASTER the type a new identity's MASTER
-    /// key has comes first. The first entry is the type a client preselects.
+    /// key has comes first. From protocol version 16 the classical types the network still
+    /// takes come after all the post-quantum ones (`KeyType::is_post_quantum`). The first entry
+    /// is the type a client preselects.
     /// Empty where no key of the wallet's may be added for `purpose` at `security_level`.
     ///
     /// What depends on more than the key's type, purpose, level and limits is not judged: the
@@ -177,14 +187,16 @@ mod tests {
                 (KeyType::ML_DSA_65_ECDSA_P384, true, true),
                 (KeyType::ML_DSA_44, true, true),
                 (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, true),
-                (KeyType::ECDSA_SECP256K1, false, true),
+                // Still taken as a lasting key while identities move to post-quantum keys.
+                (KeyType::ECDSA_SECP256K1, true, true),
                 (KeyType::ECDSA_P384, false, true),
             ]
         );
     }
 
-    /// The three types Platform takes at MASTER, the one a new identity registers first, and none
-    /// before the post-quantum types exist but the classical ones.
+    /// The types Platform takes at MASTER: the three post-quantum ones, the one a new identity
+    /// registers first, then ECDSA_SECP256K1, still taken while identities move to post-quantum
+    /// keys. None before the post-quantum types exist but the classical ones.
     #[test]
     fn should_offer_only_the_types_platform_takes_at_master() {
         assert_eq!(
@@ -197,6 +209,7 @@ mod tests {
                 (KeyType::ML_DSA_65_ECDSA_P384, true, false),
                 (KeyType::SLH_DSA_SHA2_128S, true, false),
                 (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, false),
+                (KeyType::ECDSA_SECP256K1, true, false),
             ]
         );
         assert_eq!(
@@ -220,12 +233,13 @@ mod tests {
             PlatformVersion::latest(),
         );
         assert!(types.contains(&(KeyType::ECDSA_P384, true, true)));
-        assert!(types.contains(&(KeyType::ECDSA_SECP256K1, false, true)));
+        assert!(types.contains(&(KeyType::ECDSA_SECP256K1, true, true)));
     }
 
-    /// Platform takes no expiry on a TRANSFER key, so a classical one cannot be temporary.
+    /// Platform takes no expiry on a TRANSFER key, so none is temporary. An ECDSA_SECP256K1 key
+    /// is the one classical type still taken, after the post-quantum ones.
     #[test]
-    fn should_offer_no_classical_transfer_key_at_the_latest_protocol_version() {
+    fn should_offer_secp256k1_last_for_transfer_at_the_latest_protocol_version() {
         assert_eq!(
             types_at(
                 Purpose::TRANSFER,
@@ -239,6 +253,7 @@ mod tests {
                 (KeyType::ML_DSA_65_ECDSA_P384, true, false),
                 (KeyType::ML_DSA_44, true, false),
                 (KeyType::ML_DSA_65_ECDSA_P384_HASH256, true, false),
+                (KeyType::ECDSA_SECP256K1, true, false),
             ]
         );
     }

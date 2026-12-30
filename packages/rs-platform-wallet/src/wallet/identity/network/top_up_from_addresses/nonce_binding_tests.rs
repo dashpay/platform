@@ -1,5 +1,8 @@
 use super::*;
-use crate::broadcast_outcome::track_delivery;
+use crate::broadcast_outcome::track_broadcast;
+use crate::error::PaymentDelivery;
+use dash_sdk::dapi_client::{transport::TransportError, DapiClientError};
+use dash_sdk::dapi_grpc::tonic::Status;
 use dpp::{
     consensus::{
         state::{address_funds::AddressInvalidNonceError, state_error::StateError},
@@ -125,30 +128,43 @@ fn nonce_refusal(expected: AddressNonce) -> dash_sdk::Error {
     )))
 }
 
+/// A nonce refusal is never an invitation to sign again. From the first node reached, with
+/// nothing sent before it, it is the top-up's answer and comes back at once, classed as
+/// possibly sent. From nodes behind on the nonce, which the dispatches ask past, it is not the
+/// reason the send ended, so the result is waited for.
 #[tokio::test]
 async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_retry() {
     let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
     let transition = spend();
-    for expected in [5, 3] {
-        let delivery = || {
-            track_delivery(&transition, 2, || {
+    for (expected, is_the_reason) in [(5, true), (3, false)] {
+        let broadcast = || {
+            track_broadcast(&transition, 2, || {
                 std::future::ready(Err(nonce_refusal(expected)))
             })
         };
 
         let mut waited = false;
-        let failed_wait = settle_top_up(&submitted, BALANCE_BEFORE, delivery().await, || {
+        let failed_wait = settle_top_up(&submitted, BALANCE_BEFORE, broadcast().await, || {
             waited = true;
             std::future::ready(Err(nonce_refusal(expected)))
         })
         .await;
-        assert!(waited, "{expected}: the result wait must run");
+        assert_eq!(waited, !is_the_reason, "{expected}: the result wait");
+        let error = failed_wait.unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{expected}"
+        );
+        assert!(!error.is_retryable(), "{expected}: {error:?}");
+        assert_eq!(error.is_platform_refusal(), is_the_reason, "{expected}");
         assert_matches!(
-                &failed_wait,
-                Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed(),
-            "{expected}: {failed_wait:?}");
+                &error,
+                PlatformWalletError::Sdk(e)
+                    if e.is_state_transition_result_unconfirmed() != is_the_reason,
+            "{expected}: {error:?}");
 
-        let proved = settle_top_up(&submitted, BALANCE_BEFORE, delivery().await, || {
+        let proved = settle_top_up(&submitted, BALANCE_BEFORE, broadcast().await, || {
             std::future::ready(Ok((
                 proved(&[(FIRST, Some(4)), (SECOND, Some(9))]),
                 777,
@@ -156,31 +172,72 @@ async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_ret
             )))
         })
         .await;
-        assert_matches!(&proved, Ok((_, 777, _)), "{expected}: {proved:?}");
+        if is_the_reason {
+            assert_matches!(&proved, Err(error) if error.is_platform_refusal(),
+                "{expected}: {proved:?}");
+        } else {
+            assert_matches!(&proved, Ok((_, 777, _)), "{expected}: {proved:?}");
+        }
     }
+}
+
+/// A refusal that follows a dispatch that may have been delivered can be that dispatch's
+/// effect (the nonce it used), so it is not the top-up's answer: the result is waited for, and
+/// a proved result stands.
+#[tokio::test]
+async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_have_been_delivered()
+{
+    let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
+    let transition = spend();
+    let mut dispatched = 0;
+    let broadcast = track_broadcast(&transition, 2, || {
+        dispatched += 1;
+        std::future::ready(Err(match dispatched {
+            1 => dash_sdk::Error::DapiClientError(DapiClientError::Transport(
+                TransportError::Grpc(Status::deadline_exceeded("no answer in time")),
+            )),
+            _ => nonce_refusal(5),
+        }))
+    })
+    .await;
+    // The last error alone reads as a definite refusal.
+    assert_matches!(
+        &broadcast.delivery,
+        BroadcastDelivery::MaybeDelivered(e) if e.is_definite_consensus_refusal()
+    );
+
+    let mut waited = false;
+    let result = settle_top_up(&submitted, BALANCE_BEFORE, broadcast, || {
+        waited = true;
+        std::future::ready(Ok((
+            proved(&[(FIRST, Some(4)), (SECOND, Some(9))]),
+            777,
+            ResponseMetadata::default(),
+        )))
+    })
+    .await;
+
+    assert!(waited, "the result wait must run");
+    assert_matches!(&result, Ok((_, 777, _)), "{result:?}");
 }
 
 #[tokio::test]
 async fn should_report_a_top_up_refused_before_sending_without_waiting() {
-    use dash_sdk::dapi_client::DapiClientError;
-
     let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
     let result = settle_top_up(
         &submitted,
         BALANCE_BEFORE,
         BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
             DapiClientError::NoAvailableAddresses,
-        )),
+        ))
+        .into(),
         || -> std::future::Ready<Result<_, dash_sdk::Error>> {
             panic!("a top-up that was never sent must not wait")
         },
     )
     .await;
     let error = result.unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::Sdk(e) if !e.is_state_transition_result_unconfirmed());

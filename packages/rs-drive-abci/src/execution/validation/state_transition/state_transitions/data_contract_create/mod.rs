@@ -16,6 +16,7 @@ use basic_structure::v0::DataContractCreateStateTransitionBasicStructureValidati
 use basic_structure::v1::DataContractCreateStateTransitionBasicStructureValidationV1;
 use basic_structure::v2::DataContractCreateStateTransitionBasicStructureValidationV2;
 use basic_structure::v3::DataContractCreateStateTransitionBasicStructureValidationV3;
+use basic_structure::v4::DataContractCreateStateTransitionBasicStructureValidationV4;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -38,6 +39,7 @@ use crate::execution::validation::state_transition::data_contract_create::advanc
 use crate::execution::validation::state_transition::data_contract_create::state::v0::DataContractCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::data_contract_create::state::v1::DataContractCreateStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::data_contract_create::state::v2::DataContractCreateStateTransitionStateValidationV2;
+use crate::execution::validation::state_transition::data_contract_create::state::v3::DataContractCreateStateTransitionStateValidationV3;
 use crate::execution::validation::state_transition::data_contract_create::transform_into_action::v1::DataContractCreateStateTransitionTransformIntoActionV1;
 use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
@@ -119,14 +121,15 @@ impl StateTransitionBasicStructureValidationV0 for DataContractCreateTransition 
             Some(1) => self.validate_basic_structure_v1(network_type, platform_version),
             Some(2) => self.validate_basic_structure_v2(network_type, platform_version),
             Some(3) => self.validate_basic_structure_v3(network_type, platform_version),
+            Some(4) => self.validate_basic_structure_v4(network_type, platform_version),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "data contract create transition: validate_basic_structure".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
                 received: version,
             })),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "data contract create transition: validate_basic_structure".to_string(),
-                known_versions: vec![0, 1, 2, 3],
+                known_versions: vec![0, 1, 2, 3, 4],
             })),
         }
     }
@@ -208,9 +211,17 @@ impl StateTransitionStateValidation for DataContractCreateTransition {
                 execution_context,
                 platform_version,
             ),
+            3 => self.validate_state_v3(
+                platform,
+                block_info,
+                validation_mode,
+                tx,
+                execution_context,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "data contract create transition: validate_state".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

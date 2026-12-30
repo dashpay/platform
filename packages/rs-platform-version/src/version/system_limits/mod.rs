@@ -330,9 +330,6 @@ pub struct SystemLimits {
     ///   `max_random_draw_work_per_document`. Check tx and every block refuse a batch that asks
     ///   for more than `max_random_draw_work_per_block`, which would never fit a block.
     pub max_transitions_in_documents_batch: u16,
-    /// Maximum paid multi-item batch rewinds per block, read by
-    /// `process_batch` when set to `Some(0)`.
-    pub max_paid_rewinds_per_block: Option<u16>,
     /// Maximum distinct terminal keys of a merged batch proof, including the signer.
     pub max_batch_proof_keys: u16,
     /// Maximum encoded GroveDB bytes of a merged batch proof.
@@ -829,9 +826,9 @@ pub struct SystemLimits {
     pub max_p2pqsh_keys: Option<u8>,
     /// Longest a temporary classical key may last, in milliseconds: the furthest its expiry
     /// may be from the time of the block that adds the key, or of the block that moves the
-    /// expiry later. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key that
-    /// may be added only because it has an expiry (`IdentityPublicKeyInCreation::
-    /// is_temporary_classical_key`). The bound is what makes such a key temporary: a quantum
+    /// expiry later. A temporary classical key is an ECDSA_P384 key that may be added only
+    /// because it has an expiry (`IdentityPublicKeyInCreation::is_temporary_classical_key`);
+    /// an ECDSA_SECP256K1 key may be added without one and is not. The bound is what makes such a key temporary: a quantum
     /// computer has at most this long to break it from the block that last set its expiry.
     /// Read by `validate_identity_public_keys_limits` 1 and by the key limits update
     /// transformation 1, from protocol version 16; `None` in the earlier tables, where any
@@ -862,6 +859,14 @@ pub struct SystemLimits {
     /// `document_reference_validation` 2 and by `validate_other_contracts_named` 0, from
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
+    /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
+    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, from
+    /// protocol version 16; every table holds the same value.
+    pub max_contract_fee_shares: u32,
+    /// Most allocations a contract's fee shares declaration may hand its shares out in
+    /// (`config.feeShares.allocations`), each to a different identity. Read by
+    /// `validate_fee_shares` 0, from protocol version 16; every table holds the same value.
+    pub max_contract_fee_share_allocations: u16,
     /// The most work the random draws a block asks for may take, summed over the documents of
     /// drawing types it creates (`DocumentTypeBasicMethods::random_draw_work`: the documents
     /// written again and read, and the index entries added and refreshed). The next block pays for it in
@@ -908,11 +913,9 @@ mod tests {
             if protocol <= 15 {
                 assert_eq!(limits.max_transitions_in_documents_batch, 1, "PV{protocol}");
                 assert_eq!(processing.process_batch, None, "PV{protocol}");
-                assert_eq!(limits.max_paid_rewinds_per_block, None, "PV{protocol}");
             } else if protocol == 16 {
                 assert_eq!(limits.max_transitions_in_documents_batch, 10);
                 assert_eq!(processing.process_batch, Some(0));
-                assert_eq!(limits.max_paid_rewinds_per_block, Some(4));
                 assert_eq!(
                     version.drive.methods.prove.prove_batch_state_transition,
                     Some(0)
@@ -922,7 +925,7 @@ mod tests {
     }
 
     /// Admission and execution must agree. The executor requires ordered nonces,
-    /// a funded refusal, a rewind budget, fee settlement and a merged state proof.
+    /// a funded refusal, fee settlement and a merged state proof.
     #[test]
     fn should_select_multi_item_batch_rules_together() {
         for version in PLATFORM_VERSIONS {
@@ -951,7 +954,6 @@ mod tests {
                 .validation
                 .validate_base_structure;
             let proof = version.drive.methods.prove.prove_batch_state_transition;
-            assert!(limits.max_paid_rewinds_per_block.is_some(), "PV{protocol}");
             assert!(proof.is_some(), "PV{protocol}");
             assert!(structure >= 1, "PV{protocol}");
             assert_eq!(

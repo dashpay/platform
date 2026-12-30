@@ -56,7 +56,7 @@ class TransactionAccountingPersistenceTest {
 
     private fun use(database: DashDatabase) {
         db = database
-        handler = PlatformWalletPersistenceHandler(database, Dispatchers.Unconfined)
+        handler = PlatformWalletPersistenceHandler(database, Dispatchers.Unconfined, storeRules = GoldenStoreRules)
     }
 
     private fun createWallets() {

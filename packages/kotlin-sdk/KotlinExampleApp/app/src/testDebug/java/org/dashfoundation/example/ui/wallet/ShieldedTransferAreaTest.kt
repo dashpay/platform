@@ -29,8 +29,10 @@ import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.example.services.shielded.InMemoryPreferences
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator.Transfer
+import org.dashfoundation.example.services.shielded.ShieldedTransferStore
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.theme.ExampleTheme
 import org.junit.Assert.assertEquals
@@ -38,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.IOException
 
 /** What the Send form shows of a shielded transfer, and that a held one offers no plain second send (TEST_PLAN SH-05). */
 @RunWith(RobolectricTestRunner::class)
@@ -46,27 +49,37 @@ class ShieldedTransferAreaTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private val coordinator = ShieldedTransferCoordinator(CoroutineScope(Dispatchers.Unconfined))
+    /** What the device keeps past the app's process. */
+    private val device = InMemoryPreferences()
+    private var coordinator by mutableStateOf(newCoordinator())
+    private val toBob = Transfer("bob", "tdash1z", amount = 150_000_000_001, startedAtMillis = 1_798_000_000_000)
     private var isOpen by mutableStateOf(true)
     private var payments = 0
     private lateinit var colors: ColorScheme
+
+    /** On the same [device] this is what a start of the app makes. */
+    private fun newCoordinator() =
+        ShieldedTransferCoordinator(CoroutineScope(Dispatchers.Unconfined), ShieldedTransferStore(device))
 
     /** The parts of the form that are about the transfer, as `SendTransactionScreen` puts them together. */
     @Composable
     private fun Form() = ExampleTheme {
         colors = MaterialTheme.colorScheme
         val states by coordinator.states.collectAsState()
+        val readFailure by coordinator.readFailure.collectAsState()
+        val transfer = states?.get("aa")
         if (isOpen) {
             Column {
-                ShieldedTransferHold(states["aa"], onRelease = { coordinator.release("aa") })
+                ShieldedTransferHold(transfer, onRelease = { coordinator.release("aa") })
+                ShieldedTransfersNotRead(readFailure, onRead = { coordinator.read() })
                 SubmitButton(
                     text = "Send",
-                    isLoading = states["aa"] is ShieldedTransferCoordinator.State.InFlight,
-                    enabled = shieldedTransferPermitted(states["aa"]),
+                    isLoading = transfer is ShieldedTransferCoordinator.State.InFlight,
+                    enabled = shieldedTransferPermitted(states, "aa"),
                     modifier = Modifier.testTag("send.submitButton"),
                 ) { payments++ }
             }
-            ShieldedTransferOutcome(states["aa"], onTold = { coordinator.told("aa") }, onLeave = { isOpen = false })
+            ShieldedTransferOutcome(transfer, onTold = { coordinator.told("aa") }, onLeave = { isOpen = false })
         }
     }
 
@@ -76,7 +89,7 @@ class ShieldedTransferAreaTest {
     )
 
     private fun fail(delivery: PaymentDelivery) {
-        coordinator.start("aa", Transfer("bob", 150_000_000_000)) { throw walletError(delivery) }
+        coordinator.start("aa", toBob) { throw walletError(delivery) }
         compose.waitForIdle()
     }
 
@@ -88,7 +101,7 @@ class ShieldedTransferAreaTest {
     private fun assertHeld() {
         compose.onNodeWithTag("send.shieldedTransfer.hold")
             .assertIsDisplayed()
-            .assertTextContains("1.5 DASH to bob", substring = true)
+            .assertTextContains("1.50000000001 DASH to bob", substring = true)
         compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
     }
 
@@ -134,7 +147,7 @@ class ShieldedTransferAreaTest {
         val restoration = StateRestorationTester(compose)
         restoration.setContent { Form() }
         val proof = CompletableDeferred<Unit>()
-        coordinator.start("aa", Transfer("bob", 150_000_000_000)) { proof.await() }
+        coordinator.start("aa", toBob) { proof.await() }
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
 
@@ -142,6 +155,42 @@ class ShieldedTransferAreaTest {
         compose.waitForIdle()
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithTag("send.paymentFailure").assertIsDisplayed()
+        assertHeld()
+    }
+
+    /** The form comes back as it was, and everything else is made anew. */
+    @Test
+    fun `should still hold in the form that comes back after the system ended the app`() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Form() }
+        fail(PaymentDelivery.MAYBE_SENT)
+
+        coordinator = newCoordinator()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("send.paymentFailure").assertDoesNotExist()
+        assertHeld()
+
+        compose.onNodeWithTag("send.shieldedTransfer.release").performClick()
+        compose.onNodeWithTag("send.shieldedTransfer.release.confirm").performClick()
+        coordinator = newCoordinator()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("send.shieldedTransfer.hold").assertDoesNotExist()
+        compose.onNodeWithTag("send.submitButton").assertIsEnabled()
+    }
+
+    @Test
+    fun `should send nothing while it cannot read whether an earlier one may have been sent`() {
+        fail(PaymentDelivery.MAYBE_SENT)
+        device.readError = IOException("not now")
+        coordinator = newCoordinator()
+        compose.setContent { Form() }
+        compose.onNodeWithTag("send.shieldedTransfer.notRead").assertTextContains("not now", substring = true)
+        compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
+
+        device.readError = null
+        compose.onNodeWithTag("send.shieldedTransfer.read").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("send.shieldedTransfer.notRead").assertDoesNotExist()
         assertHeld()
     }
 
@@ -188,12 +237,12 @@ class ShieldedTransferAreaTest {
     @Test
     fun `should say that a transfer is complete, and close the form`() {
         compose.setContent { Form() }
-        coordinator.start("aa", Transfer("bob", 1)) {}
+        coordinator.start("aa", toBob) {}
         compose.waitForIdle()
         compose.onNodeWithTag("send.successMessage").assertTextContains("Shielded transfer complete")
         compose.onNodeWithText("Done").performClick()
         compose.waitForIdle()
         assertEquals(false, isOpen)
-        assertEquals(null, coordinator.states.value["aa"])
+        assertEquals(null, coordinator.states.value?.get("aa"))
     }
 }

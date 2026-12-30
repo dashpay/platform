@@ -39,7 +39,10 @@ use AssetLockStatus::{
     Broadcast, Built, ChainLocked, Consumed, InstantSendLocked, RecoveredFromChain,
 };
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
+mod rule;
 
 const SLOT: u32 = 3;
 
@@ -78,6 +81,15 @@ fn registered_identity() -> Identity {
     .map(|key| (key.key.id(), key.key))
     .collect();
     fixtures::identity(identity_id_of(&out_point()), keys)
+}
+
+/// An identity other than the one the lock at [`out_point`] registers.
+fn another_identity() -> Identity {
+    fixtures::identity(Identifier::from([0x55; 32]), Default::default())
+}
+
+fn other_out_point(tag: u8) -> OutPoint {
+    OutPoint::new(Txid::from([tag; 32]), 0)
 }
 
 fn mock_sdk() -> dash_sdk::Sdk {
@@ -154,7 +166,16 @@ impl Tracking {
         funding_type: AssetLockFundingType,
         status: AssetLockStatus,
     ) -> Self {
-        let persister = Arc::new(RecordingPersister::new());
+        Self::lock_in(sdk, RecordingPersister::new(), funding_type, status).await
+    }
+
+    async fn lock_in(
+        sdk: dash_sdk::Sdk,
+        persister: RecordingPersister,
+        funding_type: AssetLockFundingType,
+        status: AssetLockStatus,
+    ) -> Self {
+        let persister = Arc::new(persister);
         let (manager, wallet_id) =
             test_platform_wallet_manager_on(sdk, Arc::clone(&persister)).await;
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -202,6 +223,25 @@ impl Tracking {
         let mut row = self.row().await;
         row.identity_index = identity_index;
         self.put_row(row).await;
+    }
+
+    async fn listed(&self) -> Vec<UnfinishedLock> {
+        self.wallet.identity().unfinished_locks().await.unwrap()
+    }
+
+    /// Track a second lock like the one at [`out_point`], for which Platform answers `state`, or
+    /// gives no answer.
+    async fn also_track(&self, out_point: OutPoint, state: Option<StoredAssetLockInfo>) {
+        let mut row = self.row().await;
+        row.out_point = out_point;
+        self.put_row(row).await;
+        if let Some(state) = state {
+            let mut sdk = self.wallet.sdk().clone();
+            sdk.mock()
+                .expect_fetch(out_point, Some(state))
+                .await
+                .unwrap();
+        }
     }
 
     async fn row(&self) -> TrackedAssetLock {
@@ -915,7 +955,6 @@ async fn should_return_the_adopted_identity_from_a_resumed_registration_and_send
 
     let identity = tracking
         .wallet
-        .identity()
         .register_identity_with_funding(
             resume(),
             SLOT,
@@ -952,7 +991,8 @@ async fn should_refuse_to_resume_a_lock_proved_used_without_an_identity_of_this_
         let identity = tracking.wallet.identity();
 
         let error = if funding_type == IdentityRegistration {
-            identity
+            tracking
+                .wallet
                 .register_identity_with_funding(
                     resume(),
                     SLOT,
@@ -996,7 +1036,6 @@ async fn refused_registration(
     .await;
     let error = tracking
         .wallet
-        .identity()
         .register_identity_with_funding(
             resume(),
             SLOT,
@@ -1259,9 +1298,10 @@ fn refused(pinned: bool, cause: Option<dash_sdk::Error>) -> dash_sdk::Error {
 }
 
 #[test]
-fn should_take_a_proved_state_with_the_height_that_proved_it() {
+fn should_take_a_proved_state_with_the_heights_that_proved_it() {
     let metadata = ResponseMetadata {
         height: 12,
+        core_chain_locked_height: 34,
         ..Default::default()
     };
     assert_eq!(
@@ -1271,7 +1311,8 @@ fn should_take_a_proved_state_with_the_height_that_proved_it() {
         ),
         OutpointRead::Proved {
             state: StoredAssetLockInfo::NotPresent,
-            height: 12
+            height: 12,
+            core_chain_locked_height: 34,
         }
     );
     assert_eq!(

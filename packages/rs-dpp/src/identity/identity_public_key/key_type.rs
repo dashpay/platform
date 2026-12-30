@@ -254,6 +254,35 @@ impl KeyType {
         }
     }
 
+    /// Whether a key of the type holds against a quantum computer: every type that exists from
+    /// protocol version 16 but ECDSA_P384. A composite type does while its post-quantum half
+    /// holds, whatever becomes of its ECDSA P-384 half. The types Platform started with
+    /// (ECDSA_SECP256K1, BLS12_381 and the three hash types) and ECDSA_P384 do not.
+    ///
+    /// A fact about the type, for a wallet that orders or labels key types. Which keys may be
+    /// added to an identity is the structure check's decision
+    /// (`IdentityPublicKeyInCreation::key_type_may_be_added`), not this one. The match is
+    /// exhaustive on purpose: a key type added later does not compile until it says which it is.
+    pub fn is_post_quantum(&self) -> bool {
+        match self {
+            KeyType::ML_DSA_65
+            | KeyType::ML_KEM_768
+            | KeyType::ML_KEM_1024
+            | KeyType::SLH_DSA_SHA2_128S
+            | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_65_ECDSA_P384
+            | KeyType::ML_DSA_44
+            | KeyType::ML_KEM_768_ECDH_P384
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => true,
+            KeyType::ECDSA_SECP256K1
+            | KeyType::BLS12_381
+            | KeyType::ECDSA_HASH160
+            | KeyType::BIP13_SCRIPT_HASH
+            | KeyType::EDDSA_25519_HASH160
+            | KeyType::ECDSA_P384 => false,
+        }
+    }
+
     /// Are keys of this type unique?
     pub fn is_unique_key_type(&self) -> bool {
         match self {
@@ -1137,6 +1166,19 @@ impl Into<CborValue> for KeyType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every key type that starts at protocol version 16 is post-quantum but ECDSA_P384, and
+    /// none that Platform started with is.
+    #[test]
+    fn should_say_which_key_types_are_post_quantum() {
+        for key_type in KeyType::all_key_types() {
+            let expected =
+                key_type.initial_protocol_version() >= 16 && key_type != KeyType::ECDSA_P384;
+            assert_eq!(key_type.is_post_quantum(), expected, "{key_type}");
+        }
+        assert!(!KeyType::ECDSA_SECP256K1.is_post_quantum());
+        assert!(KeyType::ML_DSA_65_ECDSA_P384.is_post_quantum());
+    }
 
     #[test]
     fn should_say_which_key_types_sign_state_transitions() {

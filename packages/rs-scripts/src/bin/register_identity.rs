@@ -72,12 +72,11 @@
 //! from a proof-verified answer and runs Platform's key structure check of that
 //! version on the generated keys. A registration whose keys the network
 //! refuses is charged to the asset lock, so the tool stops there instead. From
-//! protocol version 16 a new identity's keys must be post-quantum (only a
-//! temporary or an encryption secp256k1 key is still accepted); this tool
-//! generates secp256k1 keys and writes them as WIF, so it refuses to register
-//! on such a network until it can generate and export post-quantum keys. The
-//! check also runs on `--resume-txid`, so a resumed lock is not spent on a
-//! refused registration either.
+//! protocol version 16 identities move to post-quantum keys (a secp256k1
+//! key is still accepted for now, as a master key too), so there the tool
+//! replaces the secp256k1 signing keys it generates with post-quantum ones, as
+//! a wallet registers them. The check also runs on `--resume-txid`, so a
+//! resumed lock is not spent on a refused registration either.
 //!
 //! # Endpoints
 //!
@@ -458,9 +457,8 @@ async fn run() -> Result<(), String> {
     let network_platform_version = network_platform_version(&sdk)
         .await
         .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
-    // From protocol version 16 a new identity cannot be registered with classical keys: the
-    // keys generated above are replaced, one for one, by post-quantum keys where the network
-    // refuses them.
+    // From protocol version 16 identities move to post-quantum keys: the signing keys
+    // generated above are replaced there, one for one, by post-quantum keys.
     let (identity, key_material) =
         with_keys_the_network_accepts(identity, key_material, &mut rng, network_platform_version)
             .map_err(|e| format!("{e}. Nothing was broadcast by this run."))?;
@@ -806,8 +804,7 @@ fn verified_platform_version(sdk: &Sdk) -> Result<&'static PlatformVersion, Stri
 }
 
 /// Runs Platform's key structure check of `platform_version` on `identity`'s
-/// keys, as an identity create would. From protocol version 16 it refuses the
-/// secp256k1 master and transfer keys this tool generates.
+/// keys, as an identity create would.
 fn keys_network_accepts(
     identity: &Identity,
     platform_version: &PlatformVersion,
@@ -843,11 +840,12 @@ fn with_private_key_bytes(keys: Vec<(IdentityPublicKey, [u8; 32])>) -> IdentityK
         .collect()
 }
 
-/// Replaces each key of `identity` that `platform_version` lets no transition add, a
-/// classical key from protocol version 16, with a post-quantum key of the same id, purpose and
-/// security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose private key is 80 bytes, and an
-/// ML_DSA_65 key elsewhere, whose private key is its 32 byte seed. A secp256k1 key for ENCRYPTION or
-/// DECRYPTION is kept: a signing key cannot serve those purposes, and the version admits it.
+/// From protocol version 16, replaces each signing key of `identity` with a post-quantum key of
+/// the same id, purpose and security level: an ML_DSA_65_ECDSA_P384 key at MASTER, whose
+/// private key is 80 bytes, and an ML_DSA_65 key elsewhere, whose private key is its 32 byte
+/// seed. The version still takes secp256k1 signing keys, a master key included; the tool
+/// registers post-quantum ones, as the wallets do. A secp256k1 key for ENCRYPTION or DECRYPTION
+/// is kept: a signing key cannot serve those purposes, and the version admits it.
 /// Before protocol version 16 the keys are given back as they are.
 fn with_keys_the_network_accepts(
     mut identity: Identity,
@@ -1043,9 +1041,9 @@ mod tests {
             Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
                 .expect("expected an identity");
         let key_material = with_private_key_bytes(key_material);
-        // The keys as generated are refused at 16 and accepted at 15
+        // The keys as generated, all secp256k1, are accepted at 15 and still at 16
         assert!(keys_network_accepts(&identity, version_15).is_ok());
-        assert!(keys_network_accepts(&identity, version_16).is_err());
+        assert!(keys_network_accepts(&identity, version_16).is_ok());
 
         // At 15 nothing changes
         let (unchanged, unchanged_material) = with_keys_the_network_accepts(
@@ -1159,18 +1157,32 @@ mod tests {
         assert!(!key_type_is_signable(KeyType::EDDSA_25519_HASH160));
     }
 
-    /// The keys this tool generates pass the key structure check of protocol
-    /// version 15 and are refused by the latest, before any funds are locked.
+    /// The secp256k1 keys this tool generates pass the key structure check of
+    /// protocol version 15 and of the latest. A key set the latest refuses, here
+    /// one with an ECDSA_HASH160 key, is stopped before any funds are locked.
     #[test]
     fn generated_keys_are_checked_against_the_networks_rules() {
         let version_15 = PlatformVersion::get(15).unwrap();
         let mut rng = StdRng::seed_from_u64(7);
-        let (identity, _): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
+        let (mut identity, _): (Identity, Vec<(IdentityPublicKey, [u8; 32])>) =
             Identity::random_identity_with_main_keys_with_private_key(3, &mut rng, version_15)
                 .unwrap();
-        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
-
         let latest = PlatformVersion::latest();
+        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
+        assert_eq!(keys_network_accepts(&identity, latest), Ok(()));
+
+        let (hash_key, _) = IdentityPublicKey::random_key_with_known_attributes(
+            3,
+            &mut rng,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            KeyType::ECDSA_HASH160,
+            None,
+            version_15,
+        )
+        .unwrap();
+        identity.add_public_key(hash_key);
+        assert_eq!(keys_network_accepts(&identity, version_15), Ok(()));
         let error = keys_network_accepts(&identity, latest).unwrap_err();
         assert!(
             error.contains("would refuse this identity's keys"),

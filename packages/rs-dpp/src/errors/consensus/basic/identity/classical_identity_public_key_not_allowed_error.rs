@@ -12,7 +12,7 @@ use thiserror::Error;
 /// not allowed. An ECDSA_P384 key is registered for AUTHENTICATION only: at the MEDIUM
 /// security level, or as a temporary key, one with an expiry, at a security level below MASTER.
 /// From protocol version 16 no other classical key may be added either, but an ECDSA_SECP256K1
-/// key with an expiry or for ENCRYPTION or DECRYPTION.
+/// key.
 #[derive(
     Error,
     Debug,

@@ -1,71 +1,44 @@
 //! Withdraw credits from an identity.
 
-use super::signing_key::SignerRef;
-use crate::WalletResult;
 use std::future::ready;
 
 use dashcore::Address as DashAddress;
 use dpp::consensus::ConsensusError;
-use dpp::dashcore::Network;
-use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
+use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
-use dpp::prelude::{Identifier, UserFeeIncrease};
+use dpp::prelude::Identifier;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     validate_withdrawal_output_script, IdentityCreditWithdrawalTransitionMethodsV0,
     PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofResult,
-};
-use dpp::state_transition::split_form::RawStateTransition;
-use dpp::state_transition::StateTransitionBaseStructureValidation;
-use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 
-use dpp::identity::signer::Signer;
-
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
-use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
-use crate::broadcast_outcome::carries_consensus_rejection;
-use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
-use crate::outbox::crash_point::Stage;
-use crate::outbox::kind::{IdentityWithdrawal, OperationKind};
-use crate::outbox::record::{IntentKey, OperationId};
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
-use crate::wallet::PlatformWallet;
+use crate::outbox::kind::IdentityWithdrawal;
+use crate::WalletResult;
 
+use super::credit_spend::{legacy_form, CreditSpend, SignedCreditSpend};
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
 };
-use super::signing_key::{
-    credit_signing_key, wallet_credit_signing_key, SigningAttempts, CREDIT_SIGNING_LEVELS,
-};
+use super::signing_key::{credit_signing_key, SignerRef, SigningAttempts, CREDIT_SIGNING_LEVELS};
 use super::*;
 
 impl IdentityWallet {
     /// Build and sign a withdrawal of `amount` credits of `identity_id` to `to_address`, and
-    /// record it as a pending operation before the host is asked to sign.
+    /// record it as a pending operation before the host is asked to sign
+    /// ([`Self::sign_credit_spend`]).
     ///
-    /// The transition is built here, not by the SDK's `withdraw`, which signs and broadcasts
-    /// in one call: the signed bytes have to be stored before the first dispatch
-    /// ([`Self::send_signed_withdrawal`]). It pays the SDK's
-    /// [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`] and takes the identity's next nonce, once,
-    /// whichever key ends up signing.
-    ///
-    /// From the record until it is closed, a second withdrawal of this identity is refused.
-    /// Dropped unsent (the signer refused, the caller went away), the reservation withdraws
-    /// the record.
+    /// It pays the SDK's [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`].
     pub(crate) async fn sign_withdrawal<S>(
         &self,
         identity_id: &Identifier,
@@ -73,100 +46,38 @@ impl IdentityWallet {
         to_address: &DashAddress,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<SignedWithdrawal>
+    ) -> WalletResult<SignedCreditSpend>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = self.identity_snapshot(identity_id).await?;
-
+        let identity = &self.identity_snapshot(identity_id).await?;
         let signer = &SigningAttempts::new(signer);
-        let identity = &identity;
-        let stopped = &self.core.sdk.stopped_key_types();
-        let select = || {
-            ready(
-                wallet_credit_signing_key(identity, signer, "a credit withdrawal", stopped)
-                    .cloned(),
-            )
-        };
-        // Before the record: an identity with no key to sign with records nothing.
-        let first_key = select().await?;
-        let output_script = CoreScript::new(to_address.script_pubkey());
+        let output_script = &CoreScript::new(to_address.script_pubkey());
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
-        // Before the record too, and before the signer is asked: a withdrawal the network's
-        // structure rules refuse is not sent, so it leaves no record to hold the identity's
-        // next withdrawal.
-        let structure = WithdrawalStructure {
-            identity_id: *identity_id,
-            amount,
-            output_script: &output_script,
-            user_fee_increase,
-            network: self.core.sdk.network,
-        };
-        let checked = self.core.sdk.version();
-        if let Err(refusal) = structure.ensure_the_network_takes_it(checked) {
-            // The SDK may still be at an older protocol version than the network runs, before
-            // its first answer or when it is pinned, and the limits differ by version (the
-            // maximum grew at 16). The network judges by its own, so a refusal stands only once
-            // its version agrees. When the network cannot be asked now, the newest version a
-            // verified answer has shown this SDK stands in; with none, the refusal stays.
-            let network = match self.network_platform_version_now().await {
-                Ok(network) => Some(network),
-                Err(_) => self
-                    .core
-                    .sdk
-                    .protocol_version_info()
-                    .verified_version
-                    .and_then(|verified| PlatformVersion::get(verified).ok()),
-            };
-            match network {
-                Some(network) if network.protocol_version != checked.protocol_version => {
-                    structure.ensure_the_network_takes_it(network)?
-                }
-                Some(_) | None => return Err(refusal),
-            }
-        }
-
-        // The lifecycle gate is held across the liveness check and the insert, and released
-        // before the signer is asked: a removal purges the wallet's records under its teardown
-        // gate, and a record inserted after that purge would hold the identity's withdrawal
-        // against a wallet re-created under the same id.
-        let reservation = {
-            let _lifecycle = self.core.generation().payment_guard().await;
-            {
-                self.core.ledger().read().await.map_err(|_| {
-                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
-                })?;
-            }
-            self.core.outbox.reserve(
-                self.core.wallet_id,
-                OperationKind::IdentityCreditWithdrawal(IdentityWithdrawal {
-                    identity_id: *identity_id,
-                }),
-                withdrawal_intent_key(identity_id),
-                Vec::new(),
-            )?
-        };
-        self.core.outbox.reached(Stage::Reserved);
-
-        let nonce = self
-            .core
-            .sdk
-            .get_identity_nonce(*identity_id, true, settings)
-            .await
-            .map_err(withdrawal_failure)?;
-        // The nonce read, or the read of the network's version above, can teach the SDK a
-        // newer protocol version, whose rules then apply. Nothing was signed or sent yet: the
-        // reservation withdraws the record as it drops.
-        let version = self.core.sdk.version();
-        if version.protocol_version != checked.protocol_version {
-            structure.ensure_the_network_takes_it(version)?;
-        }
-        let output_script = &output_script;
-        let state_transition = signer
-            .sign_with_a_usable_key_after(first_key, select, |signing_key| async move {
-                let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
+        let unsigned =
+            IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
+                identity_id: *identity_id,
+                amount,
+                core_fee_per_byte: DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+                pooling: Pooling::Never,
+                output_script: Some(output_script.clone()),
+                nonce: 0,
+                user_fee_increase,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            });
+        self.sign_credit_spend(
+            CreditSpend::Withdrawal(IdentityWithdrawal {
+                identity_id: *identity_id,
+            }),
+            identity,
+            signer,
+            settings,
+            &unsigned,
+            |signing_key, nonce, version| async move {
+                let signed = IdentityCreditWithdrawalTransition::try_from_identity(
                     identity,
                     Some(output_script.clone()),
                     amount,
@@ -180,124 +91,11 @@ impl IdentityWallet {
                     version,
                     None,
                 )
-                .await
-                .map_err(|e| withdrawal_failure(e.into()))?;
-                ensure_valid_state_transition_structure(&state_transition, version)
-                    .map_err(|e| withdrawal_failure(e.into()))?;
-                Ok::<_, PlatformWalletError>(state_transition)
-            })
-            .await?;
-        let request =
-            checked_broadcast_request(&state_transition, version).map_err(withdrawal_failure)?;
-        Ok(SignedWithdrawal {
-            raw: RawStateTransition {
-                transaction: request.state_transition,
-                witness: (!request.witness.is_empty()).then_some(request.witness),
+                .await?;
+                legacy_form(&signed, version)
             },
-            version,
-            settings,
-            reservation,
-        })
-    }
-
-    /// Send a signed withdrawal through the wallet's pending operations
-    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
-    ///
-    /// The transition's exact bytes are stored, and its record marked dispatched, before the
-    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
-    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it.
-    ///
-    /// What the wait answered is returned, not judged: a withdrawal's result proof shows the
-    /// identity's balance, not that this transition executed, so the record is closed only by
-    /// the proved reads of [`crate::outbox::Outbox::resolve`]. A node that refused the
-    /// transition outright is not waited on.
-    pub(crate) async fn send_signed_withdrawal(
-        &self,
-        wallet: &PlatformWallet,
-        signed: SignedWithdrawal,
-    ) -> WalletResult<SentWithdrawal> {
-        let SignedWithdrawal {
-            raw,
-            version,
-            settings,
-            reservation,
-        } = signed;
-        let operation = reservation.id();
-        let sent = self
-            .core
-            .outbox
-            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
-            .await;
-        let broadcast_answer = match sent {
-            Ok(Sent { id, hash, delivery }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(dash_sdk::Error::Generic(
-                        "the recorded withdrawal does not match the submission".to_string(),
-                    )));
-                }
-                match delivery {
-                    SentDelivery::Admitted => None,
-                    SentDelivery::MaybeDelivered(error) => Some(error),
-                }
-            }
-            Err(SendError::NeverSent(error)) => {
-                return Err(withdrawal_failure(error).before_dispatch())
-            }
-            Err(SendError::WalletRemoved) => {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.core.wallet_id,
-                )))
-            }
-            Err(
-                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
-            ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
-            }
-            // Nothing was sent, but the record stays and its bytes may be sent later: not a
-            // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent withdrawal could not be withdrawn from the pending operations; \
-                     it may be sent later");
-                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the withdrawal was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
-                ))));
-            }
-            Err(SendError::StoreAfterDispatch(error)) => {
-                Some(dash_sdk::Error::Generic(error.to_string()))
-            }
-        };
-        let waited = match broadcast_answer {
-            // The node answered with Platform's own refusal: it holds nothing to wait for.
-            // The answer is not proved, so the record stays as it is.
-            Some(refusal) if carries_consensus_rejection(&refusal) => Err(refusal),
-            maybe_delivered => {
-                if let Some(error) = &maybe_delivered {
-                    tracing::warn!(%operation, %error,
-                        "a withdrawal's broadcast may have been delivered; waiting for its result");
-                }
-                self.core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await
-                    .map(|wait| match wait.outcome.result() {
-                        StateTransitionProofResult::VerifiedPartialIdentity(partial) => {
-                            partial.balance.map(|balance| (balance, wait.metadata))
-                        }
-                        _ => None,
-                    })
-            }
-        };
-        Ok(SentWithdrawal { operation, waited })
+        )
+        .await
     }
 
     /// Every withdrawal of `identity_id` to Core, each listed once, most recently updated
@@ -364,93 +162,6 @@ impl IdentityWallet {
             )
             .await
     }
-}
-
-/// What a node's stateless structure rules read of a withdrawal, known before anything is signed.
-struct WithdrawalStructure<'a> {
-    identity_id: Identifier,
-    amount: u64,
-    output_script: &'a CoreScript,
-    user_fee_increase: UserFeeIncrease,
-    network: Network,
-}
-
-impl WithdrawalStructure<'_> {
-    /// Refuse the withdrawal when a node at `version` would refuse it for its structure: an
-    /// amount under the minimum or over the maximum, or an output script the network does not
-    /// pay to. The verdict is the node's own
-    /// ([`StateTransitionBaseStructureValidation::validate_base_structure`]): the rules are
-    /// defined once, in `dpp`, and neither copied nor reworded here.
-    ///
-    /// They read no nonce, key or signature, so they are asked of the withdrawal before it has
-    /// any. A node can still refuse it on arrival for what only it knows, the balance for one.
-    fn ensure_the_network_takes_it(&self, version: &PlatformVersion) -> WalletResult<()> {
-        let unsigned =
-            IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
-                identity_id: self.identity_id,
-                amount: self.amount,
-                core_fee_per_byte: DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-                pooling: Pooling::Never,
-                output_script: Some(self.output_script.clone()),
-                nonce: 0,
-                user_fee_increase: self.user_fee_increase,
-                signature_public_key_id: 0,
-                signature: Default::default(),
-            });
-        let verdict = unsigned
-            .validate_base_structure(self.network, version)
-            .map_err(|error| withdrawal_failure(error.into()))?;
-        if verdict.is_valid() {
-            Ok(())
-        } else {
-            Err(withdrawal_failure(verdict.into()).before_dispatch())
-        }
-    }
-}
-
-/// The intent key of a credit withdrawal of `identity_id`: one such withdrawal of an identity is
-/// in flight per wallet at a time.
-pub(crate) fn withdrawal_intent_key(identity_id: &Identifier) -> IntentKey {
-    IntentKey::new(format!("identity-withdrawal:{identity_id}"))
-}
-
-/// An identity credit withdrawal, built and signed and not yet sent: the output of
-/// [`IdentityWallet::sign_withdrawal`], the input of
-/// [`IdentityWallet::send_signed_withdrawal`]. The split lets the composite sign (the host's
-/// signer may prompt) outside the wallet generation's lifecycle gate, which the send takes
-/// itself.
-pub(crate) struct SignedWithdrawal {
-    raw: RawStateTransition,
-    version: &'static PlatformVersion,
-    settings: Option<PutSettings>,
-    /// The withdrawal's pending operation, recorded and not yet dispatched.
-    reservation: Reservation,
-}
-
-/// A withdrawal whose bytes were handed to the network.
-pub(crate) struct SentWithdrawal {
-    /// The withdrawal's pending operation, dispatched.
-    pub(crate) operation: OperationId,
-    /// What the result wait answered: the identity's balance when its proof carried one, or
-    /// why there is no result. Neither closes the record.
-    pub(crate) waited: Result<Option<(Credits, ResponseMetadata)>, dash_sdk::Error>,
-}
-
-/// The error a withdrawal's SDK failure ends with.
-pub(crate) fn withdrawal_failure(error: dash_sdk::Error) -> PlatformWalletError {
-    promote_identity_insufficient_balance_or(
-        error,
-        PlatformWalletError::identity_failure("Failed to withdraw credits"),
-    )
-}
-
-/// A withdrawal that was handed to the network and whose outcome is not known.
-pub(crate) fn unconfirmed(error: dash_sdk::Error) -> PlatformWalletError {
-    PlatformWalletError::Sdk(if error.is_state_transition_result_unconfirmed() {
-        error
-    } else {
-        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
-    })
 }
 
 pub(crate) fn check_withdrawal_destination(

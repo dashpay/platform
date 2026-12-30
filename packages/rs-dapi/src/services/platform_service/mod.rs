@@ -689,6 +689,18 @@ impl Platform for PlatformServiceImpl {
     );
 
     drive_method!(
+        get_contract_fee_share_holding,
+        dapi_grpc::platform::v0::GetContractFeeShareHoldingRequest,
+        dapi_grpc::platform::v0::GetContractFeeShareHoldingResponse
+    );
+
+    drive_method!(
+        get_contract_fee_share_holders,
+        dapi_grpc::platform::v0::GetContractFeeShareHoldersRequest,
+        dapi_grpc::platform::v0::GetContractFeeShareHoldersResponse
+    );
+
+    drive_method!(
         get_contract_group_members,
         dapi_grpc::platform::v0::GetContractGroupMembersRequest,
         dapi_grpc::platform::v0::GetContractGroupMembersResponse

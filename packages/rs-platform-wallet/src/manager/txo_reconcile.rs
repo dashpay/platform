@@ -674,8 +674,8 @@ impl TxoReconciler {
     /// Two things make a verdict safe to write. The host's own fences see its persistence rounds,
     /// not the engine, and the engine can move with no round at all: dash-spv follows a fork
     /// through `WalletManager::truncate_above` under the write lock, which drops the spenders above
-    /// the fork and restores the coins they spent, and the truncation reaches no persistence round
-    /// (the wider gap of truncations no host persists is dashpay/platform#5380). Marking the row
+    /// the fork and restores the coins they spent, and the store follows only once the event is
+    /// drained, or not at all where it cannot follow a fork. Marking the row
     /// spent for a spender such a fork drops would retire a live coin for good: no later run looks
     /// at a spent row, and the restore stops handing it back. The write outlives the guard, so the
     /// spender must be one no fork can drop: `truncate_above` refuses to go below the wallet's

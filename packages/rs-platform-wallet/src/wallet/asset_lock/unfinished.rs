@@ -27,14 +27,17 @@ use super::manager::AssetLockManager;
 use super::registration_slot::registration_slot;
 use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, RegisteredAtSlot};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::{BlockTime, WalletResult};
 
+#[cfg(feature = "shielded")]
+mod drain;
 mod list;
+mod rule;
 pub use list::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
+pub(crate) use rule::{NewLockAdmission, NewLockPayment};
 
 /// What one read of an outpoint's state on Platform gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +46,9 @@ pub(crate) enum OutpointRead {
     Proved {
         state: StoredAssetLockInfo,
         height: u64,
+        /// The Core height the ChainLock of that block's Core chain is at: a ChainLock proof of a
+        /// higher one is refused by a node that is no further.
+        core_chain_locked_height: u32,
     },
     /// No verified answer, for a reason that can pass: transport, no address to ask, a node behind,
     /// a proof that does not verify.
@@ -64,6 +70,7 @@ impl OutpointRead {
                 return Self::Proved {
                     state,
                     height: metadata.height,
+                    core_chain_locked_height: metadata.core_chain_locked_height,
                 }
             }
             // The read proves absence as `NotPresent`, so this is no answer.
@@ -193,10 +200,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await;
         match advanced {
             Ok(Some(changes)) => {
-                if let Err(error) = self.persister.store_or_owe(PlatformWalletChangeSet {
-                    asset_locks: Some(changes),
-                    ..Default::default()
-                }) {
+                if let Err(error) = self.persister.store_or_owe(changes) {
                     tracing::warn!(
                         outpoint = %out_point,
                         %error,
@@ -292,6 +296,30 @@ impl IdentityWallet {
             .await
     }
 
+    /// Reconcile the invitation voucher at `out_point` with what Platform proves about it, before
+    /// its link is handed out: [`Self::reconcile_unfinished_lock`], and when the state of the
+    /// outpoint is not known, the identity a claim of the voucher creates. That identity proves
+    /// the voucher used; its absence proves nothing, as a voucher can be used without creating it.
+    pub(crate) async fn reconcile_voucher(
+        &self,
+        out_point: &OutPoint,
+    ) -> WalletResult<LockReconciliation> {
+        let unknown = match self.asset_locks.reconcile_with_outpoint(out_point).await? {
+            settled @ (LockReconciliation::Unconsumed | LockReconciliation::Consumed { .. }) => {
+                return Ok(settled)
+            }
+            unknown @ (LockReconciliation::ReadFailed | LockReconciliation::NotServed) => unknown,
+        };
+        match self.registered_identity(out_point, 0).await {
+            RegisteredIdentity::Found(..) => {
+                self.asset_locks
+                    .settle_proved_state(out_point, &StoredAssetLockInfo::FullyConsumed)
+                    .await
+            }
+            RegisteredIdentity::Absent | RegisteredIdentity::Unknown(_) => Ok(unknown),
+        }
+    }
+
     async fn settle_registration_lock(
         &self,
         out_point: &OutPoint,
@@ -305,6 +333,7 @@ impl IdentityWallet {
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 height,
+                ..
             } => (height, false),
             OutpointRead::Proved { state, .. } => {
                 return self

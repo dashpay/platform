@@ -611,7 +611,8 @@ async fn should_prepare_proposal_and_process_proposal_only_after_checking_posses
     let app = FullAbciApplication::new(&p.platform);
     // A valid proof of possession permits charging the asset lock for this
     // refused creation. A bad proof must never reach that paid outcome.
-    let creation = create(904, KeyType::ECDSA_SECP256K1).await;
+    // BLS12_381 keys are a classical type a new identity may no longer register.
+    let creation = create(904, KeyType::BLS12_381).await;
     let valid = RawStateTransition::split(&creation, None, VERSION).unwrap();
     let invalid = RawStateTransition::split(&with_tampered_proof(creation), None, VERSION).unwrap();
     let bad = process(&[invalid]);

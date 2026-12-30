@@ -277,8 +277,9 @@ export class DocumentsFacade {
   /**
    * Sets the sale price of a document and resolves once Platform confirms it.
    * A price of 0 does not take the document off sale: it stays listed, and
-   * anyone may buy it for 0 credits. To take it off sale, {@link transfer} it
-   * to its current owner, which clears the price, if its type is transferable.
+   * from protocol version 16 anyone may buy it for 0 credits. To take it off
+   * sale, {@link transfer} it to its current owner, which clears the price, if
+   * its type is transferable.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this price update writes is the stored revision + 1, and the SDK

@@ -221,6 +221,44 @@ broadcast, `broadcast_and_wait` wraps that error in
 If the application can use a snapshot, call `wait_for_affected_state` on the
 same submitted transition without broadcasting it again.
 
+A refusal Platform charged for carries its verified receipt when the SDK has
+one: `Error::refusal_receipt` returns the block height, the nonzero code and
+`gas_used`, the fee in credits the block's result records for the transition
+(the storage, processing and archive fee of what its payer paid, before
+storage refunds and without any part of the processing fee left owing as
+debt). The receipt is attached in one place,
+`StateTransitionBroadcastError::proved_by`, and only when its code is the
+reported one. It does not change how the error is classified: a batch, a data
+contract create or update, an identity update, a key limits update, a contract
+moderation or a contract fee claim settles as Platform's refusal, and any other
+kind stays `Error::StateTransitionResultUnconfirmed` with the receipt inside it.
+A wait after a separate broadcast (`wait_for_outcome`, `wait_for_response`,
+`wait_for_affected_state` and `Sdk::wait_for_raw_outcome_in_version`) settles a
+refusal the same way, through the same `settle_refusal`, so the two paths never
+classify one refusal differently. Its other failures are returned as the wait
+ended with them, as before.
+
+When the wait's answer carries the state of the refused transition's keys around
+its block, the SDK reads it beside the receipt and attaches it in the same
+place: `Error::refusal_state_around_block` returns `before`, the keys at the
+block before the receipt's block, and `after`, the same keys at the receipt's
+block, each verified against the quorum signature of its own block. The pair
+shows what the block changed in those keys, so the other transitions of that
+block are part of it; the cost of this one transition is the receipt's
+`gas_used`. A wait asks for the pair from protocol version 16 unless
+`PutSettings::prove_state_before_block` is `Some(false)`. A refusal without a
+pair (the request was off, the node did not prove it, the receipt came from a
+block read after the wait, or the kind has no reader) is an ordinary answer. A
+pair that does not verify fails the whole answer, as a state before the block
+that does not verify fails a success. Like the receipt, the pair does not change
+how the error is classified: inside `Error::StateTransitionResultUnconfirmed` it
+proves what those keys held around the block that refused these bytes, not
+that the kind's own flow has accounted for the refusal. A batch intent's
+refusal (`BatchError::Refused` with its `BatchRefusal`, and
+`BatchError::MissingDetail`) carries the pair beside its receipt as
+`state_around_block`, taken from the same join, so the receipt and the pair of
+a refused batch are attached by the same rule as any other refusal's.
+
 ### The Wait Mechanism
 
 Both wait policies use the `WaitForStateTransitionResult` gRPC endpoint with the
@@ -268,6 +306,21 @@ answer otherwise. For a split-form transition those bytes are not the legacy
 form the state proofs are read with, so the SDK then reads the state proofs with
 `verify_state_transition_result_around_verified_inclusion`, which takes the
 receipt it verified instead of verifying it again and keeps the other rules.
+
+A transition that a block refused after its signer paid is in that block as an
+executed one is, so a node proves its keys around the block too. A version 1
+answer carries that pair beside the error: `state_before_block`, and
+`state_after_block` for what a success carries as its own proof, which a
+refusal has no place for. A node sends both sides beside the receipt of that
+block, or neither. `verify_wait_inclusion` holds the pair to the receipt's
+block by the same two block id checks, and
+`drive_proof_verifier::verify_state_transition_refusal_around_verified_inclusion`
+reads it beside the verified receipt. Nothing of the transition executed, so
+both sides are read as the state before a block is, each key a value or absent,
+and the two differ by what the block changed: the fee the refusal cost, and
+whatever other transitions of the block did to the same keys. It refuses a pair
+without a receipt, a receipt of another block, a receipt with code 0, and one
+side without the other.
 
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,

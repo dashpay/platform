@@ -222,6 +222,47 @@ another node. Check the original transaction before resubmitting. Use `waitForAf
 protocol version 16 every wait, a batch intent's included, uses V1 and asks for
 a receipt; below it, every wait uses V0.
 
+A refused write's `WasmSdkError` carries the verified receipt of the refusal
+as `refusalReceipt` when the SDK verified one: a quorum-signed block at
+`blockHeight` holds the exact transition sent, refused with the nonzero
+`code`, and `gasUsed` is the fee in credits that block's result records for
+it, what Platform charged for the refusal (storage, processing and archive
+fee, before storage refunds; any part of the processing fee the payer's
+balance could not cover is left out). The receipt settles nothing on its own:
+read `isResultUnconfirmed` first. When it is `true` the outcome is still
+unconfirmed, receipt or not, and the original operation has to be
+reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
+refusal stays unconfirmed get a receipt only when the wait's answer carried
+one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
+
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
+
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
 reserve at admission. Fund the difference to preserve atomicity. An app can

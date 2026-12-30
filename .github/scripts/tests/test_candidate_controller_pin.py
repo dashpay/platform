@@ -5,7 +5,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-REVIEWED_CONTROLLER = "1be03edb7f4f18548d525b17dfac6ee31db17c99"
+REVIEWED_CONTROLLER = "9cf248c0fac2d5f72fdcf0e94c8bff7b4020c70f"
 
 
 class CandidateControllerPinTests(unittest.TestCase):

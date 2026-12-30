@@ -1,5 +1,8 @@
 use super::PayoutResolution::{NoUsableKey, Pays, RuleDisagreement, UnsupportedProtocolVersion};
 use super::*;
+use crate::wallet::platform_wallet::identity_withdrawal::tests::{
+    expect_withdrawal_document, WITHDRAWN_AT_MS,
+};
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
     test_support::{prelude::*, test_platform_wallet_manager_on, NoopTestPersister},
@@ -16,7 +19,11 @@ use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError},
     dapi_grpc::tonic::{Code, Status},
     error::StateTransitionBroadcastError,
-    platform::{proto::GetIdentityNonceRequest, Query},
+    platform::{
+        proto::GetIdentityNonceRequest,
+        transition::{batch::VerifiedTransactionReceipt, broadcast::StateBeforeBlockVerification},
+        Query,
+    },
 };
 use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
 use dpp::{
@@ -30,7 +37,9 @@ use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     identity::PartialIdentity,
     state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
+    state_transition::proof_result::StateTransitionProofGuarantee,
 };
+use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use std::{cell::Cell, str::FromStr};
 
 const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
@@ -57,6 +66,8 @@ fn wait_verdict() -> dash_sdk::Error {
         code: 1,
         message: "rejected".to_string(),
         cause: Some(verdict()),
+        receipt: None,
+        state_around_block: None,
     })
 }
 
@@ -64,14 +75,59 @@ fn wait_timeout() -> dash_sdk::Error {
     dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
 }
 
-fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
-    StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
-        id: Identifier::from(WITHDRAWN_FROM),
-        loaded_public_keys: Default::default(),
-        balance,
-        revision: None,
-        not_found_public_keys: Default::default(),
-    })
+/// The block the result wait's proof is of.
+fn waited_at() -> ResponseMetadata {
+    ResponseMetadata {
+        height: 100,
+        time_ms: WITHDRAWN_AT_MS,
+        ..Default::default()
+    }
+}
+
+/// A wait answered with a proof of `balance`, and with the receipt of the withdrawal's block
+/// when `receipt_code` is given.
+fn proved_balance(
+    balance: Option<u64>,
+    receipt_code: Option<u32>,
+) -> TypedWaitResult<StateTransitionProofResult> {
+    TypedWaitResult {
+        value: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+            id: Identifier::from(WITHDRAWN_FROM),
+            loaded_public_keys: Default::default(),
+            balance,
+            revision: None,
+            not_found_public_keys: Default::default(),
+        }),
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata: waited_at(),
+        receipt: receipt_code.map(|code| VerifiedTransactionReceipt {
+            block_height: 100,
+            code,
+            gas_used: 0,
+        }),
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
+}
+
+/// The document read of a case that must not come to one.
+async fn no_document_read(_: ResponseMetadata) -> WalletResult<bool> {
+    panic!("the document was read")
+}
+
+fn signed_withdrawal() -> StateTransition {
+    IdentityCreditWithdrawalTransitionV1 {
+        identity_id: Identifier::from(WITHDRAWN_FROM),
+        amount: WITHDRAWN,
+        core_fee_per_byte: DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+        nonce: 4,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn payout_script() -> CoreScript {
+    CoreScript::new_p2pkh([0x51; 20])
 }
 
 fn is_unconfirmed(settled: &WalletResult<u64>) -> bool {
@@ -121,6 +177,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_once_a_dispatch_may_h
             WITHDRAWN,
             delivery,
             || std::future::ready(Err(wait_error)),
+            no_document_read,
         )
         .await;
         let Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed { reason, .. }) = settled
@@ -147,6 +204,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
             waited.set(true);
             std::future::ready(Err(wait_timeout()))
         },
+        no_document_read,
     )
     .await;
     let error = settled.unwrap_err();
@@ -162,7 +220,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
 }
 
 #[tokio::test]
-async fn should_return_a_masternode_withdrawal_s_proved_balance() {
+async fn should_return_the_balance_of_a_masternode_withdrawal_proved_executed() {
     for delivery in [
         BroadcastDelivery::Admitted,
         BroadcastDelivery::MaybeDelivered(unavailable()),
@@ -171,7 +229,8 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             Identifier::from(WITHDRAWN_FROM),
             WITHDRAWN,
             delivery,
-            || std::future::ready(Ok(proved_balance(Some(7)))),
+            || std::future::ready(Ok(proved_balance(Some(7), Some(0)))),
+            no_document_read,
         )
         .await;
         assert_matches!(settled, Ok(7));
@@ -180,21 +239,94 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
         Identifier::from(WITHDRAWN_FROM),
         WITHDRAWN,
         BroadcastDelivery::Admitted,
-        || std::future::ready(Ok(proved_balance(None))),
+        || std::future::ready(Ok(proved_balance(None, Some(0)))),
+        no_document_read,
     )
     .await;
     assert!(is_unconfirmed(&settled), "{settled:?}");
 }
 
+/// A node can prove the identity's balance whether or not the withdrawal executed: only the
+/// withdrawal's document then tells.
+#[tokio::test]
+async fn should_not_take_a_proved_balance_for_a_masternode_withdrawal_that_executed() {
+    let settle = async |receipt_code, document: WalletResult<bool>| {
+        settle_masternode_withdrawal(
+            Identifier::from(WITHDRAWN_FROM),
+            WITHDRAWN,
+            BroadcastDelivery::Admitted,
+            || std::future::ready(Ok(proved_balance(Some(7), receipt_code))),
+            async |at: ResponseMetadata| {
+                assert_eq!(at, waited_at());
+                document
+            },
+        )
+        .await
+    };
+    assert_matches!(settle(None, Ok(true)).await, Ok(7));
+    for (receipt_code, document) in [
+        (None, Ok(false)),
+        (Some(40210), Ok(false)),
+        (None, Err(PlatformWalletError::Sdk(unavailable()))),
+    ] {
+        let settled = settle(receipt_code, document).await;
+        assert!(is_unconfirmed(&settled), "{settled:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_find_a_masternode_withdrawal_executed_only_by_its_own_document() {
+    let earlier_block = ResponseMetadata {
+        time_ms: WITHDRAWN_AT_MS - 1,
+        ..waited_at()
+    };
+    for (case, amount, read_height, at, executed) in [
+        ("its document", Some(WITHDRAWN), 100, waited_at(), true),
+        ("no document", None, 100, waited_at(), false),
+        (
+            "no document yet, on nodes behind",
+            None,
+            99,
+            waited_at(),
+            false,
+        ),
+        (
+            "another amount",
+            Some(WITHDRAWN + 1),
+            100,
+            waited_at(),
+            false,
+        ),
+        (
+            "a balance from before",
+            Some(WITHDRAWN),
+            100,
+            earlier_block,
+            false,
+        ),
+    ] {
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.set_context_provider(TestQuorum::new()).unwrap();
+        expect_withdrawal_document(
+            &mut sdk,
+            Identifier::from(WITHDRAWN_FROM),
+            4,
+            &payout_script(),
+            amount,
+        )
+        .await;
+        sdk.mock().set_response_height(read_height);
+        let found = stored_its_document(&sdk, &signed_withdrawal(), &payout_script(), at).await;
+        assert_eq!(found.expect(case), executed, "{case}");
+    }
+}
+
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses_the_connection() {
-    let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
-        identity_id: Identifier::from(WITHDRAWN_FROM),
-        amount: WITHDRAWN,
-        nonce: 4,
-        ..Default::default()
-    }
-    .into();
+    let transition = signed_withdrawal();
 
     let (refusing, _port) = sdk_refusing_connections();
     let refused = broadcast_masternode_withdrawal(
@@ -202,6 +334,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         &transition,
         Identifier::from(WITHDRAWN_FROM),
         WITHDRAWN,
+        &payout_script(),
     )
     .await;
     assert!(is_unconfirmed(&refused), "{refused:?}");
@@ -211,6 +344,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         &transition,
         Identifier::from(WITHDRAWN_FROM),
         WITHDRAWN,
+        &payout_script(),
     )
     .await;
     let never_sent = never_sent.unwrap_err();

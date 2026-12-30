@@ -1,6 +1,7 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
 mod address;
+mod asset_lock_usage_tag;
 mod batch_bundle;
 mod bundle;
 mod codec;

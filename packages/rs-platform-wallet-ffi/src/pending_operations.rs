@@ -32,6 +32,10 @@ pub enum PendingOperationKindFFI {
     /// A withdrawal of the credits of the identity
     /// `PendingOperationFFI::identity_id` to a Core address.
     IdentityCreditWithdrawal = 2,
+    /// A transfer of the credits of the identity
+    /// `PendingOperationFFI::identity_id` to another identity, which the row
+    /// does not name.
+    IdentityCreditTransfer = 16,
 }
 
 /// Where a pending operation stands.
@@ -46,8 +50,10 @@ pub enum PendingOperationStatusFFI {
     Dispatched = 1,
     /// It executed, by `height`.
     Landed = 2,
-    /// The block at `height` holds it with the error `error_code`, which it
-    /// paid for.
+    /// It failed in a block, by `height`, with an error it paid for. With an
+    /// `error_code` other than 0 the block at `height` holds it with that
+    /// error. With 0 the state of its asset lock proves the failure, and
+    /// `height` can be that of a later block.
     FailedPaid = 3,
     /// It did not execute and never will.
     CannotLand = 4,
@@ -75,9 +81,10 @@ pub struct PendingOperationFFI {
     /// otherwise.
     pub kind_tag: u16,
     /// The identity of an
-    /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`] or an
-    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], zeros
-    /// otherwise.
+    /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
+    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`] or an
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender),
+    /// zeros otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
@@ -85,7 +92,8 @@ pub struct PendingOperationFFI {
     /// the height of the block that holds that attempt. 0 otherwise.
     pub height: u64,
     /// The error code of `FailedPaid`, or of the failed attempt of a
-    /// `Dispatched` operation. 0 otherwise.
+    /// `Dispatched` operation. 0 otherwise, and for a `FailedPaid` that the
+    /// state of the asset lock proves: its code is not known.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
@@ -122,6 +130,11 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             ),
             PendingOperationKind::IdentityCreditWithdrawal { identity_id } => (
                 PendingOperationKindFFI::IdentityCreditWithdrawal,
+                0,
+                identity_id.to_buffer(),
+            ),
+            PendingOperationKind::IdentityCreditTransfer { identity_id, .. } => (
+                PendingOperationKindFFI::IdentityCreditTransfer,
                 0,
                 identity_id.to_buffer(),
             ),
@@ -402,6 +415,21 @@ mod tests {
         let row = PendingOperationFFI::from(&info(withdrawal, PendingOperationStatus::Dispatched));
 
         assert_eq!(row.kind, PendingOperationKindFFI::IdentityCreditWithdrawal);
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
+    }
+
+    #[test]
+    fn should_carry_the_sender_of_a_credit_transfer() {
+        let transfer = PendingOperationKind::IdentityCreditTransfer {
+            identity_id: Identifier::from([8; 32]),
+            recipient_id: Identifier::from([9; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
     }

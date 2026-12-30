@@ -5,6 +5,9 @@ import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceSource
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
+import org.dashfoundation.dashsdk.wallet.PaidShieldedAddress
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
+import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedLocalAccountBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedLocalBalanceSnapshot
@@ -168,6 +171,60 @@ class ResultsTest {
         )
     }
 
+    /** Whose address was paid keeps its three cases, and a time the wallet does not know is null. */
+    @Test
+    fun shouldWriteTheReceivedShieldedPayments() {
+        fun payment(paidTo: PaidShieldedAddress, firstSeenMs: Long?) = ReceivedShieldedPayment(
+            noteCommitment = ByteArray(32) { 0x0c },
+            paidTo = paidTo,
+            credits = 123_000_000,
+            seenAtHeight = 77,
+            firstSeenMs = firstSeenMs,
+            isSpent = false,
+            needsOthersToSpend = true,
+        )
+        val written = Results.receivedPayments(
+            ReceivedShieldedPayments(
+                isEstablished = true,
+                isAccountProved = false,
+                isEveryContactKnown = true,
+                loneTransferFee = 5,
+                movableCredits = 6,
+                unspentFromContacts = 7,
+                payments = listOf(
+                    payment(PaidShieldedAddress.OfContact(ByteArray(32) { 0x22 }), 1_700),
+                    payment(PaidShieldedAddress.OfUnknownContact, null),
+                    payment(PaidShieldedAddress.Other, null),
+                ),
+            ),
+        )
+        fun expected(paidTo: Map<String, Any?>, firstSeenMs: String?) = mapOf(
+            "noteCommitment" to "0c".repeat(32),
+            "paidTo" to paidTo,
+            "credits" to "123000000",
+            "seenAtHeight" to "77",
+            "firstSeenMs" to firstSeenMs,
+            "isSpent" to false,
+            "needsOthersToSpend" to true,
+        )
+        assertEquals(
+            mapOf(
+                "isEstablished" to true,
+                "isAccountProved" to false,
+                "isEveryContactKnown" to true,
+                "loneTransferFee" to "5",
+                "movableCredits" to "6",
+                "unspentFromContacts" to "7",
+                "payments" to listOf(
+                    expected(mapOf("kind" to "contact", "contactId" to "22".repeat(32)), "1700"),
+                    expected(mapOf("kind" to "unknownContact"), null),
+                    expected(mapOf("kind" to "other"), null),
+                ),
+            ),
+            written,
+        )
+    }
+
     /** The stored numbers cross unchanged; "not set" flags and empty byte fields are null. */
     @Test
     fun shouldWriteAnActivityRowAsStored() {
@@ -184,6 +241,7 @@ class ResultsTest {
             blockHeight = 777,
             hasBlockHeight = false,
             createdAtMs = 1_766_000_000_000,
+            noteCmxs = ByteArray(32) { 0x0a } + ByteArray(32) { 0x0b },
         )
         assertEquals(
             mapOf(
@@ -200,6 +258,7 @@ class ResultsTest {
                 "counterparty" to null,
                 "memo" to null,
                 "memoText" to null,
+                "noteCommitments" to listOf("0a".repeat(32), "0b".repeat(32)),
             ),
             Results.shieldedActivity(pending, null),
         )

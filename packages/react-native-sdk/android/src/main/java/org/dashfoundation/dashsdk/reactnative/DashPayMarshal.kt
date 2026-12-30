@@ -9,6 +9,8 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
+import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
@@ -73,6 +75,13 @@ internal object DashPayMarshal {
         }
     }
 
+    /** `ContactRequestIntent`: which request of the older types the user asked for. */
+    fun contactRequestIntent(intent: String, field: String): ContactRequestIntent = when (intent) {
+        "first" -> ContactRequestIntent.FIRST
+        "again" -> ContactRequestIntent.AGAIN
+        else -> throw BridgeException("$field must be 'first' or 'again'")
+    }
+
     /** `KeyExchangeRequestIntent`: which request the user asked for. */
     fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
         "first" -> KeyExchangeRequestIntent.FIRST
@@ -105,6 +114,12 @@ internal object DashPayMarshal {
         Dashpay.ContactRequestRoute.KEY_EXCHANGE -> "keyExchange"
         Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING -> "keyExchangeKeysMissing"
         Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING -> "classicalKeysMissing"
+    }
+
+    /** `ContactRequestOutcome`. The request itself is the pair of ids the caller passed. */
+    fun contactRequestOutcome(outcome: ContactRequestOutcome): String = when (outcome) {
+        ContactRequestOutcome.SENT -> "sent"
+        ContactRequestOutcome.ALREADY_SENT -> "alreadySent"
     }
 
     /** `KeyExchangeRequestOutcome`. The request itself is the pair of ids the caller passed. */
