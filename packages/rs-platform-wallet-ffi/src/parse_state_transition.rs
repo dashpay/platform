@@ -653,6 +653,29 @@ mod tests {
         )))
     }
 
+    /// The four fee share items a batch can carry: a transfer, the setting of a price, the
+    /// withdrawal of an offer and a purchase at the largest total 64 bits hold.
+    fn fee_share_items() -> Vec<BatchedTransition> {
+        let contract = Identifier::from(CONTRACT);
+        let other = Identifier::from(RECIPIENT);
+        let offer = ContractFeeShareOffer {
+            shares: 200_000,
+            price_per_share: 1_000,
+        };
+        vec![
+            BatchedTransition::Share(ShareTransition::new_transfer(contract, 14, other, 100_000)),
+            BatchedTransition::Share(ShareTransition::new_set_price(contract, 15, Some(offer))),
+            BatchedTransition::Share(ShareTransition::new_set_price(contract, 16, None)),
+            BatchedTransition::Share(ShareTransition::new_purchase(
+                contract,
+                17,
+                other,
+                50_000,
+                u64::MAX,
+            )),
+        ]
+    }
+
     fn document_base(document_type_name: &str) -> DocumentBaseTransition {
         DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
             id: Identifier::from([0x0D; 32]),
@@ -956,29 +979,7 @@ mod tests {
     /// an identity, so each row is complete and has no details.
     #[test]
     fn should_project_each_fee_share_item_as_a_row_of_its_own_family() {
-        let contract = Identifier::from(CONTRACT);
-        let other = Identifier::from(RECIPIENT);
-        let offer = ContractFeeShareOffer {
-            shares: 200_000,
-            price_per_share: 1_000,
-        };
-        let bytes = batch_transition_bytes(
-            vec![
-                BatchedTransition::Share(ShareTransition::new_transfer(
-                    contract, 14, other, 100_000,
-                )),
-                BatchedTransition::Share(ShareTransition::new_set_price(contract, 15, Some(offer))),
-                BatchedTransition::Share(ShareTransition::new_set_price(contract, 16, None)),
-                BatchedTransition::Share(ShareTransition::new_purchase(
-                    contract,
-                    17,
-                    other,
-                    50_000,
-                    u64::MAX,
-                )),
-            ],
-            vec![0x88; 65],
-        );
+        let bytes = batch_transition_bytes(fee_share_items(), vec![0x88; 65]);
         let (result, mut out) = parse(&bytes);
 
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
@@ -1287,6 +1288,7 @@ mod tests {
             hex::encode(contract_update),
             hex::encode(credit_transfer_bytes_with_fee_increase(65_535)),
             hex::encode(credit_withdrawal_bytes()),
+            hex::encode(batch_transition_bytes(fee_share_items(), vec![])),
         ];
         let expected = [
             FIXTURE_IDENTITY_UPDATE_HEX,
@@ -1296,6 +1298,7 @@ mod tests {
             FIXTURE_DATA_CONTRACT_UPDATE_HEX,
             FIXTURE_CREDIT_TRANSFER_MAX_FEE_HEX,
             FIXTURE_CREDIT_WITHDRAWAL_HEX,
+            FIXTURE_FEE_SHARES_BATCH_HEX,
         ]
         .map(|hex| hex.trim().to_string());
         assert_eq!(
@@ -1326,6 +1329,7 @@ mod tests {
     const FIXTURE_DATA_CONTRACT_UPDATE_HEX: &str = client_fixture!("data_contract_update");
     const FIXTURE_CREDIT_TRANSFER_MAX_FEE_HEX: &str = client_fixture!("credit_transfer_max_fee");
     const FIXTURE_CREDIT_WITHDRAWAL_HEX: &str = client_fixture!("credit_withdrawal");
+    const FIXTURE_FEE_SHARES_BATCH_HEX: &str = client_fixture!("fee_shares_batch");
 
     #[test]
     fn rejects_malformed_state_transition_bytes() {

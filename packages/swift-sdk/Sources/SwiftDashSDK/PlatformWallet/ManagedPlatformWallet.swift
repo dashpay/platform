@@ -483,13 +483,17 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// `Transfer`, `Purchase`, `UpdatePrice`, `IndexOnlyDelete` for
     /// documents; `Burn`, `Mint`, `Transfer`, `Freeze`, `Unfreeze`,
     /// `DestroyFrozenFunds`, `Claim`, `EmergencyAction`, `ConfigUpdate`,
-    /// `DirectPurchase`, `SetPriceForDirectPurchase` for tokens).
+    /// `DirectPurchase`, `SetPriceForDirectPurchase` for tokens; `Transfer`,
+    /// `SetPrice`, `WithdrawOffer`, `Purchase` for fee shares).
     public enum ParsedBatchedTransition: Sendable, Equatable {
         /// A document transition within `dataContractId` / `documentType`.
         case document(Document)
         /// A token transition on `tokenId` at `tokenContractPosition` of
         /// `dataContractId`.
         case token(Token)
+        /// A fee share transition on the fee shares of `dataContractId`
+        /// (protocol version 16).
+        case feeShares(FeeShares)
 
         /// A document transition. `amount` is a purchase price or an
         /// update-price value; `recipientId` is a transfer's new owner.
@@ -571,11 +575,56 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             }
         }
 
+        /// A fee share transition: it acts on the fee shares of
+        /// `dataContractId`, of which a contract has one set. Rust fills the
+        /// three optional values by `action`:
+        ///
+        /// - `Transfer`: `shares` moved to `counterpartyId`, the recipient;
+        /// - `SetPrice`: `shares` offered at `credits` for one share;
+        /// - `WithdrawOffer`: none of the three is set;
+        /// - `Purchase`: `shares` bought from `counterpartyId`, the
+        ///   **seller**, for at most `credits` in all.
+        ///
+        /// Interpret them against `action`: a `Purchase` sheet says "buy
+        /// from X for at most N", not "send to X".
+        public struct FeeShares: Sendable, Equatable {
+            public let dataContractId: Identifier
+            public let action: String
+            /// The number of shares the transition names.
+            public let shares: UInt64?
+            /// The price of one share (`SetPrice`) or the most credits the
+            /// signer agrees to pay in all (`Purchase`).
+            public let credits: UInt64?
+            /// The recipient (`Transfer`) or the seller (`Purchase`).
+            public let counterpartyId: Identifier?
+            /// Whether the fields above describe every material field. Every
+            /// field of a fee share transition is a number or an identity,
+            /// so Rust reports one complete.
+            public let complete: Bool
+            /// Rendered material fields the typed fields do not cover; `nil`
+            /// when `complete`.
+            public let details: String?
+
+            public init(
+                dataContractId: Identifier, action: String, shares: UInt64?, credits: UInt64?,
+                counterpartyId: Identifier?, complete: Bool, details: String?
+            ) {
+                self.dataContractId = dataContractId
+                self.action = action
+                self.shares = shares
+                self.credits = credits
+                self.counterpartyId = counterpartyId
+                self.complete = complete
+                self.details = details
+            }
+        }
+
         /// The data contract the transition acts within.
         public var dataContractId: Identifier {
             switch self {
             case .document(let row): return row.dataContractId
             case .token(let row): return row.dataContractId
+            case .feeShares(let row): return row.dataContractId
             }
         }
 
@@ -584,6 +633,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             switch self {
             case .document(let row): return row.action
             case .token(let row): return row.action
+            case .feeShares(let row): return row.action
             }
         }
 
@@ -593,6 +643,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             switch self {
             case .document(let row): return row.complete
             case .token(let row): return row.complete
+            case .feeShares(let row): return row.complete
             }
         }
 
@@ -601,6 +652,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             switch self {
             case .document(let row): return row.details
             case .token(let row): return row.details
+            case .feeShares(let row): return row.details
             }
         }
     }
@@ -6399,6 +6451,20 @@ extension ManagedPlatformWallet {
                     amount: amount,
                     recipientId: recipientId,
                     tokenCount: entry.has_token_count ? entry.token_count : nil,
+                    complete: entry.complete,
+                    details: details
+                ))
+        case UInt8(PARSED_BATCHED_TRANSITION_FAMILY_FEE_SHARES):
+            // Rust reuses the row's three optional values for a fee share
+            // transition: the shares travel as the token count, the price as
+            // the amount and the other identity as the recipient.
+            return .feeShares(
+                .init(
+                    dataContractId: dataContractId,
+                    action: action,
+                    shares: entry.has_token_count ? entry.token_count : nil,
+                    credits: amount,
+                    counterpartyId: recipientId,
                     complete: entry.complete,
                     details: details
                 ))
