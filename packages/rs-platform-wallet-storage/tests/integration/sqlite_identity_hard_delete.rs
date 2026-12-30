@@ -14,7 +14,6 @@ use crate::common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
-use common::{fresh_persister_with_mode, FlushMode};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
@@ -158,9 +157,9 @@ fn pending_crypto(owner: Identifier, contact: Identifier) -> PendingContactCrypt
 }
 
 #[test]
-fn manual_re_add_preserves_new_incarnation_and_slot_reuse() {
+fn re_add_preserves_new_incarnation_and_slot_reuse() {
     for cycles in [1, 3] {
-        let (p, _tmp, path) = fresh_persister_with_mode(FlushMode::Manual);
+        let (p, _tmp, path) = fresh_persister();
         let w = wid(0xD9);
         ensure_wallet_meta(&p, &w);
         let owner = iid(0x81);
@@ -178,7 +177,6 @@ fn manual_re_add_preserves_new_incarnation_and_slot_reuse() {
             },
         )
         .unwrap();
-        p.flush(w).unwrap();
 
         for _ in 0..cycles {
             p.store(
@@ -210,16 +208,6 @@ fn manual_re_add_preserves_new_incarnation_and_slot_reuse() {
             },
         )
         .unwrap();
-        assert_eq!(
-            count_by_id(
-                &p.lock_conn_for_test(),
-                "SELECT COUNT(*) FROM identity_keys WHERE identity_id = ?1 AND key_id = 0",
-                owner
-            ),
-            1,
-            "Manual stores must not delete the old incarnation before flush"
-        );
-        p.flush(w).unwrap();
         drop(p);
         let reopened = reopen(&path);
         let state = reopened.load().unwrap();
@@ -292,145 +280,49 @@ fn removal_sweeps_pending_crypto_without_touching_another_identity() {
     assert_eq!(count_by_id(&conn, query, iid(0x92)), 1);
 }
 
+/// A store whose last write fails leaves nothing of the ones before it.
 #[test]
-fn re_add_batch_rolls_back_atomically_and_survives_retry() {
-    for retryable in [false, true] {
-        let (p, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-        let w = wid(0xDB);
-        let owner = iid(0x95);
-        ensure_wallet_meta(&p, &w);
-        p.store(
-            w,
-            PlatformWalletChangeSet {
-                identities: Some(upsert_of(entry(owner, Some(w), Some(1)))),
-                identity_keys: Some(keys_of(owner, 0, 0xAA)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        p.flush(w).unwrap();
-        p.store(
-            w,
-            PlatformWalletChangeSet {
-                identities: Some(removal_of(owner)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        p.store(
-            w,
-            PlatformWalletChangeSet {
-                identities: Some(upsert_of(entry(owner, Some(w), Some(2)))),
-                identity_keys: Some(keys_of(owner, 1, 0xBB)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        if retryable {
-            p.force_next_flush_to_fail(platform_wallet_storage::WalletStorageError::Sqlite(
-                rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                    None,
-                ),
-            ));
-        } else {
-            // Fail after the first segment has deleted the old incarnation.
-            p.lock_conn_for_test().execute_batch(
-                "CREATE TRIGGER reject_new_key BEFORE INSERT ON identity_keys WHEN NEW.key_id = 1 BEGIN SELECT RAISE(ABORT, 'injected later-segment failure'); END;"
-            ).unwrap();
-        }
-        p.flush(w).expect_err("the injected error must surface");
-        {
-            let conn = p.lock_conn_for_test();
-            assert_eq!(
-                count_by_id(
-                    &conn,
-                    "SELECT COUNT(*) FROM identities WHERE identity_id = ?1 AND identity_index = 1",
-                    owner
-                ),
-                1
-            );
-            assert_eq!(
-                count_by_id(
-                    &conn,
-                    "SELECT COUNT(*) FROM identity_keys WHERE identity_id = ?1 AND key_id = 0",
-                    owner
-                ),
-                1
-            );
-        }
-        if retryable {
-            // New writes after restore still belong to the re-added identity.
-            p.store(
-                w,
-                PlatformWalletChangeSet {
-                    identity_keys: Some(keys_of(owner, 2, 0xCC)),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            p.flush(w).unwrap();
-            let state = p.load().unwrap();
-            let restored = &state.wallets[&w].identity_manager.wallet_identities[&w][&2];
-            assert_eq!(
-                restored
-                    .identity
-                    .public_keys()
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>(),
-                vec![1, 2]
-            );
-        }
-    }
-}
-
-#[test]
-fn re_add_boundary_keeps_other_identity_snapshot_merge_semantics() {
-    let (p, _tmp, _path) = fresh_persister_with_mode(FlushMode::Manual);
-    let w = wid(0xDC);
-    let owner = iid(0x96);
-    let other = iid(0x97);
+fn should_roll_back_a_removal_when_a_later_write_of_its_store_fails() {
+    let (p, _tmp, _path) = fresh_persister();
+    let w = wid(0xDB);
+    let owner = iid(0x95);
+    let other = iid(0x9A);
     ensure_wallet_meta(&p, &w);
-    let mut old = entry(owner, Some(w), Some(1));
-    old.revision = 100;
-    p.store(w, upsert_of(old).into()).unwrap();
-    p.flush(w).unwrap();
-
-    let mut newer = entry(other, Some(w), Some(2));
-    newer.revision = 100;
-    newer.balance = 2000;
-    newer.ignored_senders.insert(iid(0x98));
-    p.store(w, upsert_of(newer).into()).unwrap();
-    p.store(w, removal_of(owner).into()).unwrap();
-    p.store(w, upsert_of(entry(owner, Some(w), Some(1))).into())
+    p.store(
+        w,
+        PlatformWalletChangeSet {
+            identities: Some(upsert_of(entry(owner, Some(w), Some(1)))),
+            identity_keys: Some(keys_of(owner, 0, 0xAA)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    p.lock_conn_for_test()
+        .execute_batch(
+            "CREATE TRIGGER reject_removal BEFORE DELETE ON identities \
+             BEGIN SELECT RAISE(ABORT, 'injected failure of the last write'); END;",
+        )
         .unwrap();
-    let mut stale = entry(other, Some(w), Some(2));
-    stale.revision = 99;
-    stale.balance = 100;
-    stale.ignored_senders.insert(iid(0x99));
-    p.store(w, upsert_of(stale).into()).unwrap();
-    p.flush(w).unwrap();
+
+    let mut replaced = upsert_of(entry(other, Some(w), Some(2)));
+    replaced.removed.insert(owner);
+    p.store(
+        w,
+        PlatformWalletChangeSet {
+            identities: Some(replaced),
+            identity_keys: Some(keys_of(other, 1, 0xBB)),
+            ..Default::default()
+        },
+    )
+    .expect_err("the injected failure surfaces");
 
     let conn = p.lock_conn_for_test();
-    let restored =
-        platform_wallet_storage::sqlite::schema::identities::fetch(&conn, &w, &other.to_buffer())
-            .unwrap()
-            .unwrap();
-    assert_eq!(restored.revision, 100);
-    assert_eq!(restored.balance, 2000);
-    assert_eq!(
-        restored.ignored_senders,
-        BTreeSet::from([iid(0x98), iid(0x99)])
-    );
-    let readded =
-        platform_wallet_storage::sqlite::schema::identities::fetch(&conn, &w, &owner.to_buffer())
-            .unwrap()
-            .unwrap();
-    assert_eq!(
-        readded.revision, 1,
-        "a new incarnation does not retain the old revision gate"
-    );
+    let identities = "SELECT COUNT(*) FROM identities WHERE identity_id = ?1";
+    let keys = "SELECT COUNT(*) FROM identity_keys WHERE identity_id = ?1";
+    assert_eq!(count_by_id(&conn, identities, owner), 1);
+    assert_eq!(count_by_id(&conn, keys, owner), 1);
+    assert_eq!(count_by_id(&conn, identities, other), 0);
+    assert_eq!(count_by_id(&conn, keys, other), 0);
 }
 
 fn upsert_of(e: IdentityEntry) -> IdentityChangeSet {
@@ -700,12 +592,12 @@ fn removing_an_out_of_wallet_identity_deletes_its_keys() {
     );
 }
 
-/// A merged buffer can carry `removed` for an identity alongside key /
+/// One changeset can carry `removed` for an identity alongside key /
 /// contact / balance upserts for that same identity — sync writes its
-/// keys, the host then removes it, both land in one flush. The removal
+/// keys, the host then removes it, both land in one store. The removal
 /// must run AFTER every identity-scoped child writer: doing it first
 /// pulls the FK parent out from under those inserts and fails the whole
-/// flush.
+/// store.
 #[test]
 fn removal_wins_over_child_writes_in_one_changeset() {
     let (persister, _tmp, path) = fresh_persister();

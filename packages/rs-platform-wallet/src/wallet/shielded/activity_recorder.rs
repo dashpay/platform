@@ -174,8 +174,8 @@ pub struct LiveEntryParams<'a> {
     /// Display amount in credits (principal — excludes self-change and
     /// zero-value fillers).
     pub amount: u64,
-    /// Exact fee in credits when derivable. The live path derives it as `spent − outputs − change`;
-    /// pass `None` only when genuinely unknown.
+    /// Exact fee in credits ([`ShieldedActivityEntry::fee`]). Pass `None` for one only Platform
+    /// can tell, never an estimate.
     pub fee: Option<u64>,
     /// Counterparty bytes (43B Orchard / 21B PlatformAddress / Core
     /// script) or `None`.

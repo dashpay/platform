@@ -2017,24 +2017,30 @@ extension SDK {
         return try Self.parseJSONArray(json)
     }
 
-    /// Get contested resource identity votes. Each vote carries `vote_poll_id`,
-    /// `resource_vote_choice` and `vote_count`, the number of times the identity has
-    /// voted on that vote poll.
+    /// Get one page of the contested resource votes of an identity. Each vote
+    /// carries `vote_poll_id`, `resource_vote_choice` and `vote_count`, the number
+    /// of times the identity has voted on that vote poll.
+    ///
+    /// The votes come in the order of their vote poll ids: to read the next page,
+    /// pass the last vote's `vote_poll_id` (base58) as `startAfter`. An id
+    /// holding a NUL is refused with ``SDKError/invalidParameter(_:)``.
     public func getContestedResourceIdentityVotes(
         identityId: String,
         limit: UInt32?,
-        offset: UInt32?,
+        startAfter: String? = nil,
         orderAscending: Bool
     ) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
+        try Self.refuseEmbeddedNul([("identityId", identityId), ("startAfter", startAfter)])
+
         let result = dash_sdk_contested_resource_get_identity_votes(
             handle,
             identityId,
             limit ?? 100,
-            offset ?? 0,
+            startAfter,
             orderAscending
         )
         return try processJSONArrayResult(result)
@@ -2192,7 +2198,7 @@ extension SDK {
     /// voting key from `votingAddress` (id 0, `VOTING`, `ECDSA_HASH160`) and
     /// asks `signer` to sign with it, so the signer is asked for the 20-byte
     /// voting address with key type `ECDSA_HASH160`. Use
-    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``
     /// to make a loaded masternode identity's stored voting key signable for
     /// the call.
     ///
@@ -2258,6 +2264,7 @@ extension SDK {
         signer: KeychainSigner,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> Evidence {
+        try signer.verifyCheckedVotingScope(network: network, proTxHash: proTxHash, votingAddress: votingAddress)
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2346,11 +2353,17 @@ extension SDK {
     ///
     /// Both bounds are included. An omitted (`nil`) `startTimeMs` or
     /// `endTimeMs` is no bound on that side.
+    ///
+    /// To read the next page, pass the `timestamp` of the last entry as
+    /// `startTimeMs` (as `endTimeMs` when `orderAscending` is false) and skip the
+    /// polls you already have: `limit` counts polls, so a page can end between two
+    /// polls with the same end time. If a full page holds a single end time, ask
+    /// again with a larger `limit`. A node takes no more than its own cap, 100 by
+    /// default: polls beyond that with one end time can not be read this way.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,
         limit: UInt32?,
-        offset: UInt32?,
         orderAscending: Bool
     ) async throws -> [[String: Any]] {
         guard let handle = handle else {
@@ -2365,13 +2378,12 @@ extension SDK {
             bounds.endTimeMs,
             true, // end_time_included
             limit ?? 100,
-            offset ?? 0,
             orderAscending
         )
         return try processJSONArrayResult(result)
     }
 
-    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)``
+    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:orderAscending:)``
     /// as the FFI's `start_time_ms` and `end_time_ms`. An omitted bound is 0,
     /// which is how the FFI reads "no bound". `UInt64.max` is not "no bound":
     /// Drive's key for a time flips its top bit, so the key for `UInt64.max`
@@ -2752,6 +2764,14 @@ extension SDK {
     /// Pure CPU work (a hash) — `nonisolated` and `throws` only, no
     /// `async` and no SDK handle. Safe to call from any actor.
     public nonisolated func calculateTokenId(
+        contractId: String,
+        position: UInt16
+    ) throws -> String {
+        try Self.canonicalTokenId(contractId: contractId, position: position)
+    }
+
+    /// `calculateTokenId(contractId:position:)` for code that has no `SDK`.
+    nonisolated static func canonicalTokenId(
         contractId: String,
         position: UInt16
     ) throws -> String {

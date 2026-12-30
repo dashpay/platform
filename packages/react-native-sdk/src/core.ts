@@ -75,12 +75,22 @@ export interface DashSdkSubscription {
  * reload, the call waits for the shutdown to end, which has no upper bound
  * (see {@link closeManager}).
  *
- * iOS: `SDK(network:contextProvider:)`, the SwiftData container
+ * A devnet is opened with `network: 'devnet'` and its name:
+ *
+ * ```ts
+ * await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+ * ```
+ *
+ * All devnets are one network here, so only one of them is open at a time.
+ *
+ * iOS: `SDK(network:contextProvider:)`, on a devnet with the `quorumURL` of
+ * `SDK.devnetQuorumBaseURL(name:)` or the one given, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
  * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
  * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
  * `storesPostQuantumAddresses` is given.
- * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
+ * Android: `Sdk.create(config, contextProvider)`, on a devnet with the
+ * `quorumUrl` of `Sdk.devnetQuorumBaseUrl(name)` or the one given, `DashDatabase.create(context)`,
  * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`, with
  * `storesP2pqkhAddresses` when `storesPostQuantumAddresses` is given.
  */
@@ -116,7 +126,9 @@ export function configureShielded(managerId: ManagerId, dbPath: string): Promise
 }
 
 /**
- * Loads the wallets stored on the device and returns their ids.
+ * Loads the wallets stored on the device and returns their ids. It also
+ * reads the stored tracked masternodes back (`trackedMasternodes` in
+ * `sync.ts`), whether or not a wallet is stored.
  * iOS: `loadFromPersistor()`. Android: `loadPersistedWallets()`, which, when
  * it restores at least one wallet, also starts the once-a-second read of the
  * DashPay syncing flag that `dashPaySyncing` events come from (see
@@ -423,8 +435,7 @@ export function shieldedDefaultAddress(
 /**
  * Prepares the identity's dedicated shielded account, adds it to the scan and
  * returns the 43-byte address to publish in its profile. Reads the stored
- * mnemonic. Refuses identities created at protocol version 16 until
- * dashpay/platform#6651 is resolved.
+ * mnemonic.
  * iOS: `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`.
  * Android: `prepareShieldedIdentityAddress(walletId, identityId)`.
  */
@@ -528,9 +539,17 @@ export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArg
 
 /**
  * Moves credits from the wallet's Platform addresses of `paymentAccount`
- * into the shielded account `shieldedAccount`.
- * iOS: `shieldedShield(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
- * Android: `shieldedShield(walletId, amount, shieldedAccount, paymentAccount)`.
+ * into the shielded account `shieldedAccount`. Rust chooses the inputs among
+ * the account's P2PKH and post-quantum addresses from the balances the last
+ * Platform address sync left, so run `syncPlatformAddressNow` before it, and
+ * again after it to see the new balances. The wallet has post-quantum
+ * addresses only on a manager opened with `storesPostQuantumAddresses: true`;
+ * on any other, credits received at one are not found. It reads the wallet's
+ * mnemonic when a post-quantum address may pay: without it (a `hostHeld`
+ * wallet before {@link unlockWalletWithMnemonic}) the call rejects with
+ * `domain` `wallet`, `code` 6, and nothing is sent.
+ * iOS: `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
+ * Android: `shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`.
  */
 export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFromPlatformAddressArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldFromPlatformAddress(managerId, args));
@@ -598,8 +617,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
 
 /**
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
- * the sender's classical DashPay keys, which identities created at protocol
- * version 16 do not have.
+ * the sender's and the recipient's classical DashPay keys. An identity created
+ * at protocol version 16 has none until it adds them
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
  * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.
@@ -614,6 +634,11 @@ export function sendContactRequest(
 
 /**
  * Sends a private contact request, paid from the shielded account `account`.
+ * Rejects with wallet code 131 and `notSent` when a public request to the
+ * recipient was awaiting its outcome and Platform now proves it: the wallet
+ * records that request, and signs and pays for nothing, because the two
+ * identities are linked on chain already. Tell the user; calling again sends a
+ * private request as well.
  * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, accountLabel, autoAcceptProof, account)`.
  */

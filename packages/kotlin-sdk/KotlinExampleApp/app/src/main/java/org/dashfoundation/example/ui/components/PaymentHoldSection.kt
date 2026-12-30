@@ -33,7 +33,7 @@ fun PaymentHoldSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("$testTagPrefix.hold"),
             )
-            ReleasePaymentHoldButton(failure, testTagPrefix, onRelease)
+            ReleasePaymentHoldButton(failure, testTagPrefix, onRelease = onRelease)
         }
     }
 }

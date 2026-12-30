@@ -1589,6 +1589,7 @@ describe('DataContract — refersTo declarations (v14)', () => {
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentPreceded).to.equal(40149);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypePrivate).to.equal(40150);
       expect(wasm.DocumentReferenceErrorCode.ReferencedDocumentTypeRequirementNotMet).to.equal(40153);
+      expect(wasm.DocumentReferenceErrorCode.DocumentReferencesTooManyContracts).to.equal(40157);
     });
 
     it('should resolve a code back to its name', () => {

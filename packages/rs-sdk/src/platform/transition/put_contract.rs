@@ -10,13 +10,20 @@ use dpp::data_contract::document_type::validate_private_document_entry_size;
 use dpp::data_contract::DataContract;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
+use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity, SecurityLevel};
 use dpp::prelude::IdentityNonce;
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract create.
+pub const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
+    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
+
+/// The security levels of the AUTHENTICATION keys that sign a data contract update.
+pub const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 /// Refuses `data_contract` when one of its private document types takes entries too small for
 /// its largest payload in the standard private document envelope, or has a property with no

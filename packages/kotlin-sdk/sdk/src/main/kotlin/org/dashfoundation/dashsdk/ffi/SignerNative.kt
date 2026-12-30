@@ -48,8 +48,9 @@ internal object SignerNative {
      * secp256k1 key types (ECDSA_SECP256K1, ECDSA_HASH160), ECDSA_P384 (from
      * its 48-byte scalar), the post-quantum signature types (ML-DSA-65,
      * SLH-DSA-SHA2-128s, ML-DSA-65 Hash256, ML-DSA-44) and the composite
-     * ML_DSA_65_ECDSA_P384 (from its 80-byte private key: the ML-DSA-65
-     * seed, then the P-384 scalar), false for every other type and for a
+     * ML_DSA_65_ECDSA_P384 and its hashed form ML_DSA_65_ECDSA_P384_HASH256
+     * (from their 80-byte private key: the ML-DSA-65 seed, then the P-384
+     * scalar), false for every other type and for a
      * value outside a byte. Needs no private key, so it is asked before one
      * is decrypted.
      */
@@ -108,10 +109,15 @@ internal object SignerNative {
      * which cannot be scrubbed). The caller OWNS the array and MUST `fill(0)`
      * it after the call; Rust copies it into a scrubbed buffer and holds no
      * other copy.
+     *
+     * [passphraseUtf8] is the wallet's BIP-39 passphrase as UTF-8 bytes, with
+     * the same ownership, or `null` for a wallet without one: Rust derives the
+     * seed from the phrase and the passphrase.
      * @throws DashSDKException on any derivation/signing failure
      */
     external fun signWithMnemonicAndPathInto(
         mnemonicUtf8: ByteArray,
+        passphraseUtf8: ByteArray?,
         derivationPath: String,
         network: Int,
         data: ByteArray,

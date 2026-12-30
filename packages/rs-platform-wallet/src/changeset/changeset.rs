@@ -716,7 +716,8 @@ pub struct IdentityKeyEntry {
     ///
     /// An ECDSA key gets its slot from the flow that added it (registration, an identity update) by
     /// its type alone, as before post-quantum keys; a post-quantum key gets one only where Rust
-    /// derived the key of its type at the slot and found it is the key (discovery, loading). A
+    /// derived the key of its type at the slot and found it is the key (discovery, loading, a
+    /// registration, update or refresh that can read the seed). A
     /// client must still check what it derives against the key's data: the ECDSA slots a flow
     /// stamps are not checked against the key's bytes.
     pub derivation_indices: Option<IdentityKeyDerivationIndices>,
@@ -802,7 +803,9 @@ impl Merge for IdentityChangeSet {
                     }
                     existing.last_synced_keys_block_time = entry.last_synced_keys_block_time;
                     existing.status = entry.status;
+                    // One fact in two fields: an observed identity taken into the wallet gets both.
                     existing.wallet_id = entry.wallet_id;
+                    existing.identity_index = entry.identity_index;
                     existing.dashpay_profile = entry.dashpay_profile.clone();
                     existing.dpns_names = entry.dpns_names.clone();
                     existing.contested_dpns_names = entry.contested_dpns_names.clone();
@@ -1181,7 +1184,9 @@ pub struct AssetLockEntry {
         serde(with = "crate::changeset::serde_adapters::asset_lock_funding_type")
     )]
     pub funding_type: AssetLockFundingType,
-    /// Identity index used during creation.
+    /// Identity index used during creation, or
+    /// [`UNKNOWN_REGISTRATION_SLOT`](crate::UNKNOWN_REGISTRATION_SLOT) for a registration lock
+    /// rebuilt from the chain that no resume took a slot for yet.
     pub identity_index: u32,
     /// The amount locked (in duffs).
     pub amount_duffs: u64,
@@ -1387,21 +1392,49 @@ pub struct InvitationEntry {
     pub status: InvitationStatus,
 }
 
-/// Inviter-side invitation records emitted by `create_invitation` (and, later,
-/// reclaim + a status sync that flips `Created → Claimed`).
+/// Inviter-side invitation records. `create_invitation` emits a record in the
+/// changeset that stores its funding lock's `Built` row, before the broadcast,
+/// and removes it with that row when the lock provably never went out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvitationChangeSet {
-    /// Invitation records keyed by funding outpoint. Last write wins on merge.
+    /// Invitation records keyed by funding outpoint.
     pub invitations: BTreeMap<OutPoint, InvitationEntry>,
     /// Invitations removed from tracking.
     pub removed: BTreeSet<OutPoint>,
 }
 
+impl InvitationChangeSet {
+    /// Records `entry`.
+    pub fn record(entry: InvitationEntry) -> Self {
+        Self {
+            invitations: [(entry.out_point, entry)].into(),
+            removed: BTreeSet::new(),
+        }
+    }
+
+    /// Removes the invitation funded by `out_point`.
+    pub fn remove(out_point: OutPoint) -> Self {
+        Self {
+            invitations: BTreeMap::new(),
+            removed: [out_point].into(),
+        }
+    }
+}
+
 impl Merge for InvitationChangeSet {
+    /// The newer word for an outpoint wins, as in [`AssetLockChangeSet`]: a merged changeset never
+    /// carries both a record and a removal of one invitation. Backends apply records before
+    /// removals, so an invitation put back after its removal would otherwise be lost.
     fn merge(&mut self, other: Self) {
-        self.invitations.extend(other.invitations);
-        self.removed.extend(other.removed);
+        for (out_point, entry) in other.invitations {
+            self.removed.remove(&out_point);
+            self.invitations.insert(out_point, entry);
+        }
+        for out_point in other.removed {
+            self.invitations.remove(&out_point);
+            self.removed.insert(out_point);
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -1428,8 +1461,9 @@ pub enum DpnsNameSaleStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateEntry {
-    /// The DPNS `domain` document id (this record's identity; stable
-    /// across transfers and purchases).
+    /// The DPNS `domain` document id, stable across transfers and
+    /// purchases. Identifies this record together with `wallet_identity_id`
+    /// (see [`DpnsNameStateKey`]).
     pub document_id: Identifier,
     /// The wallet identity this row is tracked for.
     pub wallet_identity_id: Identifier,
@@ -1454,24 +1488,37 @@ pub struct DpnsNameStateEntry {
     pub last_synced_at_ms: u64,
 }
 
+/// What identifies one tracked name row: `(wallet identity, domain document)`. A name that moves
+/// between two identities of one wallet has a row for each of them: `Sold` or `Transferred` on the
+/// identity it left, `Owned` on the one that holds it.
+pub type DpnsNameStateKey = (Identifier, Identifier);
+
+impl DpnsNameStateEntry {
+    /// The key this row is stored and removed under.
+    pub fn key(&self) -> DpnsNameStateKey {
+        (self.wallet_identity_id, self.document_id)
+    }
+}
+
 /// DPNS name-state records emitted by the marketplace sync pass and by the
 /// set-price / delist / purchase / transfer orchestration ops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateChangeSet {
-    /// Name states keyed by domain document id.
-    pub names: BTreeMap<Identifier, DpnsNameStateEntry>,
-    /// Document ids removed from tracking entirely.
-    pub removed: BTreeSet<Identifier>,
+    /// Name states, one per wallet identity and domain document.
+    pub names: BTreeMap<DpnsNameStateKey, DpnsNameStateEntry>,
+    /// Rows removed from tracking entirely. A removal names the identity too,
+    /// so it never drops another identity's row of the same document.
+    pub removed: BTreeSet<DpnsNameStateKey>,
 }
 
 impl Merge for DpnsNameStateChangeSet {
     fn merge(&mut self, other: Self) {
-        for document_id in other.names.keys() {
-            self.removed.remove(document_id);
+        for key in other.names.keys() {
+            self.removed.remove(key);
         }
-        for document_id in &other.removed {
-            self.names.remove(document_id);
+        for key in &other.removed {
+            self.names.remove(key);
         }
         self.names.extend(other.names);
         self.removed.extend(other.removed);

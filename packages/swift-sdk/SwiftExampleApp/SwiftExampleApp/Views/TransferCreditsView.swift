@@ -119,6 +119,8 @@ struct TransferCreditsView: View {
                     network: identity.network,
                     exclude: identity.identityId
                 )
+                // The result names the recipient, so it stays the one sent to.
+                .disabled(isSubmitting)
             } else {
                 Text("The wallet that owns this identity isn't loaded.")
                     .font(.subheadline)
@@ -247,6 +249,7 @@ struct TransferCreditsView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the recipient/amount could have been
         // cleared between render and tap. Same shape as

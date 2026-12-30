@@ -60,6 +60,10 @@ internal class ModuleCalls(reactContext: ReactApplicationContext) {
     fun run(promise: Promise, block: suspend ModuleCalls.() -> Any?) =
         scope.launchSettlingOnce(PromiseOf(promise), ::logFailure) { block() }
 
+    /** [run] for a call that pays: every rejection says whether something may have been sent ([launchPayingOnce]). */
+    fun runPaying(promise: Promise, block: suspend ModuleCalls.(onPaying: () -> Unit) -> Any?) =
+        scope.launchPayingOnce(PromiseOf(promise), ::logFailure) { onPaying -> block(onPaying) }
+
     /** Cancels the calls in flight, whose promises reject; later calls reject at once. */
     fun close() {
         scope.cancel()

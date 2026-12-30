@@ -1038,8 +1038,10 @@ impl IdentityWallet {
             signer,
         )
         .await
+        .map(|(document, _seller)| document)
     }
 
+    /// Returns the confirmed document and who owned the revision that was bought.
     pub(super) async fn purchase_document_in_contract<S>(
         &self,
         data_contract: Arc<DataContract>,
@@ -1048,7 +1050,7 @@ impl IdentityWallet {
         purchaser_identity_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<(Document, Identifier)>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1067,6 +1069,7 @@ impl IdentityWallet {
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
 
+        let seller_id = document.owner_id();
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
         let DocumentPurchaseResult::Document(confirmed) = signer
@@ -1106,7 +1109,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(confirmed)
+        Ok((confirmed, seller_id))
     }
 }
 

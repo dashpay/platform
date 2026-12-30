@@ -73,7 +73,12 @@ class AppStateStreamPlatformAddressesTest {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
         val dataStore = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
-        return Session(AppState(dataStore, scope) { "https://quorums.$it.networks.dash.org" }, dataStore, job)
+        val appState = AppState(
+            dataStore,
+            scope,
+            devnetQuorumBaseUrl = { "https://quorums.$it.networks.dash.org" },
+        )
+        return Session(appState, dataStore, job)
     }
 
     private class Session(

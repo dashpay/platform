@@ -241,8 +241,9 @@ internal object FundingNative {
      * check. Rust decodes it with its length and refuses a malformed one. [signerAddressHandle] is
      * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
      * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
-     * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
-     * an unconfirmed create (native code 17). Every other failure throws,
+     * success; `4`, the 32-byte derived id, the result's classes, its Platform
+     * refusal marker and an optional UTF-8 diagnostic on an unconfirmed create
+     * (native code 17). Every other failure throws,
      * code 91 included. `decodeShieldedCreatePayload` reads it.
      */
     external fun shieldedIdentityCreateFromPool(
@@ -414,6 +415,29 @@ internal object FundingNative {
      * that means read again later.
      */
     external fun shieldedIdentityBalance(
+        managerHandle: Long,
+        walletId: ByteArray,
+        identityId: ByteArray,
+    ): ByteArray
+
+    /**
+     * The shielded payments the wallet identity [identityId] received in its own
+     * account, each with the contact whose address was paid (bridges
+     * `platform_wallet_manager_received_shielded_payments`). Reads local state
+     * only.
+     *
+     * Returns one big-endian BLOB: `u8 isEstablished, u8 isAccountProved,
+     * u8 isEveryContactKnown, u64 loneTransferFee, u64 movableCredits,
+     * u64 unspentFromContacts, u32 count`, then for each payment
+     * `u8[32] noteCommitment, u8 paidTo` (0 other, 1 a contact, 2 an unknown contact),
+     * `u8[32] contactId, u64 credits, u64 seenAtHeight, u64 firstSeenMs`
+     * (0 unknown), `u8 isSpent, u8 needsOthersToSpend`. Decoded by
+     * [org.dashfoundation.dashsdk.wallet.decodeReceivedShieldedPayments].
+     *
+     * Code 1087 (`ErrorShieldedBalanceBusy`) means what it means for
+     * [shieldedIdentityBalance]: read again later.
+     */
+    external fun receivedShieldedPayments(
         managerHandle: Long,
         walletId: ByteArray,
         identityId: ByteArray,

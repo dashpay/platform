@@ -7,6 +7,7 @@ use crate::test_support::prelude::*;
 use dashcore::{Block, Transaction};
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::wallet::ManagedWalletInfo;
+use key_wallet::Seed;
 use key_wallet::Wallet;
 use key_wallet_manager::WalletInterface;
 
@@ -40,8 +41,8 @@ fn seed() -> [u8; 64] {
 }
 
 fn receiving_xpub() -> ExtendedPubKey {
-    let wallet = Wallet::from_seed_bytes(
-        seed(),
+    let wallet = Wallet::from_seed(
+        Seed::new(seed()),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -82,8 +83,13 @@ fn sent_only(managed: &mut ManagedIdentity) {
 
 /// A contact's payment to the first address of our receiving account for it.
 fn payment() -> Transaction {
-    let address = derive_contact_payment_address(&receiving_xpub(), 0, Network::Testnet).unwrap();
-    transaction_paying(&[address], PAID, 0)
+    payment_at(0)
+}
+
+fn payment_at(index: u32) -> Transaction {
+    let address =
+        derive_contact_payment_address(&receiving_xpub(), index, Network::Testnet).unwrap();
+    transaction_paying(&[address], PAID, index)
 }
 
 /// What a host hands back for a wallet that knows the contact as `relation`
@@ -95,8 +101,8 @@ fn stored_wallet(
     accounts: &[AccountType],
     index: Option<u32>,
 ) -> ClientStartState {
-    let mut wallet = Wallet::from_seed_bytes(
-        seed(),
+    let mut wallet = Wallet::from_seed(
+        Seed::new(seed()),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -246,6 +252,62 @@ async fn should_record_a_contacts_payment_after_loading_the_contact_with_its_acc
 
     deliver(&manager, &wallet, &payment, SYNCED_HEIGHT + 1).await;
     assert_recorded(&manager, &wallet, &payment).await;
+}
+
+/// A sender that skipped addresses paid past the ten of DIP-15 (seen on testnet at index 11).
+#[tokio::test]
+async fn should_record_a_payment_past_the_dip_15_window() {
+    for accounts in [Vec::new(), vec![receiving_account(), external_account()]] {
+        let (manager, wallet) = load(established, accounts, Some(0)).await;
+        let payment = payment_at(19);
+
+        unlock(&wallet).await;
+
+        deliver(&manager, &wallet, &payment, SYNCED_HEIGHT + 1).await;
+        assert_recorded(&manager, &wallet, &payment).await;
+    }
+}
+
+#[tokio::test]
+async fn should_find_a_payment_past_the_dip_15_window_that_was_scanned_over_after_a_resync() {
+    let (manager, wallet) = load(established, vec![receiving_account()], Some(0)).await;
+    let wallet_id = wallet.wallet_id();
+    let payment = payment_at(11);
+    let missed_at = REQUEST_HEIGHT + 300;
+    let behind = || async {
+        let wm = manager.wallet_manager.read().await;
+        wm.wallets_behind(missed_at).contains(&wallet_id)
+    };
+    assert!(!behind().await);
+
+    manager.resync_wallet(&wallet_id).await.unwrap();
+
+    assert!(behind().await);
+    deliver(&manager, &wallet, &payment, missed_at).await;
+    assert_recorded(&manager, &wallet, &payment).await;
+}
+
+#[tokio::test]
+async fn should_keep_the_wide_window_ahead_of_the_last_paid_address() {
+    let (manager, wallet) = load(established, vec![receiving_account()], Some(0)).await;
+    let watches = |payment: Transaction| {
+        let manager = &manager;
+        let wallet_id = wallet.wallet_id();
+        async move {
+            manager
+                .wallet_manager
+                .read()
+                .await
+                .scan_script_pubkeys_for(&wallet_id)
+                .contains(&payment.output[0].script_pubkey)
+        }
+    };
+    assert!(!watches(payment_at(20)).await);
+
+    deliver(&manager, &wallet, &payment(), SYNCED_HEIGHT + 1).await;
+
+    assert!(watches(payment_at(20)).await);
+    assert!(!watches(payment_at(21)).await);
 }
 
 #[tokio::test]

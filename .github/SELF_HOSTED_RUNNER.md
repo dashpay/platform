@@ -98,6 +98,9 @@ dependencies change, including runner updates required by GitHub's update policy
    temporary runners labelled for **this PR head, exact digest and job kind**.
    A host-side controller creates one-job non-root containers, with KVM only
    for Kotlin. Real application jobs must pass; skipped fork jobs do not count.
+   The first attempt of the Kotlin workflow runs its selector on the light pool,
+   where it does not wait, so it fails until the candidate is published. Re-run
+   its failed jobs after each push: a re-run waits on a GitHub-hosted runner.
 4. After merge, the publisher verifies the merged/current requirements and both
    real candidate jobs, then promotes **the same tested digest**, without a
    rebuild. Each base branch gets a platform-<branch> channel; main advances only

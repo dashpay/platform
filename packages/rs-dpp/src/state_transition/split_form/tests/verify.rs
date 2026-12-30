@@ -190,6 +190,13 @@ fn identity_signer(key_type: KeyType) -> IdentitySigner {
                 .expect("a valid key"),
             ml_dsa_65_ecdsa_p384::sign(SLOT_ZERO, &COMPOSITE_SECRET).expect("signs"),
         ),
+        ML_DSA_65_ECDSA_P384_HASH256 => (
+            ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&COMPOSITE_SECRET)
+                .expect("a valid key")
+                .to_vec(),
+            ml_dsa_65_ecdsa_p384::sign_with_public_key(SLOT_ZERO, &COMPOSITE_SECRET)
+                .expect("signs"),
+        ),
         other => panic!("{other} has no test signer"),
     };
     IdentitySigner {
@@ -212,6 +219,7 @@ static IDENTITY_SIGNERS: LazyLock<Vec<IdentitySigner>> = LazyLock::new(|| {
         ML_DSA_65_HASH256,
         SLH_DSA_SHA2_128S,
         ML_DSA_65_ECDSA_P384,
+        ML_DSA_65_ECDSA_P384_HASH256,
     ]
     .into_iter()
     .map(identity_signer)
@@ -379,6 +387,33 @@ fn should_require_the_carried_key_of_a_hashed_ml_dsa_65_identity_key_to_hash_to_
     assert!(!verify_identity(SIGNED_PART, hashed, &entry));
 }
 
+/// The hashed composite key and the full one here are one key pair, as one identity may hold
+/// them: an entry made for either form is refused as the other's.
+#[test]
+fn should_keep_the_entries_of_a_composite_key_and_of_its_hash_apart() {
+    let full = signer(ML_DSA_65_ECDSA_P384);
+    let hashed = signer(ML_DSA_65_ECDSA_P384_HASH256);
+    let as_hashed = [&full.key_data[..], &full.entry].concat();
+    assert_eq!(as_hashed.len(), hashed.entry.len());
+    assert!(!verify_identity(SIGNED_PART, hashed, &as_hashed));
+    let as_full = &hashed.entry[ml_dsa_65_ecdsa_p384::PUBLIC_KEY_SIZE..];
+    assert_eq!(as_full.len(), full.entry.len());
+    assert!(!verify_identity(SIGNED_PART, full, as_full));
+
+    // The hash of another key, and a stored hash of the wrong length.
+    let other_hash =
+        ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&[0x77; 80]).expect("a valid key");
+    for key_data in [&other_hash[..], &hashed.key_data[..31]] {
+        assert!(verify_identity_key_entry(
+            SIGNED_PART,
+            ML_DSA_65_ECDSA_P384_HASH256,
+            key_data,
+            &hashed.entry
+        )
+        .is_err());
+    }
+}
+
 #[test]
 fn should_require_both_halves_of_a_composite_identity_signature() {
     let composite = signer(ML_DSA_65_ECDSA_P384);
@@ -410,7 +445,10 @@ fn should_verify_a_proof_of_possession_only_with_a_full_key_being_added() {
         let verify = |part: &[u8], entry: &[u8]| {
             verify_proof_of_possession_entry(part, 0, key_type, &signer.key_data, entry).is_ok()
         };
-        if matches!(key_type, ECDSA_HASH160 | ML_DSA_65_HASH256) {
+        if matches!(
+            key_type,
+            ECDSA_HASH160 | ML_DSA_65_HASH256 | ML_DSA_65_ECDSA_P384_HASH256
+        ) {
             // A hashed key is added without a proof of possession.
             assert!(!verify(SIGNED_PART, &signer.entry), "{key_type}");
             continue;

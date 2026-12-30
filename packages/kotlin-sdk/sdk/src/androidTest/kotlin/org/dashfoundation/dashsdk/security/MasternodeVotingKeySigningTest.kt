@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -115,6 +116,12 @@ class MasternodeVotingKeySigningTest {
 
             manager.withStoredMasternodeVotingKey(identifier) { voter ->
                 escaped = voter
+                assertThrows(MasternodeVotingKeyRefusedException::class.java) {
+                    runBlocking { voter.withSignerHandle(Network.TESTNET, ByteArray(32) { 9 }) { _, _ -> } }
+                }
+                assertThrows(MasternodeVotingKeyRefusedException::class.java) {
+                    runBlocking { voter.withSignerHandle(Network.DEVNET, identityId) { _, _ -> } }
+                }
                 assertArrayEquals(votingAddress, voter.votingAddress)
                 // The manager's signer, which concurrent wallet operations use, cannot.
                 assertFalse(managerSigner.canSignWith(votingAddress, ecdsaHash160))
@@ -146,7 +153,7 @@ class MasternodeVotingKeySigningTest {
 
         // The vote's signer was freed with its call.
         assertThrows(IllegalStateException::class.java) {
-            runBlocking { escaped!!.withSignerHandle { } }
+            runBlocking { escaped!!.withSignerHandle(Network.TESTNET, identityId) { _, _ -> } }
         }
     }
 
@@ -263,11 +270,16 @@ class MasternodeVotingKeySigningTest {
     /** Loads the fixture masternode row and assigns it the secret-1 voting key. */
     private suspend fun loadMasternodeWithKeyOne(): String {
         database.identityDao().upsert(
-            IdentityEntity(identityId = identityId, identityType = "Masternode", networkRaw = 1),
+            IdentityEntity(
+                identityId = identityId, identityType = "Masternode", networkRaw = 1,
+                masternodeProTxHash = identityId,
+            ),
         )
         val assignment = keys.assignToIdentity(database, identityId, 1, keyOne, null)
         assertTrue(assignment.toString(), assignment is VotingKeyAssignment.Assigned)
-        return (assignment as VotingKeyAssignment.Assigned).identifier
+        val identifier = (assignment as VotingKeyAssignment.Assigned).identifier
+        database.identityDao().recordVotingKeyCheck(identityId, 1, identifier, "valid", null, keys.votingAddressOf(identifier))
+        return identifier
     }
 
     @Test

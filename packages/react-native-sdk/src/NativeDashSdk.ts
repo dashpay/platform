@@ -31,8 +31,8 @@
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
- * `delivery`, `heldAssetLock`, `retryable` and `message` (see `DashSdkErrorInfo` in
- * `types.ts`).
+ * `documentActionNotPermitted`, `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message`
+ * (see `DashSdkErrorInfo` in `types.ts`).
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -59,6 +59,7 @@ export type NativeDashPayProfile = {
 export type NativeShieldedAccountBalance = {
   account: number;
   spendableCredits: string;
+  reservedCredits: string;
   established: boolean;
   lastScannedIndex: string | null;
   source: string;
@@ -68,6 +69,7 @@ export type NativeShieldedAccountBalance = {
 export type NativeShieldedBalanceState = {
   kind: string;
   ordinarySpendableCredits?: string;
+  ordinaryReservedCredits?: string;
   ordinaryBalanceEstablished?: boolean;
   accounts?: Array<NativeShieldedAccountBalance>;
 };

@@ -16,6 +16,7 @@ use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network};
 #[cfg(feature = "shielded")]
 use platform_wallet::changeset::ShieldedChangeSet;
@@ -34,8 +35,8 @@ use platform_wallet::wallet::shielded::SubwalletId;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 
 fn one_external_info(seed_byte: u8) -> AddressInfo {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -76,8 +77,8 @@ fn test_xpub() -> key_wallet::bip32::ExtendedPubKey {
 /// A BLS operator-key account entry — the provider half of the
 /// account-registrations domain.
 fn provider_operator_entry() -> ProviderKeyAccountEntry {
-    let wallet = Wallet::from_seed_bytes(
-        [0x2A; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x2A; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -248,26 +249,21 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             use platform_wallet::changeset::{
                 DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
             };
-            let document_id = Identifier::from([0x0F; 32]);
-            let mut names = BTreeMap::new();
-            names.insert(
-                document_id,
-                DpnsNameStateEntry {
-                    document_id,
-                    wallet_identity_id: Identifier::from([0x10; 32]),
-                    label: "Alice".to_string(),
-                    normalized_label: "a11ce".to_string(),
-                    normalized_parent_domain_name: "dash".to_string(),
-                    price: None,
-                    status: DpnsNameSaleStatus::Owned,
-                    created_at_ms: None,
-                    updated_at_ms: None,
-                    transferred_at_ms: None,
-                    last_synced_at_ms: 0,
-                },
-            );
+            let entry = DpnsNameStateEntry {
+                document_id: Identifier::from([0x0F; 32]),
+                wallet_identity_id: Identifier::from([0x10; 32]),
+                label: "Alice".to_string(),
+                normalized_label: "a11ce".to_string(),
+                normalized_parent_domain_name: "dash".to_string(),
+                price: None,
+                status: DpnsNameSaleStatus::Owned,
+                created_at_ms: None,
+                updated_at_ms: None,
+                transferred_at_ms: None,
+                last_synced_at_ms: 0,
+            };
             cs.dpns_name_states = Some(DpnsNameStateChangeSet {
-                names,
+                names: BTreeMap::from([(entry.key(), entry)]),
                 removed: Default::default(),
             });
         }
@@ -565,4 +561,34 @@ fn seq_saturates_at_i64_max() {
         i64::MAX,
         "seq must saturate, never wrap"
     );
+}
+
+/// A removal that finds no row still writes to the log. After a commit that
+/// failed unsettled this session sees no row, a restart may, and only a later
+/// write keeps the restart from finding it.
+#[test]
+fn should_write_for_a_removal_that_finds_no_row() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0x5A);
+    ensure_wallet_meta(&persister, &w);
+    let seq = || {
+        let conn = persister.lock_conn_for_test();
+        versions::read_seq(&conn, &w, Domain::AssetLocks).unwrap()
+    };
+    let before = seq();
+
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    removed: [dashcore::OutPoint::null()].into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(seq(), before + 1);
 }

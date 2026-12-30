@@ -1,5 +1,5 @@
 use super::super::{contract_update_refusal, registration_refusal};
-use super::checks::{latest, sdk, skipped};
+use super::checks::{distribution_contract, latest, sdk, skipped};
 use crate::platform::transition::put_contract::PutContract;
 use crate::platform::Query;
 use crate::sdk::protocol_gate_tests::sent;
@@ -7,6 +7,7 @@ use crate::sdk::put_test_support::PutFixture;
 use crate::{Error, Sdk, SdkBuilder};
 use dapi_grpc::platform::v0::{GetDataContractRequest, GetIdentityNonceRequest};
 use dpp::block::block_info::BlockInfo;
+use dpp::consensus::{basic::BasicError, ConsensusError};
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::accessors::v1::DataContractV1Setters;
 use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
@@ -203,6 +204,28 @@ fn refusal(stored: &DataContract, updated: &DataContract) -> Option<Error> {
         &BlockInfo::default_with_time(1000),
         PlatformVersion::latest(),
     )
+}
+
+#[test]
+fn should_check_the_distribution_interval_only_for_tokens_an_update_adds() {
+    let stored = contract(item(20));
+    let mut proposed = update(&stored);
+    proposed.set_tokens(
+        distribution_contract(0, PlatformVersion::latest())
+            .tokens()
+            .clone(),
+    );
+    let error = refusal(&stored, &proposed).expect("the new token has a zero interval");
+    assert!(
+        matches!(
+            error.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::InvalidTokenDistributionBlockIntervalTooShortError(_)
+            ))
+        ),
+        "{error:?}"
+    );
+    assert!(refusal(&proposed, &update(&proposed)).is_none());
 }
 
 #[test]

@@ -25,6 +25,21 @@ describe('Tenderdash image migration', () => {
   const getMigrations = getConfigFileMigrationsFactory(null, defaults);
   const migrateConfigFile = migrateConfigFileFactory(getMigrations);
 
+  it('should preserve explicit verification and migrate development modes', () => {
+    for (const from of ['5.2.0-dev.6', '5.2.0-dev.8']) {
+      for (const [mode, expected] of Object.entries({ patch: 'patches', minor: 'all', major: 'all', off: null })) {
+        const options = {
+          network: 'devnet',
+          dashmate: { autoUpdate: { mode } },
+          platform: { drive: { tenderdash: { docker: { allowUnverified: false } } } },
+        };
+        const { configs } = migrateConfigFile({ configs: { options }, configFormatVersion: from }, from, version);
+        expect(configs.options.dashmate.autoUpdate.mode).to.equal(expected);
+        expect(configs.options.platform.drive.tenderdash.docker.allowUnverified).to.equal(false);
+      }
+    }
+  });
+
   it('should use the locked Tenderdash 3.0.0-dev.1 image for new configurations', async () => {
     const image = base.get('platform.drive.tenderdash.docker.image');
     expect(image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
@@ -57,7 +72,7 @@ describe('Tenderdash image migration', () => {
         expect(migrated.configs[name].platform.drive.tenderdash.docker.image)
           .to.equal('dashpay/tenderdash:3.0.0-dev.1');
       }
-      const dashmate = { autoUpdate: { mode: 'off' } };
+      const dashmate = { autoUpdate: { mode: null } };
       expect(migrated.configs.withoutPlatform).to.deep.equal({ dashmate });
       expect(migrated.configs.withoutDocker).to.deep.equal({
         dashmate,

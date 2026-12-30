@@ -11,12 +11,19 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEnti
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
+import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.ShownContactCode
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -288,6 +295,181 @@ class DashPayMarshalTest {
         assertEquals(
             mapOf("txid" to DISPLAY_TXID, "feeDuffs" to "18446744073709551615"),
             DashPayMarshal.paymentSent(Dashpay.SendPaymentResult(WIRE_TXID, -1L)),
+        )
+    }
+
+    @Test
+    fun shouldNameEveryContactRequestRouteAsTheContractDoes() {
+        assertEquals(
+            mapOf(
+                Dashpay.ContactRequestRoute.CLASSICAL to "classical",
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE to "keyExchange",
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING to "keyExchangeKeysMissing",
+                Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING to "classicalKeysMissing",
+            ),
+            Dashpay.ContactRequestRoute.entries.associateWith(DashPayMarshal::contactRequestRoute),
+        )
+    }
+
+    /** One paid for now and one sent before must never be told as each other. */
+    @Test
+    fun shouldTellARequestPaidForNowFromOneSentBefore() {
+        assertEquals(
+            mapOf(
+                KeyExchangeRequestOutcome.SENT to "sent",
+                KeyExchangeRequestOutcome.ALREADY_SENT to "alreadySent",
+            ),
+            KeyExchangeRequestOutcome.entries.associateWith(DashPayMarshal::keyExchangeRequestOutcome),
+        )
+    }
+
+    /** A rotation pays again, so a word that is neither is refused, never taken for one of them. */
+    @Test
+    fun shouldWriteAShownContactCodeWithWhatTheWalletSaysOfIt() {
+        val shown = ShownContactCode("dash:?du=bob&dapk=x", ContactCodeKind.KEY_EXCHANGE_REQUEST, 4_294_967_295, true)
+        assertEquals(
+            mapOf(
+                "code" to "dash:?du=bob&dapk=x",
+                "kind" to "keyExchangeRequest",
+                "validUntil" to 4_294_967_295.0,
+                "recorded" to true,
+            ),
+            DashPayMarshal.shownContactCode(shown),
+        )
+        val older = DashPayMarshal.shownContactCode(shown.copy(kind = ContactCodeKind.OLDER_REQUEST, recorded = false))
+        assertEquals("olderRequest", older["kind"])
+        assertEquals(false, older["recorded"])
+    }
+
+    @Test
+    fun shouldTellTheProofOfARequestFromACodeApartFromOneThatCouldNotBeRead() {
+        for (hasProof in listOf(true, false, null)) {
+            assertEquals(
+                mapOf("outcome" to "sent", "hasContactCodeProof" to hasProof),
+                DashPayMarshal.keyExchangeRequestFromCode(KeyExchangeRequestOutcome.SENT, hasProof),
+            )
+        }
+    }
+
+    @Test
+    fun shouldReadTheTwoIntentsAndRefuseAnyOtherWord() {
+        assertEquals(KeyExchangeRequestIntent.FIRST, DashPayMarshal.keyExchangeRequestIntent("first", "args.intent"))
+        assertEquals(KeyExchangeRequestIntent.ROTATION, DashPayMarshal.keyExchangeRequestIntent("rotation", "args.intent"))
+        for (word in listOf("", "First", "ROTATION", "second")) {
+            try {
+                DashPayMarshal.keyExchangeRequestIntent(word, "args.intent")
+                fail("'$word' was taken for an intent")
+            } catch (refusal: BridgeException) {
+                assertEquals("args.intent must be 'first' or 'rotation'", refusal.message)
+            }
+        }
+    }
+
+    /** Every counter of a read through a key exchange, each its own value, so none can take another's place. */
+    @Test
+    fun shouldWriteEveryCounterOfAKeyExchangeReadUnderItsOwnName() {
+        assertEquals(
+            mapOf(
+                "newRequestCount" to 1.0,
+                // Rust's u64 above Long.MAX_VALUE, written unsigned.
+                "entriesRead" to "18446744073709551615",
+                "requestsOpened" to "3",
+                "requestsRejected" to "4",
+                "entriesNotYet" to "5",
+                "entriesNotServed" to "6",
+                "bucketsReadCount" to 7.0,
+                "identitiesWaitingCount" to 8.0,
+                "unpersistedIdentityCount" to 9.0,
+                "identitiesReplacedCount" to 10.0,
+                "wrappingKeyUnavailable" to true,
+                "disposition" to "blocked",
+            ),
+            DashPayMarshal.keyExchangeSync(
+                Dashpay.KeyExchangeContactSyncResult(
+                    newRequestCount = 1,
+                    entriesRead = -1,
+                    requestsOpened = 3,
+                    requestsRejected = 4,
+                    entriesNotYet = 5,
+                    entriesNotServed = 6,
+                    bucketsReadCount = 7,
+                    identitiesWaitingCount = 8,
+                    unpersistedIdentityCount = 9,
+                    identitiesReplacedCount = 10,
+                    wrappingKeyUnavailable = true,
+                    disposition = Dashpay.KeyExchangeReadDisposition.BLOCKED,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun shouldWriteWhetherAKeyExchangeReadIsCompleteByName() {
+        assertEquals(
+            mapOf(
+                Dashpay.KeyExchangeReadDisposition.COMPLETE to "complete",
+                Dashpay.KeyExchangeReadDisposition.BLOCKED to "blocked",
+                Dashpay.KeyExchangeReadDisposition.READ_AGAIN to "readAgain",
+            ),
+            Dashpay.KeyExchangeReadDisposition.entries.associateWith(DashPayMarshal::keyExchangeReadDisposition),
+        )
+    }
+
+    /** Only `possible` offers a rotation, so no other answer may be written as it. */
+    @Test
+    fun shouldWriteHowTheLatestRequestsWentAndWhetherARotationCanFollow() {
+        assertEquals(
+            mapOf(
+                LatestContactRequest.NONE to "none",
+                LatestContactRequest.OLDER_TYPE to "olderType",
+                LatestContactRequest.KEY_EXCHANGE to "keyExchange",
+            ),
+            LatestContactRequest.entries.associateWith(DashPayMarshal::latestContactRequest),
+        )
+        assertEquals(
+            mapOf(
+                KeyExchangeRotation.POSSIBLE to "possible",
+                KeyExchangeRotation.NOTHING_TO_FOLLOW to "nothingToFollow",
+                KeyExchangeRotation.EARLIER_UNSETTLED to "earlierUnsettled",
+                KeyExchangeRotation.REFERENCES_USED_UP to "referencesUsedUp",
+                KeyExchangeRotation.NOT_READ_YET to "notReadYet",
+            ),
+            KeyExchangeRotation.entries.associateWith(DashPayMarshal::keyExchangeRotation),
+        )
+        assertEquals(
+            mapOf("sent" to "keyExchange", "received" to "olderType", "rotation" to "earlierUnsettled"),
+            DashPayMarshal.latestContactRequests(
+                LatestContactRequests(
+                    sent = LatestContactRequest.KEY_EXCHANGE,
+                    received = LatestContactRequest.OLDER_TYPE,
+                    rotation = KeyExchangeRotation.EARLIER_UNSETTLED,
+                ),
+            ),
+        )
+    }
+
+    /** An identity in the wrong list would be said to have been read when it was not. */
+    @Test
+    fun shouldWriteEachIdentityAReadMissedInItsOwnList() {
+        assertEquals(
+            mapOf(
+                "failedIdentityIds" to listOf("11".repeat(32), "22".repeat(32)),
+                "degradedIdentityIds" to listOf("33".repeat(32)),
+                "unpersistedIdentityIds" to emptyList<String>(),
+                "identitiesAttempted" to 4.0,
+                "complete" to false,
+                "reachedNone" to true,
+            ),
+            DashPayMarshal.contactRequestSync(
+                Dashpay.ContactSyncReport(
+                    attemptedCount = 4,
+                    isComplete = false,
+                    reachedNone = true,
+                    failedIdentities = listOf(owner, contact),
+                    degradedIdentities = listOf(ByteArray(32) { 0x33 }),
+                    unpersistedIdentities = emptyList(),
+                ),
+            ),
         )
     }
 

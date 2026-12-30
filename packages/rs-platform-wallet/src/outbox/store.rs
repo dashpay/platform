@@ -187,7 +187,9 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// dispatch ([`PendingOperation::check_withdraw`]), with its gates.
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError>;
 
-    /// Set the outcome of a dispatched operation.
+    /// Set the outcome of a dispatched operation, or note that one of its
+    /// attempts failed and was paid for while another may still execute
+    /// ([`OperationState::AttemptFailedPaid`], which is not final).
     fn set_outcome(&self, id: OperationId, outcome: OperationState)
         -> Result<(), OutboxStoreError>;
 

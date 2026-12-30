@@ -21,9 +21,10 @@ impl StateTransitionBaseStructureValidation for DataContractUpdateTransition {
             Some(0) => self.validate_base_structure_v0(network_type, platform_version),
             Some(1) => self.validate_base_structure_v1(network_type, platform_version),
             Some(2) => self.validate_base_structure_v2(network_type, platform_version),
+            Some(3) => self.validate_base_structure_v3(network_type, platform_version),
             Some(version) => Err(ProtocolError::UnknownVersionMismatch {
                 method: "data contract update transition: validate_base_structure".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             }),
             None => Err(ProtocolError::NotSupported(

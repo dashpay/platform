@@ -714,7 +714,10 @@ struct ShieldedTokenSendSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second transfer.
             resultMayHaveGoneThrough = true
-            resultMessage = "The transfer may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The transfer may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription
@@ -1313,7 +1316,10 @@ struct ShieldedTokenUnshieldSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second unshield.
             resultMayHaveGoneThrough = true
-            resultMessage = "The unshield may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The unshield may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription
@@ -1538,7 +1544,10 @@ struct ShieldedTokenBurnSheet: View {
             // reserved: report it without inviting a retry, which would sign
             // a second burn.
             resultMayHaveGoneThrough = true
-            resultMessage = "The burn may have gone through; a shielded sync confirms it once it lands. Do not retry. (\(unconfirmed.localizedDescription))"
+            resultMessage = PlatformRefusalText.maybeSentMessage(
+                "The burn may have gone through; a shielded sync confirms it once it lands. Do not retry.",
+                for: unconfirmed
+            )
             onSubmitted()
         } catch {
             errorMessage = error.localizedDescription

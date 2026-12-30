@@ -66,11 +66,15 @@ sealed interface ShieldedLocalBalanceState {
  *   [ordinaryBalance] to show a balance.
  * @param accounts every bound account by its ZIP-32 index, identity accounts
  *   and accounts holding nothing included.
+ * @param ordinaryReservedCredits credits of the ordinary accounts held by
+ *   payments that are not settled yet, as Rust totals them. Not in
+ *   [ordinarySpendableCredits].
  */
 data class ShieldedLocalBalanceSnapshot(
     val ordinarySpendableCredits: Long,
     val ordinaryBalanceEstablished: Boolean,
     val accounts: Map<Int, ShieldedLocalAccountBalance>,
+    val ordinaryReservedCredits: Long = 0,
 ) {
     /** The wallet's shielded balance, or null while it is not established. */
     val ordinaryBalance: Long?
@@ -83,6 +87,12 @@ data class ShieldedLocalBalanceSnapshot(
      */
     fun accountBalance(account: Int): Long? =
         accounts[account]?.takeIf { it.established }?.spendableCredits
+
+    /**
+     * What payments that are not settled yet hold of [account]
+     * ([ShieldedLocalAccountBalance.reservedCredits]); 0 when it is not bound.
+     */
+    fun accountReservedCredits(account: Int): Long = accounts[account]?.reservedCredits ?: 0
 }
 
 /**
@@ -93,12 +103,18 @@ data class ShieldedLocalBalanceSnapshot(
  *   side derives it from [source]. When false the amount is not a balance.
  * @param lastScannedIndex the account's scan coverage; null when no completed
  *   scan is known, which is distinct from a scan that ended at index zero.
+ * @param reservedCredits credits of unspent notes held by payments that are
+ *   not settled yet: one in progress, or one that may have been sent and is
+ *   sent again by later syncs. Not in [spendableCredits], and not gone: a
+ *   shielded sync spends them or makes them spendable again. Show them next
+ *   to the balance when not zero.
  */
 data class ShieldedLocalAccountBalance(
     val spendableCredits: Long,
     val established: Boolean,
     val lastScannedIndex: Long?,
     val source: ShieldedBalanceSource,
+    val reservedCredits: Long = 0,
 )
 
 /** What backs an account's local balance. For diagnostics; see [ShieldedLocalAccountBalance.established]. */
@@ -114,7 +130,7 @@ enum class ShieldedBalanceSource {
 }
 
 /** Number of `long` values per account row in a balance update. */
-private const val ACCOUNT_LONGS = 6
+private const val ACCOUNT_LONGS = 7
 
 /**
  * Build a [ShieldedBalanceUpdate] from the arguments of
@@ -127,6 +143,7 @@ internal fun decodeShieldedBalanceUpdate(
     revision: Long,
     status: Int,
     ordinarySpendableCredits: Long,
+    ordinaryReservedCredits: Long,
     ordinaryBalanceEstablished: Boolean,
     accounts: LongArray,
 ): ShieldedBalanceUpdate {
@@ -149,6 +166,7 @@ internal fun decodeShieldedBalanceUpdate(
                 ordinarySpendableCredits = ordinarySpendableCredits,
                 ordinaryBalanceEstablished = ordinaryBalanceEstablished,
                 accounts = decodeAccounts(accounts),
+                ordinaryReservedCredits = ordinaryReservedCredits,
             ),
         )
         else -> error("Unknown shielded balance status: $status")
@@ -185,6 +203,7 @@ private fun decodeAccounts(values: LongArray): Map<Int, ShieldedLocalAccountBala
                 established = established,
                 lastScannedIndex = if (hasLastScannedIndex) values[at + 4] else null,
                 source = source,
+                reservedCredits = values[at + 6],
             ),
         )
         check(previous == null) { "Duplicate shielded account in balance update: $index" }

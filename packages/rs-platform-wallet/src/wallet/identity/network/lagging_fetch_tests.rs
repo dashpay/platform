@@ -11,7 +11,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use dash_sdk::{
-    platform::transition::update_identity_key_limits::raised_key_limits,
+    platform::transition::update_identity_key_limits::raised_key_limits_at,
     query_types::IdentityNonceFetcher,
 };
 use dpp::{
@@ -71,6 +71,9 @@ fn identity_at_revision_1() -> Identity {
     identity.add_public_key(key(0, SecurityLevel::MASTER));
     identity.add_public_key(key(1, SecurityLevel::HIGH));
     identity.add_public_key(key(2, SecurityLevel::CRITICAL));
+    // Second keys of the two levels, so that a test may disable 1 or 2.
+    identity.add_public_key(key(5, SecurityLevel::HIGH));
+    identity.add_public_key(key(6, SecurityLevel::CRITICAL));
     identity.set_revision(1);
     identity.set_balance(BALANCE_BEFORE);
     identity
@@ -150,6 +153,7 @@ async fn land_update(
             added,
             &[],
             disabled,
+            None,
         )
         .await
         .unwrap();
@@ -228,7 +232,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
         }
         Fetch::Refresh => {
             wallet
-                .refresh_identity(&Identifier::default())
+                .refresh_identity(&Identifier::default(), None)
                 .await
                 .unwrap();
         }
@@ -330,7 +334,15 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let key_3 = held.public_keys()[&3].clone();
         assert_eq!(key_3.total_budget(), Some(5_000), "{fetch:?}: budget kept");
         assert_eq!(key_3.expires_at(), Some(T2), "{fetch:?}: expiry kept");
-        let next_top_up = raised_key_limits(&held, 3, Some(500), None).unwrap();
+        let next_top_up = raised_key_limits_at(
+            &held,
+            3,
+            Some(500),
+            None,
+            Some(T2 - 1),
+            PlatformVersion::latest(),
+        )
+        .unwrap();
         assert_eq!(next_top_up.0, Some(5_500), "{fetch:?}");
     }
 }
@@ -462,6 +474,7 @@ async fn update_until_broadcast(
             &[],
             disable,
             signer,
+            None,
             None,
         )
         .await
@@ -603,6 +616,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
             vec![1],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -654,6 +668,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
                 vec![1],
                 &signer,
                 None,
+                None,
             )
             .await
             .unwrap_err();
@@ -693,10 +708,6 @@ impl PlatformWalletPersistence for RefreshStore {
         self.stored.store(wallet_id, changeset)
     }
 
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
@@ -723,6 +734,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
             &[],
             vec![2],
             &signer,
+            None,
             None,
         )
         .await
@@ -830,6 +842,7 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
             vec![1],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -855,6 +868,7 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
             vec![],
             &signer,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -878,6 +892,7 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
             &[],
             vec![1],
             &signer,
+            None,
             None,
         )
         .await

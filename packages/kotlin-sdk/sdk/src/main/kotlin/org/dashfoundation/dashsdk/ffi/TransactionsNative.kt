@@ -46,6 +46,9 @@ internal object TransactionsNative {
      *   one of add / disable must be non-empty.
      * @param externalKeyIds ids of the added keys the wallet does not derive
      *   at their slot, stored without derivation coordinates; may be empty.
+     * @param mnemonicResolverHandle lets Rust read the wallet's seed, after
+     *   Platform accepted, to check an added post-quantum key against its
+     *   slot and store it with the slot's coordinates; 0 for none.
      */
     external fun updateIdentity(
         walletHandle: Long,
@@ -54,7 +57,19 @@ internal object TransactionsNative {
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
         externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
     )
+
+    /**
+     * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
+     * when it may be. Bridges `platform_wallet_identity_key_disable_refusal`. Throws
+     * [DashSDKException] when the wallet or the identity is unknown.
+     */
+    external fun identityKeyDisableRefusal(
+        walletHandle: Long,
+        identityId: ByteArray,
+        keyId: Int,
+    ): String?
 
     /**
      * Raise the limits of key [keyId] of [identityId] (protocol version 14):

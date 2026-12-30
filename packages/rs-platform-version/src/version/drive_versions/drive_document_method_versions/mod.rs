@@ -21,6 +21,7 @@ pub struct DriveDocumentMethodVersions {
     /// cost estimation, layout descriptions and primary-key query lowering.
     pub document_history_storage_layout: FeatureVersion,
     pub expiration: DriveDocumentExpirationMethodVersions,
+    pub time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions,
     /// `Drive::fetch_property_constraint_aggregate`: a `countOf` or `sumOf` total a
     /// `propertyConstraints` rule reads, from the count or sum tree keeping it. Reachable
     /// from protocol version 14 only, the first version whose parser reads a rule; the slot
@@ -46,6 +47,22 @@ pub struct DriveDocumentMethodVersions {
     /// header (the block's height and time). `Some(0)` from `DRIVE_DOCUMENT_METHOD_VERSIONS_V5`
     /// (protocol version 15), `None` before.
     pub append_private_document_entries_operations: OptionalFeatureVersion,
+}
+
+/// Drive methods of the removal of expired windows of `timeRange` indexes with a `ttl` after
+/// a block's state transitions: the queue of windows under `Misc`, what a write adds for the
+/// trees and windows it creates, and the removal itself. `None` before protocol version 16,
+/// where expired windows are removed inside the writes that follow.
+#[derive(Clone, Debug, Default)]
+pub struct DriveDocumentTimeRangeTtlMethodVersions {
+    /// `Drive::insert_time_range_ttl_windows_tree`: creates the queue of windows.
+    pub insert_time_range_ttl_windows_tree: OptionalFeatureVersion,
+    /// `Drive::add_time_range_ttl_write_operations`: what a document write adds for the
+    /// trees it creates under such an index, their prepaid removal and the queue entry of
+    /// each window it creates.
+    pub add_time_range_ttl_write_operations: OptionalFeatureVersion,
+    /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first.
+    pub drain_due_time_range_windows: OptionalFeatureVersion,
 }
 
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every

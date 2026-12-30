@@ -2147,7 +2147,7 @@ struct AssetLockStorageListView: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
-                        Text("identity #\(record.identityIndexRaw)")
+                        Text("identity \(PersistentAssetLock.identitySlotLabel(UInt32(bitPattern: record.identityIndexRaw)))")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Text(record.updatedAt, style: .relative)

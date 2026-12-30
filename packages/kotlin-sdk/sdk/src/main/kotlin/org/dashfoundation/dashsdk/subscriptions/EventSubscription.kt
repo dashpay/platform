@@ -37,9 +37,9 @@ import java.util.concurrent.atomic.AtomicLong
  *   cancelled collector ends with its own `CancellationException`, as any flow does.
  * - **an SDK error** ends the flow with that [DashSdkError], its native code kept
  *   ([DashSdkError.nativeResultCode]): for example the request refused before the network is
- *   proven at protocol version 16, or the SDK's configuration error for filters or settings
- *   it does not take. The SDK's errors are terminal: open a new subscription from
- *   [resumeHeight].
+ *   proven at protocol version 16, an invalid parameter for filters no node takes, or the
+ *   SDK's configuration error for settings it does not take. The SDK's errors are terminal:
+ *   open a new subscription from [resumeHeight].
  *
  * [resumeHeight] is the height to open the next subscription from: the highest checkpoint
  * + 1, at first the height the subscription started at. It is read from Rust after every

@@ -34,6 +34,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
+use key_wallet::Seed;
 use platform_wallet::changeset::{AccountRegistrationEntry, IdentityEntry};
 use platform_wallet::wallet::identity::{ContactRequest, IdentityStatus};
 use platform_wallet_storage::sqlite::migrations::encode_legacy_contact_request;
@@ -64,8 +65,8 @@ fn fixture_path() -> PathBuf {
 /// bytes so the UTXO lands on a real, script-round-trippable address.
 fn first_external_info(byte: u8) -> key_wallet::AddressInfo {
     use key_wallet::managed_account::address_pool::AddressPoolType;
-    let wallet = Wallet::from_seed_bytes(
-        [byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -160,8 +161,8 @@ fn seed_base_shaped_rows(conn: &rusqlite::Connection) {
 
     let wallet = wid(FIXTURE_WALLET);
     // The legacy label is retained; its blob identifies the exact variant.
-    let key_wallet = Wallet::from_seed_bytes(
-        [FIXTURE_WALLET; 64],
+    let key_wallet = Wallet::from_seed(
+        Seed::new([FIXTURE_WALLET; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

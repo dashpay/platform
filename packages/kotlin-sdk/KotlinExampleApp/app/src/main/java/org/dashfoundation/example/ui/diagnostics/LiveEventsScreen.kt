@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -43,9 +44,12 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -57,11 +61,13 @@ import org.dashfoundation.dashsdk.subscriptions.EventSubscription
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionEvent
 import org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.toHex
+import java.security.MessageDigest
 
 /** A running subscription as the Live events screen reads it: an [EventSubscription] in the app. */
 interface LiveSubscription {
@@ -122,11 +128,58 @@ sealed interface LiveFilterChoice {
         override fun filters() = listOf(SubscriptionFilter.Documents(contractId, documentType))
     }
 
-    /** Transitions touching the platform addresses of one wallet. */
+    /**
+     * Transitions touching the platform addresses of one wallet. A node takes at most
+     * [MAX_ADDRESSES_PER_FILTER] addresses in one filter, so a longer list goes into several;
+     * a transition that matches any of them is delivered.
+     */
     data class WalletAddresses(val walletIdHex: String, val addresses: List<String>) : LiveFilterChoice {
-        override fun storeKey(networkName: String) = "$networkName.addresses.$walletIdHex"
+        /** Once per list: the screen asks for the key each time it is drawn. */
+        private val listDigest by lazy {
+            MessageDigest.getInstance("SHA-256")
+                .digest(addresses.sorted().joinToString("\n").encodeToByteArray())
+                .copyOf(16).toHex()
+        }
 
-        override fun filters() = listOf(SubscriptionFilter.Addresses(addresses))
+        /**
+         * Names the very list of addresses, in any order: a height saved for another list says
+         * nothing about an address that was not on it.
+         */
+        override fun storeKey(networkName: String) = "$networkName.addresses.$walletIdHex.$listDigest"
+
+        override fun filters() = addresses.chunked(MAX_ADDRESSES_PER_FILTER).map { SubscriptionFilter.Addresses(it) }
+    }
+
+    companion object {
+        /** `MAX_ADDRESSES_PER_FILTER` and `MAX_FILTERS` of `dash-platform-queries`, which refuses more. */
+        const val MAX_ADDRESSES_PER_FILTER = 256
+        const val MAX_FILTERS = 16
+    }
+}
+
+/**
+ * The addresses of a wallet one subscription watches: the post-quantum ones first, since from
+ * protocol version 16, which a subscription needs, only they can be credited, then the P2PKH
+ * ones, which can still be spent from. Each kind keeps the order given, so the last ones are
+ * left out first: [leftOut] do not fit into one subscription.
+ */
+data class WatchedAddresses(val postQuantum: List<String>, val classical: List<String>, val leftOut: Int) {
+    val all: List<String> get() = postQuantum + classical
+
+    /** The counts the screen shows. */
+    val summary: String
+        get() = "${all.size} (${postQuantum.size} post-quantum, ${classical.size} P2PKH)"
+
+    companion object {
+        fun of(
+            postQuantum: List<String>,
+            classical: List<String>,
+            limit: Int = LiveFilterChoice.MAX_ADDRESSES_PER_FILTER * LiveFilterChoice.MAX_FILTERS,
+        ): WatchedAddresses {
+            val first = postQuantum.take(limit)
+            val second = classical.take(limit - first.size)
+            return WatchedAddresses(first, second, postQuantum.size + classical.size - first.size - second.size)
+        }
     }
 }
 
@@ -183,6 +236,10 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
     var savedHeight by mutableStateOf<ULong?>(null)
         private set
 
+    /** What the running (or last) subscription was started with. */
+    var watching by mutableStateOf<LiveFilterChoice?>(null)
+        private set
+
     private var subscription: LiveSubscription? = null
     private var collectJob: Job? = null
     private var shownKey: String? = null
@@ -224,6 +281,7 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
             return
         }
         subscription = started
+        watching = choice
         rows = emptyList()
         resumeHeight = null
         status = Status.Running
@@ -275,6 +333,66 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
     }
 }
 
+/** How often and how many times [readUntilComplete] asks again. */
+internal const val ADDRESS_READ_INTERVAL_MILLIS = 500L
+internal const val ADDRESS_READ_ATTEMPTS = 20
+
+/**
+ * [read] the wallet's list (address hash in hex to address) until it has every one of the
+ * [stored] hashes, and hand it to [onRead]. The wallet stores a derived address before its own
+ * list has it, so a read that a stored row triggered can come too early. [onRead] gets null
+ * first, for "not known yet", so an earlier list is not used meanwhile, and a failure when the
+ * list stays incomplete.
+ */
+internal suspend fun readUntilComplete(
+    stored: Set<String>,
+    read: suspend () -> List<Pair<String, String>>,
+    onRead: (Result<List<String>>?) -> Unit,
+) {
+    onRead(null)
+    repeat(ADDRESS_READ_ATTEMPTS) {
+        val found = try {
+            read()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onRead(Result.failure(e))
+            return
+        }
+        if (found.mapTo(HashSet()) { it.first }.containsAll(stored)) {
+            onRead(Result.success(found.map { it.second }))
+            return
+        }
+        delay(ADDRESS_READ_INTERVAL_MILLIS)
+    }
+    onRead(Result.failure(IllegalStateException("the wallet does not list every address that is stored for it")))
+}
+
+/**
+ * What a person must know about the listed addresses before relying on the events.
+ * [earlierListSize]: how many addresses the running stream watches, when that is another list.
+ */
+internal fun walletAddressNotes(
+    watched: WatchedAddresses?,
+    postQuantumError: String?,
+    earlierListSize: Int?,
+): List<String> = listOfNotNull(
+    when {
+        postQuantumError != null -> "The post-quantum addresses could not be read, so nothing can be " +
+            "started here: $postQuantumError. Leave this screen and come back to try again."
+        watched?.postQuantum?.isEmpty() == true ->
+            "The wallet has no post-quantum address, and from protocol version 16 only those can " +
+                "receive credits. Derive them under Wallet → Platform Balance → Post-Quantum Addresses."
+        else -> null
+    },
+    watched?.leftOut?.takeIf { it > 0 }?.let {
+        "$it more do not fit into one subscription and are not watched."
+    },
+    earlierListSize?.let {
+        "The wallet's addresses changed since the start, and the stream still watches the earlier list of $it."
+    },
+)
+
 /**
  * Live events: subscribe to committed state transitions (protocol version 16) with one
  * filter, documents on a contract (optionally of one type) or the active wallet's platform
@@ -303,17 +421,42 @@ fun LiveEventsScreen(navController: NavHostController) {
     val noWallets = remember { MutableStateFlow<Map<String, ManagedPlatformWallet>>(emptyMap()) }
     val wallets by (manager?.wallets ?: noWallets).collectAsStateWithLifecycle()
     val activeWallet = wallets.entries.minByOrNull { it.key }?.value
-    val addresses by remember(activeWallet) {
+    val classical by remember(activeWallet) {
         activeWallet?.let { wallet ->
             container.database.platformAddressDao().observeByWallet(wallet.walletId)
                 .map { rows -> rows.map { it.address }.sorted() }
         } ?: emptyFlow()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+    // The post-quantum ones as Rust writes them, read again when a stored one is added or
+    // removed; a balance write changes nothing here. Null until they were read.
+    val postQuantum by produceState<Result<List<String>>?>(initialValue = null, activeWallet) {
+        value = null
+        val wallet = activeWallet ?: return@produceState
+        container.database.platformP2pqkhAddressDao().observeByWallet(wallet.walletId)
+            .map { rows -> rows.map { it.addressHash.toHex() }.toSet() }
+            .distinctUntilChanged()
+            .collectLatest { stored ->
+                readUntilComplete(
+                    stored = stored,
+                    read = {
+                        // Unused ones first: the one the wallet offers to receive at is unused.
+                        wallet.p2pqkhAddresses().sortedBy { it.isUsed }
+                            .map { it.address.hash.toHex() to it.address.bech32m }
+                    },
+                ) { value = it }
+            }
+    }
+    val watched = remember(classical, postQuantum) {
+        postQuantum?.let { WatchedAddresses.of(it.getOrDefault(emptyList()), classical) }
+    }
 
+    val walletChoice = remember(activeWallet, watched, postQuantum) {
+        // Not without the post-quantum ones: such a stream would miss every credit.
+        watched?.all?.takeIf { it.isNotEmpty() && postQuantum?.isSuccess == true }
+            ?.let { list -> activeWallet?.let { LiveFilterChoice.WalletAddresses(it.walletIdHex, list) } }
+    }
     val choice: LiveFilterChoice? = when {
-        useAddresses -> activeWallet?.takeIf { addresses.isNotEmpty() }?.let {
-            LiveFilterChoice.WalletAddresses(it.walletIdHex, addresses)
-        }
+        useAddresses -> walletChoice
         contractId.isNotBlank() -> LiveFilterChoice.Documents(
             contractId.trim(),
             documentType.trim().ifEmpty { null },
@@ -369,12 +512,34 @@ fun LiveEventsScreen(navController: NavHostController) {
                     )
                     LabeledContent(
                         "Platform addresses",
-                        addresses.size.toString(),
+                        when {
+                            activeWallet == null -> "None"
+                            watched == null -> "Reading…"
+                            else -> watched.summary
+                        },
                         modifier = Modifier.testTag("liveEvents.walletAddressesText"),
                     )
+                    val notes = walletAddressNotes(
+                        watched = watched,
+                        postQuantumError = postQuantum?.exceptionOrNull()?.let { it.message ?: it.toString() },
+                        // Also when the wallet was removed; not while its addresses are being read.
+                        earlierListSize = (state.watching as? LiveFilterChoice.WalletAddresses)?.takeIf {
+                            running && (activeWallet == null || postQuantum?.isSuccess == true) &&
+                                it.storeKey(network.networkName) != choice?.storeKey(network.networkName)
+                        }?.addresses?.size,
+                    )
+                    if (notes.isNotEmpty()) {
+                        Text(
+                            notes.joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("liveEvents.walletAddressesNote"),
+                        )
+                    }
                     Text(
                         "Names every listed address to the nodes streamed from, so they learn " +
-                            "the addresses belong together.",
+                            "the addresses belong together. A saved height counts for this very " +
+                            "list of addresses only.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {

@@ -34,9 +34,7 @@ fn spawn_platform_address_pass(coordinator: Arc<PlatformAddressSyncManager>) {
     tokio::spawn(async move { coordinator.sync_now().await });
 }
 
-fn spawn_identity_pass<P: PlatformWalletPersistence + 'static>(
-    coordinator: Arc<IdentitySyncManager<P>>,
-) {
+fn spawn_identity_pass(coordinator: Arc<IdentitySyncManager>) {
     tokio::spawn(async move { coordinator.sync_now().await });
 }
 
@@ -75,7 +73,7 @@ fn spawn_pending_operations_pass<P: PlatformWalletPersistence + 'static>(
 #[test]
 fn should_compile_every_sync_pass_as_a_spawned_task() {
     let _: fn(Arc<PlatformAddressSyncManager>) = spawn_platform_address_pass;
-    let _: fn(Arc<IdentitySyncManager<NoPlatformPersistence>>) = spawn_identity_pass;
+    let _: fn(Arc<IdentitySyncManager>) = spawn_identity_pass;
     let _: fn(Arc<DashPaySyncManager>) = spawn_dashpay_pass;
     let _: fn(Arc<DpnsSyncManager>) = spawn_dpns_pass;
     #[cfg(feature = "shielded")]

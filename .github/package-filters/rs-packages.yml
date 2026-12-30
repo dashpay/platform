@@ -261,6 +261,12 @@ rs-unified-sdk-jni:
   - *platform_wallet_ffi
   - *sdk_ffi
 
+shielded-wallet-ffi:
+  - .github/workflows/tests*
+  - packages/rs-shielded-wallet-ffi/**
+  - *platform_wallet
+  - packages/rs-platform-wallet-storage/**
+
 wasm-drive-verify:
   - .github/workflows/tests*
   - packages/wasm-drive-verify/**
@@ -278,6 +284,11 @@ check-features:
 sdk-address-scan-tests:
   - .github/workflows/tests*
   - packages/rs-sdk-address-scan-tests/**
+  - *sdk
+
+platform-test-suite:
+  - .github/workflows/tests*
+  - packages/rs-test-suite/**
   - *sdk
 
 platform-wallet-admission-tests:

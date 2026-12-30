@@ -497,10 +497,8 @@ fn should_return_the_sdk_refusal_of_a_filter_count_with_its_class() {
     let (code, message) = error_of(unsafe {
         dash_sdk_subscription_open(sdk, none.as_ptr(), true, 1, std::ptr::null())
     });
-    let expected: DashSDKError = FFIError::SDKError(dash_sdk::Error::Config(String::new())).into();
-    assert_eq!(code, expected.code, "{message}");
+    assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
     assert!(message.contains("1 to 16 filters"), "{message}");
-    unsafe { dash_sdk_error_free(Box::into_raw(Box::new(expected))) };
     destroy_mock_sdk_handle(sdk);
 }
 

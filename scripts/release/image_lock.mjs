@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { metadataAt } from './release_metadata.mjs';
 import { pathToFileURL } from 'node:url';
 import defaultCoreImage from '../../packages/dashmate/configs/defaults/coreImage.js';
 import { firstParty, loadImageLock } from '../../packages/dashmate/src/update/images/lock.js';
@@ -195,28 +196,35 @@ export function expandSeed(directory) {
   return loadImageLock(pathToFileURL(path.resolve(directory) + path.sep));
 }
 
-async function generate(version, directory, digests) {
+export async function generate(version, directory, digests, services = {
+  metadataAt, resolveReleaseSeed, expandSeed, checkEntries,
+}) {
   if (!VERSION.test(version) || digests.length !== 3 || !digests.every((d) => DIGEST.test(d))) { throw new Error('Invalid image tuple'); }
   const target = (name) => path.join(directory, name);
   fs.mkdirSync(directory, { recursive: true });
   const { lock } = loadImageLock();
   lock.flavor = 'deb';
+  const metadata = services.metadataAt(`v${version}`, version);
+  const { protocolVersion, unattended } = JSON.parse(metadata);
+  lock.protocolVersion = protocolVersion;
+  lock.unattended = unattended;
   Object.entries(firstParty).forEach(([service, repo], i) => {
     lock.images[service] = { ref: `${repo}:${version}`, digest: digests[i] };
   });
   const lockBytes = Buffer.from(`${JSON.stringify(lock, null, 2)}\n`);
   if (fs.existsSync(target('image-lock.json'))) {
     if (!fs.readFileSync(target('image-lock.json')).equals(lockBytes)) { throw new Error('Release lock changed on re-entry'); }
-    await resolveReleaseSeed(version, lock, expandSeed(directory).seed);
+    await services.resolveReleaseSeed(version, lock, services.expandSeed(directory).seed);
   } else {
-    const seed = await resolveReleaseSeed(version, lock);
+    const seed = await services.resolveReleaseSeed(version, lock);
     fs.writeFileSync(target('image-core.digest'), `${seed.digest}\n`);
     fs.writeFileSync(target('image-core.payload'), Buffer.from(seed.evidence[0].payload, 'base64'));
     fs.writeFileSync(target('image-core.cosig'), seed.evidence[0].signature);
     fs.writeFileSync(target('image-lock.json'), lockBytes);
-    expandSeed(directory);
+    services.expandSeed(directory);
   }
-  await checkEntries(lock);
+  fs.writeFileSync(target('dashmate-release.json'), metadata);
+  await services.checkEntries(lock);
   for (const [name, repo] of Object.entries(firstParty)) {
     const file = target(`image-${repo.split('/')[1]}.payload`);
     const bytes = payloadFor(repo, lock.images[name].digest, version);

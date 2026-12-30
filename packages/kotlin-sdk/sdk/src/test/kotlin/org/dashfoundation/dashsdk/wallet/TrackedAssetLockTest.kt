@@ -23,6 +23,7 @@ class TrackedAssetLockTest {
             chainLockHeight = if (status == 3) 500 else 0,
             identityRecipient = null,
             identityRecipientUnassigned = false,
+            hasPlatformAddressRecipients = type == 4,
         )
         val native = TrackedAssetLocksNativeResult(
             arrayOf(
@@ -32,6 +33,7 @@ class TrackedAssetLockTest {
                 row(0, 4), // consumed: terminal tombstone, never recoverable
                 row(1, 5), // recovered from chain: user-driven recovery allowed
                 row(2, 6), // drain completed: terminal, never recoverable
+                row(2, 7), // refunded: terminal, never recoverable
                 row(0, 2, txidSize = 31),
             ),
         )
@@ -62,6 +64,7 @@ class TrackedAssetLockTest {
             chainLockHeight = 500,
             identityRecipient = recipient,
             identityRecipientUnassigned = unassigned,
+            hasPlatformAddressRecipients = false,
         )
         val recipient = ByteArray(32) { 0x2A }
         val native = TrackedAssetLocksNativeResult(

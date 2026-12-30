@@ -22,6 +22,18 @@ extension PlatformWalletManager {
         shieldedBalances[walletId]?.accountBalance(account)
     }
 
+    /// What payments that are not settled yet hold of the wallet's shielded
+    /// balance (its ordinary accounts). Not in `ordinaryShieldedBalance`.
+    func heldShieldedCredits(walletId: Data) -> UInt64 {
+        shieldedBalances[walletId]?.ordinaryReservedCredits ?? 0
+    }
+
+    /// What payments that are not settled yet hold of one shielded account.
+    /// Not in `spendableShieldedCredits`.
+    func heldShieldedCredits(walletId: Data, account: UInt32) -> UInt64 {
+        shieldedBalances[walletId]?.accountReservedCredits(account) ?? 0
+    }
+
     /// The total of the wallets' shielded balances.
     func networkShieldedTotal(walletIds: some Sequence<Data>) -> NetworkShieldedTotal {
         NetworkShieldedTotal(walletIds.map { ordinaryShieldedBalance(walletId: $0) })

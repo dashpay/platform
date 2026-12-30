@@ -1940,7 +1940,12 @@ async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() 
         public_note: None,
         group: None,
     };
-    let error = ResolvedBatch::resolve(&sdk, OWNER, vec![token(1), token(2)])
+    let cap = sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = (1..=u64::from(cap) + 1).map(token).collect();
+    let error = ResolvedBatch::resolve(&sdk, OWNER, items)
         .await
         .unwrap_err();
     // The refusal the builder's count check gives, before any read.

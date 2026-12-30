@@ -315,6 +315,36 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
 }
 
 /**
+ * Withdraw everything as above, with a limit on the fee: [maxFeeCredits] is
+ * normally the [P2pqkhWithdrawalPreflight.estimatedFee] the user saw. Rust
+ * plans the withdrawal again when it runs, and one that would keep more for
+ * its fee throws
+ * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AddressFeeAboveLimit]
+ * with nothing signed or sent. The signer and the mnemonic resolver are those
+ * of the manager this wallet came from. Port of the `maxFeeCredits` argument of Swift's
+ * `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
+ */
+suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
+    accountIndex: Int,
+    coreAddress: String,
+    coreFeePerByte: Int,
+    maxFeeCredits: Long,
+): List<ManagedPlatformWallet.UpdatedBalance> = gate.opReturningCompletedResult {
+    val blob = mapNativeErrors {
+        P2pqkhNative.withdrawWithinFeeLimit(
+            handle,
+            accountIndex,
+            coreAddress,
+            coreFeePerByte,
+            maxFeeCredits,
+            checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }(),
+            checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }(),
+        )
+    }
+    readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }
+}
+
+/**
  * Withdraw the credits [inputs] name, each from the address its row names,
  * P2PQKH or P2PKH, to [coreAddress]. The first input in canonical address
  * order (P2PKH before P2PQKH) must hold the Platform fee on top. Port of

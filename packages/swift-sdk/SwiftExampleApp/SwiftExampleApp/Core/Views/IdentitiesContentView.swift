@@ -19,19 +19,8 @@ struct IdentitiesContentView: View {
     /// `ContractsTabView`.
     private let network: Network
     @Query private var identities: [PersistentIdentity]
-    /// All tracked asset locks across wallets. Filtered into
-    /// "resumable" rows by `crossWalletResumableLocks` — identity-
-    /// funding types only (`fundingTypeRaw` in `0...2`), status in
-    /// `1...3` (Broadcast through ChainLocked), and no
-    /// `PersistentIdentity` / in-flight controller at the same
-    /// `(walletId, identityIndex)` slot — so the orphan-lock-after-
-    /// crash case surfaces as a tappable Resume row. Sorted newest-
-    /// first by `updatedAt` so the most recent unfinished
-    /// registration sits at the top of the section.
-    @Query(sort: [SortDescriptor(\PersistentAssetLock.updatedAt, order: .reverse)])
-    private var allAssetLocks: [PersistentAssetLock]
-    /// All wallets, used purely for the "wallet name" lookup on the
-    /// Resume row label. Cheap query — wallet rows are few and
+    /// All wallets, for the wallet's name on an unfinished asset lock's row
+    /// and the masternodes' network. Cheap query — wallet rows are few and
     /// the matching is on the in-memory array.
     @Query private var allWallets: [PersistentWallet]
     @State private var showingLoadIdentity = false
@@ -42,10 +31,16 @@ struct IdentitiesContentView: View {
     /// an id so the dialog can show the display name / truncated id
     /// without a second fetch.
     @State private var identityPendingRemoval: PersistentIdentity?
-    /// Asset lock the user tapped Resume on. Drives the `.sheet(item:)`
-    /// presentation of a pre-configured `CreateIdentityView`. Cleared
-    /// when the sheet dismisses (SwiftUI nils the binding for us).
-    @State private var resumingAssetLock: PersistentAssetLock?
+    /// The interrupted registration the user tapped Resume on. Drives the
+    /// `.sheet(item:)` presentation of a pre-configured
+    /// `CreateIdentityView`. Cleared when the sheet dismisses (SwiftUI nils
+    /// the binding for us).
+    @State private var resumingRegistration: ResumedRegistration?
+    /// The unfinished lock the user chose to resume in Create Identity, taken
+    /// further once that sheet has closed: one sheet is shown at a time.
+    @State private var resumeAfterCreateIdentity: UnfinishedAssetLocksModel.Row?
+    /// The top-up lock that records no identity, which the user chooses.
+    @State private var assigningTopUp: UnfinishedAssetLocksModel.Row?
     /// Identities vs. Masternodes segment. The segmented control is only
     /// shown when the active network has at least one aggregated
     /// masternode; otherwise the screen is unchanged (Identities only).
@@ -89,7 +84,7 @@ struct IdentitiesContentView: View {
                 masternodesSection
             } else {
             pendingRegistrationsSection
-            resumableRegistrationsSection
+            unfinishedAssetLocksSections
             if identities.isEmpty {
                 Section {
                     VStack(spacing: 12) {
@@ -157,6 +152,8 @@ struct IdentitiesContentView: View {
                 }
             }
             }
+
+            trackedMasternodesSection
         }
         .confirmationDialog(
             removalDialogTitle,
@@ -184,6 +181,14 @@ struct IdentitiesContentView: View {
         .navigationTitle("Identities")
         .navigationDestination(for: PersistentMasternode.self) { masternode in
             MasternodeDetailView(masternode: masternode)
+        }
+        .navigationDestination(for: TrackedMasternodesRoute.self) { route in
+            switch route {
+            case .list:
+                TrackedMasternodesView()
+            case .detail(let proTxHash):
+                TrackedMasternodeDetailView(proTxHash: proTxHash)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -214,27 +219,62 @@ struct IdentitiesContentView: View {
             LoadIdentityView()
                 .environmentObject(platformState)
         }
-        .sheet(isPresented: $showingCreateIdentity) {
-            CreateIdentityView()
+        .sheet(
+            isPresented: $showingCreateIdentity,
+            onDismiss: {
+                guard let row = resumeAfterCreateIdentity else { return }
+                resumeAfterCreateIdentity = nil
+                continueUnfinished(row)
+            }
+        ) {
+            CreateIdentityView(onResumeUnfinished: { resumeAfterCreateIdentity = $0 })
                 .environmentObject(platformState)
         }
-        .sheet(item: $resumingAssetLock) { lock in
-            // Pre-configured resume of an orphan asset lock. Same
-            // view, same code path — the constructor seeds the
-            // four selection `@State`s as initial values so the
-            // form opens already on the "Fund from unused Asset
-            // Lock" step with this specific lock highlighted, and
-            // the user only has to tap "Create Identity".
-            CreateIdentityView(preselectedAssetLock: lock)
+        .sheet(item: $resumingRegistration) { registration in
+            // Same view, same code path as a new identity: the wallet, the
+            // slot and the lock are fixed, and the user only has to tap
+            // "Create Identity".
+            CreateIdentityView(resuming: registration)
                 .environmentObject(platformState)
         }
-        .sheet(isPresented: $showingSearchWallets) {
+        .sheet(item: $assigningTopUp) { row in
+            if let wallet = walletManager.wallet(for: row.walletId) {
+                AssignTopUpRecipientView(
+                    row: row,
+                    wallet: wallet,
+                    network: network,
+                    topUps: walletManager.identityTopUpCoordinator,
+                    onAssigned: {
+                        resumeTopUp(row)
+                        Task { await reloadUnfinishedAssetLocks() }
+                    },
+                    onFailed: { Task { await refreshUnfinishedAssetLocks() } }
+                )
+            }
+        }
+        .sheet(
+            isPresented: $showingSearchWallets,
+            // A top-up lock that waited for its identity may have it now.
+            onDismiss: { Task { await reloadUnfinishedAssetLocks() } }
+        ) {
             SearchWalletsForIdentitiesView()
                 .environmentObject(platformState)
         }
         .refreshable {
+            async let locks: Void = refreshUnfinishedAssetLocks()
             await platformBalanceSyncService.performSync()
+            await locks
         }
+        .modifier(
+            UnfinishedAssetLocksUpdates(
+                registrations: walletManager.registrationCoordinator,
+                topUps: walletManager.identityTopUpCoordinator,
+                model: walletManager.unfinishedAssetLocks,
+                wallets: walletManager.walletsInFixedOrder,
+                identityIds: identities.map(\.identityId),
+                identityLabel: identityLabel
+            )
+        )
         // Refresh the persisted masternode aggregation from Rust when the
         // tab appears. Pure persist step — Rust owns the aggregation
         // (`MasternodeSync.refresh`).
@@ -309,6 +349,18 @@ struct IdentitiesContentView: View {
         }
     }
 
+    /// Way in to the masternodes followed without owning them. Shown in both
+    /// segments and without any wallet masternode, since tracking one needs
+    /// no wallet.
+    private var trackedMasternodesSection: some View {
+        Section {
+            NavigationLink(value: TrackedMasternodesRoute.list) {
+                Label("Tracked Masternodes", systemImage: "eye")
+            }
+            .accessibilityIdentifier("identities.trackedMasternodes")
+        }
+    }
+
     /// "Pending registrations" row group. Surfaces every controller
     /// the `RegistrationCoordinator` is tracking — both in-flight
     /// flows (the user dismissed `CreateIdentityView` but the
@@ -333,141 +385,73 @@ struct IdentitiesContentView: View {
         )
     }
 
-    /// "Resumable Registrations" row group. Surfaces orphan
-    /// `PersistentAssetLock` rows — those at status >= `Broadcast`
-    /// (`statusRaw >= 1`) with no `PersistentIdentity` at the same
-    /// `(walletId, identityIndex)` slot — that the in-memory
-    /// `RegistrationCoordinator` can't know about because its map
-    /// is wiped on app restart. Without this section, an app kill
-    /// mid-registration leaves the user with no surface signal
-    /// that there's an in-flight lock: the lock still lives in
-    /// SwiftData, but the "Pending Registrations" section above
-    /// only reflects the in-memory coordinator state.
-    ///
-    /// Every row now renders a Resume button (see PR #4010): tapping
-    /// opens `CreateIdentityView` pre-configured for the
-    /// `.unusedAssetLock` funding path with this lock pinned.
-    /// - `1` Broadcast: no proof yet — `resume_asset_lock` re-broadcasts
-    ///   the tx and re-enters the finality wait (indefinite ChainLock
-    ///   wait). Without a Resume path a broadcast-but-interrupted lock
-    ///   (app killed mid-wait, or an aged lock whose IS quorum has
-    ///   rotated) would sit forever with no in-app recovery.
-    /// - `2` / `3` InstantSendLocked / ChainLocked: the lock is
-    ///   fund-ready; Resume submits IdentityCreate directly.
-    ///
-    /// Empty when there are no orphan locks; collapses to nothing
-    /// in that case so the rest of the screen isn't pushed down by
-    /// an empty header.
-    /// Wraps the Resumable Registrations section in a dedicated view
-    /// that observes `RegistrationCoordinator` directly. Necessary
-    /// because the section's filter needs to consult **both** the
-    /// SwiftData @Query results AND the coordinator's in-memory
-    /// controller map: an in-flight registration owns its slot
-    /// transiently between `asset-lock-broadcast` and `PersistentIdentity-
-    /// written`, and during that window the orphan-lock anti-join
-    /// alone would let the same slot surface as both "Pending" and
-    /// "Resumable" → user could tap Resume and race a duplicate
-    /// FFI against the original.
-    @ViewBuilder
-    private var resumableRegistrationsSection: some View {
-        ResumableRegistrationsList(
-            coordinator: walletManager.registrationCoordinator,
-            network: network,
-            allAssetLocks: allAssetLocks,
-            allWallets: allWallets,
-            allIdentities: identities,
-            resumingAssetLock: $resumingAssetLock
+    /// The unfinished identity asset locks of the loaded wallets, which the
+    /// in-memory coordinators above cannot know about after a restart. Rust
+    /// says which locks these are and what takes each of them further.
+    private var unfinishedAssetLocksSections: some View {
+        UnfinishedAssetLocksList(
+            model: walletManager.unfinishedAssetLocks,
+            registrations: walletManager.registrationCoordinator,
+            topUps: walletManager.identityTopUpCoordinator,
+            walletLabel: walletLabel,
+            identityLabel: identityLabel,
+            onContinue: continueUnfinished
         )
     }
 
-    /// Pure anti-join across all wallets. A lock is *visible* on the
-    /// Resumable Registrations surface iff
-    /// - `fundingTypeRaw` is in `0...2` (generic identity-resume variants:
-    ///   IdentityRegistration / IdentityTopUp / IdentityTopUpNotBound), AND
-    /// - `statusRaw` is in `1...3` (Broadcast through ChainLocked), AND
-    /// - no `(walletId, identityIndex)` slot is in `usedSlots`.
-    ///
-    /// `usedSlots` is the **union** of two sources of slot
-    /// occupancy (the caller assembles it):
-    /// 1. Persisted `PersistentIdentity` rows — registrations that
-    ///    have completed and written an identity to SwiftData.
-    /// 2. In-memory `RegistrationCoordinator` controllers in
-    ///    `.preparingKeys` or `.inFlight` — registrations whose
-    ///    asset lock has been broadcast but whose identity row
-    ///    hasn't landed yet. Including these prevents a transient
-    ///    window where the same lock would surface here *and* in
-    ///    the in-memory Pending Registrations list, letting the
-    ///    user race a duplicate Resume tap against the original.
-    ///
-    /// The funding-type whitelist keeps every incompatible asset lock
-    /// off this surface. IdentityInvitation (3) is a bearer voucher whose
-    /// key is shared in the invitation link. Generic Resume must not
-    /// consume it into an unrelated local identity and invalidate the
-    /// invitee's claim; only the Invitations reclaim flow may authorize
-    /// that consumption with `consumeInvitationVoucher: true`, and the
-    /// Rust funding resolver enforces the same restriction.
-    /// AssetLockAddressTopUp (4) and
-    /// AssetLockShieldedAddressTopUp (5) target the platform-address and
-    /// shielded-address flows and are tracked by their own surfaces.
-    /// Explicitly whitelisting 0...2 also rejects negative and unknown
-    /// future discriminators fail-closed.
-    ///
-    /// The status floor (`>= 1`, Broadcast) is intentionally low:
-    /// a lock at Broadcast (1) is in mid-handoff — SPV will
-    /// deliver the InstantSendLock shortly and the persister will
-    /// flip it to (2). Hiding (1) entirely would create a UX
-    /// asymmetry where the just-broadcast lock vanishes from the UI
-    /// then reappears seconds later at (2). Since PR #4010 the
-    /// trailing affordance is a Resume button for every row —
-    /// tapping Broadcast re-enters the finality wait via
-    /// `resume_asset_lock`.
-    ///
-    /// `statusRaw == 0` (Built but never broadcast) is filtered
-    /// out: a tight crash window between TX build and broadcast
-    /// with no useful UX action to take.
-    ///
-    /// `statusRaw == 4` (Consumed) is excluded — the terminal state
-    /// set when a lock has already funded an identity. In the happy
-    /// path the anti-join against `PersistentIdentity` would hide a
-    /// Consumed lock anyway (every successful registration writes
-    /// both rows at the same slot), but the local-only
-    /// delete-identity action removes the identity row WITHOUT the
-    /// asset-lock row, which frees the slot in the anti-join.
-    /// Without excluding it, a Consumed lock would re-surface as a
-    /// Resume row that can't advance — `resume_asset_lock` rejects
-    /// Consumed entries with "already Consumed — nothing to resume".
-    ///
-    /// `statusRaw == 5` (RecoveredFromChain) IS admitted. It is not a
-    /// state beyond Consumed despite the higher discriminant: it is
-    /// what the restore scan / chainlock-promotion path writes for a
-    /// lock with proven Core finality and unknown Platform-side
-    /// consumption, and a user-driven Resume is precisely the surface
-    /// allowed to try consuming one. Expressing the predicate as the
-    /// contiguous range `1...3` hid every recovered lock, so an
-    /// identity funded before a restore had no resume row at all.
-    ///
-    /// Generic over `AssetLockResumeRow` so the pure filter is
-    /// unit-testable without a SwiftData container.
-    nonisolated static func crossWalletResumableLocks<R: AssetLockResumeRow>(
-        in locks: [R],
-        usedSlots: Set<UsedSlot>
-    ) -> [R] {
-        locks.filter { lock in
-            guard lock.fundingTypeRaw >= 0 && lock.fundingTypeRaw <= 2 else { return false }
-            guard lock.isVisibleAsResumable else { return false }
-            let slot = UInt32(bitPattern: lock.identityIndexRaw)
-            return !usedSlots.contains(
-                UsedSlot(walletId: lock.walletId, slot: slot)
+    private func refreshUnfinishedAssetLocks() async {
+        await walletManager.unfinishedAssetLocks.refresh(from: walletManager.walletsInFixedOrder)
+    }
+
+    private func reloadUnfinishedAssetLocks() async {
+        await walletManager.unfinishedAssetLocks.reload(from: walletManager.walletsInFixedOrder)
+    }
+
+    /// Opens or starts what Rust says takes the row's lock further.
+    private func continueUnfinished(_ row: UnfinishedAssetLocksModel.Row) {
+        switch row.lock.action {
+        case .registerIdentity:
+            resumingRegistration = ResumedRegistration(row)
+        case .topUpIdentity:
+            resumeTopUp(row)
+        case .loadIdentity:
+            showingSearchWallets = true
+        case .assignRecipient:
+            assigningTopUp = row
+        case .registrationSlotTaken:
+            break
+        }
+    }
+
+    /// Resumes the row's top-up to the identity its lock records. It runs in
+    /// the coordinator, which shows its result when it ends.
+    private func resumeTopUp(_ row: UnfinishedAssetLocksModel.Row) {
+        if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
+            platformState.showError(message: refusal)
+            return
+        }
+        guard let wallet = walletManager.wallet(for: row.walletId) else {
+            platformState.showError(message: "The wallet of this asset lock is not loaded.")
+            return
+        }
+        let outPoint = row.lock.outPoint
+        walletManager.identityTopUpCoordinator.resume(row.id) {
+            try await wallet.resumeTopUpToRecordedRecipient(
+                outPointTxid: outPoint.txid,
+                outPointVout: outPoint.vout
             )
         }
     }
 
-    /// Composite key for the per-`(walletId, identityIndex)`
-    /// anti-join. Public visibility so unit tests in the same
-    /// module can build the set directly.
-    struct UsedSlot: Hashable {
-        let walletId: Data
-        let slot: UInt32
+    private func walletLabel(for walletId: Data) -> String {
+        if let wallet = allWallets.first(where: { $0.walletId == walletId && $0.networkRaw == network.rawValue }) {
+            return wallet.label
+        }
+        return "Wallet \(walletId.prefix(4).map { String(format: "%02x", $0) }.joined())…"
+    }
+
+    private func identityLabel(for identityId: Data) -> String {
+        identities.first { $0.identityId == identityId }?.displayName ?? shortIdentityId(identityId)
     }
 
     /// Short title for the removal confirmation dialog. Uses
@@ -633,200 +617,6 @@ struct IdentitiesContentView: View {
 /// deleted from the device. `reason` is the error the removal call threw.
 struct IdentityLiveWalletRemovalRefused: Error {
     let reason: Error
-}
-
-/// Section view backing the Identities tab's "Resumable Registrations"
-/// surface. Observes `RegistrationCoordinator` (`@ObservedObject`) so
-/// the in-memory controller map is part of the filter input, not just
-/// the SwiftData-backed identity rows: a controller in `.preparingKeys`
-/// or `.inFlight` owns its slot transiently before a `PersistentIdentity`
-/// row exists for it, and during that window the orphan-lock anti-join
-/// would otherwise surface the same slot as both "Pending" and
-/// "Resumable" → a duplicate Resume tap could race a second FFI for
-/// the same outpoint.
-///
-/// Phase-change reactivity within an existing controller is best-
-/// effort. The coordinator's `@Published controllers` dict re-emits
-/// on add/remove but not on phase transitions inside an existing
-/// entry. The two transitions that need re-render are
-/// `.inFlight → .completed` (handled — the persister writes a
-/// `PersistentIdentity` row, the @Query re-fires) and
-/// `.inFlight → .failed` (not handled directly; the row re-surfaces
-/// once the user dismisses the failed Pending entry, which mutates
-/// the dict). The latter delay is acceptable given the explicit
-/// dismiss UX on `.failed` rows.
-private struct ResumableRegistrationsList: View {
-    @ObservedObject var coordinator: RegistrationCoordinator
-    /// Active network. Scopes `allAssetLocks` to wallets on this
-    /// network before the anti-join so locks from another network
-    /// don't leak into the list after a network switch.
-    let network: Network
-    let allAssetLocks: [PersistentAssetLock]
-    let allWallets: [PersistentWallet]
-    let allIdentities: [PersistentIdentity]
-    @Binding var resumingAssetLock: PersistentAssetLock?
-
-    var body: some View {
-        let locks = resumableLocks
-        if !locks.isEmpty {
-            Section("Resumable Registrations (\(locks.count))") {
-                ForEach(locks) { lock in
-                    ResumableRegistrationRow(
-                        lock: lock,
-                        walletLabel: walletDisplayLabel(for: lock.walletId),
-                        onResume: {
-                            resumingAssetLock = lock
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    /// Filter is `anti-join(identity-claimed slots ∪ in-flight slots)`
-    /// over `crossWalletResumableLocks`. The union is the key
-    /// fix: identity rows alone leave a window where the asset
-    /// lock is already broadcast but the registration hasn't
-    /// persisted an identity yet, and during that window the
-    /// row would double-count in both Pending and Resumable.
-    private var resumableLocks: [PersistentAssetLock] {
-        let identitySlots: Set<IdentitiesContentView.UsedSlot> = Set(
-            allIdentities.compactMap { identity in
-                guard let walletId = identity.wallet?.walletId else {
-                    return nil
-                }
-                return IdentitiesContentView.UsedSlot(
-                    walletId: walletId,
-                    slot: identity.identityIndex
-                )
-            }
-        )
-        let activeSlots: Set<IdentitiesContentView.UsedSlot> = Set(
-            coordinator.controllers
-                .filter { _, controller in controller.phase.isActive }
-                .map { (key, _) in
-                    IdentitiesContentView.UsedSlot(
-                        walletId: key.walletId,
-                        slot: key.identityIndex
-                    )
-                }
-        )
-        return IdentitiesContentView.crossWalletResumableLocks(
-            in: networkScopedAssetLocks,
-            usedSlots: identitySlots.union(activeSlots)
-        )
-    }
-
-    /// `allAssetLocks` restricted to wallets on the active network.
-    /// `PersistentAssetLock` carries no `networkRaw` column itself;
-    /// the canonical join is through `walletId` to the parent
-    /// `PersistentWallet.networkRaw` — same pivot `CoreContentView`
-    /// uses. Without this, locks from another network would surface
-    /// as resumable rows after a network switch.
-    private var networkScopedAssetLocks: [PersistentAssetLock] {
-        let raw = network.rawValue
-        let walletIdsOnNetwork = Set(
-            allWallets.lazy
-                .filter { $0.networkRaw == raw }
-                .map(\.walletId)
-        )
-        return allAssetLocks.filter { walletIdsOnNetwork.contains($0.walletId) }
-    }
-
-    private func walletDisplayLabel(for walletId: Data) -> String {
-        if let wallet = allWallets.first(where: { $0.walletId == walletId }) {
-            return wallet.label
-        }
-        let hex = walletId.prefix(4)
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return hex.isEmpty ? "Wallet" : "Wallet \(hex)…"
-    }
-}
-
-/// Single row in the "Resumable Registrations" section. Renders the
-/// lock summary (txid prefix, amount, status, owning wallet, slot)
-/// plus a compact Resume button that fires the caller-supplied
-/// `onResume` closure. Visually matches the row density of
-/// `IdentityRow` and the storage-explorer's `AssetLockStorageListView`
-/// row at `StorageModelListViews.swift:1636`.
-private struct ResumableRegistrationRow: View {
-    let lock: PersistentAssetLock
-    let walletLabel: String
-    let onResume: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Asset Lock \(lock.shortOutPointDisplay)")
-                    .font(.body)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(formatDuffs(lock.amountDuffs))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text("·")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text(lock.statusLabel)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text("·")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    Text("#\(UInt32(bitPattern: lock.identityIndexRaw))")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .monospacedDigit()
-                }
-                Text(walletLabel)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            trailingAffordance
-        }
-        .padding(.vertical, 2)
-    }
-
-    /// Trailing Resume button. Every lock reaching this row is
-    /// `statusRaw` 1...3 (per `crossWalletResumableLocks`) AND — by the
-    /// list's `(walletId, identityIndex)` slot anti-join, which unions
-    /// active-controller slots — is NOT owned by an in-flight
-    /// registration. So every row is a genuinely-orphaned lock with no
-    /// driver, and offering Resume is always safe:
-    /// - InstantSendLocked / ChainLocked (`canFundIdentity`) submits the
-    ///   IdentityCreate as soon as it's tapped.
-    /// - Broadcast (statusRaw 1) has no proof yet; resuming re-enters the
-    ///   finality wait via `resume_asset_lock` (which re-broadcasts the
-    ///   tx, then waits for the ChainLock — guaranteed finality, however
-    ///   long it takes). This previously rendered a permanent spinner,
-    ///   stranding a broadcast-but-interrupted registration lock (app
-    ///   killed mid-wait, or an aged lock whose IS quorum rotated) with
-    ///   no in-app recovery path.
-    ///
-    /// Unlike the address-funding sibling, no `hasActiveFunding` gate is
-    /// needed here: identity locks carry their `identityIndex`, so the
-    /// anti-join excludes the in-flight lock precisely, where the
-    /// address flow (whose lock doesn't know its recipient) cannot.
-    ///
-    /// SwiftData `@Query` re-renders this row as the persister advances
-    /// the lock's status.
-    private var trailingAffordance: some View {
-        Button(action: onResume) {
-            Label("Resume", systemImage: "arrow.clockwise")
-                .labelStyle(.titleAndIcon)
-                .font(.callout)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
-    }
-
-    private func formatDuffs(_ amountDuffs: Int64) -> String {
-        let dash = Double(amountDuffs) / 1e8
-        return String(format: "%g DASH", dash)
-    }
 }
 
 /// One masternode row: type badge (Evonode / Masternode), service IP,

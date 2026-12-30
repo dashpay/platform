@@ -44,6 +44,7 @@ import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.logReference
@@ -63,7 +64,12 @@ import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
+import org.dashfoundation.dashsdk.voting.withCheckedVotingKey
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicLong
 
 /** Effective native persistence contract exposed for initialization diagnostics. */
@@ -86,6 +92,14 @@ data class PlatformWalletPersistenceCapabilities(
         const val DPNS_NAME_STATES: Long = 1L shl 8
         const val TRACKED_ASSET_LOCKS: Long = 1L shl 9
         /**
+         * The masternodes the user follows without owning them are stored
+         * and restored, so they are still tracked after a restart
+         * ([trackedMasternodesAreDurable]). Mirrors
+         * `PersistenceCapabilities::TRACKED_MASTERNODES` (bit 10); aliased to
+         * the bridge's declaration.
+         */
+        const val TRACKED_MASTERNODES: Long = NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
+        /**
          * A stored core changeset's non-empty sweeps are durably applied
          * in order: each swept transaction and its outputs are deleted,
          * each released outpoint of the wallet's own is freed unless a
@@ -96,8 +110,7 @@ data class PlatformWalletPersistenceCapabilities(
          * post-restart funding delivery would credit a coin the network
          * already consumed. Mirrors `PersistenceCapabilities::CORE_SWEEP_REMOVAL`;
          * aliased to the bridge's declaration so the mirror cannot drift
-         * from the bit the handler attests (bit 10, `TRACKED_MASTERNODES`,
-         * is deliberately absent: Android never attests it).
+         * from the bit the handler attests.
          */
         const val CORE_SWEEP_REMOVAL: Long = NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL
         /**
@@ -135,6 +148,18 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
+        /**
+         * The Platform addresses an external Platform-address funding pays
+         * survive store and load with its row. Required before native builds
+         * one ([ManagedPlatformWallet.fundFromAssetLockExternal],
+         * [ManagedPlatformWallet.fundFromAssetLockExternalToDestinations]).
+         * Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19).
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
     }
 }
 
@@ -151,8 +176,10 @@ internal data class PlatformWalletNativeInitialization(
  * No partially-constructed [PlatformWalletManager] exists for callers to
  * close, so every failure path must release the resources created by property
  * initializers above the native bundle. Cleanup mirrors the successful close
- * order: stop Kotlin work, destroy the callback-owning native bundle, then
- * release its resolver/signer dependencies and the persistence executor.
+ * order: stop Kotlin work, destroy the callback-owning native bundle, retire
+ * the pending operation store (whether or not a bundle was created: a create
+ * that failed may have read the store, and nothing else stops its thread),
+ * then release its resolver/signer dependencies and the persistence executor.
  * Cleanup failures are suppressed onto the initialization failure so all
  * resources still receive one close attempt.
  */
@@ -162,6 +189,8 @@ internal fun initializePlatformWalletNativeManager(
     nativePersistenceCapabilitiesVersion: (Long) -> Int,
     nativePersistenceCapabilitiesBits: (Long) -> Long,
     nativeDestroy: (Long) -> Unit,
+    activatePendingOperationStore: () -> Unit,
+    retirePendingOperationStore: () -> Unit,
     cancelScope: () -> Unit,
     closeMnemonicResolver: () -> Unit,
     closeSigner: () -> Unit,
@@ -175,13 +204,22 @@ internal fun initializePlatformWalletNativeManager(
         val managerHandle = nativeManagerHandle(bundle)
         check(managerHandle != 0L) { "nativeManagerHandle returned a zero manager handle" }
 
+        val persistenceCapabilities = PlatformWalletPersistenceCapabilities(
+            version = nativePersistenceCapabilitiesVersion(bundle),
+            bits = nativePersistenceCapabilitiesBits(bundle),
+        )
+
+        // Last, and only once the manager exists: a manager that was refused
+        // (a second one on this SDK) never gets here, so it cannot take the
+        // rows from the live one. Here and not after this function, because
+        // a database that cannot be opened fails it, and what was created
+        // above is then released below.
+        activatePendingOperationStore()
+
         return PlatformWalletNativeInitialization(
             bundle = bundle,
             managerHandle = managerHandle,
-            persistenceCapabilities = PlatformWalletPersistenceCapabilities(
-                version = nativePersistenceCapabilitiesVersion(bundle),
-                bits = nativePersistenceCapabilitiesBits(bundle),
-            ),
+            persistenceCapabilities = persistenceCapabilities,
         )
     } catch (initializationFailure: Throwable) {
         fun cleanup(action: () -> Unit) {
@@ -201,6 +239,7 @@ internal fun initializePlatformWalletNativeManager(
             cleanup { nativeDestroy(bundle) }
             bundle = 0L
         }
+        cleanup(retirePendingOperationStore)
         cleanup(closeMnemonicResolver)
         cleanup(closeSigner)
         cleanup(closePersistenceHandler)
@@ -364,6 +403,22 @@ class PlatformWalletManager(
      */
     val lastPlatformAddressSyncEvent: StateFlow<PlatformAddressSyncPass?> = platformAddressSyncPasses.last
 
+    private val resolvedPendingOperations = PendingOperationResolvedRecorder()
+
+    /**
+     * The last pending operation Rust reported closed, in any wallet of this
+     * manager; null before one and once the manager closes. Port of Swift's
+     * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
+     * again, not a history: an operation closed while no manager ran, and one
+     * the user gave up on, are found by listing. Held in memory only.
+     *
+     * Rust's worker publishes it, so a collector that runs inline on the
+     * publishing thread (`Dispatchers.Unconfined`) and closes the manager
+     * must use [closeSuspending]: the blocking [close] would wait there for
+     * the worker it is running on.
+     */
+    val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
+
     private val _shieldedBalances =
         MutableStateFlow<Map<String, ShieldedBalanceUpdate>>(emptyMap())
 
@@ -523,11 +578,16 @@ class PlatformWalletManager(
             _syncEvents.tryEmit(WalletSyncEvent.ShieldedTreeProgress(leavesCommitted, totalTarget))
         }
 
+        override fun onPendingOperationResolved(row: ByteArray) {
+            resolvedPendingOperations.resolved(row)
+        }
+
         override fun onShieldedBalanceChanged(
             walletId: ByteArray,
             revision: Long,
             status: Int,
             ordinarySpendableCredits: Long,
+            ordinaryReservedCredits: Long,
             ordinaryBalanceEstablished: Boolean,
             accounts: LongArray,
         ) {
@@ -540,6 +600,7 @@ class PlatformWalletManager(
                     revision,
                     status,
                     ordinarySpendableCredits,
+                    ordinaryReservedCredits,
                     ordinaryBalanceEstablished,
                     accounts,
                 )
@@ -627,8 +688,10 @@ class PlatformWalletManager(
                 database = database,
                 privateKeyDeriver = deriver,
                 network = network,
-                recordRemovedIdentityKeys = { deletes ->
-                    walletStorage.withPrivateKeyExclusion { recordPendingIdentityKeyDeletes(deletes) }
+                recordRemovedIdentityKeys = { identityId, deletes ->
+                    walletStorage.withPrivateKeyExclusion {
+                        recordRemovedIdentityKeys(database, identityId, network, deletes)
+                    }
                 },
                 settlePendingKeyDeletesAfterRound = { inFlight ->
                     walletStorage.withPrivateKeyExclusion {
@@ -710,10 +773,13 @@ class PlatformWalletManager(
      * returns or throws, votes still in flight are awaited and the dedicated signer is
      * freed; the voter cannot be used afterwards.
      *
+     * Both overloads consult Rust's recorded voting key rule and, when required, check
+     * the key against Platform and save the answer before opening the signer.
      * The manager's teardown waits for the whole call.
      *
      * @param identifier the identity's `IdentityEntity.votingPrivateKeyIdentifier`, as
      *   [MasternodeVotingKeyStore.store] returned it.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no identity row names [identifier],
      *   no readable voting key is stored under it, or it is not a voting key identifier.
      * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
@@ -733,6 +799,7 @@ class PlatformWalletManager(
      * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
      *
      * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
      *   this manager's network, the row names no voting key, or no readable key is stored
      *   under the one it names.
@@ -743,29 +810,41 @@ class PlatformWalletManager(
         identityId: ByteArray,
         block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
-        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+        val id = identityId.copyOf()
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, id, network.ffiValue)
             ?: throw MasternodeVotingKeyNotStoredException()
-        signWithStoredVotingKey(identifier, block)
+        signWithStoredVotingKey(identifier, block, id)
     }
 
     /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
     private suspend fun <T> signWithStoredVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+        expectedIdentityId: ByteArray? = null,
     ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
-        val votingAddress = try {
-            keys.votingAddressOf(identifier)
+        val identityId = try {
+            keys.identityIdOf(identifier)
         } catch (_: IllegalArgumentException) {
             throw MasternodeVotingKeyNotStoredException()
         }
-        // An entry no identity row names is not a loaded voter (a clear or an interrupted
-        // write left it), however readable it is.
-        if (!database.identityDao().existsByVotingPrivateKeyIdentifier(identifier) ||
-            !keys.isStored(identifier)
-        ) {
+        if ((expectedIdentityId != null && !identityId.contentEquals(expectedIdentityId)) || !keys.isStored(identifier)) {
             throw MasternodeVotingKeyNotStoredException()
         }
+        return withCheckedVotingKey(
+            database, identityId, network.ffiValue, identifier, MasternodeVotingKeyRules.Native,
+            sdk.voting::checkMasternodeVotingKey,
+        ) { hash, address ->
+            withVotingSigner(identifier, hash, address.bytes, block)
+        }
+    }
+
+    private suspend fun <T> withVotingSigner(
+        identifier: String,
+        proTxHash: ByteArray?,
+        votingAddress: ByteArray,
+        block: suspend (MasternodeVotingSigner) -> T,
+    ): T {
         // Bound to the one voting key: no fallback to wallet keys, no platform address
         // derivation, and no invalidation hook (that bookkeeping is for wallet keys).
         val dedicated = KeystoreSigner.forBoundKey(
@@ -773,7 +852,7 @@ class PlatformWalletManager(
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
         return try {
-            val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
+            val voter = MasternodeVotingSigner.create(votingAddress, dedicated, network, proTxHash)
             try {
                 block(voter)
             } finally {
@@ -1137,7 +1216,11 @@ class PlatformWalletManager(
      * ← the identity slice of `ManagedPlatformWallet.swift`.
      */
     val identityRegistration: org.dashfoundation.dashsdk.identity.IdentityRegistration =
-        org.dashfoundation.dashsdk.identity.IdentityRegistration(teardownGate)
+        org.dashfoundation.dashsdk.identity.IdentityRegistration(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Identity credit-movement bridge — transfer / withdraw / top-up.
@@ -1146,7 +1229,11 @@ class PlatformWalletManager(
      * slice of `ManagedPlatformWallet.swift`.
      */
     val identityCredits: org.dashfoundation.dashsdk.credits.IdentityCredits =
-        org.dashfoundation.dashsdk.credits.IdentityCredits(teardownGate)
+        org.dashfoundation.dashsdk.credits.IdentityCredits(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Rust-authoritative tracked locks eligible for generic identity
@@ -1172,7 +1259,11 @@ class PlatformWalletManager(
      * wallet handle + [signerHandle] into each call.
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
-        org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+        org.dashfoundation.dashsdk.identity.IdentityUpdates(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Review, sign and submit a state transition an app built (App Connect
@@ -1223,15 +1314,30 @@ class PlatformWalletManager(
 
     // ── Native manager bundle ─────────────────────────────────────────
 
+    /**
+     * Where Rust keeps this manager's pending operations: Room, so that a
+     * restart still knows them. Rust owns the reference it is given; the
+     * store answers from [PendingOperationRowStore.activate] to
+     * [PendingOperationRowStore.retire].
+     */
+    private val pendingOperationStore = PendingOperationRowStore(database, network)
+
     private val nativeInitialization = initializePlatformWalletNativeManager(
         nativeCreate = {
-            WalletManagerNative.nativeCreate(sdk.handle, persistenceHandler, eventBridge)
+            WalletManagerNative.nativeCreate(
+                sdk.handle,
+                persistenceHandler,
+                eventBridge,
+                pendingOperationStore,
+            )
         },
         nativeManagerHandle = WalletManagerNative::nativeManagerHandle,
         nativePersistenceCapabilitiesVersion =
             WalletManagerNative::nativePersistenceCapabilitiesVersion,
         nativePersistenceCapabilitiesBits = WalletManagerNative::nativePersistenceCapabilitiesBits,
         nativeDestroy = WalletManagerNative::nativeDestroy,
+        activatePendingOperationStore = pendingOperationStore::activate,
+        retirePendingOperationStore = pendingOperationStore::retire,
         cancelScope = scope::cancel,
         closeMnemonicResolver = mnemonicResolver::close,
         closeSigner = signer::close,
@@ -1317,6 +1423,17 @@ class PlatformWalletManager(
      * @throws IllegalArgumentException for [MnemonicStorage.HOST_HELD] without
      *   [createDefaultAccounts]; nothing is created.
      *
+     * @param passphrase the wallet's optional BIP-39 passphrase (the "25th
+     *   word"), taken as typed. `null` and `""` create the wallet the phrase
+     *   has without one; any other value creates a different wallet with a
+     *   different id (`Mnemonic.walletId(mnemonic, passphrase, network)`).
+     *   It is kept with the phrase, where [mnemonicStorage] says: stored with
+     *   it ([WalletStorage.storeMnemonic]) or held with it in memory, and
+     *   every derivation and signature of the wallet reads both. Rust refuses
+     *   a passphrase of 1024 UTF-8 bytes or more, and one with a NUL is
+     *   refused before the create, as `DashSdkError.InvalidParameter`. Port of
+     *   Swift `createWallet(mnemonic:passphrase:...)`.
+     *
      * Holds [walletLifecycleLock] for the whole call, rollback included, so a
      * [removeWallet] on any manager of the process waits for it and then
      * sees the rows it wrote.
@@ -1327,6 +1444,7 @@ class PlatformWalletManager(
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
         mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
+        passphrase: String? = null,
     ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
         require(!hostHeld || createDefaultAccounts) {
@@ -1336,9 +1454,9 @@ class PlatformWalletManager(
         // store, or in memory for a host that stores it itself.
         suspend fun keepMnemonic(walletId: ByteArray) {
             if (hostHeld) {
-                walletStorage.holdMnemonic(walletId, mnemonic)
+                walletStorage.holdMnemonic(walletId, mnemonic, passphrase)
             } else {
-                walletStorage.storeMnemonic(walletId, mnemonic)
+                walletStorage.storeMnemonic(walletId, mnemonic, passphrase)
             }
         }
         // Fail-fast pre-check BEFORE the native create: on a locked device
@@ -1361,9 +1479,10 @@ class PlatformWalletManager(
         val outHandle = LongArray(1)
         val walletId = ByteArray(32)
         mapNativeErrors {
-            WalletManagerNative.createWalletFromMnemonicWithBirthHeight(
+            WalletManagerNative.createWalletFromMnemonicWithPassphrase(
                 managerHandle,
                 mnemonic,
+                passphrase,
                 network.ffiValue,
                 createDefaultAccounts,
                 birthHeight != null,
@@ -1379,6 +1498,8 @@ class PlatformWalletManager(
             handle = outHandle[0],
             walletId = walletId,
             gate = teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
         )
         var mnemonicStored = false
         try {
@@ -1477,9 +1598,10 @@ class PlatformWalletManager(
                     }
                 } else {
                     "the mnemonic could NOT be stored either — this exception " +
-                        "carries the phrase as the last remaining copy; back it " +
-                        "up now, then re-import it or remove the wallet via " +
-                        "removeWallet"
+                        "carries the phrase, and the passphrase of a wallet " +
+                        "created with one, as the last remaining copy; back " +
+                        "both up now, then re-import them or remove the wallet " +
+                        "via removeWallet"
                 }
                 // Typed, and — in the both-writes-and-both-deletes-failed
                 // corner — carrying the phrase itself: the caller's local is
@@ -1489,6 +1611,7 @@ class PlatformWalletManager(
                     walletId = walletId,
                     mnemonicStored = mnemonicStored,
                     mnemonic = if (mnemonicStored) null else mnemonic,
+                    passphrase = if (mnemonicStored) null else passphrase?.takeIf { it.isNotEmpty() },
                     message = "createWallet failed and its rollback could not delete the " +
                         "persisted rows for wallet ${walletId.toHex()}; $disposition",
                     cause = t,
@@ -1750,6 +1873,8 @@ class PlatformWalletManager(
                 handle = handle,
                 walletId = walletId,
                 gate = teardownGate,
+                managerSignerHandle = { signerHandle },
+                managerMnemonicResolverHandle = { mnemonicResolverHandle },
             )
             restored.add(managed)
             // Publish into [wallets] BEFORE unlocking (Swift's per-wallet
@@ -2463,6 +2588,13 @@ class PlatformWalletManager(
      * SQLite handle can't be repointed mid-flight). Must run before any
      * [bindShielded]. Only meaningful on a shielded build ([Sdk.hasShielded]);
      * the native entry point is absent otherwise and this throws.
+     *
+     * The same file keeps the atomic batches the manager's wallets sign. From
+     * this call on `executeBatch`, `listPendingBatches`, `retryPendingBatch` and
+     * `resolvePendingBatch` work for every wallet of the manager, the ones
+     * created or loaded later included, with no [bindShielded] and no seed.
+     * Before it they fail with native code 110
+     * (`DashSdkError.PlatformWallet.PendingBatchStoreUnavailable`).
      */
     suspend fun configureShielded(dbPath: String) = withContext(Dispatchers.IO) {
         require(dbPath.isNotBlank()) { "dbPath must not be blank" }
@@ -2565,7 +2697,10 @@ class PlatformWalletManager(
      * shielded builders carve fees with), so the preview can't drift from
      * the fee the consensus gate validates even when the connected network
      * hasn't activated the client's latest protocol version yet. No
-     * network round-trip. A single-note spend with change is
+     * network round-trip: configuring the shielded pool learns the network's
+     * version in the background, and an estimate read before that, or
+     * offline, is priced at the version the SDK starts from and can be
+     * lower. A single-note spend with change is
      * `numActions = 2`.
      */
     suspend fun estimateShieldedFee(
@@ -3453,6 +3588,32 @@ class PlatformWalletManager(
         )
     }
 
+    /**
+     * The shielded payments the wallet identity [identityId] of [walletId]
+     * received in its own account, spent ones included, each with the contact
+     * whose address was paid. Port of Swift's
+     * `PlatformWalletManager.receivedShieldedPayments`. Reads local state only.
+     *
+     * The contact is whom the address was given to, not who paid. After an app
+     * start the wallet knows the address of the newest request to each contact,
+     * and those of earlier requests through a key exchange once the contact
+     * requests through key exchanges were read.
+     *
+     * Throws as [shieldedIdentityBalance] does:
+     * [DashSdkError.PlatformWallet.ShieldedBalanceBusy] says to keep what was
+     * read last and read again later, any other error is a failure to show.
+     */
+    suspend fun receivedShieldedPayments(
+        walletId: ByteArray,
+        identityId: ByteArray,
+    ): ReceivedShieldedPayments = teardownGate.op {
+        decodeReceivedShieldedPayments(
+            mapNativeErrors {
+                FundingNative.receivedShieldedPayments(managerHandle, walletId, identityId)
+            },
+        )
+    }
+
     // ── Shielded outgoing spends (types 16/17/19) ──────────────────────
     //
     // Manager-handle FFI calls like the funding submits above; each signs
@@ -4157,7 +4318,8 @@ class PlatformWalletManager(
      * What a token pool spend of [kind] moving [amount] would take from
      * [account]'s notes, chosen as the spend chooses them: the fee in
      * credits (paid from the credit pool) and the token and credit note
-     * counts. Local state only: no network read, nothing reserved, no seed.
+     * counts. Local notes, priced at the network's protocol version, which one
+     * proved read learns first when it is not known yet. Nothing reserved, no seed.
      * Throws Rust's refusal when the spend would be refused on these notes
      * (a zero amount, too few tokens, too few credits for the fee, too many
      * notes); a form shows that message in place of the fee.
@@ -4372,7 +4534,14 @@ class PlatformWalletManager(
      * either as a reason to read again after an unlock.
      *
      * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
-     * protocol version 16. What was tracked before an error stays tracked.
+     * protocol version 16, and
+     * [DashSdkError.PlatformWallet.SigningKeyUnavailable] when no recovery
+     * phrase of the wallet is stored on this device: the wallet knows the
+     * requests it sent by a key that comes from it, so reading again does not
+     * help. What was tracked before an error stays tracked, the requests
+     * received included. An identity whose request was not saved
+     * ([Dashpay.KeyExchangeContactSyncResult.unpersistedIdentityCount]) counts
+     * as not read.
      * Port of Swift's
      * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
      * here on the manager so the key is only ever kept in the storage
@@ -5010,7 +5179,13 @@ class PlatformWalletManager(
      * Calling it for a wallet with a stored mnemonic is allowed: the held
      * phrase is then the one read, from memory, until [lockWallet].
      *
-     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
+     * [passphrase] is the wallet's BIP-39 passphrase (`null` or `""` for
+     * none): the phrase and the passphrase are checked and held together, so
+     * a passphrase wallet is unlocked only with both. Text that is not
+     * well-formed UTF-16 is refused with [IllegalArgumentException], as
+     * [createWallet] refuses it.
+     *
+     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:passphrase:)`.
      *
      * @throws DashSdkError when the phrase is refused or the check cannot run.
      * @throws IllegalArgumentException when [managed] is not a wallet this
@@ -5019,7 +5194,11 @@ class PlatformWalletManager(
      *   [lockWallet], [removeWallet] or close that ran during the call dropped
      *   the phrase again before the unlock finished.
      */
-    suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
+    suspend fun unlockWalletWithMnemonic(
+        managed: ManagedPlatformWallet,
+        mnemonic: String,
+        passphrase: String? = null,
+    ) {
         walletLifecycleLock.withLock {
             // One gated operation around the check AND the hold: the wallet
             // handle belongs to the caller's scope (as for the verify in
@@ -5030,7 +5209,7 @@ class PlatformWalletManager(
                 require(_wallets.value[managed.walletIdHex] === managed) {
                     "the wallet is not loaded in this manager"
                 }
-                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic, passphrase) { candidate ->
                     val resolver = MnemonicNative.createResolver(candidate)
                     try {
                         mapNativeErrors {
@@ -5256,6 +5435,7 @@ class PlatformWalletManager(
             _shieldedBalances.value = emptyMap()
         }
         platformAddressSyncPasses.close()
+        resolvedPendingOperations.close()
         // Stop the progress poll loops + event fan-out scope before teardown
         // so no collector touches a destroyed handle.
         progressPollJob?.cancel()
@@ -5289,6 +5469,11 @@ class PlatformWalletManager(
 
             // Destroy the native manager (shutdown + free contexts).
             WalletManagerNative.nativeDestroy(bundle)
+
+            // A native worker that outlived the destroy still holds the
+            // store: from here its calls are refused, so it cannot write
+            // into rows the next manager uses.
+            runCatching { pendingOperationStore.retire() }
 
             // Now safe to release the resolver / signer bridges.
             runCatching { mnemonicResolver.close() }
@@ -5425,27 +5610,37 @@ internal suspend fun isGenuineWatchOnly(
 }
 
 /**
- * Decode the tagged shielded-create payload the JNI returns:
- * `[tag || identity_id[32] || delivery || retryable || diagnostic_utf8...]`.
+ * Decode the tagged shielded-create payload the JNI returns
+ * (`shielded_create_payload` in `rs-unified-sdk-jni/src/funding.rs`):
+ * `[0 || identity_id[32] || delivery || retryable]`, or
+ * `[4 || identity_id[32] || delivery || retryable || consensus_code_le[4] ||
+ * consensus_kind || platform_refusal || diagnostic_utf8...]`.
  *
  * - tag 0 → returns the 32-byte identity id (success). An earlier native
  *   library's 33-byte success (no delivery and retry bytes) is a success too.
- * - any other tag than 0 and 2 is an earlier native library's unconfirmed
+ * - tag 3 is an earlier native library's unconfirmed result without the
+ *   Platform refusal byte: read like tag 4, its diagnostic from byte 40 and
+ *   [DashSdkError.isPlatformRefusal] `false`.
+ * - tag 2 is an earlier native library's unconfirmed result without the
+ *   consensus bytes either: read like tag 3, its diagnostic from byte 35.
+ * - any other tag than 0, 2, 3 and 4 is an older library's unconfirmed
  *   result, `[1 || identity_id[32] || diagnostic_utf8...]`: it throws
  *   [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed] with the id, the
  *   diagnostic from byte 33, no delivery class and no retry, so a stale
  *   `.so` never turns diagnostic bytes into retry permission.
- * - tag 2 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
- *   carrying the id AND the native diagnostic from bytes 35.. (the
+ * - tag 4 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
+ *   carrying the id AND the native diagnostic from bytes 41.. (the
  *   underlying DAPI / result-proof confirmation failure); an empty
  *   diagnostic falls back to a generic message. The C ABI writes the id
- *   on the unconfirmed outcome too — the identity may already be live,
+ *   on the unconfirmed outcome too: the identity may already be live,
  *   so the caller must hold the derivation slot instead of retrying.
  *   `delivery` is the native result's `PlatformWalletFFIPaymentDelivery`
- *   discriminant and `retryable` its retry (`0|1`); both reach
- *   [DashSdkError.delivery] and [DashSdkError.isRetryable] through a
- *   [DashSDKException] cause built from the native values, as on every
- *   other platform-wallet error.
+ *   discriminant, `retryable` its retry (`0|1`) and `platform_refusal` its
+ *   Platform refusal marker (`0|1`); they reach [DashSdkError.delivery],
+ *   [DashSdkError.isRetryable] and [DashSdkError.isPlatformRefusal], and a
+ *   node's refusal (code 0 without one) [DashSdkError.consensusError],
+ *   through a [DashSDKException] cause built from the native values, as on
+ *   every other platform-wallet error.
  *
  * Extracted from [PlatformWalletManager.shieldedIdentityCreateFromPool]
  * so the codec boundary is unit-testable without the native library
@@ -5457,9 +5652,18 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
     val identityId = packed.copyOfRange(1, 33)
     val tag = packed[0].toInt()
     if (tag == 0) return identityId
-    val current = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
-    check(!current || packed.size >= 35) { "expected >=35-byte unconfirmed payload, got ${packed.size}" }
-    val diagnosticStart = if (current) 35 else 33
+    val withRefusal = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    val withConsensus = withRefusal || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL
+    val withClass = withConsensus || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS
+    val diagnosticStart = when {
+        withRefusal -> 41
+        withConsensus -> 40
+        withClass -> 35
+        else -> 33
+    }
+    check(packed.size >= diagnosticStart) {
+        "expected >=$diagnosticStart-byte unconfirmed payload, got ${packed.size}"
+    }
     val diagnostic = if (packed.size > diagnosticStart) {
         packed.copyOfRange(diagnosticStart, packed.size).decodeToString()
     } else {
@@ -5471,16 +5675,30 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
         cause = DashSDKException(
             code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + SHIELDED_BROADCAST_UNCONFIRMED_CODE,
             message = diagnostic,
-            consensusCode = 0,
-            consensusKind = 0,
-            paymentDelivery = if (current) packed[33].toInt() and 0xFF else 0,
-            retryable = current && packed[34].toInt() != 0,
+            consensusCode = if (withConsensus) {
+                ByteBuffer.wrap(packed, 35, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            } else {
+                0
+            },
+            consensusKind = if (withConsensus) packed[39].toInt() else 0,
+            paymentDelivery = if (withClass) packed[33].toInt() and 0xFF else 0,
+            retryable = withClass && packed[34].toInt() != 0,
+            platformRefusal = withRefusal && packed[40].toInt() != 0,
         ),
     )
 }
 
-/** The unconfirmed tag of the payload that carries the delivery and retry bytes. */
-private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 2
+/**
+ * The unconfirmed tag of the payload that carries the delivery, retry,
+ * consensus and Platform refusal bytes.
+ */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 4
+
+/** The earlier unconfirmed tag, whose diagnostic follows the consensus bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL = 3
+
+/** The earlier unconfirmed tag, whose diagnostic follows the delivery and retry bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS = 2
 
 /** `ErrorShieldedBroadcastUnconfirmed`, the native code the unconfirmed tag stands for. */
 private const val SHIELDED_BROADCAST_UNCONFIRMED_CODE = 17

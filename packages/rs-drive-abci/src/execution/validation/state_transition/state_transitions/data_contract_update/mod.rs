@@ -2666,9 +2666,12 @@ mod tests {
 
             assert_matches!(
                 processing_result.execution_results().as_slice(),
-                [UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::MissingDefaultLocalizationError(_)
-                ))]
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::MissingDefaultLocalizationError(
+                        _
+                    )),
+                    ..
+                }]
             );
 
             platform
@@ -2685,7 +2688,7 @@ mod tests {
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
             let (identity, signer, key) =
-                setup_identity(&mut platform, 1234, dash_to_credits!(0.1));
+                setup_identity(&mut platform, 1234, dash_to_credits!(1.0));
             let platform_state = platform.state.load();
             let platform_version = PlatformVersion::latest();
 
@@ -2761,9 +2764,12 @@ mod tests {
 
             assert_matches!(
                 result.execution_results().as_slice(),
-                [UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::GroupPositionDoesNotExistError(_)
-                ))]
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::GroupPositionDoesNotExistError(
+                        _
+                    )),
+                    ..
+                }]
             );
         }
 
@@ -2773,7 +2779,7 @@ mod tests {
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
             let (identity, signer, key) =
-                setup_identity(&mut platform, 1234, dash_to_credits!(0.1));
+                setup_identity(&mut platform, 1234, dash_to_credits!(1.0));
             let platform_state = platform.state.load();
             let platform_version = PlatformVersion::latest();
 
@@ -2862,9 +2868,12 @@ mod tests {
 
             assert_matches!(
                 result.execution_results().as_slice(),
-                [UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::InvalidTokenDistributionFunctionDivideByZeroError(_)
-                ))]
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::InvalidTokenDistributionFunctionDivideByZeroError(_)
+                    ),
+                    ..
+                }]
             );
         }
 
@@ -2874,7 +2883,7 @@ mod tests {
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
             let (identity, signer, key) =
-                setup_identity(&mut platform, 1234, dash_to_credits!(0.1));
+                setup_identity(&mut platform, 1234, dash_to_credits!(1.0));
             let platform_state = platform.state.load();
             let platform_version = PlatformVersion::latest();
 
@@ -2953,9 +2962,10 @@ mod tests {
 
             assert_matches!(
                 result.execution_results().as_slice(),
-                [UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::UnsupportedFeatureError(_)
-                ))]
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(BasicError::UnsupportedFeatureError(_)),
+                    ..
+                }]
             );
         }
 
@@ -3168,9 +3178,12 @@ mod tests {
 
             assert_matches!(
                 processing_result.execution_results().as_slice(),
-                [UnpaidConsensusError(ConsensusError::BasicError(
-                    BasicError::NewTokensDestinationIdentityOptionRequiredError(_)
-                ))]
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::NewTokensDestinationIdentityOptionRequiredError(_)
+                    ),
+                    ..
+                }]
             );
 
             platform

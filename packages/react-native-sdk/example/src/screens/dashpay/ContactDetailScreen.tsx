@@ -1,8 +1,9 @@
 /**
  * DashPay > Contact (pushed from Contacts and requests): the owner's private
  * alias, note and hidden flag for one established contact (hide and unhide
- * here), the payment history with the contact, and sending Dash to them, as
- * the reference apps' contact detail does.
+ * here), a new private address for the contact (`RotationSection`), the payment
+ * history with them, and sending Dash to them, as the reference apps' contact
+ * detail does.
  *
  * The session identity is ours. The contact's profile and its private
  * details are on DashPay > Profiles and DashPay sync (`getContactProfile`)
@@ -23,11 +24,18 @@ import type {
   StoredDashPayPayment,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { ChoiceField, Section, TextField } from '../../components/fields';
+import {
+  Button,
+  ChoiceField,
+  Section,
+  TextField,
+} from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
+import { RotationSection, useContactCheck } from './RotationSection';
+import { Buttons } from './ContactRequestParts';
 import { Rows } from './Rows';
 
 const DIRECTIONS = ['sent', 'received'];
@@ -52,6 +60,9 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     [payments, contactId],
   );
 
+  const pair = { managerId, walletId, identityId, contactId: contactId.trim() };
+  const { isChecking, check } = useContactCheck(pair);
+
   const [amountDuffs, setAmountDuffs] = useState('');
   const [memo, setMemo] = useState('');
 
@@ -59,7 +70,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Contact"
-        note="The contact this screen is about. The session's identityId is ours."
+        note="The contact this screen is about. The session's identityId is ours. Check asks the wallet how your latest request to them went: where it went through a key exchange, Private address follows below."
       >
         <TextField
           testID="contact-contactId-input"
@@ -67,10 +78,21 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           value={contactId}
           onChangeText={setContactId}
         />
+        <Buttons>
+          <Button
+            testID="dashpay.detail.rotate.check"
+            title="Check"
+            disabled={isChecking}
+            onPress={check}
+          />
+        </Buttons>
       </Section>
+
+      <RotationSection pair={pair} isChecking={isChecking} />
 
       <Action
         call="setContactInfo"
+        pays
         note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
         run={() =>
           setContactInfo(
@@ -148,6 +170,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="sendDashPayPayment"
+        pays
         note="Uses managerId, walletId and identityId (fromIdentityId). On Core, from the wallet's funds. A rejection with delivery maybeSent, or a null result (Android), may have been sent: do not send again; refresh the payments above."
         run={() =>
           sendDashPayPayment(

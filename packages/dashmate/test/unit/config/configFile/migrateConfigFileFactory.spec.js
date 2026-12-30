@@ -53,6 +53,8 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.10')) delete options.core.local;
+
       if (semver.lt(release, '5.2.0-dev.8')) {
         options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
       }
@@ -120,6 +122,15 @@ describe('migrateConfigFileFactory', () => {
   //
   // 3.0.0 is where the provider config was introduced, so it is the oldest
   // format a stored address can have come from.
+  it('should add local defaults without changing an existing instant lock quorum', () => {
+    const raw = getConfigFileDataWrittenBy('5.2.0-dev.9', null);
+    const quorum = { llmqType: 103, dkgInterval: 24, activeSigners: 2, rotation: true };
+    raw.configs.local.platform.drive.abci.instantLock.quorum = { ...quorum };
+    const { local } = migrateConfigFile(raw, '5.2.0-dev.9', '5.2.0-dev.10').configs;
+    expect(local.core.local).to.deep.equal(createConfigFile().getConfig('local').get('core.local'));
+    expect(local.platform.drive.abci.instantLock.quorum).to.deep.equal(quorum);
+  });
+
   it('should carry a configured contact address through every migration', async () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 
@@ -350,6 +361,58 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.4');
     expect(migrated.configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+  });
+
+  /**
+   * The config file of an install with a local network: the `local` preset plus
+   * the group `setup local` copied from it.
+   */
+  function getLocalGroupDataWrittenBy(release) {
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+
+    for (const name of ['local_1', 'local_seed']) {
+      configFileData.configs[name] = structuredClone(configFileData.configs.local);
+      configFileData.configs[name].group = 'local';
+    }
+
+    return configFileData;
+  }
+
+  it('should start an upgraded 5.1 local group at protocol version 15', () => {
+    const release = '5.1.1';
+    const configFileData = getLocalGroupDataWrittenBy(release);
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    const { configs } = migrateConfigFile(configFileData, release, version);
+
+    for (const name of ['local_1', 'local_seed']) {
+      expect(configs[name].platform.drive.tenderdash.initialProtocolVersion, name).to.equal(15);
+    }
+    // Setup copies the preset into new groups, which are new chains.
+    expect(configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+    for (const name of ['mainnet', 'testnet']) {
+      expect(configs[name].platform.drive.tenderdash).not.to.have.property('initialProtocolVersion');
+    }
+  });
+
+  it('should keep a local group already pinned at protocol version 16', () => {
+    // A network born at 16 and one migrated by an earlier build are stored alike,
+    // so no later migration may move the value.
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    for (const release of ['5.2.0-dev.4', '5.2.0-dev.8', '5.2.0-dev.10']) {
+      const configFileData = getLocalGroupDataWrittenBy(release);
+      for (const name of ['local', 'local_1', 'local_seed']) {
+        configFileData.configs[name].platform.drive.tenderdash.initialProtocolVersion = 16;
+      }
+
+      const { configs } = migrateConfigFile(configFileData, release, version);
+
+      for (const name of ['local', 'local_1', 'local_seed']) {
+        expect(configs[name].platform.drive.tenderdash.initialProtocolVersion, `${name} ${release}`)
+          .to.equal(16);
+      }
+    }
   });
 
   it('should fill missing Tenderdash witness settings and preserve operator values on 5.2.0-dev.5', () => {

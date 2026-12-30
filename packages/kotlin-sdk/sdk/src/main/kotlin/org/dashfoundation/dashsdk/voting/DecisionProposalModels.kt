@@ -89,10 +89,10 @@ data class DecisionProposal(
  * What a new decision proposal asks and the rule it is decided by, the input of
  * [DecisionProposalTransactions.create]. Kotlin mirror of the C
  * `DecisionProposalParamsFFI` and Swift's `DecisionProposalParams`. Nothing is checked
- * here: Platform refuses a title of more than 128 characters, a description of more than
- * 4096, a [passPercent] outside 50 to 80, a [minimumTurnoutPercent] above 50 and an
- * [endDateMs] less than a week or more than four weeks after the block that creates the
- * proposal.
+ * here: Rust refuses a title of more than 128 characters, a description of more than 4096, a
+ * [passPercent] outside 50 to 80 and a [minimumTurnoutPercent] above 50 before it signs, and
+ * Platform an [endDateMs] less than a week or more than four weeks after the block that creates
+ * the proposal.
  */
 data class DecisionProposalParams(
     /** The question, in one line. */
@@ -112,8 +112,9 @@ data class DecisionProposalParams(
 /**
  * New text for a stored decision proposal, the input of [DecisionProposalTransactions.edit].
  * A field left null keeps its value. Kotlin mirror of Swift's `DecisionProposalEdit`; rs-sdk
- * refuses an edit that changes nothing, and Platform refuses one more than a day after the
- * proposal was created.
+ * refuses an edit that changes nothing, the wallet one outside the limits of
+ * [DecisionProposalParams], before it signs, and Platform one more than a day after the proposal
+ * was created.
  */
 data class DecisionProposalEdit(
     /** The new title; null keeps it. */

@@ -6,12 +6,14 @@ use crate::version::drive_versions::drive_contract_method_versions::{
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
-    DriveDocumentQueryMethodVersions,
+    DriveDocumentQueryMethodVersions, DriveDocumentTimeRangeTtlMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
-    DriveIdentityKeysMethodVersions, DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityKeysInsertMethodVersions, DriveIdentityKeysMethodVersions,
+    DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
+    DriveIdentityUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_token_method_versions::{
@@ -38,11 +40,13 @@ use crate::version::drive_versions::{
 ///   `get_epoch_total_credits_for_distribution` includes the epoch's archive share.
 /// * **Epoch query bounds**. In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of
 ///   `add_update_epoch_storage_fee_pools_sequence_operations` matches balances by two-byte
-///   epoch key. Generation 1 of `get_epochs_infos`, `prove_epochs_infos`,
-///   `get_epochs_protocol_versions`, `get_first_epoch_start_block_info_between_epochs`,
-///   `get_finalized_epoch_infos` and `prove_finalized_epoch_infos` excludes pool root keys
-///   before applying query limits. In `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of
-///   `verify_epoch_infos` and `verify_finalized_epoch_infos` uses the same bounds.
+///   epoch key. Generation 1 of `get_epochs_infos`, `get_epochs_protocol_versions`,
+///   `get_first_epoch_start_block_info_between_epochs`, `get_finalized_epoch_infos` and
+///   `prove_finalized_epoch_infos` excludes pool root keys before applying query limits. In
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of `verify_finalized_epoch_infos` uses
+///   the same bounds. `prove_epochs_infos` and `verify_epoch_infos` stay at generation 0:
+///   released clients verify `getEpochsInfo` proofs with its query and refuse many proofs made
+///   with another one.
 /// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
 ///   definitions is stored in format version 3, its typed definitions alone, with no compiled
 ///   document type, and one held as JSON schemas in format version 2, as before.
@@ -64,13 +68,20 @@ use crate::version::drive_versions::{
 ///   describes the balances layer with a 33 byte key and the layer above it with the tree of
 ///   the stored public keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
+/// * **Expired time range windows** (protocol v16 note 58): `create_initial_state_structure`
+///   5 also creates `[Misc, TIME_RANGE_TTL_WINDOWS]`, the queue of the windows of `timeRange`
+///   indexes that declare a `ttl`, and the upgrade to protocol v16 inserts it through the
+///   same helper (`Drive::insert_time_range_ttl_windows_tree`). The `time_range_ttl` document
+///   methods, `None` in every earlier table, are active:
+///   `add_time_range_ttl_write_operations` adds a queue entry for every window a document
+///   write creates and the prepaid removal of every tree it creates under such an index,
+///   and `drain_due_time_range_windows` drops the expired windows the queue names.
 /// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
 ///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
 ///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
-///   ML_KEM_768_ECDH_P384 or ML_DSA_65_HASH256 key, the key types of protocol v16 that are
-///   not unique. Generation 0
-///   built the operation and left it out of what it returned, which cost nothing while the
-///   data of every such key was its hash already.
+///   ML_KEM_768_ECDH_P384, ML_DSA_65_HASH256 or ML_DSA_65_ECDSA_P384_HASH256 key, the key types
+///   of protocol v16 that are not unique. Generation 0 built the operation and left it out of
+///   what it returned, which cost nothing while the data of every such key was its hash already.
 /// * **A unique key pays for the hash it is found by** (protocol v16 note 20):
 ///   `insert_reference_to_unique_key` 1 returns the same operation for a key of a unique
 ///   type, whose hash is always computed from its data. Generation 0 built the operation and
@@ -109,13 +120,23 @@ use crate::version::drive_versions::{
 ///   the new keywords go into, and the deletes of all of them take the group with them.
 ///   `update_contract` 4 runs it also for a contract that lists no keywords, and
 ///   `update_description` 1 for one without a description, to delete what the search contract
-///   still holds of them. `apply_contract_with_serialization` 2 prices those deletes in the
-///   estimate. An update with nothing to delete is written as before, for the same fee.
+///   still holds of them. Both charge the lookups of the entries there are, which generation 0
+///   of both reads for nothing. `apply_contract_with_serialization` 2 prices those lookups and
+///   those deletes in the estimate. An update with nothing to delete is written as before, for
+///   the fee it had plus the lookups.
+/// * **Masternode identities found by their keys** (protocol v16 note 53):
+///   `create_key_tree_with_keys` 1 lists a new masternode identity under the hashes of its owner
+///   and payout keys, where generation 0 listed none of the keys such an identity is created
+///   with. The upgrade to protocol v16 adds the entries of those created before
+///   (`Drive::add_missing_non_unique_key_hash_references`).
+/// * **Removing nothing from a balance** (protocol v16 note 60): `remove_from_identity_balance`
+///   1 estimates a removal of 0 credits as one of 1 credit, where generation 0 failed to
+///   estimate a removal it applies. Applying, and every other amount, is as in generation 0.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
-        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates and bounded epoch reads and proofs
+        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates, bounded epoch reads and bounded finalized epoch proofs
         prove: DriveProveMethodVersions {
             prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
             prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37)
@@ -126,7 +147,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         },
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
         address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above
-        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_epoch_infos and verify_finalized_epoch_infos; verify_state_transition_prior_state_with_proof Some(0) reads the state before a block (protocol v16 note 36); verify_token_pre_programmed_distributions 1 leaves a token's last claims out of its schedule (protocol v16 note 38)
+        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_finalized_epoch_infos; verify_state_transition_prior_state_with_proof Some(0) reads the state before a block (protocol v16 note 36); verify_token_pre_programmed_distributions 1 leaves a token's last claims out of its schedule (protocol v16 note 38)
         token: DriveTokenMethodVersions {
             fetch: DriveTokenFetchMethodVersions {
                 pre_programmed_distributions: 1, // changed in v11: a token's last claims are left out of its schedule (protocol v16 note 38)
@@ -144,9 +165,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
             update: DriveContractUpdateMethodVersions {
-                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists (protocol v16 note 51)
-                update_description: 1, // changed in v11: a contract without a description has its description entries deleted (protocol v16 note 51)
-                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, and clearing them all leaves no empty group (protocol v16 note 51)
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists, and pays for looking them up (protocol v16 note 51)
+                update_description: 1, // changed in v11: a contract without a description has its description entries deleted, and the lookup of the entries is charged (protocol v16 note 51)
+                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, clearing them all leaves no empty group, and the lookup of the entries is charged (protocol v16 note 51)
             },
             ..DRIVE_VERSION_V10.methods.contract
         },
@@ -159,6 +180,11 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 validate_uniqueness_of_data: 3, // check every position of a stored unique index (note 50)
                 ..DRIVE_VERSION_V10.methods.document.index_uniqueness
             },
+            time_range_ttl: DriveDocumentTimeRangeTtlMethodVersions {
+                insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 58)
+                add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
+                drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
+            },
             ..DRIVE_VERSION_V10.methods.document
         },
         identity: DriveIdentityMethodVersions {
@@ -166,6 +192,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 fetch: DriveIdentityKeysFetchMethodVersions {
                     fetch_withdrawal_destination_key: 1, // changed in v11: choose the highest enabled TRANSFER id from the complete set
                     ..DRIVE_VERSION_V10.methods.identity.keys.fetch
+                },
+                insert: DriveIdentityKeysInsertMethodVersions {
+                    create_key_tree_with_keys: 1, // changed in v11: a masternode identity is created with its owner and payout keys listed under their hashes (protocol v16 note 53)
+                    ..DRIVE_VERSION_V10.methods.identity.keys.insert
                 },
                 insert_key_hash_identity_reference:
                     DriveIdentityKeyHashesToIdentityInsertMethodVersions {
@@ -189,6 +219,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             prove: DriveIdentityProveMethodVersions {
                 prove_identity_with_keys: Some(0), // changed in v11: an identity with the keys a request selects
                 ..DRIVE_VERSION_V10.methods.identity.prove
+            },
+            update: DriveIdentityUpdateMethodVersions {
+                remove_from_identity_balance: 1, // changed in v11: an estimate of removing nothing is that of removing one credit (protocol v16 note 60)
+                ..DRIVE_VERSION_V10.methods.identity.update
             },
             ..DRIVE_VERSION_V10.methods.identity
         },

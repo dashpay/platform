@@ -121,7 +121,6 @@ impl PlatformWalletError {
             // past by running again.
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
-            | Self::PersisterFlush(_)
             | Self::PersisterRestore(_)
             | Self::AccountNotFound(_)
             | Self::WalletRemovedBeforeSend(_)
@@ -154,6 +153,7 @@ impl PlatformWalletError {
             | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::PrivateContactRequestNeedsPrivateReply(_)
+            | Self::PublicContactRequestAlreadyDelivered(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported
             | Self::DpnsNameNotFound { .. }
@@ -162,7 +162,7 @@ impl PlatformWalletError {
             | Self::DocumentNotFound { .. }
             | Self::ContestedNameNotTradable { .. }
             | Self::InvalidParameter(_)
-            | Self::MasternodeListUnavailable
+            | Self::MasternodeListUnavailable(_)
             | Self::OnlyOutputAddressesFunded { .. }
             | Self::OnlyDustInputs { .. }
             | Self::ChangeBelowMinimumOutput { .. }
@@ -175,11 +175,15 @@ impl PlatformWalletError {
             | Self::SeedMismatch { .. }
             | Self::SeedBindingUnanswered { .. }
             | Self::ContactSyncUnreachable { .. }
+            | Self::ContactInfoNotFullyReadable { .. }
             | Self::SpvAlreadyRunning
             | Self::NoWalletsConfigured
             | Self::SpvProcessRestartRequired(_)
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
+            // Another payment holds the notes: the same call meets the same refusal until a
+            // shielded sync settles it.
+            | Self::ShieldedBalanceHeld { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
@@ -190,6 +194,7 @@ impl PlatformWalletError {
             | Self::DocumentTypeClosedToNewDocuments { .. }
             // The same keys or limits meet the same refusal.
             | Self::IdentityKeysUpdateRefused(_)
+            | Self::IdentityKeyDisableRefused(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.
@@ -202,10 +207,16 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The earlier payment may have executed: the same request made again is not refused,
+            // so the user checks the balance first, and a host does not run it again by itself.
+            | Self::EarlierOperationUnattributed { .. }
+            // The host's own refusal: the host knows whether it would refuse the call again.
+            | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedTipRecipientMismatch { .. }
+            | Self::ContactCodeRecipientMismatch { .. }
             // The same tip meets the same refusal until the name, its profile
             // or the reviewed recipient changes.
             | Self::ShieldedTipNameNotFound { .. }
@@ -215,6 +226,8 @@ impl PlatformWalletError {
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            // Another keyset to pass: the same one meets the same refusal.
+            | Self::ShieldedKeysetMismatch { .. }
             | Self::PendingBatchStoreUnavailable
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }
@@ -234,7 +247,9 @@ impl PlatformWalletError {
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeNotSealed(_)
             | Self::KeyExchangeSigningKeyNotHeld { .. }
-            | Self::KeyExchangeSigningTurnedOff { .. } => ErrorClass::not_sent(),
+            | Self::KeyExchangeSigningTurnedOff { .. }
+            // No version is left for another request to the contact.
+            | Self::KeyExchangeRequestsUsedUp { .. } => ErrorClass::not_sent(),
             // A request another payment blocks: nothing was sent, but running it again meets the
             // same refusal, so the host waits for the earlier payment to settle.
             Self::InputMidBroadcast { .. }
@@ -265,6 +280,7 @@ impl PlatformWalletError {
             | Self::KeyExchangeScanBehind { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
             | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningCutOffRefreshFailed { .. }
             | Self::KeyExchangeSigningCutOffStale { .. } => ErrorClass::retryable(),
             // The payment may have left the wallet, or not every producer of the variant proves it
             // did not.
@@ -285,6 +301,7 @@ impl PlatformWalletError {
             | Self::AddressOperation(_)
             | Self::KeyDerivation(_)
             | Self::SpvError(_)
+            | Self::QuorumHistoryNotCovered(_)
             | Self::QuorumNotVerified { .. }
             | Self::TokenError(_)
             | Self::AssetLockExpired(_)
@@ -352,6 +369,18 @@ impl PlatformWalletError {
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {
                 ErrorClass::lock_held(*out_point)
             }
+            // Resuming the earlier top-up pays the same identity. Without one to resume the caller
+            // acknowledges the locks first, so the same call meets the same refusal.
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: Some(out_point),
+                ..
+            } => ErrorClass::lock_held(*out_point),
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: None,
+                ..
+            }
+            // Only the acknowledgement is refused: the lock itself can still be resumed.
+            | Self::UnfinishedAssetLockNotNamed(_) => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,
                 ..
@@ -370,9 +399,9 @@ impl PlatformWalletError {
             Self::KeyExchangeRecipientKeysUnsettled { more_keys, .. } => {
                 ErrorClass::retryable_if(!more_keys)
             }
-            // Retryable only when the store calls its failure transient.
+            // Retryable only when the store allows the same call again.
             Self::PersisterLoad(source) | Self::PersisterStore(source) => {
-                ErrorClass::retryable_if(source.is_transient())
+                ErrorClass::retryable_if(source.is_reissuable())
             }
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
                 ErrorClass::of_delivery(sdk_payment_delivery(source))

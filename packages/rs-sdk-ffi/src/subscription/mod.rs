@@ -316,10 +316,10 @@ fn guarded_result(
 /// `DashSDKSubscriptionHandle *`. Free the handle with [`dash_sdk_subscription_destroy`];
 /// `dash_sdk_result_free` on this result destroys it too. Errors:
 /// - `InvalidParameter` for a null handle or filters, filters that are not UTF-8 or do not
-///   read as described above;
+///   read as described above, and filters the SDK refuses because no node takes them;
 /// - the SDK's error otherwise, with the code and consensus fields other calls give it,
 ///   among them `Error::ProtocolVersionNotActive` before the network is proven at protocol
-///   version 16, and its configuration error for filters or settings it does not take.
+///   version 16, and its configuration error for settings it does not take.
 ///
 /// # Safety
 /// - `sdk_handle` must be null or a valid SDK handle.

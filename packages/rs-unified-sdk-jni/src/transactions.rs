@@ -16,6 +16,8 @@
 //! same screen:
 //!   * identity add/disable keys -> `platform_wallet_update_identity_with_signer`
 //!     (`AddIdentityKeyView.submit` -> `wallet.updateIdentity(...)`),
+//!   * may a key be disabled -> `platform_wallet_identity_key_disable_refusal`
+//!     (`KeyDisableGate` -> `wallet.identityKeyDisableRefusal(...)`),
 //!   * document purchase / set-price ->
 //!     `platform_wallet_document_purchase` / `platform_wallet_document_set_price`
 //!     (`ManagedPlatformWallet.purchaseDocument`),
@@ -60,7 +62,7 @@ use platform_wallet_ffi::{
     DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
     DocumentLifecycleObservationTagFFI as State,
 };
-use rs_sdk_ffi::SignerHandle;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -142,6 +144,45 @@ fn read_cstring(env: &mut JNIEnv, s: &JString, field: &str) -> Option<CString> {
     }
 }
 
+/// Why the wallet does not let key `keyId` of `identityId` be disabled
+/// (`platform_wallet_identity_key_disable_refusal`): Rust's reason, or null when
+/// it may be. Also null after throwing, when the wallet or the identity is
+/// unknown.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_identityKeyDisableRefusal(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    key_id: jint,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut refusal: *mut c_char = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_identity_key_disable_refusal(
+                wallet_handle as Handle,
+                id.as_ptr(),
+                key_id as u32,
+                &mut refusal,
+            )
+        };
+        if take_pwffi_error(env, result) || refusal.is_null() {
+            return ptr::null_mut();
+        }
+        let text = unsafe { CStr::from_ptr(refusal) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(refusal) };
+        // A failed allocation leaves its exception pending, so it is not read as allowed.
+        env.new_string(text)
+            .map(|text| text.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 // ── Identity update (add / disable keys) ──────────────────────────────
 
 /// The key ids of the JVM `int[]` argument `field`; null is no ids. An array
@@ -213,7 +254,9 @@ fn key_ids_from_ints(ints: &[jint]) -> Option<Vec<u32>> {
 /// empty). At least one of add / disable must be non-empty for the FFI to
 /// build a transition. `externalKeyIds` is a JVM `int[]` (may be empty) of
 /// the added keys the wallet does not derive at their slot, which are stored
-/// without derivation coordinates. Returns nothing on success (throws on
+/// without derivation coordinates. `mnemonicResolverHandle` (0 for none) lets
+/// Rust check an added post-quantum key against its slot, to store it with the
+/// slot's coordinates. Returns nothing on success (throws on
 /// error); Room learns of the change through the persistence changeset.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -226,6 +269,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
     disable_public_key_ids: jni::objects::JIntArray,
     signer_handle: jlong,
     external_key_ids: jni::objects::JIntArray,
+    mnemonic_resolver_handle: jlong,
 ) {
     guard(&mut env, (), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
@@ -282,6 +326,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 },
                 disable_ids.len(),
                 signer_handle as *mut SignerHandle,
+                mnemonic_resolver_handle as *mut MnemonicResolverHandle,
             )
         };
         // `decoded` / `ffi_rows` / `external_ids` / `disable_ids` own the
@@ -1270,6 +1315,17 @@ mod signer_vote_signature_tests {
         );
     }
 
+    #[test]
+    fn should_declare_the_key_disable_refusal_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "identityKeyDisableRefusal"),
+            (
+                ["Long", "ByteArray", "Int"].map(String::from).to_vec(),
+                "String?".to_string()
+            )
+        );
+    }
+
     /// Two of the identity update's arguments are `int[]`s of key ids.
     #[test]
     fn should_declare_the_identity_update_as_the_export_takes_it() {
@@ -1283,6 +1339,7 @@ mod signer_vote_signature_tests {
                     "IntArray",  // disable_public_key_ids
                     "Long",      // signer_handle
                     "IntArray",  // external_key_ids
+                    "Long",      // mnemonic_resolver_handle
                 ]
                 .map(String::from)
                 .to_vec(),

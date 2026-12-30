@@ -2,8 +2,36 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::platform_address_types::platform_address_storage;
 use crate::runtime::{ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return};
+use platform_wallet::{AssetLockFundingType, AssetLockStatus};
+
+/// The number of a funding type in [`TrackedAssetLockFFI::funding_type`].
+pub(super) fn funding_type_code(funding_type: AssetLockFundingType) -> u32 {
+    match funding_type {
+        AssetLockFundingType::IdentityRegistration => 0,
+        AssetLockFundingType::IdentityTopUp => 1,
+        AssetLockFundingType::IdentityTopUpNotBound => 2,
+        AssetLockFundingType::IdentityInvitation => 3,
+        AssetLockFundingType::AssetLockAddressTopUp => 4,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp => 5,
+    }
+}
+
+/// The number of a status in [`TrackedAssetLockFFI::status`].
+pub(super) fn status_code(status: &AssetLockStatus) -> u32 {
+    match status {
+        AssetLockStatus::Built => 0,
+        AssetLockStatus::Broadcast => 1,
+        AssetLockStatus::InstantSendLocked => 2,
+        AssetLockStatus::ChainLocked => 3,
+        AssetLockStatus::Consumed => 4,
+        AssetLockStatus::RecoveredFromChain => 5,
+        AssetLockStatus::DrainCompleted => 6,
+        AssetLockStatus::Refunded => 7,
+    }
+}
 
 /// C-compatible tracked asset lock entry.
 #[repr(C)]
@@ -19,7 +47,10 @@ pub struct TrackedAssetLockFFI {
     /// Funding type (0=IdentityRegistration, 1=IdentityTopUp, 2=IdentityTopUpNotBound,
     /// 3=IdentityInvitation, 4=AssetLockAddressTopUp, 5=AssetLockShieldedAddressTopUp).
     pub funding_type: u32,
-    /// Identity index.
+    /// Identity index as the row records it. `u32::MAX` for a registration
+    /// lock rebuilt from the chain, whose slot is not known;
+    /// `TrackedAssetLockEntryFFI::registration_index` names the slot to resume
+    /// it at.
     pub identity_index: u32,
     /// Amount in duffs.
     pub amount: u64,
@@ -58,9 +89,9 @@ pub struct TrackedAssetLockFFI {
     ///
     /// False for a recipient-less lock with status `RecoveredFromChain`
     /// (status 5), which every past top-up rebuilt from the chain after a
-    /// restore from the seed carries: Platform has most likely used it, and no
-    /// query tells the wallet whether it did, so hosts should not present it
-    /// as recoverable. It may still be assigned with the acknowledgement.
+    /// restore from the seed carries until the wallet has read its proved state
+    /// on Platform: most likely it is used, so hosts should not present it as
+    /// recoverable. It may still be assigned with the acknowledgement.
     pub identity_recipient_unassigned: bool,
     /// Whether this tracked lock records Platform-address recipients (an
     /// external Platform-address funding, funding type 4). Read them with
@@ -107,8 +138,6 @@ pub unsafe extern "C" fn asset_lock_manager_list_tracked_locks(
     check_ptr!(out_count);
 
     let option = ASSET_LOCK_MANAGER_STORAGE.with_item(handle, |manager| {
-        use platform_wallet::AssetLockStatus;
-
         let locks = runtime().block_on(manager.list_tracked_locks());
         let entries: Vec<TrackedAssetLockFFI> = locks
             .iter()
@@ -119,26 +148,10 @@ pub unsafe extern "C" fn asset_lock_manager_list_tracked_locks(
                     txid,
                     vout: lock.out_point.vout,
                     account_index: lock.account_index,
-                    funding_type: match lock.funding_type {
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityRegistration => 0,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityTopUp => 1,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityTopUpNotBound => 2,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::IdentityInvitation => 3,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::AssetLockAddressTopUp => 4,
-                        key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType::AssetLockShieldedAddressTopUp => 5,
-                    },
+                    funding_type: funding_type_code(lock.funding_type),
                     identity_index: lock.identity_index,
                     amount: lock.amount,
-                    status: match lock.status {
-                        AssetLockStatus::Built => 0,
-                        AssetLockStatus::Broadcast => 1,
-                        AssetLockStatus::InstantSendLocked => 2,
-                        AssetLockStatus::ChainLocked => 3,
-                        AssetLockStatus::Consumed => 4,
-                        AssetLockStatus::RecoveredFromChain => 5,
-        AssetLockStatus::DrainCompleted => 6,
-                        AssetLockStatus::Refunded => 7,
-                    },
+                    status: status_code(&lock.status),
                     has_proof: lock.proof.is_some(),
                     has_shielded_recipient: lock.shielded_recipient.is_some(),
                     shielded_recipient_raw_43: lock.shielded_recipient.unwrap_or([0; 43]),
@@ -249,7 +262,7 @@ unsafe fn read_recipients(
             .as_map()
             .iter()
             .map(|(address, amount)| {
-                let (address, address_len) = recipient_address(address);
+                let (address, address_len) = platform_address_storage(address);
                 AssetLockPlatformAddressRecipientFFI {
                     address,
                     address_len,
@@ -264,15 +277,6 @@ unsafe fn read_recipients(
         }
     }
     PlatformWalletFFIResult::ok()
-}
-
-/// `address` in the C struct's form: its storage bytes, zero-padded to 33,
-/// and their length. Every Platform address is 21 or 33 bytes.
-fn recipient_address(address: &dash_sdk::dpp::address_funds::PlatformAddress) -> ([u8; 33], u8) {
-    let bytes = address.to_bytes();
-    let mut padded = [0u8; 33];
-    padded[..bytes.len()].copy_from_slice(&bytes);
-    (padded, bytes.len() as u8)
 }
 
 /// Free a recipient array returned by
@@ -339,7 +343,7 @@ mod tests {
             PlatformAddress::P2pqkh([0x13; 32]),
             PlatformAddress::P2pqsh([0x14; 32]),
         ] {
-            let (bytes, len) = recipient_address(&address);
+            let (bytes, len) = platform_address_storage(&address);
             let len = usize::from(len);
             assert_eq!(len, address.byte_len());
             assert_eq!(&bytes[..len], address.to_bytes().as_slice());
