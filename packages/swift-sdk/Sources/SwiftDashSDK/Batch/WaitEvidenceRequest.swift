@@ -24,12 +24,17 @@ import DashSDKFFI
 ///
 /// and reads it (``read(_:)``, ``result(_:_:)``) only after the call
 /// succeeded, before the `defer` runs.
+///
+/// A wallet write over a `platform_wallet_*_with_wait_result` function does the
+/// same through ``walletCall(_:value:freeString:)``, which frees the string
+/// with `platform_wallet_string_free`; its `.keepWalletWrite` reads a
+/// `WalletWriteEvidence` and never fails the write.
 struct WaitEvidenceRequest<Evidence: Sendable>: Sendable {
     /// Whether the call gets a slot to write the evidence to.
     let wanted: Bool
     private let decode: @Sendable (UnsafeMutablePointer<CChar>?) throws -> Evidence
 
-    private init(
+    init(
         wanted: Bool,
         decode: @escaping @Sendable (UnsafeMutablePointer<CChar>?) throws -> Evidence
     ) {
