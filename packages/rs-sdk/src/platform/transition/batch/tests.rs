@@ -61,6 +61,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_transi
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+use dpp::state_transition::batch_transition::batched_transition::ShareTransition;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
@@ -691,6 +692,79 @@ impl SplitBatchTransport for Admission {
         let error = batch_broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
         Err(Error::NoAvailableAddressesToRetry(Box::new(error)))
     }
+}
+
+/// A batch carrying a fee share item is given to no relay, in the split form or the legacy
+/// one, before a verified answer shows the network runs protocol version 16: the split form
+/// goes to the relay without the legacy send's own check, so the check comes before either.
+/// A refusal there sent nothing: the relay is not called, and the same attempt is sent once
+/// the network serves it.
+#[tokio::test]
+async fn should_give_no_relay_a_split_batch_with_a_fee_share_item_before_the_network_serves_it() {
+    let sdk = sdk(0).await.with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(BatchItem::Share(ShareTransition::new_transfer(
+            CONTRACT, 0, OTHER, 10,
+        )))
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    assert_eq!(
+        intent.attempts()[0].raw().form(),
+        StateTransitionForm::Split
+    );
+    let relay = Admission {
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(100),
+    };
+
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            BatchError::Sdk(error) if matches!(
+                **error,
+                Error::ProtocolVersionNotActive { required: 16, network: 15, .. }
+            )
+        ),
+        "{error:?}"
+    );
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 0, "nothing was sent");
+    assert_eq!(intent.attempts().len(), 1);
+
+    // The network reaches protocol version 16: the same signed attempt goes out.
+    sdk.mock_verified_protocol_version(16).unwrap();
+    intent.submit(&signer, None, Some(&relay)).await.unwrap();
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A batch without a fee share item names no protocol version, and is sent as before.
+#[tokio::test]
+async fn should_send_a_split_batch_without_a_fee_share_item_whatever_the_network_runs() {
+    let sdk = sdk(0).await.with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let relay = Admission {
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(100),
+    };
+    intent.submit(&signer, None, Some(&relay)).await.unwrap();
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

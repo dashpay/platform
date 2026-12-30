@@ -46,6 +46,7 @@ use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 use super::{BatchError, BatchItem, BatchRefusal, DocumentAction};
 use crate::platform::tokens::builders::public_note_for_signer;
+use crate::platform::transition::fee_shares::fee_shares_requirement;
 use crate::platform::{ContextProvider, DocumentQuery, Fetch};
 use crate::{Error, Sdk};
 
@@ -546,6 +547,15 @@ impl ResolvedBatch {
         owner_id: Identifier,
         requests: Vec<BatchItemRequest>,
     ) -> Result<Self, BatchError> {
+        // A fee share item is judged with the tables of protocol version 16: the network is
+        // asked for its version before this SDK's is read, as the builder asks.
+        if requests
+            .iter()
+            .any(|request| share_transition(request).is_some())
+        {
+            sdk.establish_protocol_requirement(fee_shares_requirement(), None)
+                .await?;
+        }
         let platform_version = sdk.version();
         // The count rule the builder checks on the V1 batch, applied before any read: a
         // batch above the active limit is refused with the same consensus error.

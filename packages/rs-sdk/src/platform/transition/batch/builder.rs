@@ -5,6 +5,7 @@ use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast::WaitPolicy;
 use crate::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
+use crate::platform::transition::fee_shares::fee_shares_requirement;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::consensus::state::state_error::StateError;
@@ -67,6 +68,20 @@ impl<'a> BatchBuilder<'a> {
         signer: &S,
         bundle: Option<&dyn BatchBundleSigner>,
     ) -> Result<BatchIntent<'s>, BatchError> {
+        // A fee share item is judged with the tables of protocol version 16, which an SDK
+        // that has not heard from the network yet does not hold: the network is asked first,
+        // before the version to build at is read, and before a nonce is reserved.
+        if self
+            .items
+            .iter()
+            .any(|item| matches!(item, BatchItem::Share(_)))
+        {
+            sdk.establish_protocol_requirement(
+                fee_shares_requirement(),
+                Some(self.settings.request_settings),
+            )
+            .await?;
+        }
         let mut intent = self
             .build_at(sdk, key, signer, bundle, sdk.version())
             .await?;

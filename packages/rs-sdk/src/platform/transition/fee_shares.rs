@@ -64,6 +64,7 @@ pub use dpp::data_contract::config::fee_shares::{
     ContractFeeShareOffer, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
     ContractFeeShareTransferState,
 };
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
@@ -75,16 +76,18 @@ pub use dpp::state_transition::batch_transition::batched_transition::ShareTransi
 use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION;
-use dpp::version::PlatformVersion;
 
-/// What a batch carrying a fee share item needs: every node takes one from protocol version
-/// 16. A node of an earlier release refuses its bytes as an invalid encoding, which a client
-/// would take for the refusal of the item itself, so the broadcast is not made before the
-/// network has proven that version.
-pub fn fee_share_item_requirement() -> ProtocolRequirement {
+/// What fee shares need of the network: every node takes a batch carrying a fee share item,
+/// and a contract create or update whose config declares fee shares, from protocol version
+/// 16. A node of an earlier release refuses the bytes as an invalid encoding, which a client
+/// would take for the refusal of the transition itself, so neither is signed or broadcast
+/// before a verified answer shows the network runs that version.
+pub fn fee_shares_requirement() -> ProtocolRequirement {
     ProtocolRequirement {
         protocol_version: CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
         method: BROADCAST_STATE_TRANSITION_METHOD,
@@ -92,14 +95,21 @@ pub fn fee_share_item_requirement() -> ProtocolRequirement {
     }
 }
 
-/// Whether `transition` is a batch carrying a fee share item.
-pub(crate) fn carries_fee_share_item(transition: &StateTransition) -> bool {
-    let StateTransition::Batch(batch) = transition else {
-        return false;
-    };
-    batch
-        .transitions_iter()
-        .any(|item| matches!(item, BatchedTransitionRef::Share(_)))
+/// Whether `transition` needs fee shares of the network: a batch carrying a fee share item,
+/// or a contract create or update whose config declares fee shares.
+pub(crate) fn needs_fee_shares(transition: &StateTransition) -> bool {
+    match transition {
+        StateTransition::Batch(batch) => batch
+            .transitions_iter()
+            .any(|item| matches!(item, BatchedTransitionRef::Share(_))),
+        StateTransition::DataContractCreate(create) => {
+            create.data_contract().config().fee_shares().is_some()
+        }
+        StateTransition::DataContractUpdate(update) => {
+            update.data_contract().config().fee_shares().is_some()
+        }
+        _ => false,
+    }
 }
 
 /// What the three builders share: who signs, for which contract, and how the batch is made.
@@ -124,16 +134,25 @@ impl FeeShareItemSettings {
     }
 
     /// Signs a batch of the one item `share` makes of the signer's next nonce for the
-    /// contract, once the item passed dpp's structure rules: the number of shares, the price,
-    /// the parties. The rules do not depend on the nonce, so they are asked first, and an
-    /// item they refuse takes no nonce and is not signed. The refusal is dpp's consensus
-    /// error, the one Platform would give without a fee.
+    /// contract.
+    ///
+    /// First the network is shown to run protocol version 16
+    /// ([`Sdk::establish_protocol_requirement`]). An SDK that has not heard from the network
+    /// yet holds an older version, at which dpp refuses every fee share item as not active:
+    /// the question raises an unpinned SDK's version from the verified answer, so the item
+    /// is judged and signed with the tables of the network it is sent to. An SDK pinned below
+    /// 16, and a network below it, are refused here with
+    /// [`Error::ProtocolVersionNotActive`], before anything is signed.
+    ///
+    /// Then the item has to pass dpp's structure rules, at that version: the number of
+    /// shares, the price, the parties. The rules do not depend on the nonce, so they are
+    /// asked before one is taken, and an item they refuse takes no nonce and is not signed.
+    /// The refusal is dpp's consensus error, the one Platform would give without a fee.
     async fn sign(
         self,
         sdk: &Sdk,
         identity_public_key: &IdentityPublicKey,
         signer: &impl Signer<IdentityPublicKey>,
-        platform_version: &PlatformVersion,
         share: impl Fn(u64) -> ShareTransition,
     ) -> Result<StateTransition, Error> {
         let Self {
@@ -143,6 +162,13 @@ impl FeeShareItemSettings {
             user_fee_increase,
             state_transition_creation_options,
         } = self;
+        sdk.establish_protocol_requirement(
+            fee_shares_requirement(),
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
+        // Read after the network was asked: the version it raised an unpinned SDK to.
+        let platform_version = sdk.version();
         let rules = share(0).validate_structure(owner_id, platform_version)?;
         if !rules.is_valid() {
             return Err(rules.into());
@@ -254,24 +280,20 @@ impl FeeShareTransferTransitionBuilder {
     }
 
     /// Signs the transfer with `identity_public_key`, a CRITICAL authentication or transfer
-    /// key of the sender.
+    /// key of the sender, at the SDK's protocol version, once the network was shown to run
+    /// protocol version 16 and the item passed dpp's rules.
     pub async fn sign(
         self,
         sdk: &Sdk,
         identity_public_key: &IdentityPublicKey,
         signer: &impl Signer<IdentityPublicKey>,
-        platform_version: &PlatformVersion,
     ) -> Result<StateTransition, Error> {
         let (contract_id, recipient_id, shares) =
             (self.item.contract_id, self.recipient_id, self.shares);
         self.item
-            .sign(
-                sdk,
-                identity_public_key,
-                signer,
-                platform_version,
-                |nonce| ShareTransition::new_transfer(contract_id, nonce, recipient_id, shares),
-            )
+            .sign(sdk, identity_public_key, signer, |nonce| {
+                ShareTransition::new_transfer(contract_id, nonce, recipient_id, shares)
+            })
             .await
     }
 }
@@ -325,23 +347,19 @@ impl FeeShareSetPriceTransitionBuilder {
     }
 
     /// Signs the item with `identity_public_key`, a CRITICAL authentication key of the
-    /// seller.
+    /// seller, at the SDK's protocol version, once the network was shown to run protocol
+    /// version 16 and the item passed dpp's rules.
     pub async fn sign(
         self,
         sdk: &Sdk,
         identity_public_key: &IdentityPublicKey,
         signer: &impl Signer<IdentityPublicKey>,
-        platform_version: &PlatformVersion,
     ) -> Result<StateTransition, Error> {
         let (contract_id, offer) = (self.item.contract_id, self.offer);
         self.item
-            .sign(
-                sdk,
-                identity_public_key,
-                signer,
-                platform_version,
-                |nonce| ShareTransition::new_set_price(contract_id, nonce, offer),
-            )
+            .sign(sdk, identity_public_key, signer, |nonce| {
+                ShareTransition::new_set_price(contract_id, nonce, offer)
+            })
             .await
     }
 }
@@ -436,13 +454,13 @@ impl FeeSharePurchaseTransitionBuilder {
     }
 
     /// Signs the purchase with `identity_public_key`, a CRITICAL authentication key of the
-    /// buyer.
+    /// buyer, at the SDK's protocol version, once the network was shown to run protocol
+    /// version 16 and the item passed dpp's rules.
     pub async fn sign(
         self,
         sdk: &Sdk,
         identity_public_key: &IdentityPublicKey,
         signer: &impl Signer<IdentityPublicKey>,
-        platform_version: &PlatformVersion,
     ) -> Result<StateTransition, Error> {
         let (contract_id, seller_id, shares, total_agreed_price) = (
             self.item.contract_id,
@@ -451,21 +469,15 @@ impl FeeSharePurchaseTransitionBuilder {
             self.total_agreed_price,
         );
         self.item
-            .sign(
-                sdk,
-                identity_public_key,
-                signer,
-                platform_version,
-                |nonce| {
-                    ShareTransition::new_purchase(
-                        contract_id,
-                        nonce,
-                        seller_id,
-                        shares,
-                        total_agreed_price,
-                    )
-                },
-            )
+            .sign(sdk, identity_public_key, signer, |nonce| {
+                ShareTransition::new_purchase(
+                    contract_id,
+                    nonce,
+                    seller_id,
+                    shares,
+                    total_agreed_price,
+                )
+            })
             .await
     }
 }
@@ -536,9 +548,7 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeShareTransferState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder
-            .sign(self, signing_key, signer, self.version())
-            .await?;
+        let state_transition = builder.sign(self, signing_key, signer).await?;
         self.fee_share_item_state(&state_transition, settings, fee_share_transfer_state)
             .await
     }
@@ -567,9 +577,7 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeShareOfferState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder
-            .sign(self, signing_key, signer, self.version())
-            .await?;
+        let state_transition = builder.sign(self, signing_key, signer).await?;
         self.fee_share_item_state(&state_transition, settings, fee_share_offer_state)
             .await
     }
@@ -601,9 +609,7 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeSharePurchaseState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder
-            .sign(self, signing_key, signer, self.version())
-            .await?;
+        let state_transition = builder.sign(self, signing_key, signer).await?;
         self.fee_share_item_state(&state_transition, settings, fee_share_purchase_state)
             .await
     }

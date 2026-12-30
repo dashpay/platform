@@ -10,20 +10,27 @@ use crate::sdk::put_test_support::{
     assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
     PutFixture,
 };
+use crate::sdk::test::expect_epoch_refresh;
 use crate::SdkBuilder;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
-use dpp::data_contract::config::fee_shares::ContractFeeShareHolding;
+use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+use dpp::data_contract::config::fee_shares::{
+    ContractFeeShareAllocation, ContractFeeShareHolding, ContractFeeShares,
+};
 use dpp::data_contract::DataContract;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Purpose, SecurityLevel};
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransitionIdentitySigned;
 use dpp::tests::fixtures::get_data_contract_fixture;
+use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
 
 const SIGNER: [u8; 32] = [0x21; 32];
@@ -172,7 +179,7 @@ async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
     let cases: [(StateTransition, ShareTransition, Vec<Purpose>); 4] = [
         (
             transfer()
-                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .sign(&sdk_with_nonce(4).await, &key, &signer)
                 .await
                 .expect("expected the transfer to be signed"),
             ShareTransition::new_transfer(contract_id, 5, id(OTHER), 100_000),
@@ -180,7 +187,7 @@ async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
         ),
         (
             offer()
-                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .sign(&sdk_with_nonce(4).await, &key, &signer)
                 .await
                 .expect("expected the offer to be signed"),
             offer().item(5),
@@ -188,7 +195,7 @@ async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
         ),
         (
             FeeShareSetPriceTransitionBuilder::withdraw(contract_id, id(SIGNER))
-                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .sign(&sdk_with_nonce(4).await, &key, &signer)
                 .await
                 .expect("expected the withdrawal to be signed"),
             ShareTransition::new_set_price(contract_id, 5, None),
@@ -196,7 +203,7 @@ async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
         ),
         (
             purchase()
-                .sign(&sdk_with_nonce(4).await, &key, &signer, version())
+                .sign(&sdk_with_nonce(4).await, &key, &signer)
                 .await
                 .expect("expected the purchase to be signed"),
             purchase().item(5),
@@ -219,10 +226,10 @@ async fn should_sign_a_batch_of_the_one_item_at_the_next_nonce() {
         // Every node takes such a batch from protocol version 16 only.
         assert_eq!(
             transition_protocol_requirement(&transition),
-            Some(fee_share_item_requirement())
+            Some(fee_shares_requirement())
         );
     }
-    assert_eq!(fee_share_item_requirement().protocol_version, 16);
+    assert_eq!(fee_shares_requirement().protocol_version, 16);
 }
 
 /// An item dpp's structure rules refuse is not signed: the refusal is dpp's consensus error,
@@ -239,35 +246,35 @@ async fn should_refuse_an_item_dpp_refuses_before_taking_a_nonce() {
         (
             "a transfer to the signer",
             FeeShareTransferTransitionBuilder::new(contract_id, id(SIGNER), id(SIGNER), 1)
-                .sign(&sdk, &key, &signer, version())
+                .sign(&sdk, &key, &signer)
                 .await,
             |error| matches!(error, BasicError::FeeShareTransferToOurselfError(_)),
         ),
         (
             "a transfer of no shares",
             FeeShareTransferTransitionBuilder::new(contract_id, id(SIGNER), id(OTHER), 0)
-                .sign(&sdk, &key, &signer, version())
+                .sign(&sdk, &key, &signer)
                 .await,
             |error| matches!(error, BasicError::InvalidFeeShareAmountError(_)),
         ),
         (
             "an offer at no price",
             FeeShareSetPriceTransitionBuilder::offer(contract_id, id(SIGNER), 5, 0)
-                .sign(&sdk, &key, &signer, version())
+                .sign(&sdk, &key, &signer)
                 .await,
             |error| matches!(error, BasicError::InvalidFeeSharePriceError(_)),
         ),
         (
             "a purchase from the signer",
             FeeSharePurchaseTransitionBuilder::new(contract_id, id(SIGNER), id(SIGNER), 5, 5)
-                .sign(&sdk, &key, &signer, version())
+                .sign(&sdk, &key, &signer)
                 .await,
             |error| matches!(error, BasicError::FeeSharePurchaseFromOurselfError(_)),
         ),
         (
             "a purchase for less than a credit a share",
             FeeSharePurchaseTransitionBuilder::new(contract_id, id(SIGNER), id(OTHER), 5, 4)
-                .sign(&sdk, &key, &signer, version())
+                .sign(&sdk, &key, &signer)
                 .await,
             |error| matches!(error, BasicError::InvalidFeeShareAgreedPriceError(_)),
         ),
@@ -284,13 +291,216 @@ async fn should_refuse_an_item_dpp_refuses_before_taking_a_nonce() {
     // signer's next nonce.
     assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     let signed = transfer()
-        .sign(&sdk, &key, &signer, version())
+        .sign(&sdk, &key, &signer)
         .await
         .expect("expected the transfer to be signed");
     assert_eq!(
         items_of(&signed),
         [BatchedTransition::Share(transfer().item(5))]
     );
+}
+
+/// A mock SDK that starts at protocol version 15, as an SDK that has not heard from the
+/// network yet starts below 16: seeded there, with a network that answers the question for
+/// its version at the latest, or pinned there.
+async fn sdk_starting_at_15(pinned: bool) -> Sdk {
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    let builder = SdkBuilder::new_mock();
+    let mut sdk = if pinned {
+        builder.with_version(version_15)
+    } else {
+        builder.with_initial_version(version_15)
+    }
+    .build()
+    .expect("expected a mock sdk");
+    if !pinned {
+        expect_epoch_refresh(&mut sdk).await;
+    }
+    sdk.mock()
+        .expect_fetch(
+            (id(SIGNER), contract().id()),
+            Some(IdentityContractNonceFetcher(4)),
+        )
+        .await
+        .expect("expected the nonce fetch to be mocked");
+    sdk
+}
+
+/// The first thing an SDK does may be a fee share item. It then still holds a version from
+/// before protocol version 16, at which dpp refuses every such item as not active. The
+/// network is asked for its version first, so the item is judged and signed at the version
+/// the network runs, by each of the three builders.
+#[tokio::test]
+async fn should_ask_the_network_for_its_version_before_judging_the_first_fee_share_item() {
+    let key = critical_key();
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    // What the item meets without the question: dpp, at the version the SDK starts at.
+    let refused_at_15 = transfer()
+        .item(0)
+        .validate_structure(id(SIGNER), version_15);
+    assert!(
+        refused_at_15.as_ref().is_ok_and(|rules| !rules.is_valid()) || refused_at_15.is_err(),
+        "{refused_at_15:?}"
+    );
+
+    for kind in 0..3 {
+        let sdk = sdk_starting_at_15(false).await;
+        assert_eq!(sdk.version().protocol_version, 15);
+        let signer = CountingSigner::default();
+        let signed = match kind {
+            0 => transfer().sign(&sdk, &key, &signer).await,
+            1 => offer().sign(&sdk, &key, &signer).await,
+            _ => purchase().sign(&sdk, &key, &signer).await,
+        }
+        .unwrap_or_else(|error| panic!("kind {kind}: expected the item to be signed: {error:?}"));
+        assert_eq!(sdk.version().protocol_version, version().protocol_version);
+        assert_eq!(items_of(&signed).len(), 1);
+        assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+/// An SDK pinned below protocol version 16 cannot build a fee share item, whatever the
+/// network runs: it is refused with the structured activation error, before a nonce is taken
+/// and before anything is signed.
+#[tokio::test]
+async fn should_refuse_a_fee_share_item_of_an_sdk_pinned_before_protocol_version_16() {
+    let key = critical_key();
+    let sdk = sdk_starting_at_15(true).await;
+    let signer = CountingSigner::default();
+
+    let error = transfer()
+        .sign(&sdk, &key, &signer)
+        .await
+        .expect_err("expected the pinned SDK to be refused");
+
+    assert!(
+        matches!(
+            &error,
+            Error::ProtocolVersionNotActive {
+                required: 16,
+                pinned: true,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(sdk.version().protocol_version, 15);
+}
+
+/// The same holds for a batch of several items that carries a fee share item, built from
+/// items or described by their inputs: the network is asked before the version to build at
+/// is read.
+#[tokio::test]
+async fn should_ask_the_network_for_its_version_before_building_a_batch_with_a_fee_share_item() {
+    let key = critical_key();
+
+    let sdk = sdk_starting_at_15(false).await;
+    let intent = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &CountingSigner::default(), None)
+        .await
+        .expect("expected the batch to be built");
+    assert_eq!(intent.protocol_version(), version().protocol_version);
+
+    let mut sdk = sdk_starting_at_15(false).await;
+    sdk.mock()
+        .expect_fetch(contract().id(), Some(contract()))
+        .await
+        .expect("expected the contract fetch to be mocked");
+    let resolved = ResolvedBatch::resolve(
+        &sdk,
+        id(SIGNER),
+        vec![BatchItemRequest::FeeShareTransfer {
+            contract_id: contract().id(),
+            recipient_id: id(OTHER),
+            shares: 100_000,
+        }],
+    )
+    .await
+    .expect("expected the batch to be resolved");
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(sdk.version().protocol_version, version().protocol_version);
+
+    // Pinned before protocol version 16: refused, by both.
+    let sdk = sdk_starting_at_15(true).await;
+    let Err(refused) = BatchBuilder::new(id(SIGNER), u64::MAX)
+        .with_item(BatchItem::Share(transfer().item(0)))
+        .with_verified_max_witness_bytes(0)
+        .build(&sdk, &key, &CountingSigner::default(), None)
+        .await
+    else {
+        panic!("expected the pinned SDK to be refused");
+    };
+    assert!(refused.to_string().contains("16"), "{refused:?}");
+    let Err(refused) = ResolvedBatch::resolve(
+        &sdk,
+        id(SIGNER),
+        vec![BatchItemRequest::FeeShareSetPrice {
+            contract_id: contract().id(),
+            offer: None,
+        }],
+    )
+    .await
+    else {
+        panic!("expected the pinned SDK to be refused");
+    };
+    assert!(refused.to_string().contains("16"), "{refused:?}");
+}
+
+/// What needs fee shares of the network is what a node before protocol version 16 cannot
+/// decode: a batch carrying a fee share item, and a contract create or update whose config
+/// declares fee shares. A batch and a contract without them name no requirement.
+#[tokio::test]
+async fn should_name_protocol_version_16_for_every_transition_that_carries_fee_shares() {
+    let requirement = |transition: &StateTransition| transition_protocol_requirement(transition);
+    let declaring = || {
+        let mut declaring = contract();
+        let fee_shares = ContractFeeShares::V0(ContractFeeSharesV0 {
+            total: 100,
+            locked_until: None,
+            allocations: vec![ContractFeeShareAllocation {
+                identity: id(OTHER),
+                shares: 100,
+                release: None,
+            }],
+        });
+        declaring.set_config(declaring.config().clone().with_fee_shares(Some(fee_shares)));
+        declaring
+    };
+    let create = |contract: DataContract| -> StateTransition {
+        DataContractCreateTransition::try_from_platform_versioned(contract, version())
+            .expect("expected a create")
+            .into()
+    };
+    let update = |contract: DataContract| -> StateTransition {
+        DataContractUpdateTransition::try_from_platform_versioned((contract, 1), version())
+            .expect("expected an update")
+            .into()
+    };
+
+    assert_eq!(
+        requirement(&create(declaring())),
+        Some(fee_shares_requirement())
+    );
+    assert_eq!(
+        requirement(&update(declaring())),
+        Some(fee_shares_requirement())
+    );
+    assert_eq!(requirement(&create(contract())), None);
+    assert_eq!(requirement(&update(contract())), None);
+    assert_eq!(fee_shares_requirement().protocol_version, 16);
+
+    let batch = transfer()
+        .sign(
+            &sdk_with_nonce(4).await,
+            &critical_key(),
+            &CountingSigner::default(),
+        )
+        .await
+        .expect("expected the transfer to be signed");
+    assert_eq!(requirement(&batch), Some(fee_shares_requirement()));
 }
 
 fn holding(shares: u32) -> ContractFeeShareHolding {
@@ -527,7 +737,7 @@ async fn should_number_fee_share_items_of_a_batch_of_several_in_wire_order() {
     );
     assert_eq!(
         transition_protocol_requirement(transition),
-        Some(fee_share_item_requirement())
+        Some(fee_shares_requirement())
     );
 }
 
