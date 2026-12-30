@@ -10,6 +10,7 @@
 import {
   inputValue,
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -171,4 +172,67 @@ test('a paused token offers resume and refuses the rule-gated actions', () => {
     reason: 'the token is paused',
   });
   expect(offered.some(row => row.action === 'pause')).toBe(false);
+});
+
+test('a transfer with the evidence of its wait keeps the balances of its value and shows its evidence', async () => {
+  const evidence = {
+    kind: 'available',
+    steps: [
+      {
+        step: 'token_transfer',
+        wait: {
+          kind: 'waited',
+          evidence: {
+            guarantee: { type: 'affectedState' },
+            executionProved: true,
+            ownerBalance: null,
+            metadata: {
+              height: '44',
+              coreChainLockedHeight: 900,
+              epoch: 3,
+              timeMs: '1766000000000',
+              protocolVersion: 16,
+              chainId: 'dashmate_local',
+            },
+            receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+            stateBeforeBlock: { type: 'notInResponse' },
+          },
+        },
+      },
+    ],
+  };
+  nativeModule.tokenTransferWithWaitResult.mockResolvedValue({ value: { [IDENTITY]: '995' }, evidence });
+  nativeModule.tokenFreezeWithWaitResult.mockResolvedValue({ kind: 'notWritten' });
+  await open('token-actions', { contractId: STORED_TOKEN.contractId, tokenPosition: '0' });
+
+  await type('tokenTransfer-recipientId-input', 'cc'.repeat(32));
+  await type('tokenTransfer-amount-input', '5');
+  await press('tokenTransferWithWaitResult-button');
+  expect(output('tokenTransferWithWaitResult')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: { value: { [IDENTITY]: '995' }, evidence },
+  });
+  // The proved balances of the value fill the form that stores them, as the plain transfer's do.
+  expect(JSON.parse(inputValue('persistProvenTokenBalances-balances-input'))).toStrictEqual({ [IDENTITY]: '995' });
+
+  await type('tokenAction-frozenIdentityId-input', 'dd'.repeat(32));
+  await press('tokenFreezeWithWaitResult-button');
+  // Missing evidence is a result: the freeze succeeded.
+  expect(output('tokenFreezeWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: { kind: 'notWritten' } });
+  expect(nativeCalls().tokenTransferWithWaitResult).toStrictEqual([
+    [
+      'm',
+      'w',
+      {
+        identityId: IDENTITY,
+        contractId: STORED_TOKEN.contractId,
+        tokenPosition: 0,
+        publicNote: undefined,
+        signingKeyId: 0,
+        recipientId: 'cc'.repeat(32),
+        amount: '5',
+      },
+    ],
+  ]);
 });

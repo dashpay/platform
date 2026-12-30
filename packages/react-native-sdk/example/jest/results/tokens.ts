@@ -109,6 +109,34 @@ export const BATCH_RESULT = {
   intent: SETTLED_BATCH,
 };
 
+/** The evidence of a write's one wait, under its step (`WalletWriteEvidenceResult`). */
+const written = (step: string) => ({
+  kind: 'available',
+  steps: [
+    {
+      step: step,
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: null,
+          metadata: {
+            height: '44',
+            coreChainLockedHeight: 900,
+            epoch: 3,
+            timeMs: '1766000000000',
+            protocolVersion: 16,
+            chainId: 'dashmate_local',
+          },
+          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+});
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokens: [STORED_TOKEN],
   storedTokenBalances: [
@@ -128,6 +156,18 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokenHistoryEvents: [],
   calculateTokenId: 'ee'.repeat(32),
   tokenTransfer: { [identityId]: '995' },
+  tokenTransferWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_transfer') },
+  tokenMintWithWaitResult: { value: { [identityId]: '1000' }, evidence: written('token_mint') },
+  tokenBurnWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_burn') },
+  tokenFreezeWithWaitResult: written('token_freeze'),
+  tokenUnfreezeWithWaitResult: written('token_unfreeze'),
+  tokenDestroyFrozenFundsWithWaitResult: written('token_destroy_frozen_funds'),
+  tokenPauseWithWaitResult: written('token_pause'),
+  tokenResumeWithWaitResult: written('token_resume'),
+  tokenClaimWithWaitResult: written('token_claim'),
+  tokenSetPriceWithWaitResult: written('token_set_price'),
+  tokenSetPriceTiersWithWaitResult: written('token_set_price'),
+  tokenPurchaseWithWaitResult: written('token_direct_purchase'),
   tokenPendingGroupActions: [GROUP_ACTION],
   executeBatch: BATCH_RESULT,
   listPendingBatches: [PENDING_BATCH],

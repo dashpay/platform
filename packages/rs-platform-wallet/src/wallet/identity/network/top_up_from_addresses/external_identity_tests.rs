@@ -956,6 +956,16 @@ async fn assert_spent_address_reconciled(
     persister: &RecordingPersister,
     spent: PlatformAddress,
 ) {
+    assert_spent_address_reconciled_at(wallet, persister, spent, PROOF_HEIGHT).await;
+}
+
+/// The spent address is in memory and stored as a proof at `height` shows it.
+async fn assert_spent_address_reconciled_at(
+    wallet: &PlatformWallet,
+    persister: &RecordingPersister,
+    spent: PlatformAddress,
+    height: u64,
+) {
     assert!(wallet
         .platform()
         .addresses_with_balances()
@@ -974,7 +984,7 @@ async fn assert_spent_address_reconciled(
             entry.funds.nonce,
             entry.funds.as_of_height
         ),
-        (5, 4, PROOF_HEIGHT)
+        (5, 4, height)
     );
 }
 
@@ -2422,16 +2432,17 @@ async fn should_refuse_a_second_top_up_while_it_is_not_known_whether_the_first_e
     assert_eq!(fixture.submissions().await, before);
 }
 
-/// The same reads a day after the top-up was recorded: the wallet stops asking. The stored
-/// bytes can never execute now, so the record is closed, as unattributed. The top-up may have
-/// executed all the same, so the same top-up asked again is refused once, with nothing signed
-/// or recorded for it, and its caller told to check the balance. Asked once more it is a new
-/// request: it is signed and sent.
+/// The same reads a day after the top-up was recorded, on a look made once the recheck gap has
+/// passed: the wallet stops asking. The stored bytes can never execute now, so the record is
+/// closed, as unattributed. The top-up may have executed all the same, so the same top-up asked
+/// again is refused once, with nothing signed or recorded for it, and its caller told to check
+/// the balance. Asked once more it is a new request: it is signed and sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_stop_the_same_request_once_when_the_earlier_one_closes_unattributed() {
     let mut fixture = Fixture::new(true).await;
     let sent = fixture.unconfirmed_top_up().await;
     let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+    fixture.wallet.pass_the_recheck_gap(record);
     let before = fixture.submissions().await;
     fixture.expect_balance_on_platform(BALANCE).await;
 
@@ -2469,6 +2480,92 @@ async fn should_stop_the_same_request_once_when_the_earlier_one_closes_unattribu
     assert_eq!(fixture.submissions().await.2, before.2 + 1);
 }
 
+/// The user is told to check the balance before topping up again, so by the time the record is
+/// closed as unattributed the wallet has read it again, and the address the top-up spent from,
+/// and stored both: the top-up may have executed. Until that is done the record stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_store_the_balance_and_the_address_when_a_top_up_closes_unattributed() {
+    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(true).await;
+    let own = Identifier::from(OWN_IDENTITY);
+    let version = wallet.sdk().version();
+    let mut sent = wallet.stored_operation(dispatched_top_up(&wallet, own, spent));
+    // Bytes that decode, of a top-up that does not leave the balance proved below.
+    let signed = Fixture::expected_top_up(&identity(OWN_IDENTITY), version).await;
+    sent.attempts = vec![attempt_of(signed, version)];
+    let record = wallet.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+    wallet.pass_the_recheck_gap(record);
+    let mut sdk = wallet.sdk().clone();
+    sdk.mock()
+        .expect_fetch::<IdentityBalance, Identifier>(own, Some(NEW_BALANCE))
+        .await
+        .unwrap();
+    let reads = ScriptedReads::answering(TransitionOutcome::ExecutedOrSuperseded {
+        consumed_by_height: 0,
+    });
+    let ask_again = async || {
+        wallet
+            .settle_earlier_operations_from(&reads, Some(&top_up_intent_key(&own)), &[])
+            .await
+            .expect_err("refused")
+    };
+
+    // The address cannot be read yet.
+    let refused = ask_again().await;
+
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::PendingOperationInProgress { .. }
+        ),
+        "{refused:?}"
+    );
+    let unattributed = OperationState::Unattributed {
+        consumed_by_height: 0,
+    };
+    let open = wallet.stored_operation(record);
+    assert_eq!((open.state, open.applied), (unattributed, false));
+
+    sdk.mock()
+        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+            BTreeSet::from([spent]),
+            Some(AddressInfos::from_iter([(
+                spent,
+                Some(AddressInfo {
+                    address: spent,
+                    nonce: 4,
+                    balance: 5,
+                }),
+            )])),
+        )
+        .await
+        .unwrap();
+
+    let refused = ask_again().await;
+
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::EarlierOperationUnattributed { .. }
+        ),
+        "{refused:?}"
+    );
+    let closed = wallet.stored_operation(record);
+    assert_eq!((closed.state, closed.applied), (unattributed, true));
+    let cached = wallet
+        .wallet_manager()
+        .read()
+        .await
+        .info(&wallet.wallet_id())
+        .identity_manager
+        .identity(&own)
+        .unwrap()
+        .identity
+        .balance();
+    assert_eq!(cached, NEW_BALANCE);
+    // The mock proves at height 0.
+    assert_spent_address_reconciled_at(&wallet, &persister, spent, 0).await;
+}
+
 /// A record closed as unattributed stops only the request it is. Another top-up or spend from
 /// the address the record held is another operation: it goes through, with the address free.
 #[tokio::test(flavor = "multi_thread")]
@@ -2478,6 +2575,7 @@ async fn should_let_another_request_through_when_a_record_sharing_its_gate_close
         let mut fixture = Fixture::new(true).await;
         let sent = fixture.unconfirmed_top_up().await;
         let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+        fixture.wallet.pass_the_recheck_gap(record);
         fixture.expect_balance_on_platform(BALANCE).await;
 
         fixture
