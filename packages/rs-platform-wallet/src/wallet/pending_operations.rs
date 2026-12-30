@@ -1,21 +1,29 @@
 //! The wallet's side of its pending operations: settling an earlier one
-//! before a new request is signed, and writing an address top-up's outcome
-//! to the wallet's state.
+//! before a new request is signed, sending a recorded one and waiting for
+//! its result, and writing an address top-up's outcome to the wallet's
+//! state.
 
 use std::collections::BTreeSet;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::error::StaleNodeError;
+use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{Fetch, FetchMany};
 use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
+use dpp::version::PlatformVersion;
 use tokio::sync::RwLockReadGuard;
 
-use super::identity::network::{bind_to_submitted_nonces, proved_top_up};
+use super::identity::network::{
+    bind_to_submitted_nonces, proved_top_up, result_unless_refused, unconfirmed, SpendAnswer,
+    WaitedResult,
+};
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
@@ -27,6 +35,8 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
+use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::write_evidence::split_wait;
 
 /// Where settling a pending operation left it.
 enum Settled {
@@ -126,6 +136,95 @@ impl PlatformWallet {
             }
         }
         Ok(self.outbox().ensure_gates_free(self.wallet_id(), gates)?)
+    }
+
+    /// Send the signed transition `raw` of a recorded operation
+    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result. `noun` is what a
+    /// message calls the operation, and `failure` the error an SDK error that proves nothing was
+    /// sent ends with.
+    ///
+    /// The transition's exact bytes are stored, and its record marked dispatched, before the
+    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
+    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
+    /// caller must not hold it.
+    ///
+    /// The operation is returned with what the network answered, which is not judged:
+    /// [`crate::outbox::Outbox::resolve`] alone closes the record. A node that refused the
+    /// transition is not waited on when its refusal is the reason the send ended
+    /// ([`result_unless_refused`]).
+    pub(crate) async fn send_recorded_and_wait(
+        &self,
+        reservation: Reservation,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        failure: impl FnOnce(dash_sdk::Error) -> PlatformWalletError,
+        version: &PlatformVersion,
+    ) -> Result<(OperationId, SpendAnswer), PlatformWalletError> {
+        let operation = reservation.id();
+        let sent = self
+            .outbox()
+            .send_recorded(self.sdk(), self, reservation, raw, settings, version)
+            .await;
+        let (delivery, refusal) = match sent {
+            Ok(Sent {
+                id,
+                hash,
+                delivery,
+                refusal,
+            }) => {
+                if id != operation || hash != raw.id() {
+                    return Err(unconfirmed(dash_sdk::Error::Generic(format!(
+                        "the recorded {noun} does not match the submission"
+                    ))));
+                }
+                (delivery, refusal)
+            }
+            Err(SendError::NeverSent(error)) => return Err(failure(error).before_dispatch()),
+            Err(SendError::WalletRemoved) => {
+                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                    self.wallet_id(),
+                )))
+            }
+            Err(
+                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
+            ) => {
+                return Err(
+                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
+                )
+            }
+            // Nothing was sent, but the record stays and its bytes may be sent later: not a
+            // transition that never left the wallet, and no result to wait for now.
+            Err(SendError::NotWithdrawn { never_sent, store }) => {
+                tracing::warn!(%operation, error = %store,
+                    "an unsent {noun} could not be withdrawn from the pending operations; \
+                     it may be sent later");
+                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
+                    "the {noun} was not sent ({never_sent}), but its record could not be \
+                     withdrawn and its bytes may be sent later"
+                ))));
+            }
+            Err(SendError::StoreAfterDispatch(error)) => (
+                SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string())),
+                None,
+            ),
+        };
+        let answer = result_unless_refused(operation, noun, delivery, refusal, || async {
+            self.sdk()
+                .wait_for_raw_outcome_in_version(
+                    raw,
+                    StateTransitionProofGuarantee::AffectedState,
+                    settings,
+                    version,
+                )
+                .await
+                .map(|wait| {
+                    let (result, wait) = split_wait(wait);
+                    WaitedResult { result, wait }
+                })
+        })
+        .await;
+        Ok((operation, answer))
     }
 
     /// Look for the outcome of every operation of this wallet that was sent
