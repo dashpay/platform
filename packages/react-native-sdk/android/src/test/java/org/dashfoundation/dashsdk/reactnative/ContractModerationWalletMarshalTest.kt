@@ -104,7 +104,13 @@ class ContractModerationWalletMarshalTest {
                 "moderatorsPotTeam" to "electedInterim",
             ),
             ContractsResults.eligibility(
-                ContractFeeClaimEligibility("c", listOf("o"), listOf("m1", "m2"), ContractModeratorsPotTeam.ELECTED_INTERIM),
+                ContractFeeClaimEligibility(
+                    contractId = "c",
+                    ownerPotClaimants = listOf("o"),
+                    feeShareOwed = emptyList(),
+                    moderatorsPotClaimants = listOf("m1", "m2"),
+                    moderatorsPotTeam = ContractModeratorsPotTeam.ELECTED_INTERIM,
+                ),
             ),
         )
         val claimed = ContractsResults.claimedFees(
@@ -113,6 +119,7 @@ class ContractModerationWalletMarshalTest {
                 pot = ContractFeePot.OWNER,
                 potAfterClaim = ContractFeePotState(ULong.MAX_VALUE, 3, 9, "o"),
                 balances = listOf(ContractFeeClaimBalance("o", ULong.MAX_VALUE)),
+                sharedOwnerPot = null,
             ),
         )
         assertEquals("owner", claimed["pot"])
