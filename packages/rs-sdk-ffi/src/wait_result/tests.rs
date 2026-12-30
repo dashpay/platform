@@ -331,6 +331,38 @@ fn should_write_the_evidence_only_for_a_successful_call() {
     }
 }
 
+/// A form that reports success and kept no evidence would hand its host a null pointer, which
+/// is what a failure hands it: with debug assertions the helper refuses to return from it.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "succeeded without keeping its evidence")]
+fn should_refuse_a_successful_call_that_kept_no_evidence() {
+    let mut out: *mut c_char = ptr::null_mut();
+    unsafe {
+        with_wait_result(
+            &mut out,
+            |_evidence| DashSDKResult::success(ptr::null_mut()),
+        );
+    }
+}
+
+/// A failure keeps nothing and is no bug: the helper returns it with the output null.
+#[test]
+fn should_return_a_failure_that_kept_no_evidence() {
+    unsafe {
+        let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
+        let mut result = with_wait_result(&mut out, |_evidence| {
+            DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                "early".into(),
+            ))
+        });
+        assert!(!result.error.is_null());
+        assert!(out.is_null());
+        dash_sdk_result_free(&mut result);
+    }
+}
+
 /// The code and message of a failed result, freeing it.
 unsafe fn failure(mut result: DashSDKResult) -> (DashSDKErrorCode, String) {
     assert!(!result.error.is_null(), "the call was expected to fail");

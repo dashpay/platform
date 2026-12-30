@@ -2,6 +2,7 @@ use super::test_waits::{full_wait, identity_with_balance, metadata, EXECUTED_AT}
 use super::*;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use std::collections::BTreeSet;
 
 /// The evidence [`full_wait`] leaves, whatever its value was.
 fn expected_wait() -> WaitResult {
@@ -108,5 +109,40 @@ fn should_carry_the_evidence_over_to_another_value() {
     assert_eq!(
         mapped.evidence,
         WriteEvidence::waited(WriteStep::IdentityTopUp, expected_wait())
+    );
+}
+
+/// Every reason. The match stops compiling when a reason is added, until it is listed here.
+fn every_absent_wait() -> Vec<AbsentWait> {
+    let all = vec![
+        AbsentWait::EarlierResultAdopted,
+        AbsentWait::ProvedByLaterRead,
+    ];
+    for reason in &all {
+        match reason {
+            AbsentWait::EarlierResultAdopted | AbsentWait::ProvedByLaterRead => {}
+        }
+    }
+    all
+}
+
+/// A reason is written as its name and its tag, and a host may read either: no two reasons
+/// share one.
+#[test]
+fn should_give_each_absent_wait_a_name_and_a_tag_of_its_own() {
+    let reasons = every_absent_wait();
+
+    let names: BTreeSet<_> = reasons.iter().map(|reason| reason.name()).collect();
+    let tags: BTreeSet<_> = reasons.iter().map(|reason| reason.tag()).collect();
+
+    assert_eq!(names.len(), reasons.len(), "{names:?}");
+    assert_eq!(tags.len(), reasons.len(), "{tags:?}");
+    // What is written today, pinned: a reason keeps its name and its tag.
+    assert_eq!(
+        reasons
+            .iter()
+            .map(|reason| (reason.name(), reason.tag()))
+            .collect::<Vec<_>>(),
+        [("earlier_result_adopted", 0), ("proved_by_later_read", 1)]
     );
 }

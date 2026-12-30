@@ -4,7 +4,9 @@
 //! result: `dash_sdk_x` and `dash_sdk_x_with_wait_result`, which takes one more argument,
 //! `wait_result_json_out`. Both call one inner function; the plain form discards the evidence.
 //! On success the second form writes one JSON object to `wait_result_json_out`, freed with
-//! `dash_sdk_string_free`; on failure it leaves it null. The object is what the SDK established
+//! `dash_sdk_string_free`; on failure it leaves it null. On success the pointer is never null:
+//! a write that succeeded has waited, so it has evidence ([`with_wait_result`] holds every form
+//! to that). The object is what the SDK established
 //! beside the typed value (`TypedWaitResult` without its `value`). The proofs and the receipt
 //! are verified; the metadata's `epoch` is what the node reports, not covered by the quorum
 //! signature:
@@ -95,9 +97,22 @@ impl WaitEvidence {
     }
 }
 
+/// What a build with debug assertions panics with when a `*_with_wait_result` form succeeded
+/// and kept no evidence ([`with_wait_result`]).
+const SUCCESS_WITHOUT_EVIDENCE: &str = "a `_with_wait_result` form succeeded without keeping \
+     its evidence: every path of its inner function that ends in success must call \
+     `WaitEvidence::keep` or `WaitEvidence::keep_json` first";
+
 /// The body of a `*_with_wait_result` form: runs `call` with a [`WaitEvidence`] that keeps the
 /// evidence, and writes it to `out` when `call` succeeded. `out` is null on every failure, and
 /// a null `out` gives the plain form's behaviour.
+///
+/// On success `out` is never null. A write that succeeded always has evidence (an SDK write
+/// has waited; a wallet write with no wait of its own names its steps and why they have
+/// none), so every path of `call` that ends in success keeps it first, with
+/// [`WaitEvidence::keep`] or [`WaitEvidence::keep_json`]. A form that succeeds with nothing
+/// kept has a bug: a host could not tell its null from a failure's. A build with debug
+/// assertions panics there; a release build leaves `out` null.
 ///
 /// # Safety
 /// `out` is null or points to a writable `*mut c_char`.
@@ -115,6 +130,7 @@ pub unsafe fn with_wait_result<R: WriteOutcome>(
     };
     let result = call(&mut evidence);
     if result.succeeded() {
+        debug_assert!(evidence.json.is_some(), "{}", SUCCESS_WITHOUT_EVIDENCE);
         // JSON text never holds a NUL byte, so this conversion cannot fail.
         *out = evidence
             .json

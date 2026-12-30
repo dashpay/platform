@@ -7,6 +7,12 @@
 //! `wait_result_json_out`, freed with `platform_wallet_string_free`; on failure it leaves it
 //! null. A null `wait_result_json_out` gives the plain form's behaviour.
 //!
+//! On success the pointer is never null. A wallet write that succeeded always has evidence:
+//! each of its steps is there, with what its wait established or with the reason it has none.
+//! So every path of an inner function that ends in success calls [`keep`] first, and
+//! `rs_sdk_ffi::wait_result::with_wait_result` holds the forms to it: in a build with debug
+//! assertions a form that succeeds with nothing kept panics.
+//!
 //! The object lists the state transitions the write is made of, in the order they were sent
 //! (`platform_wallet::WriteEvidence`):
 //!
@@ -21,12 +27,14 @@
 //! ]}
 //! ```
 //!
-//! `step` names the transition (`platform_wallet::WriteStep::name`). `wait_result` is what this
+//! `step` names the transition (`platform_wallet::WriteStep::name`); a step is written by its
+//! name alone. `wait_result` is what this
 //! call's wait for it established, in the shape `rs_sdk_ffi::wait_result_to_json` writes for
 //! every write of the SDK's own C interface (see `rs_sdk_ffi::wait_result`; the `metadata`
 //! above is shortened), so a host reads it with the parser it already has. Where the step
 //! succeeded and this call holds no result of a wait for it, `wait_result` is null and `absent`
-//! says why:
+//! says why, with the name and the tag the reason itself gives
+//! (`platform_wallet::AbsentWait::name` and `tag`):
 //!
 //! - `{"type": "earlier_result_adopted", "tag": 0}`: an earlier call sent the transition; this
 //!   one found its result with a proved read, sent nothing and waited for nothing.
@@ -36,7 +44,7 @@
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
-use platform_wallet::{AbsentWait, StepEvidence, StepWait, WriteEvidence, Written};
+use platform_wallet::{StepEvidence, StepWait, WriteEvidence, Written};
 use rs_sdk_ffi::wait_result::{WaitEvidence, WriteOutcome};
 use rs_sdk_ffi::wait_result_to_json;
 use serde_json::{json, Value};
@@ -65,7 +73,7 @@ fn step_to_json(evidence: &StepEvidence) -> Value {
         StepWait::Waited(wait) => (wait_result_to_json(wait), Value::Null),
         StepWait::Absent(reason) => (
             Value::Null,
-            json!({"type": reason.name(), "tag": absent_wait_tag(*reason)}),
+            json!({"type": reason.name(), "tag": reason.tag()}),
         ),
     };
     json!({
@@ -73,14 +81,6 @@ fn step_to_json(evidence: &StepEvidence) -> Value {
         "wait_result": wait_result,
         "absent": absent,
     })
-}
-
-/// The tag a reason is written with beside its name. Stable: a new reason takes the next one.
-fn absent_wait_tag(reason: AbsentWait) -> u8 {
-    match reason {
-        AbsentWait::EarlierResultAdopted => 0,
-        AbsentWait::ProvedByLaterRead => 1,
-    }
 }
 
 #[cfg(test)]

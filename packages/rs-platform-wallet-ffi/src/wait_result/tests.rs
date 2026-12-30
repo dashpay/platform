@@ -20,7 +20,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
-use platform_wallet::{WaitResult, WriteStep};
+use platform_wallet::{AbsentWait, WaitResult, WriteStep};
 use rs_sdk_ffi::wait_result::with_wait_result;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -204,6 +204,19 @@ fn should_write_the_evidence_only_for_a_successful_call() {
             PlatformWalletFFIResult::ok()
         });
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    }
+}
+
+/// A wallet form that reports success and kept no evidence would hand its host a null pointer,
+/// which is what a failure hands it: with debug assertions the shared helper refuses to return
+/// from it.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "succeeded without keeping its evidence")]
+fn should_refuse_a_successful_wallet_call_that_kept_no_evidence() {
+    let mut out: *mut c_char = ptr::null_mut();
+    unsafe {
+        with_wait_result(&mut out, |_evidence| PlatformWalletFFIResult::ok());
     }
 }
 
