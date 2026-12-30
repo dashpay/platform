@@ -111,6 +111,16 @@ async fn inner_sdk() -> Sdk {
 fn sdk_over(inner: Sdk) -> WasmSdk {
     let context = WasmTrustedContext::for_testing(vec![]);
     context.add_known_contract(contract());
+    binding(inner, context)
+}
+
+/// The binding over `inner` and `context`, wired as a built SDK is: the context is the
+/// contract cache of the binding and the context provider of the Rust SDK, which asks it for
+/// the contract of a write before it signs one.
+fn binding(inner: Sdk, context: WasmTrustedContext) -> WasmSdk {
+    inner
+        .set_context_provider(context.clone())
+        .expect("the context provider is set");
     WasmSdk::new_for_testing(inner, Some(context))
 }
 
@@ -202,8 +212,15 @@ fn purchase_state() -> ContractFeeSharePurchaseState {
 macro_rules! signed {
     ($builder:expr) => {{
         let write = write();
+        // The Rust SDK resolves the contract through its context provider before it signs.
+        let inner = inner_sdk().await;
+        let context = WasmTrustedContext::for_testing(vec![]);
+        context.add_known_contract(contract());
+        inner
+            .set_context_provider(context)
+            .expect("the context provider is set");
         $builder
-            .sign(&inner_sdk().await, &write.identity_key, &write.signer)
+            .sign(&inner, &write.identity_key, &write.signer)
             .await
             .expect("expected the item to be signed")
     }};
@@ -366,7 +383,7 @@ async fn should_fetch_the_contract_of_a_write_before_signing_and_send_nothing_wi
         .expect_fetch(CONTRACT, None as Option<DataContract>)
         .await
         .unwrap();
-    let sdk = WasmSdk::new_for_testing(inner, Some(WasmTrustedContext::for_testing(vec![])));
+    let sdk = binding(inner, WasmTrustedContext::for_testing(vec![]));
 
     let error = sdk
         .send_fee_share_purchase(&write(), purchase())
@@ -414,7 +431,7 @@ async fn should_fetch_the_contract_of_a_write_before_signing_and_send_nothing_wi
         )
         .await
         .unwrap();
-    let sdk = WasmSdk::new_for_testing(inner, Some(WasmTrustedContext::for_testing(vec![])));
+    let sdk = binding(inner, WasmTrustedContext::for_testing(vec![]));
     assert!(sdk.get_cached_contract(&CONTRACT).is_none());
 
     let waited = sdk
