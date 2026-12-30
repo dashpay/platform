@@ -333,8 +333,7 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        self.require_transfer_can_be_asked(&input_selection, &outputs, &fee_strategy)
-            .await
+        require_transfer_well_formed(&input_selection, &outputs, &fee_strategy)
             .map_err(PlatformWalletError::before_dispatch)?;
         let wallet = self.owner()?;
         let gates = self
@@ -354,11 +353,13 @@ impl PlatformAddressWallet {
         wallet.spend_from_addresses(spend, &gates, sign).await
     }
 
-    /// Choose the inputs of a transfer, then build, record and sign it. Nothing is sent.
+    /// Ask the network whether it takes a transfer to these addresses, choose the inputs, then
+    /// build, record and sign it. Nothing is sent.
     ///
-    /// The nonces of the inputs are read here, so this starts once the wallet's earlier
-    /// operations are settled
-    /// ([`PlatformWallet::spend_from_addresses`](crate::PlatformWallet)).
+    /// This starts once the wallet's earlier operations are settled
+    /// ([`PlatformWallet::spend_from_addresses`](crate::PlatformWallet)): the nonces of the
+    /// inputs are read here, and an open transfer that closed while the network is asked would
+    /// no longer refuse this one.
     #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
     pub(crate) async fn sign_transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
@@ -370,6 +371,8 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<SignedAddressSpend> {
+        self.require_network_takes_transfer(&input_selection, &outputs)
+            .await?;
         let (inputs, version) = match max_fee_credits {
             Some(max_fee_credits) => {
                 self.inputs_held_to(
@@ -504,33 +507,13 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// What every transfer is held to before anything is asked of the network or built.
-    async fn require_transfer_can_be_asked(
+    /// Refuse a transfer that names an address the network does not take, before anything is
+    /// built.
+    async fn require_network_takes_transfer(
         &self,
         input_selection: &InputSelection,
         outputs: &BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: &AddressFundsFeeStrategy,
     ) -> WalletResult<()> {
-        if outputs.is_empty() {
-            return Err(PlatformWalletError::AddressOperation(
-                "Transfer requires at least one output address".to_string(),
-            ));
-        }
-        let names_no_input = match input_selection {
-            InputSelection::Explicit(inputs) => inputs.is_empty(),
-            InputSelection::ExplicitWithNonces(inputs) => inputs.is_empty(),
-            InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
-        };
-        if names_no_input {
-            return Err(PlatformWalletError::AddressOperation(
-                "Transfer requires at least one input address".to_string(),
-            ));
-        }
-        // A request that is wrong whatever the network runs is refused before it is asked.
-        if matches!(input_selection, InputSelection::AutoForAmount(_)) {
-            return Err(amount_selection_is_withdrawal_only());
-        }
-
         // Refused before anything is asked or built: a node of a network without the address
         // types refuses even the nonce lookup of such an input, and the transfer that pays to
         // one. Inputs picked automatically are held to the same answer where they are picked.
@@ -556,11 +539,7 @@ impl PlatformAddressWallet {
             true,
             || self.sdk.network_protocol_version_now(),
         )
-        .await?;
-        if matches!(input_selection, InputSelection::Auto) {
-            require_auto_fee_strategy(fee_strategy)?;
-        }
-        Ok(())
+        .await
     }
 
     /// `inputs` with the nonce each is spent with next, read from Platform. The proved answer
@@ -993,6 +972,34 @@ fn auto_select_candidate_addresses<S: Signer<PlatformAddress>>(
     };
     candidates.extend(p2pqkh_key_types.keys().copied());
     (candidates, p2pqkh_key_types)
+}
+
+/// Refuse a transfer that is wrong whatever the network runs.
+fn require_transfer_well_formed(
+    input_selection: &InputSelection,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &AddressFundsFeeStrategy,
+) -> WalletResult<()> {
+    if outputs.is_empty() {
+        return Err(PlatformWalletError::AddressOperation(
+            "Transfer requires at least one output address".to_string(),
+        ));
+    }
+    let names_no_input = match input_selection {
+        InputSelection::Explicit(inputs) => inputs.is_empty(),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.is_empty(),
+        InputSelection::Auto => {
+            require_auto_fee_strategy(fee_strategy)?;
+            false
+        }
+        InputSelection::AutoForAmount(_) => return Err(amount_selection_is_withdrawal_only()),
+    };
+    if names_no_input {
+        return Err(PlatformWalletError::AddressOperation(
+            "Transfer requires at least one input address".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether a transfer names an address of a type that exists from the version `P2pqkh`

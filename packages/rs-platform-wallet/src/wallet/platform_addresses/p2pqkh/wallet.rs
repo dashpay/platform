@@ -759,7 +759,8 @@ impl PlatformAddressWallet {
     ///
     /// Nothing is sent once the wallet is removed, or registered again under its id, also when
     /// that happens while the transfer is prepared or signed. A removal never waits for `other` to
-    /// sign, nor for the result of a transfer that was sent.
+    /// sign, nor for the result of a transfer that was sent. It can wait while the balances that a
+    /// proved outcome changed are read and stored.
     ///
     /// # Errors
     /// Those of [`Self::transfer`] and [`Self::p2pqkh_signer`], and

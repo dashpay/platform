@@ -568,6 +568,40 @@ async fn should_not_choose_inputs_around_an_address_that_is_held() {
     }
 }
 
+/// An open transfer is found before anything is asked of the network. It refuses the next one also
+/// when no node answers what version the network runs, as none does here. And it cannot close
+/// while that is asked, which would let the next one pay again without a word of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_look_for_an_open_transfer_before_it_asks_the_network() {
+    let offline = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .expect("mock sdk");
+    let fixture = Fixture::on(offline).await;
+    let transfer = AddressFundsTransfer {
+        account_index: ACCOUNT,
+    };
+    let earlier = fixture
+        .wallet
+        .outbox()
+        .reserve(
+            fixture.wallet.wallet_id(),
+            OperationKind::AddressFundsTransfer(transfer),
+            AddressSpend::Transfer(transfer).intent_key(),
+            vec![Gate::PlatformAddress(fixture.inputs[0])],
+        )
+        .expect("recorded");
+
+    let refusal = fixture.transfer().await.unwrap_err();
+
+    assert_matches!(
+        &refusal,
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == earlier.id().to_string()
+    );
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+}
+
 /// The transfer asks for the nonces of its inputs once the earlier operation is settled: read
 /// before that, they could be the ones that operation used.
 #[tokio::test(flavor = "multi_thread")]

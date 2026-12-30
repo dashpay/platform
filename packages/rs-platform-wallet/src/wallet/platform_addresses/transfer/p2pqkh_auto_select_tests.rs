@@ -916,9 +916,10 @@ async fn should_refuse_a_transfer_that_names_a_post_quantum_address_until_the_ne
     };
 
     for (network, refused) in [(since - 1, true), (since, false)] {
-        let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+        let (wallet, _) = full_wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
         for (case, input_selection, outputs) in transfers() {
-            let error = platform
+            let error = wallet
+                .platform()
                 .transfer(
                     0,
                     input_selection,
@@ -976,8 +977,9 @@ async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_s
             for (sdk_case, sdk_on) in sdks {
                 // Before the network has the type, the same transfer is not refused for its
                 // destination.
-                let (earlier, _) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+                let (earlier, _) = full_wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
                 let error = earlier
+                    .platform()
                     .transfer(
                         0,
                         input_selection(),
@@ -998,8 +1000,9 @@ async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_s
                     "{destination} before the type: {error:?}"
                 );
 
-                let (platform, _) = wallet_on(|_| sdk_on(since)).await;
-                let error = platform
+                let (wallet, _) = full_wallet_on(|_| sdk_on(since)).await;
+                let error = wallet
+                    .platform()
                     .transfer(
                         0,
                         input_selection(),

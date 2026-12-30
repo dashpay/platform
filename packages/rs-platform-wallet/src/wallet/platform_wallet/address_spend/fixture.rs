@@ -108,7 +108,14 @@ pub(crate) struct Fixture {
 impl Fixture {
     /// A wallet of the seed every fixture has, so its addresses are the same in each.
     pub(crate) async fn new() -> Self {
-        let sdk = pinned_mock_sdk_on_network_at(PlatformVersion::latest().protocol_version);
+        Self::on(pinned_mock_sdk_on_network_at(
+            PlatformVersion::latest().protocol_version,
+        ))
+        .await
+    }
+
+    /// [`Self::new`] on `sdk`.
+    pub(crate) async fn on(sdk: dash_sdk::Sdk) -> Self {
         let store = Arc::new(
             RecordingPersister::new().attesting(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES),
         );
