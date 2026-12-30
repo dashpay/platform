@@ -119,6 +119,8 @@ class ContactCodeTest {
             isInFlight = false,
             runningMessage = null,
             errorMessage = null,
+            noShieldedAddress = false,
+            onNoShieldedAddressChange = {},
             onAccept = {},
             onIgnore = {},
             retryAnswer = null,

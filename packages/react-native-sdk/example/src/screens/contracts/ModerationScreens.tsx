@@ -11,6 +11,7 @@ import {
   approveContractTeamAction,
   changeContractDocumentFields,
   claimContractFees,
+  claimContractFeesWithWaitResult,
   contractDocumentRemovals,
   contractDocumentRemovalsByIds,
   contractFeeClaimEligibility,
@@ -361,6 +362,18 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
           onChange={setPot}
         />
       </Action>
+
+      <Action
+        call="claimContractFeesWithWaitResult"
+        note="The same claim with the fields above, returning what the claim took with the evidence of its wait (value and evidence). It is a claim of its own: press one of the two."
+        run={() =>
+          claimContractFeesWithWaitResult(managerId, walletId, {
+            claimantIdentityId: moderator,
+            contractId: contract(),
+            pot,
+          })
+        }
+      />
 
       <Action
         call="moderateContractUser"

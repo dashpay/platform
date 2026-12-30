@@ -9,7 +9,10 @@
  * (their fields are those of the public type the function's doc comment in
  * `tokens.ts` names), required numbers are nullable (native refuses `null`),
  * results are plain shapes, and every promise rejects with code
- * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
+ * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A `...WithWaitResult`
+ * method resolves with a `WalletWriteResult` or a `WalletWriteEvidenceResult`
+ * of `tokens.ts`, a union codegen cannot declare, so its result is an
+ * `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -247,35 +250,105 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<CodegenTypes.UnsafeObject | null>;
+  tokenTransferWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenMint(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<CodegenTypes.UnsafeObject | null>;
+  tokenMintWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenBurn(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<CodegenTypes.UnsafeObject | null>;
+  tokenBurnWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenFreeze(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenFreezeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenUnfreeze(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenUnfreezeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenDestroyFrozenFunds(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenDestroyFrozenFundsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenPause(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenPauseWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenResume(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenResumeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenClaim(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenClaimWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenSetPrice(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenSetPriceWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenSetPriceTiers(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenSetPriceTiersWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenPurchase(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  tokenPurchaseWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenUpdateConfig(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeTokenConfigUpdateOutcome>;
+  tokenUpdateConfigWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   tokenCoSignConfigUpdate(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeTokenConfigUpdateOutcome>;
+  tokenCoSignConfigUpdateWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   persistProvenTokenBalances(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
 
   // Group actions

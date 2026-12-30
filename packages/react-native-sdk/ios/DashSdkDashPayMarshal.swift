@@ -96,6 +96,15 @@ enum DashSdkDashPayMarshal {
         }
     }
 
+    /// `ShieldedAddressChoice` of an older request or reply; nil keeps the SDK's default.
+    static func shieldedAddressChoice(_ choice: String?, _ name: String) throws -> ShieldedAddressChoice {
+        switch choice {
+        case nil, "give": return .give
+        case "leaveOut": return .leaveOut
+        default: throw DashSdkBridgeError("\(name) must be 'give' or 'leaveOut'")
+        }
+    }
+
     /// `KeyExchangeRequestIntent`: which request the user asked for.
     static func keyExchangeRequestIntent(_ intent: String, _ name: String) throws -> KeyExchangeRequestIntent {
         switch intent {
@@ -117,12 +126,45 @@ enum DashSdkDashPayMarshal {
         }
     }
 
-    /// `ContactRequestOutcome`. The request itself is the pair of ids the caller
-    /// passed.
+    /// `ContactRequestOutcome`, by name.
     static func contactRequestOutcome(_ outcome: ContactRequestOutcome) -> String {
         switch outcome {
         case .sent: return "sent"
         case .alreadySent: return "alreadySent"
+        }
+    }
+
+    /// `ContactRequestResult` of a send. The request itself is the pair of ids the
+    /// caller passed.
+    static func contactRequestResult(_ outcome: ContactRequestOutcome) -> [String: Any] {
+        [
+            "outcome": contactRequestOutcome(outcome),
+            "missingShieldedAddress": missingShieldedAddress(outcome.missingShieldedAddress),
+        ]
+    }
+
+    /// `AcceptedContactRequest`. The contact itself is the pair of ids the caller
+    /// passed.
+    static func acceptedContactRequest(_ accepted: AcceptedContactRequest) -> [String: Any] {
+        ["missingShieldedAddress": missingShieldedAddress(accepted.missingShieldedAddress)]
+    }
+
+    /// `MissingShieldedAddress`, or null. Rust says which reasons are expected.
+    static func missingShieldedAddress(_ missing: MissingShieldedAddress?) -> Any {
+        DashSdkMarshal.orNull(missing.map {
+            ["reason": missingShieldedAddressReason($0.reason), "isExpected": $0.isExpected] as [String: Any]
+        })
+    }
+
+    static func missingShieldedAddressReason(_ reason: MissingShieldedAddress.Reason) -> String {
+        switch reason {
+        case .networkDoesNotCarryIt: return "networkDoesNotCarryIt"
+        case .builtWithoutShielded: return "builtWithoutShielded"
+        case .shieldedNotSetUp: return "shieldedNotSetUp"
+        case .identityNotProved: return "identityNotProved"
+        case .identityChanged: return "identityChanged"
+        case .noShieldedAccount: return "noShieldedAccount"
+        case .notWanted: return "notWanted"
         }
     }
 

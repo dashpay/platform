@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.identity
 
 import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.batch.waitResultSlot
 import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
@@ -141,6 +142,18 @@ internal fun interface RegisterFromAddressesAutoNativeCall {
     ): ByteArray
 }
 
+/** The `IdentityNative.registerDpnsName` call, a seam for the JVM tests. */
+internal fun interface RegisterDpnsNameNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        maxContestFund: Long,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+}
+
 /** The `P2pqkhFundingNative.registerIdentity` call, a seam for the JVM tests. */
 internal fun interface RegisterFromAccountAddressesNativeCall {
     fun call(
@@ -235,6 +248,8 @@ class IdentityRegistration internal constructor(
         ReleaseProvisionedIdentitySlotNativeCall(IdentityNative::releaseProvisionedIdentitySlot),
     private val registerWithFundingNative: RegisterWithFundingNativeCall =
         RegisterWithFundingNativeCall(IdentityNative::registerIdentityWithFunding),
+    private val registerDpnsNameNative: RegisterDpnsNameNativeCall =
+        RegisterDpnsNameNativeCall(IdentityNative::registerDpnsName),
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -1256,6 +1271,10 @@ class IdentityRegistration internal constructor(
      *   the contest a contested name joins, and the identity must hold it;
      *   `null` states the current fund to join, read just before signing. A name that joins no contest
      *   ignores it. Mirrors Swift `ManagedPlatformWallet.registerDpnsName`.
+     *
+     * A registration that completes after its caller was cancelled still returns the name
+     * to the immediate caller
+     * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]).
      */
     suspend fun registerDpnsName(
         walletHandle: Long,
@@ -1263,18 +1282,64 @@ class IdentityRegistration internal constructor(
         label: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendRegisterDpnsName(walletHandle, identityId, label, signerHandle, maxContestFund, null)
+    }
+
+    /**
+     * [registerDpnsName] with the evidence of its waits beside the full domain name: the same
+     * call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.registerDpnsNameWithWaitResult`.
+     *
+     * A registration sends up to three state transitions, and its evidence lists them in the
+     * order they were sent:
+     * 1. [WriteStep.DpnsExpiringPreorderDelete][org.dashfoundation.dashsdk.batch.WriteStep.DpnsExpiringPreorderDelete],
+     *    only when a pending preorder about to expire was deleted first;
+     * 2. [WriteStep.DpnsPreorder][org.dashfoundation.dashsdk.batch.WriteStep.DpnsPreorder];
+     * 3. [WriteStep.DpnsDomain][org.dashfoundation.dashsdk.batch.WriteStep.DpnsDomain].
+     *
+     * The preorder step is absent with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * when a pending preorder an earlier registration left was revealed again: this call sent no
+     * preorder and waited for none. Every other step holds what its wait established, and no
+     * step gives another absent reason. Look a step up by its name
+     * ([WalletWriteEvidence.waitEvidenceFor][org.dashfoundation.dashsdk.batch.WalletWriteEvidence.waitEvidenceFor]),
+     * never by its position: the delete is there only when one was sent.
+     *
+     * A returned result means the name was registered. A thrown error is the plain form's, and
+     * does not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [DashSdkError.isRetryable]) and resolve the wallet's pending
+     * operation ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+     * before registering again. A panic in the native call is such an error, classed as
+     * possibly sent. An evidence with no steps means this call holds no result of a wait; it
+     * never means that nothing was sent.
+     */
+    suspend fun registerDpnsNameWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        signerHandle: Long,
+        maxContestFund: Long? = null,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendRegisterDpnsName(walletHandle, identityId, label, signerHandle, maxContestFund, out)
+        }
+    }
+
+    /** The body [registerDpnsName] and its twin share. */
+    private fun sendRegisterDpnsName(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        signerHandle: Long,
+        maxContestFund: Long?,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(maxContestFund == null || maxContestFund >= 0) {
             "maxContestFund must be non-negative, got $maxContestFund"
         }
-        mapNativeErrors {
-            IdentityNative.registerDpnsName(
-                walletHandle,
-                identityId,
-                label,
-                maxContestFund ?: 0L,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            registerDpnsNameNative.call(walletHandle, identityId, label, maxContestFund ?: 0L, signerHandle, waitResultOut)
         }
     }
 }

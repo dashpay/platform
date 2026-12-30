@@ -7,7 +7,8 @@ import DashSDKFFI
 /// `shutdown()` waits for a transfer or withdrawal still running, and refuses
 /// a new one once it has begun. The asset-lock fundings, fresh or resumed, are
 /// deliberately left out, as the manager leaves its own fresh funding out: a
-/// lock can wait for its ChainLock with no deadline (#6003).
+/// lock can wait for its ChainLock with no deadline (#6003). Each
+/// `...WithWaitResult` form is admitted, or left out, as its plain form is.
 ///
 /// The address wallets here hold a null handle of their own: every native
 /// call answers at once with an error, without the network and without
@@ -133,8 +134,18 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     outputs: [Wallet.TransferOutput(addressType: 0, hash: hash20, credits: 1_000_000)],
                     signer: signer)
             },
+            Call(label: "transferWithWaitResult(outputs:)", name: "platformAddressTransfer") {
+                _ = try await $0.transferWithWaitResult(
+                    accountIndex: 0,
+                    outputs: [Wallet.TransferOutput(addressType: 0, hash: hash20, credits: 1_000_000)],
+                    signer: signer)
+            },
             Call(label: "transfer(destinations:)", name: "platformAddressTransfer") {
                 _ = try await $0.transfer(accountIndex: 0, destinations: [credit], signer: signer)
+            },
+            Call(label: "transferWithWaitResult(destinations:)", name: "platformAddressTransfer") {
+                _ = try await $0.transferWithWaitResult(
+                    accountIndex: 0, destinations: [credit], signer: signer)
             },
             Call(label: "preflightWithdrawal", name: "platformAddressPreflightWithdrawal") {
                 _ = try await $0.preflightWithdrawal(accountIndex: 0, coreFeePerByte: 1)
@@ -145,13 +156,28 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
             Call(label: "withdraw", name: "platformAddressWithdraw") {
                 _ = try await $0.withdraw(accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer)
             },
+            Call(label: "withdrawWithWaitResult", name: "platformAddressWithdraw") {
+                _ = try await $0.withdrawWithWaitResult(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer)
+            },
             Call(label: "withdraw(amountCredits:)", name: "platformAddressWithdraw") {
                 _ = try await $0.withdraw(
                     accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
                     signer: signer)
             },
+            Call(label: "withdrawWithWaitResult(amountCredits:)", name: "platformAddressWithdraw") {
+                _ = try await $0.withdrawWithWaitResult(
+                    accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
+                    signer: signer)
+            },
             Call(label: "withdraw(inputs:)", name: "platformAddressWithdraw") {
                 _ = try await $0.withdraw(
+                    accountIndex: 0, coreAddress: core,
+                    inputs: [Wallet.WithdrawalInput(addressType: 0, hash: hash20, credits: 1_000_000)],
+                    coreFeePerByte: 1, signer: signer)
+            },
+            Call(label: "withdrawWithWaitResult(inputs:)", name: "platformAddressWithdraw") {
+                _ = try await $0.withdrawWithWaitResult(
                     accountIndex: 0, coreAddress: core,
                     inputs: [Wallet.WithdrawalInput(addressType: 0, hash: hash20, credits: 1_000_000)],
                     coreFeePerByte: 1, signer: signer)
@@ -179,8 +205,16 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                 _ = try await $0.transferWithP2pqkh(
                     accountIndex: 0, destinations: [credit], signer: signer, storage: storage)
             },
+            Call(label: "transferWithP2pqkhWithWaitResult", name: "transferWithP2pqkh") {
+                _ = try await $0.transferWithP2pqkhWithWaitResult(
+                    accountIndex: 0, destinations: [credit], signer: signer, storage: storage)
+            },
             Call(label: "withdrawWithP2pqkh", name: "withdrawWithP2pqkh") {
                 _ = try await $0.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer, storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkhWithWaitResult", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkhWithWaitResult(
                     accountIndex: 0, coreAddress: core, coreFeePerByte: 1, signer: signer, storage: storage)
             },
             Call(label: "withdrawWithP2pqkh(inputs:)", name: "withdrawWithP2pqkh") {
@@ -188,10 +222,50 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     accountIndex: 0, coreAddress: core, inputs: [credit], coreFeePerByte: 1,
                     signer: signer, storage: storage)
             },
+            Call(label: "withdrawWithP2pqkhWithWaitResult(inputs:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkhWithWaitResult(
+                    accountIndex: 0, coreAddress: core, inputs: [credit], coreFeePerByte: 1,
+                    signer: signer, storage: storage)
+            },
             Call(label: "withdrawWithP2pqkh(amountCredits:)", name: "withdrawWithP2pqkh") {
                 _ = try await $0.withdrawWithP2pqkh(
                     accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
                     signer: signer, storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkhWithWaitResult(amountCredits:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkhWithWaitResult(
+                    accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
+                    signer: signer, storage: storage)
+            },
+            Call(label: "transferWithP2pqkh(maxFeeCredits:)", name: "transferWithP2pqkh") {
+                _ = try await $0.transferWithP2pqkh(
+                    accountIndex: 0, destinations: [credit], maxFeeCredits: 1_000, signer: signer,
+                    storage: storage)
+            },
+            Call(label: "transferWithP2pqkhWithWaitResult(maxFeeCredits:)", name: "transferWithP2pqkh") {
+                _ = try await $0.transferWithP2pqkhWithWaitResult(
+                    accountIndex: 0, destinations: [credit], maxFeeCredits: 1_000, signer: signer,
+                    storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkh(maxFeeCredits:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, maxFeeCredits: 1_000,
+                    signer: signer, storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkh(amountCredits:maxFeeCredits:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkh(
+                    accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
+                    maxFeeCredits: 1_000, signer: signer, storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkhWithWaitResult(maxFeeCredits:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkhWithWaitResult(
+                    accountIndex: 0, coreAddress: core, coreFeePerByte: 1, maxFeeCredits: 1_000,
+                    signer: signer, storage: storage)
+            },
+            Call(label: "withdrawWithP2pqkhWithWaitResult(amountCredits:maxFeeCredits:)", name: "withdrawWithP2pqkh") {
+                _ = try await $0.withdrawWithP2pqkhWithWaitResult(
+                    accountIndex: 0, coreAddress: core, amountCredits: 1_000_000, coreFeePerByte: 1,
+                    maxFeeCredits: 1_000, signer: signer, storage: storage)
             },
             Call(label: "preflightWithdrawalWithP2pqkh", name: "preflightWithdrawalWithP2pqkh") {
                 _ = try await $0.preflightWithdrawalWithP2pqkh(accountIndex: 0, coreFeePerByte: 1, signer: signer)
@@ -218,8 +292,18 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
                     recipients: [recipient], signer: signer)
             },
+            Call(label: "fundFromAssetLockWithWaitResult(recipients:)", name: "") {
+                _ = try await $0.fundFromAssetLockWithWaitResult(
+                    amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
+                    recipients: [recipient], signer: signer)
+            },
             Call(label: "fundFromAssetLock(destinations:)", name: "") {
                 _ = try await $0.fundFromAssetLock(
+                    amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
+            Call(label: "fundFromAssetLockWithWaitResult(destinations:)", name: "") {
+                _ = try await $0.fundFromAssetLockWithWaitResult(
                     amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
@@ -228,8 +312,18 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
                     recipients: [recipient, external], signer: signer)
             },
+            Call(label: "fundFromAssetLockExternalWithWaitResult(recipients:)", name: "") {
+                _ = try await $0.fundFromAssetLockExternalWithWaitResult(
+                    amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
+                    recipients: [recipient, external], signer: signer)
+            },
             Call(label: "fundFromAssetLockExternal(destinations:)", name: "") {
                 _ = try await $0.fundFromAssetLockExternal(
+                    amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
+            Call(label: "fundFromAssetLockExternalWithWaitResult(destinations:)", name: "") {
+                _ = try await $0.fundFromAssetLockExternalWithWaitResult(
                     amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
@@ -238,8 +332,18 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
                     recipients: [recipient], signer: signer)
             },
+            Call(label: "resumeFundFromAssetLockWithWaitResult(recipients:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockWithWaitResult(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    recipients: [recipient], signer: signer)
+            },
             Call(label: "resumeFundFromAssetLock(destinations:)", name: "") {
                 _ = try await $0.resumeFundFromAssetLock(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
+            Call(label: "resumeFundFromAssetLockWithWaitResult(destinations:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockWithWaitResult(
                     outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
@@ -248,8 +352,18 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
                     recipients: [recipient, external], signer: signer)
             },
+            Call(label: "resumeFundFromAssetLockExternalWithWaitResult(recipients:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockExternalWithWaitResult(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    recipients: [recipient, external], signer: signer)
+            },
             Call(label: "resumeFundFromAssetLockExternal(destinations:)", name: "") {
                 _ = try await $0.resumeFundFromAssetLockExternal(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
+            Call(label: "resumeFundFromAssetLockExternalWithWaitResult(destinations:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockExternalWithWaitResult(
                     outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
@@ -257,8 +371,16 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                 _ = try await $0.resumeFundFromAssetLockToRecordedRecipients(
                     outPointTxid: txid, outPointVout: 0, signer: signer)
             },
+            Call(label: "resumeFundFromAssetLockToRecordedRecipientsWithWaitResult", name: "") {
+                _ = try await $0.resumeFundFromAssetLockToRecordedRecipientsWithWaitResult(
+                    outPointTxid: txid, outPointVout: 0, signer: signer)
+            },
             Call(label: "refundUnpayableExternalFunding", name: "") {
                 try await $0.refundUnpayableExternalFunding(
+                    outPointTxid: txid, outPointVout: 0, confirmedRecipients: [remainder], signer: signer)
+            },
+            Call(label: "refundUnpayableExternalFundingWithWaitResult", name: "") {
+                _ = try await $0.refundUnpayableExternalFundingWithWaitResult(
                     outPointTxid: txid, outPointVout: 0, confirmedRecipients: [remainder], signer: signer)
             },
         ]

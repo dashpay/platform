@@ -1822,6 +1822,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_discov
 /// `maxContestFund` is the most, in credits, the registration pays into
 /// the contest a contested name joins; `0` states the fund to join read
 /// just before the domain is submitted.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_registerDpnsName(
     mut env: JNIEnv,
@@ -1831,6 +1833,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
     label: JString,
     max_contest_fund: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jni::sys::jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         if max_contest_fund < 0 {
@@ -1854,14 +1857,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         };
 
         let mut out_full: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_register_dpns_name_with_signer(
+            platform_wallet_ffi::platform_wallet_register_dpns_name_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 c_label.as_ptr(),
                 max_contest_fund as u64,
                 signer_handle as *mut SignerHandle,
                 &mut out_full as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -1882,7 +1890,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_full) };
 
-        paid_jstring(env, &full)
+        {
+            let value = paid_jstring(env, &full);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 

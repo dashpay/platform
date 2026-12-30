@@ -13,9 +13,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.dashsdk.batch.AbsentWait
 import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.EntryState
 import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
 import org.dashfoundation.dashsdk.batch.ProofGuarantee
 import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
+import org.dashfoundation.dashsdk.batch.StateEntry
+import org.dashfoundation.dashsdk.batch.StateKey
+import org.dashfoundation.dashsdk.batch.StateValue
 import org.dashfoundation.dashsdk.batch.StepEvidence
 import org.dashfoundation.dashsdk.batch.StepWait
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
@@ -85,6 +89,23 @@ class BatchMarshalWalletWriteTest {
         stateBeforeBlock = StateBeforeBlockVerification.NotInResponse,
     )
 
+    private fun id(byte: Int) = TokensBase58.encode(ByteArray(32) { byte.toByte() })
+
+    /** A waited step of [step] in block 44, with the keys of [entries] at the block before. */
+    private fun waitedWithEntries(step: WriteStep, ownerBalance: ULong?, vararg entries: StateEntry) = StepEvidence(
+        step,
+        StepWait.Waited(
+            WaitEvidence(
+                guarantee = ProofGuarantee.AffectedState,
+                executionProved = true,
+                ownerBalance = ownerBalance,
+                metadata = metadata(44u),
+                receipt = VerifiedTransactionReceipt(44u, 0u, 2100),
+                stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(entries.toList(), ownerBalance, metadata(43u)),
+            ),
+        ),
+    )
+
     private fun available(vararg steps: StepEvidence) =
         WalletWriteEvidenceResult.Available(WalletWriteEvidence(steps.toList()))
 
@@ -107,6 +128,28 @@ class BatchMarshalWalletWriteTest {
             ),
             StepEvidence(WriteStep.IdentityTopUp, StepWait.Waited(bareWait)),
         ),
+        "tokenMinted" to available(
+            waitedWithEntries(
+                WriteStep.named("token_mint"),
+                5_000u,
+                StateEntry(StateKey.TokenBalance(id(0x0a), id(0x0b)), EntryState.Value(StateValue.TokenAmount(100u))),
+            ),
+        ),
+        "documentReplaced" to available(
+            waitedWithEntries(
+                WriteStep.named("document_replace"),
+                null,
+                StateEntry(StateKey.Document(id(0x0c), "note", id(0x0d), false), EntryState.Absent),
+            ),
+        ),
+        "dataContractCreated" to available(
+            waitedWithEntries(
+                WriteStep.named("data_contract_create"),
+                880_000u,
+                StateEntry(StateKey.IdentityCreditBalance(id(0x0b)), EntryState.Value(StateValue.Credits(900_000u))),
+            ),
+        ),
+        // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),
         // The Kotlin SDK keeps an identity id as the text Rust wrote; this one is not base58.
         "malformedIdentity" to available(
@@ -157,6 +200,17 @@ class BatchMarshalWalletWriteTest {
         assertEquals("unreadable", evidence["kind"])
         val reason = evidence["reason"] as String
         assertTrue(reason, reason.contains("is not base58 text"))
+    }
+
+    /**
+     * An evidence with no steps (an erase that submitted nothing) is valid evidence: it crosses as
+     * `available` with no steps, never as `notWritten` or `unreadable`.
+     */
+    @Test
+    fun shouldPassEvidenceWithNoStepsOnAsAvailable() {
+        val result = BatchMarshal.walletWriteResult(mapOf("kind" to "notSubmitted"), hostValues.getValue("noSteps"))
+        assertEquals(mapOf("kind" to "available", "steps" to emptyList<Any?>()), result["evidence"])
+        assertEquals(mapOf("kind" to "notSubmitted"), result["value"])
     }
 
     /** Any failure converting the evidence is the evidence's, an [Error] included. */

@@ -600,8 +600,15 @@ requests through a key exchange of version 16.
   (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
 - `intent` of both, and of `sendContactRequestFromQr`, is the user's to say
-  ([Sending again](contacts.md#sending-a-request-again)). They resolve with `sent` or
-  `alreadySent`; with the second one nothing was sent or paid.
+  ([Sending again](contacts.md#sending-a-request-again)). They resolve with an `outcome`,
+  `sent` or `alreadySent`; with the second one nothing was sent or paid.
+- They, `acceptContactRequest`, `acceptPrivateContactRequest` and `acceptPublicContactRequest`
+  also give `missingShieldedAddress`: why the request or the reply that was sent carries no
+  shielded address, or `null`
+  ([the reasons](contacts.md#when-a-request-goes-out-without-a-shielded-address)). Tell the user
+  unless its `isExpected` is true. With `shieldedAddress` `'leaveOut'` they give none on purpose
+  ([the choice](contacts.md#a-request-without-a-shielded-address-on-purpose)): a field of the two
+  sends' arguments, and the last argument of `sendContactRequestFromQr` and of the three accepts.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
   wallet holds no incoming request from that sender it rejects with a `bridge` error and

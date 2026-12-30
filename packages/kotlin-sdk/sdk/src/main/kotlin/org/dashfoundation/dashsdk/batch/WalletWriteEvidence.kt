@@ -108,10 +108,19 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * SDK version does not know is [Other], kept as it was written.
  *
  * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
- * the document writes, the token writes, the data contract writes, the contract fee claim and
- * the app transition. A step of a write this SDK has no form for yet, or one a later wallet adds,
- * reads as [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is
- * read in full beside it.
+ * the document writes, the token writes, the data contract writes, the contract fee claim, the
+ * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
+ * proposal writes, contract moderation, the masternode vote and withdrawals, and the fee share
+ * writes. A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
+ * [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is read in
+ * full beside it.
+ *
+ * Several writes share a step name: the DPNS marketplace and the proposal writes are document
+ * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the
+ * six moderation writes all name `contract_user_moderation`, and a masternode withdrawal names
+ * `identity_credit_withdrawal`. A write made of more than one step (a DPNS registration) lists
+ * them in the order they were sent; look a step up by name ([WalletWriteEvidence.waitEvidenceFor]),
+ * never by position, because a step may be absent or missing.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */
@@ -267,6 +276,73 @@ sealed interface WriteStep {
         override val name: String get() = "app_transition"
     }
 
+    /** The update of an identity's keys: keys added, keys disabled, or both. */
+    data object IdentityUpdate : WriteStep {
+        override val name: String get() = "identity_update"
+    }
+
+    /** The raise of the limits of one of an identity's keys. */
+    data object IdentityKeyLimitsUpdate : WriteStep {
+        override val name: String get() = "identity_key_limits_update"
+    }
+
+    /**
+     * The delete of a pending DPNS preorder about to expire, before the name is preordered anew.
+     */
+    data object DpnsExpiringPreorderDelete : WriteStep {
+        override val name: String get() = "dpns_expiring_preorder_delete"
+    }
+
+    /** The preorder of a DPNS name. */
+    data object DpnsPreorder : WriteStep {
+        override val name: String get() = "dpns_preorder"
+    }
+
+    /** The create of a DPNS name's domain, which registers the name. */
+    data object DpnsDomain : WriteStep {
+        override val name: String get() = "dpns_domain"
+    }
+
+    /** The delete of a DPNS name's domain, which gives the name up and frees it. */
+    data object DpnsNameDelete : WriteStep {
+        override val name: String get() = "dpns_name_delete"
+    }
+
+    /** The tombstone of a DPNS name, which gives the name up for good. */
+    data object DpnsNameTombstone : WriteStep {
+        override val name: String get() = "dpns_name_tombstone"
+    }
+
+    /** A moderation of a contract's user or document, or a step of a team's action on one. */
+    data object ContractUserModeration : WriteStep {
+        override val name: String get() = "contract_user_moderation"
+    }
+
+    /** The vote of a masternode. */
+    data object MasternodeVote : WriteStep {
+        override val name: String get() = "masternode_vote"
+    }
+
+    /** The transfer of fee shares of a contract to another identity. */
+    data object FeeShareTransfer : WriteStep {
+        override val name: String get() = "fee_share_transfer"
+    }
+
+    /** The offer of fee shares of a contract for sale. */
+    data object FeeShareOffer : WriteStep {
+        override val name: String get() = "fee_share_offer"
+    }
+
+    /** The withdrawal of an offer of fee shares. */
+    data object FeeShareOfferWithdrawal : WriteStep {
+        override val name: String get() = "fee_share_offer_withdrawal"
+    }
+
+    /** The purchase of fee shares another identity offers. */
+    data object FeeSharePurchase : WriteStep {
+        override val name: String get() = "fee_share_purchase"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -302,6 +378,19 @@ sealed interface WriteStep {
             DataContractUpdate,
             ContractFeeClaim,
             AppTransition,
+            IdentityUpdate,
+            IdentityKeyLimitsUpdate,
+            DpnsExpiringPreorderDelete,
+            DpnsPreorder,
+            DpnsDomain,
+            DpnsNameDelete,
+            DpnsNameTombstone,
+            ContractUserModeration,
+            MasternodeVote,
+            FeeShareTransfer,
+            FeeShareOffer,
+            FeeShareOfferWithdrawal,
+            FeeSharePurchase,
         ).associateBy { it.name }
 
         /** The names of the steps this version knows. */

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
@@ -63,8 +64,17 @@ class RecreatedContactRequestScreenTest {
             idText = "id"
             accountLabel = "Main"
             sendPrivately = true
+            noShieldedAddress = true
             ownerToConfirm = ScannedOwner("carol", "0a", "dash:?du=carol&dapk=x")
-            collision = ContactRequestSubmission(recipient, KEY_EXCHANGE, false, "Main", "bob", repliesPrivately = true)
+            collision = ContactRequestSubmission(
+                recipient,
+                KEY_EXCHANGE,
+                false,
+                "Main",
+                "bob",
+                repliesPrivately = true,
+                shieldedAddress = ShieldedAddressChoice.LEAVE_OUT,
+            )
             submitted("0b", fromQr = true)
         }
         assertEquals(AddMode.IDENTITY_ID, form.mode)
@@ -73,11 +83,13 @@ class RecreatedContactRequestScreenTest {
         assertEquals("id", form.idText)
         assertEquals("Main", form.accountLabel)
         assertTrue(form.sendPrivately)
+        assertTrue(form.noShieldedAddress)
         assertEquals(ScannedOwner("carol", "0a", "dash:?du=carol&dapk=x"), form.ownerToConfirm)
         assertEquals("0b", form.submittedTo)
         assertTrue(form.submittedFromQr)
         assertArrayEquals(recipient, form.collision!!.recipient)
         assertEquals(KEY_EXCHANGE, form.collision!!.route)
+        assertEquals(ShieldedAddressChoice.LEAVE_OUT, form.collision!!.shieldedAddress)
         assertEquals("bob", form.collision!!.dpnsLabel)
         assertTrue("the question still says that it costs", form.collision!!.repliesPrivately)
     }

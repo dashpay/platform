@@ -25,16 +25,17 @@ use crate::support::{
     guard, net_from_ord, paid_jstring, take_pwffi_error, throw_handback_failure,
     throw_sdk_exception,
 };
-use crate::wait_result::WaitResultOut;
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jbyte, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
-    platform_wallet_multiple_choice_proposal_create, platform_wallet_multiple_choice_proposal_edit,
-    platform_wallet_multiple_choice_proposal_enter_choice, ChoiceParamsFFI, DescriptionDocumentFFI,
-    MultipleChoiceProposalEditFFI, MultipleChoiceProposalParamsFFI,
+    platform_wallet_multiple_choice_proposal_create_with_wait_result,
+    platform_wallet_multiple_choice_proposal_edit_with_wait_result,
+    platform_wallet_multiple_choice_proposal_enter_choice_with_wait_result, ChoiceParamsFFI,
+    DescriptionDocumentFFI, MultipleChoiceProposalEditFFI, MultipleChoiceProposalParamsFFI,
 };
 use rs_sdk_ffi::{
     dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result,
@@ -149,6 +150,8 @@ fn write_created_id(env: &mut JNIEnv, out_id: &JByteArray, id: [u8; 32], what: &
 ///
 /// Returns the confirmed document's canonical JSON, its Rust string freed here. Null after
 /// throwing; a refusal by Platform carries its consensus code.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposalsNative_create(
@@ -164,6 +167,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
     open: jboolean,
     signer_handle: jlong,
     out_proposal_id: JByteArray,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         // Checked before the paid create: once it succeeded, writing the id back into a
@@ -201,14 +205,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         let mut out_json: *mut c_char = ptr::null_mut();
         // SAFETY: `owner` and `proposal_id` are 32 bytes, `params` and everything it points
         // to outlive the call, and the signer handle is the Kotlin manager's live signer.
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_multiple_choice_proposal_create(
+            platform_wallet_multiple_choice_proposal_create_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 &params,
                 signer_handle as *mut SignerHandle,
                 proposal_id.as_mut_ptr(),
                 &mut out_json,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -228,7 +237,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         ) {
             return ptr::null_mut();
         }
-        paid_jstring(env, &json)
+        {
+            let value = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -247,6 +260,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
 /// Returns the confirmed document's canonical JSON at its new revision, its Rust string
 /// freed here. Null after throwing; a proposal that does not exist is the wallet's
 /// `NotFound`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposalsNative_edit(
@@ -263,6 +278,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
     url: JString,
     remove_url: jboolean,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_bytes32(env, &owner_id, "ownerId") else {
@@ -297,14 +313,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         let mut out_json: *mut c_char = ptr::null_mut();
         // SAFETY: `owner` and `proposal` are 32 bytes, `edit` and everything it points to
         // outlive the call, and the signer handle is the Kotlin manager's live signer.
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_multiple_choice_proposal_edit(
+            platform_wallet_multiple_choice_proposal_edit_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 proposal.as_ptr(),
                 &edit,
                 signer_handle as *mut SignerHandle,
                 &mut out_json,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -316,7 +337,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         else {
             return ptr::null_mut();
         };
-        paid_jstring(env, &json)
+        {
+            let value = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -332,6 +357,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
 ///
 /// Returns the confirmed document's canonical JSON, its Rust string freed here. Null after
 /// throwing; a refusal by Platform carries its consensus code.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposalsNative_enterChoice(
@@ -344,6 +371,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
     description: JString,
     signer_handle: jlong,
     out_choice_id: JByteArray,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         // Checked before the paid put, as the create checks its out-array.
@@ -373,8 +401,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         // SAFETY: `owner`, `proposal` and `choice_id` are 32 bytes, `params` and the strings
         // it points to outlive the call, and the signer handle is the Kotlin manager's live
         // signer.
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_multiple_choice_proposal_enter_choice(
+            platform_wallet_multiple_choice_proposal_enter_choice_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 proposal.as_ptr(),
@@ -382,6 +414,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
                 signer_handle as *mut SignerHandle,
                 choice_id.as_mut_ptr(),
                 &mut out_json,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -396,7 +429,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         if !write_created_id(env, &out_choice_id, choice_id, "the choice") {
             return ptr::null_mut();
         }
-        paid_jstring(env, &json)
+        {
+            let value = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -765,16 +802,17 @@ mod tests {
             kotlin_signature("create"),
             (
                 types([
-                    "Long",       // wallet_handle
-                    "ByteArray",  // owner_id
-                    "String",     // title
-                    "ByteArray?", // description_document_id
-                    "ByteArray?", // description_document_contract_id
-                    "String?",    // description_document_type
-                    "String?",    // url
-                    "Boolean",    // open
-                    "Long",       // signer_handle
-                    "ByteArray",  // out_proposal_id
+                    "Long",            // wallet_handle
+                    "ByteArray",       // owner_id
+                    "String",          // title
+                    "ByteArray?",      // description_document_id
+                    "ByteArray?",      // description_document_contract_id
+                    "String?",         // description_document_type
+                    "String?",         // url
+                    "Boolean",         // open
+                    "Long",            // signer_handle
+                    "ByteArray",       // out_proposal_id
+                    "Array<String?>?"  // wait_result_out,
                 ]),
                 "String".to_string()
             )
@@ -783,17 +821,18 @@ mod tests {
             kotlin_signature("edit"),
             (
                 types([
-                    "Long",       // wallet_handle
-                    "ByteArray",  // owner_id
-                    "ByteArray",  // proposal_id
-                    "String?",    // title
-                    "ByteArray?", // description_document_id
-                    "ByteArray?", // description_document_contract_id
-                    "String?",    // description_document_type
-                    "Boolean",    // remove_description_document
-                    "String?",    // url
-                    "Boolean",    // remove_url
-                    "Long",       // signer_handle
+                    "Long",            // wallet_handle
+                    "ByteArray",       // owner_id
+                    "ByteArray",       // proposal_id
+                    "String?",         // title
+                    "ByteArray?",      // description_document_id
+                    "ByteArray?",      // description_document_contract_id
+                    "String?",         // description_document_type
+                    "Boolean",         // remove_description_document
+                    "String?",         // url
+                    "Boolean",         // remove_url
+                    "Long",            // signer_handle
+                    "Array<String?>?"  // wait_result_out,
                 ]),
                 "String".to_string()
             )
@@ -802,13 +841,14 @@ mod tests {
             kotlin_signature("enterChoice"),
             (
                 types([
-                    "Long",      // wallet_handle
-                    "ByteArray", // owner_id
-                    "ByteArray", // proposal_id
-                    "String",    // title
-                    "String?",   // description
-                    "Long",      // signer_handle
-                    "ByteArray", // out_choice_id
+                    "Long",            // wallet_handle
+                    "ByteArray",       // owner_id
+                    "ByteArray",       // proposal_id
+                    "String",          // title
+                    "String?",         // description
+                    "Long",            // signer_handle
+                    "ByteArray",       // out_choice_id
+                    "Array<String?>?"  // wait_result_out,
                 ]),
                 "String".to_string()
             )

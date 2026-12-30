@@ -276,6 +276,42 @@ const APP_TRANSITION_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/AppTransitionNative.kt"
 ));
+const CONTRACT_FEE_SHARES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ContractFeeSharesNative.kt"
+));
+const DECISION_PROPOSALS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DecisionProposalsNative.kt"
+));
+const MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MultipleChoiceProposalsNative.kt"
+));
+const DPNS_MARKETPLACE_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DpnsMarketplaceNative.kt"
+));
+const DPNS_GIVE_UP_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DpnsGiveUpNative.kt"
+));
+const MASTERNODE_VOTE_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MasternodeVoteNative.kt"
+));
+const MASTERNODES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MasternodesNative.kt"
+));
+const TRACKED_MASTERNODES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TrackedMasternodesNative.kt"
+));
+const IDENTITY_KEY_LIMITS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/IdentityKeyLimitsNative.kt"
+));
 
 /// The token writes: those that return nothing take the flag and return the evidence, the
 /// others keep their value and take the evidence's slot last.
@@ -737,4 +773,415 @@ fn should_leave_the_document_and_app_writes_that_wait_on_the_bridging_rule_as_th
             "{name}"
         );
     }
+}
+
+/// The part 3a writes: key updates, DPNS, the marketplace, proposals, moderation,
+/// masternode writes and fee shares. The two that return nothing take the flag and return
+/// the evidence; the others keep their value and take the evidence's slot last.
+#[test]
+fn should_declare_the_key_dpns_proposal_moderation_masternode_and_fee_share_writes_as_the_exports_take_them(
+) {
+    for (kotlin, name, parameters, returns) in [
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "userModerate",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "Boolean",
+                "Long",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentDelete",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentRestore",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentChangeFields",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentProposeSettledDeletion",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "teamActionApprove",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "transfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "offer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "withdrawOffer",
+            types(&["Long", "ByteArray", "ByteArray", "Long", "Array<String?>?"]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "purchase",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DECISION_PROPOSALS_NATIVE_KT,
+            "create",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "String",
+                "String?",
+                "Int",
+                "Int",
+                "Long",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DECISION_PROPOSALS_NATIVE_KT,
+            "edit",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String?",
+                "String?",
+                "String?",
+                "Boolean",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "create",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "ByteArray?",
+                "String?",
+                "String?",
+                "Boolean",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "edit",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String?",
+                "ByteArray?",
+                "ByteArray?",
+                "String?",
+                "Boolean",
+                "String?",
+                "Boolean",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "enterChoice",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "String?",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "setPrice",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "delist",
+            types(&["Long", "ByteArray", "String", "Long", "Array<String?>?"]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "transfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "purchase",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_GIVE_UP_NATIVE_KT,
+            "giveUp",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MASTERNODE_VOTE_NATIVE_KT,
+            "castContestedResourceVote",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "String",
+                "String",
+                "String",
+                "Int",
+                "String?",
+                "Boolean",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            MASTERNODES_NATIVE_KT,
+            "withdraw",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Boolean",
+                "String?",
+                "Boolean",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            TRACKED_MASTERNODES_NATIVE_KT,
+            "withdraw",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "String?",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            IDENTITY_NATIVE_KT,
+            "registerDpnsName",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            IDENTITY_KEY_LIMITS_NATIVE_KT,
+            "updateKeyLimitsAsReviewed",
+            types(&["Long", "ByteArray", "Int", "LongArray", "Long", "Boolean"]),
+            "String?",
+        ),
+        (
+            TRANSACTIONS_NATIVE_KT,
+            "updateIdentity",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "IntArray",
+                "Long",
+                "IntArray",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The direct key limits update has no SwiftExampleApp caller (the app calls only the
+/// reviewed form), so its evidence form waits on the bridging rule: no flag, no slot.
+#[test]
+fn should_leave_the_direct_key_limits_update_as_it_was() {
+    assert_eq!(
+        kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "updateIdentityKeyLimits"),
+        (
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Boolean",
+                "Long",
+                "Boolean",
+                "Long",
+                "Long"
+            ]),
+            "Unit".to_string()
+        ),
+    );
 }

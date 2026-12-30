@@ -12,7 +12,8 @@
 
 use crate::dpns_marketplace::{hex32, new_jstring, read_cstring, read_id32};
 use crate::support::{guard, paid_jstring, take_pwffi_error, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::dpns_marketplace::{DpnsNameGiveUpChoicesFFI, DpnsNameGivenUpFFI};
@@ -84,6 +85,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_choi
 /// `method` crosses as the FFI byte. A value outside `0..=255` is refused
 /// here, so it can not truncate into a known method; Rust refuses any byte
 /// it does not know.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_giveUp(
     mut env: JNIEnv,
@@ -94,6 +97,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_give
     expected_document_id: JByteArray,
     method: jint,
     signer: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner, "ownerIdentityId") else {
@@ -118,8 +122,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_give
             return ptr::null_mut();
         }
         let mut out = DpnsNameGivenUpFFI::default();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_dpns_give_up_name(
+            platform_wallet_ffi::platform_wallet_dpns_give_up_name_with_wait_result(
                 wallet as Handle,
                 owner.as_ptr(),
                 name.as_ptr(),
@@ -127,12 +135,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_give
                 method,
                 signer as *mut SignerHandle,
                 &mut out,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        paid_jstring(env, &given_up_json(&out))
+        {
+            let value = paid_jstring(env, &given_up_json(&out));
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 

@@ -12,17 +12,24 @@ import {
   checkDocumentPropertyConstraints,
   countDocuments,
   createDocument,
+  createDocumentWithWaitResult,
   deleteDocument,
+  deleteDocumentWithWaitResult,
   deleteDocumentByValues,
   documentLifecycle,
   eraseDocument,
+  eraseDocumentWithWaitResult,
   fetchDocument,
   purchaseDocument,
+  purchaseDocumentWithWaitResult,
   queryDocuments,
   replaceDocument,
+  replaceDocumentWithWaitResult,
   setDocumentPrice,
+  setDocumentPriceWithWaitResult,
   sumDocuments,
   transferDocument,
+  transferDocumentWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
@@ -271,6 +278,24 @@ export function CreateDocumentScreen({ params }: ScreenProps) {
           onChangeText={setMaxContestFund}
         />
       </Action>
+
+      <Action
+        call="createDocumentWithWaitResult"
+        note="The same document create with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a document create of its own: press one of the two."
+        run={() =>
+          createDocumentWithWaitResult(
+            managerId,
+            walletId,
+            withoutOmitted({
+              ownerIdentityId: owner,
+              contractId: idAsHex(contractId),
+              documentType,
+              propertiesJson: properties,
+              maxContestFund: optionalText(maxContestFund),
+            }),
+          )
+        }
+      />
     </>
   );
 }
@@ -372,10 +397,33 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="replaceDocumentWithWaitResult"
+        note="The same replace with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a replace of its own: press one of the two."
+        run={() =>
+          replaceDocumentWithWaitResult(managerId, walletId, {
+            ...ref(),
+            ownerIdentityId: owner,
+            propertiesJson: properties,
+          })
+        }
+      />
+
+      <Action
         call="deleteDocument"
         note="Uses managerId and walletId."
         run={() =>
           deleteDocument(managerId, walletId, {
+            ...ref(),
+            ownerIdentityId: owner,
+          })
+        }
+      />
+
+      <Action
+        call="deleteDocumentWithWaitResult"
+        note="The same delete with the fields above, returning the document's id with the evidence of its wait (value and evidence). It is a delete of its own: press one of the two."
+        run={() =>
+          deleteDocumentWithWaitResult(managerId, walletId, {
             ...ref(),
             ownerIdentityId: owner,
           })
@@ -399,6 +447,17 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
         note="Erases a deleted keep-history document's revisions; read the lifecycle below to follow it."
         run={() =>
           eraseDocument(managerId, walletId, {
+            ...ref(),
+            submittingIdentityId: owner,
+          })
+        }
+      />
+
+      <Action
+        call="eraseDocumentWithWaitResult"
+        note="The same erase with the fields above, returning what the erase did with the evidence of its wait: no steps when it submitted nothing (the value says why). It is an erase of its own: press one of the two."
+        run={() =>
+          eraseDocumentWithWaitResult(managerId, walletId, {
             ...ref(),
             submittingIdentityId: owner,
           })
@@ -438,6 +497,18 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="transferDocumentWithWaitResult"
+        note="The same transfer with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a transfer of its own: press one of the two."
+        run={() =>
+          transferDocumentWithWaitResult(managerId, walletId, {
+            ...ref(),
+            ownerIdentityId: owner,
+            recipientId: idAsHex(recipient),
+          })
+        }
+      />
+
+      <Action
         call="setDocumentPrice"
         note="Uses managerId and walletId; the price in credits."
         run={() =>
@@ -457,10 +528,34 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="setDocumentPriceWithWaitResult"
+        note="The same price update with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a price update of its own: press one of the two."
+        run={() =>
+          setDocumentPriceWithWaitResult(managerId, walletId, {
+            ...ref(),
+            ownerIdentityId: owner,
+            price,
+          })
+        }
+      />
+
+      <Action
         call="purchaseDocument"
         note="Uses managerId and walletId; the identity above buys it for the price above."
         run={() =>
           purchaseDocument(managerId, walletId, {
+            ...ref(),
+            purchaserId: owner,
+            price,
+          })
+        }
+      />
+
+      <Action
+        call="purchaseDocumentWithWaitResult"
+        note="The same purchase with the fields above, returning the confirmed document with the evidence of its wait (value and evidence). It is a purchase of its own: press one of the two."
+        run={() =>
+          purchaseDocumentWithWaitResult(managerId, walletId, {
             ...ref(),
             purchaserId: owner,
             price,

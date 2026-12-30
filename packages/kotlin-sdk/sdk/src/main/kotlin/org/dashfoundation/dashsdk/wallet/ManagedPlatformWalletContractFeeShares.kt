@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.feeshares.ContractFeeShareOfferState
@@ -29,6 +31,22 @@ import org.dashfoundation.dashsdk.ffi.ContractFeeSharesNative
 //
 // A share count is an unsigned 32 bit number and crosses JNI as a `Long`. A price is an
 // unsigned 64 bit amount of credits and crosses as its two's-complement `Long`.
+//
+// Each write has a `...WithWaitResult` twin, as Swift's `ManagedPlatformWallet` has: the same
+// call, refusing, failing and succeeding exactly as the plain form does, with the same checks
+// and error classes, that also hands back the evidence of its wait beside the state
+// (`WalletWriteResult`). The plain form asks for none and reads none. Each has one step
+// (`WriteStep.FeeShareTransfer`, `FeeShareOffer`, `FeeShareOfferWithdrawal`, `FeeSharePurchase`),
+// which always holds what the wait established: these writes give no absent reason.
+// - A returned result means the write succeeded. A thrown error is the plain form's, and does
+//   not by itself mean that nothing was sent: read its payment class (`DashSdkError.delivery`,
+//   `isRetryable`) and resolve the wallet's pending operation (`pendingOperations`) before
+//   running the write again. A panic in the native call is such an error, classed as possibly
+//   sent.
+// - An evidence with no steps means this call holds no result of a wait. It never means that
+//   nothing was sent: the write's state, not its evidence, decides whether to try again.
+// A write the network confirmed is returned even if the caller was cancelled while the native
+// call ran, by the plain form and the twin alike.
 
 /**
  * Hand [shares] of the fee shares [senderIdentityId] holds of [contractId] to
@@ -60,19 +78,73 @@ suspend fun ManagedPlatformWallet.transferFeeShares(
     shares: UInt,
     signerHandle: Long,
 ): ContractFeeShareTransferState {
+    requireTransfer(senderIdentityId, contractId, recipientIdentityId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendFeeShareTransfer(
+            walletHandle, senderIdentityId, contractId, recipientIdentityId, shares, signerHandle, null,
+            ContractFeeShareWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [transferFeeShares] with the evidence of its wait beside the state. Its one step is
+ * [WriteStep.FeeShareTransfer][org.dashfoundation.dashsdk.batch.WriteStep.FeeShareTransfer].
+ * Port of Swift's `ManagedPlatformWallet.transferFeeSharesWithWaitResult`. The comment at the
+ * top of this file says what a returned result, a thrown error and an evidence with no steps
+ * mean.
+ */
+suspend fun ManagedPlatformWallet.transferFeeSharesWithWaitResult(
+    senderIdentityId: ByteArray,
+    contractId: ByteArray,
+    recipientIdentityId: ByteArray,
+    shares: UInt,
+    signerHandle: Long,
+): WalletWriteResult<ContractFeeShareTransferState> {
+    requireTransfer(senderIdentityId, contractId, recipientIdentityId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendFeeShareTransfer(
+                walletHandle, senderIdentityId, contractId, recipientIdentityId, shares, signerHandle, out,
+                ContractFeeShareWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requireTransfer(
+    senderIdentityId: ByteArray,
+    contractId: ByteArray,
+    recipientIdentityId: ByteArray,
+    signerHandle: Long,
+) {
     requireId(senderIdentityId, "senderIdentityId")
     requireId(contractId, "contractId")
     requireId(recipientIdentityId, "recipientIdentityId")
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractFeeSharesNative.transfer(
-                walletHandle, senderIdentityId, contractId, recipientIdentityId, shares.toLong(), signerHandle,
-            )
-        }
-        readingPaidOutput("the fee share transfer") { ContractFeeSharesJson.transferState(json) }
+}
+
+/** The body [transferFeeShares] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendFeeShareTransfer(
+    walletHandle: Long,
+    senderIdentityId: ByteArray,
+    contractId: ByteArray,
+    recipientIdentityId: ByteArray,
+    shares: UInt,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractFeeShareWritesNative,
+): ContractFeeShareTransferState {
+    val json = mapNativeErrors {
+        native.transfer(
+            walletHandle, senderIdentityId, contractId, recipientIdentityId, shares.toLong(), signerHandle,
+            waitResultOut,
+        )
     }
+    return readingPaidOutput("the fee share transfer") { ContractFeeSharesJson.transferState(json) }
 }
 
 /**
@@ -97,18 +169,59 @@ suspend fun ManagedPlatformWallet.offerFeeShares(
     pricePerShare: ULong,
     signerHandle: Long,
 ): ContractFeeShareOfferState {
-    requireId(sellerIdentityId, "sellerIdentityId")
-    requireId(contractId, "contractId")
-    require(signerHandle != 0L) { "signerHandle must not be 0" }
+    requireSeller(sellerIdentityId, contractId, signerHandle)
     val walletHandle = handle
     return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractFeeSharesNative.offer(
-                walletHandle, sellerIdentityId, contractId, shares.toLong(), pricePerShare.toLong(), signerHandle,
+        sendFeeShareOffer(
+            walletHandle, sellerIdentityId, contractId, shares, pricePerShare, signerHandle, null,
+            ContractFeeShareWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [offerFeeShares] with the evidence of its wait beside the state. Its one step is
+ * [WriteStep.FeeShareOffer][org.dashfoundation.dashsdk.batch.WriteStep.FeeShareOffer].
+ * Port of Swift's `ManagedPlatformWallet.offerFeeSharesWithWaitResult`.
+ */
+suspend fun ManagedPlatformWallet.offerFeeSharesWithWaitResult(
+    sellerIdentityId: ByteArray,
+    contractId: ByteArray,
+    shares: UInt,
+    pricePerShare: ULong,
+    signerHandle: Long,
+): WalletWriteResult<ContractFeeShareOfferState> {
+    requireSeller(sellerIdentityId, contractId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendFeeShareOffer(
+                walletHandle, sellerIdentityId, contractId, shares, pricePerShare, signerHandle, out,
+                ContractFeeShareWritesNative.Jni,
             )
         }
-        readingPaidOutput("the fee share offer") { ContractFeeSharesJson.offerState(json) }
     }
+}
+
+/** The body [offerFeeShares] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendFeeShareOffer(
+    walletHandle: Long,
+    sellerIdentityId: ByteArray,
+    contractId: ByteArray,
+    shares: UInt,
+    pricePerShare: ULong,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractFeeShareWritesNative,
+): ContractFeeShareOfferState {
+    val json = mapNativeErrors {
+        native.offer(
+            walletHandle, sellerIdentityId, contractId, shares.toLong(), pricePerShare.toLong(), signerHandle,
+            waitResultOut,
+        )
+    }
+    return readingPaidOutput("the fee share offer") { ContractFeeSharesJson.offerState(json) }
 }
 
 /**
@@ -126,16 +239,55 @@ suspend fun ManagedPlatformWallet.withdrawFeeShareOffer(
     contractId: ByteArray,
     signerHandle: Long,
 ): ContractFeeShareOfferState {
+    requireSeller(sellerIdentityId, contractId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendFeeShareOfferWithdrawal(
+            walletHandle, sellerIdentityId, contractId, signerHandle, null, ContractFeeShareWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [withdrawFeeShareOffer] with the evidence of its wait beside the state. Its one step is
+ * [WriteStep.FeeShareOfferWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.FeeShareOfferWithdrawal].
+ * Port of Swift's `ManagedPlatformWallet.withdrawFeeShareOfferWithWaitResult`.
+ */
+suspend fun ManagedPlatformWallet.withdrawFeeShareOfferWithWaitResult(
+    sellerIdentityId: ByteArray,
+    contractId: ByteArray,
+    signerHandle: Long,
+): WalletWriteResult<ContractFeeShareOfferState> {
+    requireSeller(sellerIdentityId, contractId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendFeeShareOfferWithdrawal(
+                walletHandle, sellerIdentityId, contractId, signerHandle, out, ContractFeeShareWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requireSeller(sellerIdentityId: ByteArray, contractId: ByteArray, signerHandle: Long) {
     requireId(sellerIdentityId, "sellerIdentityId")
     requireId(contractId, "contractId")
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractFeeSharesNative.withdrawOffer(walletHandle, sellerIdentityId, contractId, signerHandle)
-        }
-        readingPaidOutput("the fee share offer withdrawal") { ContractFeeSharesJson.offerState(json) }
+}
+
+/** The body [withdrawFeeShareOffer] and its twin share. */
+internal fun sendFeeShareOfferWithdrawal(
+    walletHandle: Long,
+    sellerIdentityId: ByteArray,
+    contractId: ByteArray,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractFeeShareWritesNative,
+): ContractFeeShareOfferState {
+    val json = mapNativeErrors {
+        native.withdrawOffer(walletHandle, sellerIdentityId, contractId, signerHandle, waitResultOut)
     }
+    return readingPaidOutput("the fee share offer withdrawal") { ContractFeeSharesJson.offerState(json) }
 }
 
 /**
@@ -170,24 +322,140 @@ suspend fun ManagedPlatformWallet.purchaseFeeShares(
     totalAgreedPrice: ULong,
     signerHandle: Long,
 ): ContractFeeSharePurchaseState {
+    requirePurchase(buyerIdentityId, contractId, sellerIdentityId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendFeeSharePurchase(
+            walletHandle, buyerIdentityId, contractId, sellerIdentityId, shares, totalAgreedPrice, signerHandle,
+            null, ContractFeeShareWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [purchaseFeeShares] with the evidence of its wait beside the state. Its one step is
+ * [WriteStep.FeeSharePurchase][org.dashfoundation.dashsdk.batch.WriteStep.FeeSharePurchase].
+ * Port of Swift's `ManagedPlatformWallet.purchaseFeeSharesWithWaitResult`.
+ */
+@Suppress("LongParameterList")
+suspend fun ManagedPlatformWallet.purchaseFeeSharesWithWaitResult(
+    buyerIdentityId: ByteArray,
+    contractId: ByteArray,
+    sellerIdentityId: ByteArray,
+    shares: UInt,
+    totalAgreedPrice: ULong,
+    signerHandle: Long,
+): WalletWriteResult<ContractFeeSharePurchaseState> {
+    requirePurchase(buyerIdentityId, contractId, sellerIdentityId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendFeeSharePurchase(
+                walletHandle, buyerIdentityId, contractId, sellerIdentityId, shares, totalAgreedPrice,
+                signerHandle, out, ContractFeeShareWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requirePurchase(
+    buyerIdentityId: ByteArray,
+    contractId: ByteArray,
+    sellerIdentityId: ByteArray,
+    signerHandle: Long,
+) {
     requireId(buyerIdentityId, "buyerIdentityId")
     requireId(contractId, "contractId")
     requireId(sellerIdentityId, "sellerIdentityId")
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractFeeSharesNative.purchase(
-                walletHandle,
-                buyerIdentityId,
-                contractId,
-                sellerIdentityId,
-                shares.toLong(),
-                totalAgreedPrice.toLong(),
-                signerHandle,
-            )
-        }
-        readingPaidOutput("the fee share purchase") { ContractFeeSharesJson.purchaseState(json) }
+}
+
+/** The body [purchaseFeeShares] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendFeeSharePurchase(
+    walletHandle: Long,
+    buyerIdentityId: ByteArray,
+    contractId: ByteArray,
+    sellerIdentityId: ByteArray,
+    shares: UInt,
+    totalAgreedPrice: ULong,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractFeeShareWritesNative,
+): ContractFeeSharePurchaseState {
+    val json = mapNativeErrors {
+        native.purchase(
+            walletHandle,
+            buyerIdentityId,
+            contractId,
+            sellerIdentityId,
+            shares.toLong(),
+            totalAgreedPrice.toLong(),
+            signerHandle,
+            waitResultOut,
+        )
+    }
+    return readingPaidOutput("the fee share purchase") { ContractFeeSharesJson.purchaseState(json) }
+}
+
+/**
+ * The JNI calls behind the fee share writes, one seam so unit tests can stand in for the native
+ * library, which JVM tests never load. Production uses [Jni]. Each takes `waitResultOut`, null
+ * for no evidence or a one-element array that receives the text
+ * (`rs-unified-sdk-jni/src/wait_result.rs`).
+ */
+@Suppress("LongParameterList")
+internal interface ContractFeeShareWritesNative {
+    fun transfer(
+        walletHandle: Long, senderIdentityId: ByteArray, contractId: ByteArray, recipientIdentityId: ByteArray,
+        shares: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun offer(
+        walletHandle: Long, sellerIdentityId: ByteArray, contractId: ByteArray, shares: Long, pricePerShare: Long,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun withdrawOffer(
+        walletHandle: Long, sellerIdentityId: ByteArray, contractId: ByteArray, signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    fun purchase(
+        walletHandle: Long, buyerIdentityId: ByteArray, contractId: ByteArray, sellerIdentityId: ByteArray,
+        shares: Long, totalAgreedPrice: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    /** [ContractFeeSharesNative]'s exports. */
+    object Jni : ContractFeeShareWritesNative {
+        override fun transfer(
+            walletHandle: Long, senderIdentityId: ByteArray, contractId: ByteArray, recipientIdentityId: ByteArray,
+            shares: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractFeeSharesNative.transfer(
+            walletHandle, senderIdentityId, contractId, recipientIdentityId, shares, signerHandle, waitResultOut,
+        )
+
+        override fun offer(
+            walletHandle: Long, sellerIdentityId: ByteArray, contractId: ByteArray, shares: Long,
+            pricePerShare: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractFeeSharesNative.offer(
+            walletHandle, sellerIdentityId, contractId, shares, pricePerShare, signerHandle, waitResultOut,
+        )
+
+        override fun withdrawOffer(
+            walletHandle: Long, sellerIdentityId: ByteArray, contractId: ByteArray, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = ContractFeeSharesNative.withdrawOffer(
+            walletHandle, sellerIdentityId, contractId, signerHandle, waitResultOut,
+        )
+
+        override fun purchase(
+            walletHandle: Long, buyerIdentityId: ByteArray, contractId: ByteArray, sellerIdentityId: ByteArray,
+            shares: Long, totalAgreedPrice: Long, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractFeeSharesNative.purchase(
+            walletHandle, buyerIdentityId, contractId, sellerIdentityId, shares, totalAgreedPrice, signerHandle,
+            waitResultOut,
+        )
     }
 }
 

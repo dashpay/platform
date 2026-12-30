@@ -561,9 +561,12 @@ impl PlatformWallet {
     /// after a write that did not reach the disk.
     ///
     /// A top-up that executed has the identity's balance and the input
-    /// addresses read again, proved, and written as a confirmed one is.
-    /// Any other outcome changes nothing the wallet tracks from this
-    /// transition: an address sync shows what the addresses hold now.
+    /// addresses read again, proved, and written as a confirmed one is. So
+    /// has one whose outcome is not known, which may have executed: the user
+    /// is told to check the balance before topping up again, and must not be
+    /// shown the one from before. Any other outcome changes nothing the
+    /// wallet tracks from this transition: an address sync shows what the
+    /// addresses hold now.
     pub(crate) async fn apply_address_top_up_outcome(
         &self,
         top_up: &AddressTopUp,
@@ -571,13 +574,16 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } => {
+            OperationState::Landed { height, .. }
+            | OperationState::Unattributed {
+                consumed_by_height: height,
+            } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
-                // A node behind the block the top-up landed in proves the state from before
-                // it, and writing that would close the record over stale rows. Asked again
-                // later.
+                // A node behind the block the top-up landed in, or that used its nonces up,
+                // proves the state from before it, and writing that would close the record
+                // over stale rows. Asked again later.
                 let at_or_past_landing = |metadata: &ResponseMetadata| {
                     if metadata.height < *height {
                         return Err(handler(dash_sdk::Error::StaleNode(
@@ -620,7 +626,6 @@ impl PlatformWallet {
             }
             OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -217,8 +218,10 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         value = ended.toSendAgain(isPrivatePair)
     }
     val finalNotice = again?.let(ContactRequestClosingNotice::alreadySentOfferingAgain) ?: ownEnd?.end?.closingNotice
+    // "Don't allow shielded payments" is on for a contact whose request always gives an address.
+    val isAddressAlwaysGiven = form.noShieldedAddress && loadedRoute == Dashpay.ContactRequestRoute.KEY_EXCHANGE
     val canSend = !recipientIsSelf && !isSending && loadedRoute != null && loadedRoute.missingKeys == null &&
-        finalNotice == null && offers.submit
+        finalNotice == null && offers.submit && !isAddressAlwaysGiven
     // Whether the wallet may be asked again about the first request, or the
     // reply, the recipient is held for.
     val offersRetry = finalNotice == null && !isSending &&
@@ -261,6 +264,11 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     } else {
         loadedRoute == Dashpay.ContactRequestRoute.CLASSICAL
     }
+
+    // For the older kinds too, and for a code to be scanned, whose owner is not known yet.
+    // It never goes away while it is on and not kept: then it says so, and Send is off.
+    val offersNoShieldedAddress = resolvedRecipient == null || isAddressAlwaysGiven ||
+        loadedRoute == Dashpay.ContactRequestRoute.CLASSICAL
 
     // Leaves this screen once, and only this one: what ends here can end while
     // the user is already on the way out.
@@ -316,8 +324,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 if (!form.submittedFromQr && resolvedRecipient?.toHex() == form.submittedTo) {
                     ended.routeAfterTap?.let { routeState = it }
                 }
-            is ContactRequestEnd.SentFromCode, ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed,
-            is ContactRequestEnd.Failed,
+            is ContactRequestEnd.SentFromCode, is ContactRequestEnd.SentWithoutAddress,
+            ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed, is ContactRequestEnd.Failed,
             -> Unit
         }
     }
@@ -339,6 +347,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 return
             }
         }
+        val noShieldedAddress = form.noShieldedAddress
         // Past the look only an older request can go out: one through a key exchange is asked about first.
         val scanned = Request(Kind.FIRST, username, Way.PUBLIC)
         looks.start(container.contactRequestLooks, scope, contactIdHex = null, scanned) { look ->
@@ -374,6 +383,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         val (ownerHolds, hasOurs) = readOwner()
                         qrError = coordinator.state.value.scanAnswer(ownerKey, ownerHolds, hasOurs, step.message)
                     }
+                    step == ContactRequestStep.AskFirst && noShieldedAddress ->
+                        qrError = SHIELDED_ADDRESS_ALWAYS_GIVEN_MESSAGE
                     step == ContactRequestStep.AskFirst -> {
                         // Never offered while the wallet holds their pair, or a
                         // request of this app to them runs. Where the owner has
@@ -416,6 +427,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                                     intent = ContactRequestIntent.FIRST,
                                     signerHandle = m.signerHandle,
                                     coreSignerHandle = m.mnemonicResolverHandle,
+                                    shieldedAddress = shieldedAddressChoice(leavesOut = noShieldedAddress),
                                 )
                             }
                         }
@@ -594,7 +606,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     fun requestOf(submission: ContactRequestSubmission) =
-        Request(Kind.FIRST, nameInText(submission), submission.way, accountLabel = submission.accountLabel)
+        Request(
+            Kind.FIRST,
+            nameInText(submission),
+            submission.way,
+            accountLabel = submission.accountLabel,
+            shieldedAddress = submission.shieldedAddress,
+        )
 
     // Send [submission]'s request, as it was chosen at the tap.
     fun send(submission: ContactRequestSubmission) = submit(
@@ -614,6 +632,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             sendPrivately = request.way == Way.PRIVATE,
             accountLabel = request.accountLabel,
             dpnsLabel = null,
+            shieldedAddress = request.shieldedAddress,
         )
         sendFirstRequest(w, m, idBytes, submission, ContactRequestIntent.AGAIN)
     }
@@ -698,7 +717,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         // A private request to this contact may be pending in the wallet.
         if (!holds.allowsSubmission(submission.recipient.toHex())) return
         submit(submission.recipient, Request(Kind.REPLY, nameInText(submission), accept.way)) { w, m ->
-            replyToRequest(w, m, idBytes, submission.recipient, accept)
+            replyToRequest(w, m, idBytes, submission.recipient, accept, submission.shieldedAddress)
         }
     }
 
@@ -728,6 +747,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             sendPrivately = form.sendPrivately,
             accountLabel = form.accountLabel,
             dpnsLabel = shownDpnsLabel,
+            noShieldedAddress = form.noShieldedAddress,
         )
         errorMessage = null
         val hex = recipient.toHex()
@@ -837,6 +857,11 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             if (recipient == null && offersSendPrivately) {
                 SendPrivatelySection(form.sendPrivately, enabled = !isSending) { form.sendPrivately = it }
             }
+            if (recipient == null) {
+                NoShieldedAddressSection(form.noShieldedAddress, enabled = !isSending) {
+                    form.noShieldedAddress = it
+                }
+            }
             if (recipient != null) {
                 PreviewSection(
                     recipient = recipient,
@@ -855,6 +880,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 }
                 if (offersSendPrivately) {
                     SendPrivatelySection(form.sendPrivately, enabled = !isSending) { form.sendPrivately = it }
+                }
+                if (offersNoShieldedAddress) {
+                    NoShieldedAddressSection(
+                        form.noShieldedAddress,
+                        enabled = !isSending,
+                        isAlwaysGiven = isAddressAlwaysGiven,
+                    ) { form.noShieldedAddress = it }
                 }
                 RecipientNotes(
                     landed = landed,
@@ -1031,6 +1063,77 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             },
         )
     }
+}
+
+/**
+ * "Don't allow shielded payments", a row as [SendPrivatelySection]. [isAlwaysGiven]: it is on
+ * for a contact whose request always gives an address, which it then says.
+ * ← Swift `AddContactView.noShieldedAddressSection`.
+ */
+@Composable
+internal fun NoShieldedAddressSection(
+    noShieldedAddress: Boolean,
+    enabled: Boolean,
+    isAlwaysGiven: Boolean = false,
+    onChange: (Boolean) -> Unit,
+) {
+    FormSection {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = noShieldedAddress,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onChange,
+                )
+                .testTag("dashpay.addContact.noShieldedAddress"),
+        ) {
+            Text(NO_SHIELDED_PAYMENTS_LABEL, modifier = Modifier.weight(1f))
+            Switch(checked = noShieldedAddress, onCheckedChange = null, enabled = enabled)
+        }
+        Text(
+            noShieldedAddressNote(noShieldedAddress, isAlwaysGiven),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isAlwaysGiven) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.testTag("dashpay.addContact.noShieldedAddress.note"),
+        )
+    }
+}
+
+/** The same choice as a checkbox, beside the button that sends an older request or reply. */
+@Composable
+internal fun NoShieldedAddressCheckbox(checked: Boolean, testTag: String, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            .testTag(testTag)
+            .padding(vertical = 8.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(NO_SHIELDED_PAYMENTS_LABEL, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+internal const val NO_SHIELDED_PAYMENTS_LABEL = "Don't allow shielded payments"
+
+/** What stands under the switch. ← Swift `AddContactNotes.ofSwitch(noShieldedAddress:isAlwaysGiven:)`. */
+internal fun noShieldedAddressNote(noShieldedAddress: Boolean, isAlwaysGiven: Boolean = false): String = when {
+    isAlwaysGiven ->
+        "A request to this contact always gives them a shielded address, as that is how they pay you. " +
+            "Turn this off to send it."
+    noShieldedAddress ->
+        "This request gives them no shielded address. They can still pay one that they have from you, or " +
+            "that is on your profile."
+    else -> "This request gives them a shielded address of their own to pay you at privately."
 }
 
 /**
