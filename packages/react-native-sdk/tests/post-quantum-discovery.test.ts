@@ -180,6 +180,96 @@ describe('PostQuantumDiscoveryStop', () => {
   });
 });
 
+describe('a reset of the Platform address sync state', () => {
+  const sync = () => nativeModuleOf('DashSdkSync').resetPlatformAddressSyncState;
+  const resolved = { ...complete, end: 'stopped', showsEveryCredit: false };
+
+  /** Makes the next reset wait; returns what settles it. */
+  function pendingReset(): { resolve: () => void; reject: (error: unknown) => void } {
+    const settle = { resolve: () => {}, reject: (_error: unknown) => {} };
+    sync().mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle.resolve = resolve;
+      settle.reject = reject;
+    }));
+    return settle;
+  }
+
+  it('should stop the running searches of its manager before it, and no other manager\'s', async () => {
+    const settles = [pendingSearch(), pendingSearch(), pendingSearch()];
+    const first = api.discoverPostQuantumAddresses(M, W);
+    const other = api.discoverPostQuantumAddresses('manager-2', W);
+    const second = api.discoverPostQuantumAddresses(M, 'cc'.repeat(32));
+    let stopsBefore: string[] = [];
+    sync().mockImplementationOnce(async () => { stopsBefore = stoppedIds(); });
+
+    await api.resetPlatformAddressSyncState(M);
+
+    const [firstId, , secondId] = searchIds();
+    expect(stopsBefore).toStrictEqual([firstId, secondId]);
+    expect(stoppedIds()).toStrictEqual([firstId, secondId]);
+    settles.forEach(({ resolve }) => resolve(resolved));
+    await Promise.all([first, other, second]);
+  });
+
+  it('should stop a search called while a reset has not settled, and no other manager\'s', async () => {
+    const firstReset = pendingReset();
+    const secondReset = pendingReset();
+    const resets = [api.resetPlatformAddressSyncState(M), api.resetPlatformAddressSyncState(M)];
+    const order: string[] = [];
+    native().discoverPostQuantumAddresses.mockImplementation(async () => { order.push('discover'); return resolved; });
+    native().stopPostQuantumDiscovery.mockImplementation(() => { order.push('stop'); });
+
+    await api.discoverPostQuantumAddresses(M, W);
+    expect(order).toStrictEqual(['discover', 'stop']);
+    await api.discoverPostQuantumAddresses('manager-2', W);
+    firstReset.resolve();
+    await resets[0];
+    await api.discoverPostQuantumAddresses(M, W);
+
+    const [during, , stillDuring] = searchIds();
+    expect(stoppedIds()).toStrictEqual([during, stillDuring]);
+    secondReset.resolve();
+    await resets[1];
+  });
+
+  it.each(['resolved', 'rejected'])('should leave a search alone that is called after it %s', async (how) => {
+    const reset = pendingReset();
+    const done = api.resetPlatformAddressSyncState(M).catch(() => undefined);
+    if (how === 'resolved') {
+      reset.resolve();
+    } else {
+      reset.reject(new Error('a search did not end'));
+    }
+    await done;
+    native().discoverPostQuantumAddresses.mockResolvedValue(complete);
+
+    await api.discoverPostQuantumAddresses(M, W);
+    // One that returned is not stopped by the next reset either.
+    await api.resetPlatformAddressSyncState(M);
+
+    expect(stoppedIds()).toStrictEqual([]);
+  });
+
+  it('should not use up the stop object of a search it ended', async () => {
+    const search = pendingSearch();
+    const stop = new api.PostQuantumDiscoveryStop();
+    const ended = api.discoverPostQuantumAddresses(M, W, { stop });
+    await api.resetPlatformAddressSyncState(M);
+    search.resolve(resolved);
+    await ended;
+    const again = pendingSearch();
+    const next = api.discoverPostQuantumAddresses(M, W, { stop });
+    const [first, second] = searchIds();
+    expect(stoppedIds()).toStrictEqual([first]);
+
+    stop.stop();
+
+    expect(stoppedIds()).toStrictEqual([first, second]);
+    again.resolve(resolved);
+    await next;
+  });
+});
+
 describe('native halves of the post-quantum address search', () => {
   const ROOT = path.join(__dirname, '..');
   const KOTLIN = 'android/src/main/java/org/dashfoundation/dashsdk/reactnative/AddressesResults.kt';

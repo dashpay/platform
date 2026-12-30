@@ -51,7 +51,8 @@ of screens. The screens so far, by tab:
   manager with `storesPostQuantumAddresses: true`, and the app searches each
   wallet by itself once `loadWallets`, `createWallet` or
   `unlockWalletWithMnemonic` returns, never in the background, and a failed
-  one again once SPV has synced). Run the Sync tab's Platform address
+  one once more after a Platform address sync pass succeeded for its wallet).
+  Run the Sync tab's Platform address
   sync before reading balances, and start SPV before a top-up.
 - **Settings > Platform queries** (`addresses`): Address info
   (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,

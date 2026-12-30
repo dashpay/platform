@@ -7,8 +7,8 @@
  * syncs is Rust's to decide. This says only when the app asks: once for each
  * wallet a manager loads, creates or restores, after an unlock, and when the
  * user asks. One that did not complete is not run again by itself, with two
- * exceptions: one the app paused, and one that failed before Core SPV had
- * synced (`setSpvServesQuorums`).
+ * exceptions: one the app paused, and one that failed, once, after a balance
+ * pass succeeded for its wallet (`passSucceeded`).
  *
  * Not state of a screen: a search goes on when its screen is left. The
  * searches of one manager run one after another, and none runs while the app
@@ -42,8 +42,6 @@ interface Run {
   isCalling: boolean;
   /** Stopped by the app and not by the user, so it goes to the back of the queue and is called again. */
   isPaused: boolean;
-  /** What made it fail may be over by now, so a failure is called again, once. */
-  isRetriedOnFailure: boolean;
   /** The user stopped it: nothing calls it again. */
   isStopped: boolean;
   /** Its wallet was deleted or its manager closed: it is not called any more. */
@@ -60,8 +58,8 @@ const runs = new Set<Run>();
 const newest = new Map<string, Run>();
 /** Settles when everything a manager was asked for so far has. */
 const lastTurn = new Map<string, Promise<unknown>>();
-/** The managers whose Core SPV has headers and masternodes synced. */
-const servedBySpv = new Set<string>();
+/** The wallets whose last search is the one automatic retry of a failed one. */
+const retried = new Set<string>();
 let inBackground = false;
 /** Wakes the searches that wait for the app to be active again. */
 const waiting = new Set<() => void>();
@@ -145,7 +143,7 @@ async function callInTurn(run: Run): Promise<PostQuantumDiscovery | null> {
   }
 }
 
-/** Calls `run` in its turn, and again as long as a pause, or a retry it is due, ended it. */
+/** Calls `run` in its turn, and again as long as a pause ended it. */
 async function callUntilDone(run: Run): Promise<PostQuantumDiscovery> {
   for (;;) {
     try {
@@ -158,10 +156,9 @@ async function callUntilDone(run: Run): Promise<PostQuantumDiscovery> {
       }
     } catch (error) {
       // A pass can fail before the search sees its stop.
-      if (run.isForgotten || !(run.isPaused || run.isRetriedOnFailure)) {
+      if (run.isForgotten || !run.isPaused) {
         throw error;
       }
-      run.isRetriedOnFailure = false;
     }
     if (run.isPaused) {
       run.isPaused = false;
@@ -187,12 +184,12 @@ async function search(
     stop: new PostQuantumDiscoveryStop(),
     isCalling: false,
     isPaused: false,
-    isRetriedOnFailure: false,
     isStopped: false,
     isForgotten: false,
   };
   runs.add(run);
   newest.set(key, run);
+  retried.delete(key);
   record(key, { kind: 'searching' });
   const finish = (end: PostQuantumSearch) => {
     runs.delete(run);
@@ -257,7 +254,6 @@ export const postQuantumSearches = {
       if (keyOf(run.managerId, run.walletId) === key) {
         run.isStopped = true;
         run.isPaused = false;
-        run.isRetriedOnFailure = false;
         run.stop.stop();
       }
     }
@@ -301,31 +297,25 @@ export const postQuantumSearches = {
   },
 
   /**
-   * Whether the manager's Core SPV has headers and masternodes synced, so
-   * that it can serve quorum keys. With SPV as the only quorum source
-   * (`setQuorumMode` `spv`) no proof verifies before that, so the search at
-   * launch fails. When it becomes so, the wallets whose last search failed
-   * are searched again: once for each sync, never in a loop.
+   * A balance pass of the manager succeeded for the wallet, so Rust has just
+   * verified proofs for it. A search that failed may work now: with SPV as
+   * the only quorum source (`setQuorumMode` `spv`) every one fails until SPV
+   * can serve the quorum keys. It is started again, once: see `retried`. A
+   * search still running is left alone, as a later pass finds it failed.
    */
-  setSpvServesQuorums(managerId: string, serves: boolean): void {
-    if (servedBySpv.has(managerId) === serves) {
+  passSucceeded(managerId: string, walletId: string): void {
+    const key = keyOf(managerId, walletId);
+    const last = newest.get(key);
+    if (
+      last === undefined ||
+      last.isStopped ||
+      searches.get(key)?.kind !== 'failed' ||
+      retried.has(key)
+    ) {
       return;
     }
-    if (!serves) {
-      servedBySpv.delete(managerId);
-      return;
-    }
-    servedBySpv.add(managerId);
-    for (const run of runs) {
-      if (run.managerId === managerId && run.isCalling && !run.isStopped) {
-        run.isRetriedOnFailure = true;
-      }
-    }
-    for (const [key, run] of [...newest]) {
-      if (run.managerId === managerId && searches.get(key)?.kind === 'failed') {
-        start(managerId, run.walletId, run.options);
-      }
-    }
+    start(managerId, walletId, last.options);
+    retried.add(key);
   },
 
   /** The wallet was deleted. */
@@ -333,18 +323,19 @@ export const postQuantumSearches = {
     const key = keyOf(managerId, walletId);
     forget(run => keyOf(run.managerId, run.walletId) === key);
     newest.delete(key);
+    retried.delete(key);
     record(key, null);
   },
 
   /** The manager was closed, which ended its searches. */
   forgetManager(managerId: string): void {
     storing.delete(managerId);
-    servedBySpv.delete(managerId);
     forget(run => run.managerId === managerId);
     lastTurn.delete(managerId);
     for (const key of [...newest.keys()]) {
       if (key.startsWith(`${managerId}|`)) {
         newest.delete(key);
+        retried.delete(key);
         record(key, null);
       }
     }
@@ -356,7 +347,7 @@ export const postQuantumSearches = {
     inBackground = false;
     searches = new Map();
     storing.clear();
-    servedBySpv.clear();
+    retried.clear();
     runs.clear();
     newest.clear();
     lastTurn.clear();

@@ -85,19 +85,24 @@ function mockAppState(atLaunch: string): void {
   changeState = state => settle(() => handlers.forEach(on => on(state)));
 }
 
-/** An SPV progress event of the manager `m`. */
-const spv = (headers: string | null, masternodes: string | null) =>
+/** What a balance pass of `managerId` came to for one wallet. */
+const pass = (walletId: string, success = true, managerId = 'm') =>
   settle(() =>
     emitNativeEvent(
       {
-        type: 'spvProgress',
-        managerId: 'm',
-        headers: headers && { state: headers },
-        masternodes: masternodes && { state: masternodes },
+        type: 'platformAddressSyncWalletResult',
+        managerId,
+        passId: '1',
+        walletId,
+        success,
       },
       'DashSdkSync',
     ),
   );
+
+/** Fails the search made last. */
+const failLast = () =>
+  settle(() => searches[searches.length - 1].reject(new Error('no keys')));
 
 const searched = () => searches.map(({ walletId }) => walletId);
 const stops = () =>
@@ -291,34 +296,61 @@ test.each([
   expect(text('postQuantum-search-status')).toBe('Not complete');
 });
 
-test('should search the failed wallets again once for each time SPV has synced', async () => {
+test('should search a failed wallet again once a pass succeeded for it, and only once', async () => {
   await loadBoth('true');
-  await settle(() => searches[0].reject(new Error('no quorum keys')));
+  await failLast();
   await settle(() => searches[1].resolve(complete));
-  await spv('synced', null);
-  await spv('synced', 'syncing');
+  await pass(A, false);
+  await pass(A, true, 'other');
+  await pass(B);
   expect(searched()).toStrictEqual([A, B]);
 
-  await spv('synced', 'synced');
+  await pass(A);
   expect(searched()).toStrictEqual([A, B, A]);
-  await settle(() => searches[2].reject(new Error('still none')));
-  await spv('synced', 'synced');
+  await failLast();
+  await pass(A);
+  await pass(A);
   expect(searched()).toStrictEqual([A, B, A]);
-
-  await spv(null, null);
-  await spv('synced', 'synced');
-  expect(searched()).toStrictEqual([A, B, A, A]);
 });
 
-test('should search once more when the search SPV synced during fails', async () => {
+test('should leave a running search alone, and take it up at a later pass', async () => {
   await loadBoth('true');
   await settle(() => searches[0].resolve(complete));
-  await spv('synced', 'synced');
+  await pass(B);
+  await failLast();
+  expect(searched()).toStrictEqual([A, B]);
 
-  await settle(() => searches[1].reject(new Error('no quorum keys')));
+  await pass(B);
   expect(searched()).toStrictEqual([A, B, B]);
-  await settle(() => searches[2].reject(new Error('still none')));
-  expect(searched()).toStrictEqual([A, B, B]);
+});
+
+test('should allow another retry after a search the user asked for', async () => {
+  await loadBoth('true');
+  await failLast();
+  await settle(() => searches[1].resolve(complete));
+  await pass(A);
+  await failLast();
+
+  await open('postQuantumAddresses');
+  await press('discoverPostQuantumAddresses-button');
+  await failLast();
+  expect(searches).toHaveLength(4);
+  await pass(A);
+  expect(searches).toHaveLength(5);
+  await failLast();
+  await pass(A);
+  expect(searches).toHaveLength(5);
+});
+
+test('should not retry a search that failed after the user stopped it', async () => {
+  await loadBoth('true');
+  await open('postQuantumAddresses');
+  await press('discoverPostQuantumAddresses-stop-button');
+  await settle(() => searches[0].reject(new Error('no keys')));
+  await settle(() => searches[1].resolve(complete));
+
+  await pass(A);
+  expect(searched()).toStrictEqual([A, B]);
 });
 
 test('should forget the searches of a manager that was closed', async () => {

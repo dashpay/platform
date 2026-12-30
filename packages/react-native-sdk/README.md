@@ -673,6 +673,9 @@ stuck: it reads the chain again and deletes nothing.
 `resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
 the SDK's stored rows as they are: both SDKs leave those to the host, and this
 package never writes the SDKs' stores.
+It ends every `discoverPostQuantumAddresses` of the manager first. When one does
+not end within half a minute it rejects, and earlier wallets may already have
+been reset: call it again until it succeeds before clearing rows of your own.
 The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
@@ -718,8 +721,9 @@ search itself and waits for it, 30 seconds at most.
 A search may hold the wallet's seed until it ends, so stop it when the app goes
 to the background and call it again when the app returns, also when it failed
 meanwhile. With SPV as the only quorum source (`setQuorumMode` `spv`) a search
-fails until SPV has its headers and masternodes synced: call it again once
-then. The example app does both (`example/src/screens/addresses/postQuantumSearches.ts`).
+fails until SPV can serve the quorum keys. A `platformAddressSyncWalletResult`
+event with `success` says that proofs were just verified for its wallet: call a
+search that failed again then, once. The example app does both (`example/src/screens/addresses/postQuantumSearches.ts`).
 
 `transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the

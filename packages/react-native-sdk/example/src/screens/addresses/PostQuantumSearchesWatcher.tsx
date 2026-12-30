@@ -1,6 +1,6 @@
 /**
  * Tells `postQuantumSearches` when the app goes to the background and when a
- * manager's Core SPV has synced. Mounted once, beside the app's other
+ * Platform address sync pass succeeded for a wallet. Mounted once, beside the app's other
  * always-shown parts; renders nothing.
  */
 import { useEffect } from 'react';
@@ -24,13 +24,9 @@ export function PostQuantumSearchesWatcher(): null {
 
   useEffect(() => {
     const subscription = addListener(event => {
-      if (event.type === 'spvProgress') {
-        // Both parts are `null` while SPV does not run.
-        postQuantumSearches.setSpvServesQuorums(
-          event.managerId,
-          event.headers?.state === 'synced' &&
-            event.masternodes?.state === 'synced',
-        );
+      // Sent once the pass ended, for each of its wallets.
+      if (event.type === 'platformAddressSyncWalletResult' && event.success) {
+        postQuantumSearches.passSucceeded(event.managerId, event.walletId);
       }
     });
     return () => subscription.remove();

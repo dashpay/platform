@@ -12,6 +12,11 @@
  * - **Its end.** Native owns the SDK's stop object and frees it when the
  *   search returns. A stop sent after that names no search and is ignored.
  *   A JavaScript reload stops every search of the torn-down module itself.
+ * - **A reset.** The SDKs end every search they were called for before a
+ *   reset of the Platform address sync state returns. A search called here
+ *   whose native task has not reached its SDK yet is not among those, and
+ *   could write balances back after the reset, so
+ *   {@link withSearchesStopped} stops it by its id.
  */
 import NativeDashSdkAddresses from '../NativeDashSdkAddresses';
 import type { NativePostQuantumDiscovery } from '../NativeDashSdkAddresses';
@@ -24,6 +29,12 @@ import type { ManagerId, WalletId } from '../types';
 import { call } from './call';
 
 let lastId = 0;
+
+/** The manager of each search that has not returned, by search id. */
+const managerOf = new Map<string, ManagerId>();
+
+/** How many resets of each manager have not settled. */
+const resets = new Map<ManagerId, number>();
 
 /** A search id no other search of this JavaScript instance has. */
 function nextId(): string {
@@ -121,7 +132,43 @@ export async function runPostQuantumDiscovery(
 ): Promise<PostQuantumDiscovery> {
   // The stop stays here: native is given the search's id in its place.
   const { stop = new PostQuantumDiscoveryStop(), ...sent } = options;
-  return stop.run(async (searchId) => postQuantumDiscovery(await call(
-    () => NativeDashSdkAddresses.discoverPostQuantumAddresses(managerId, walletId, sent, searchId),
-  )));
+  return stop.run(async (searchId) => {
+    managerOf.set(searchId, managerId);
+    try {
+      const search = call(
+        () => NativeDashSdkAddresses.discoverPostQuantumAddresses(managerId, walletId, sent, searchId),
+      );
+      if (resets.has(managerId)) {
+        NativeDashSdkAddresses.stopPostQuantumDiscovery(searchId);
+      }
+      return postQuantumDiscovery(await search);
+    } finally {
+      managerOf.delete(searchId);
+    }
+  });
+}
+
+/**
+ * Runs `reset`, the reset of the manager's Platform address sync state, with
+ * every search of that manager stopped: those that have not returned, before
+ * it, and each one called until it settles. The callers' stop objects are not
+ * used up by this.
+ */
+export async function withSearchesStopped<T>(managerId: ManagerId, reset: () => Promise<T>): Promise<T> {
+  resets.set(managerId, (resets.get(managerId) ?? 0) + 1);
+  try {
+    managerOf.forEach((manager, searchId) => {
+      if (manager === managerId) {
+        NativeDashSdkAddresses.stopPostQuantumDiscovery(searchId);
+      }
+    });
+    return await reset();
+  } finally {
+    const left = (resets.get(managerId) ?? 1) - 1;
+    if (left === 0) {
+      resets.delete(managerId);
+    } else {
+      resets.set(managerId, left);
+    }
+  }
 }
