@@ -50,7 +50,9 @@ export function FeeSharesScreen({ params }: ScreenProps) {
   const [shares, setShares] = useState('');
   const [pricePerShare, setPricePerShare] = useState('');
   const [totalAgreedPrice, setTotalAgreedPrice] = useState('');
-  const [startAfter, setStartAfter] = useState('');
+  // One cursor per list: an identity id of one list says nothing about the other.
+  const [holdersAfter, setHoldersAfter] = useState('');
+  const [offersAfter, setOffersAfter] = useState('');
   const [limit, setLimit] = useState('');
   const [holders, setHolders] = useState<ContractFeeShareHoldersPage | null>(
     null,
@@ -59,16 +61,20 @@ export function FeeSharesScreen({ params }: ScreenProps) {
 
   const contractBase58 = () => idAsBase58(contractId);
   const contractHex = () => idAsHex(contractId);
-  const page = () =>
+  const page = (after: string) =>
     withoutOmitted({
-      startAfter: optionalText(startAfter),
+      startAfter: optionalText(after),
       limit: numberArg(limit),
     });
-  /** An offer row fills the seller and the offer's numbers; the total stays the user's to type. */
+  /**
+   * An offer row fills the seller and the offer's numbers. The total stays the
+   * user's to type, for this offer: one typed for the offer before is cleared.
+   */
   const pickOffer = (offer: ContractFeeShareOpenOffer) => {
     setOther(base58ToHex(offer.sellerId) ?? offer.sellerId);
     setShares(String(offer.shares));
     setPricePerShare(offer.pricePerShare);
+    setTotalAgreedPrice('');
   };
 
   return (
@@ -109,7 +115,7 @@ export function FeeSharesScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="contracts-feeShares-totalAgreedPrice-input"
-          label="most you pay in all (credits)"
+          label="most you pay for the shares (credits)"
           value={totalAgreedPrice}
           onChangeText={setTotalAgreedPrice}
         />
@@ -137,13 +143,19 @@ export function FeeSharesScreen({ params }: ScreenProps) {
 
       <Section
         title="Paging"
-        note="Shared by the two lists below. A page's nextStartAfter fills the first field."
+        note="The limit is shared by the two lists below. A page's nextStartAfter fills the field of its list."
       >
         <TextField
-          testID="contracts-feeShares-startAfter-input"
-          label="start after (next page)"
-          value={startAfter}
-          onChangeText={setStartAfter}
+          testID="contracts-feeShares-holdersAfter-input"
+          label="holders: start after (next page)"
+          value={holdersAfter}
+          onChangeText={setHoldersAfter}
+        />
+        <TextField
+          testID="contracts-feeShares-offersAfter-input"
+          label="offers: start after (next page)"
+          value={offersAfter}
+          onChangeText={setOffersAfter}
         />
         <TextField
           testID="contracts-feeShares-limit-input"
@@ -156,10 +168,10 @@ export function FeeSharesScreen({ params }: ScreenProps) {
       <Action
         call="contractFeeShareHolders"
         note="In identity id order."
-        run={() => contractFeeShareHolders(managerId, contractBase58(), page())}
+        run={() => contractFeeShareHolders(managerId, contractBase58(), page(holdersAfter))}
         onSuccess={result => {
           setHolders(result);
-          setStartAfter(result?.nextStartAfter ?? '');
+          setHoldersAfter(result?.nextStartAfter ?? '');
         }}
       />
       <Rows
@@ -178,10 +190,10 @@ export function FeeSharesScreen({ params }: ScreenProps) {
       <Action
         call="contractFeeShareOffers"
         note="In seller id order, the only order offers are stored in: not sorted by price."
-        run={() => contractFeeShareOffers(managerId, contractBase58(), page())}
+        run={() => contractFeeShareOffers(managerId, contractBase58(), page(offersAfter))}
         onSuccess={result => {
           setOffers(result);
-          setStartAfter(result?.nextStartAfter ?? '');
+          setOffersAfter(result?.nextStartAfter ?? '');
         }}
       />
       <Rows
@@ -248,7 +260,7 @@ export function FeeSharesScreen({ params }: ScreenProps) {
       <Action
         call="purchaseFeeShares"
         pays
-        note="The acting identity buys the shares above from the other identity's offer for at most the total above. The total is yours to type: nothing fills it in. A rejection whose delivery is maybeSent may have gone through."
+        note="The acting identity buys the shares above from the other identity's offer for at most the total above, with the fee on top. The total is yours to type: nothing fills it in. A rejection whose delivery is maybeSent may have gone through."
         run={() =>
           purchaseFeeShares(managerId, walletId, {
             buyerId: idAsHex(actor),

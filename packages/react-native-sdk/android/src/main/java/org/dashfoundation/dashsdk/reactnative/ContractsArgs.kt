@@ -35,10 +35,10 @@ internal class ContractArgs(private val map: ReadableMap, private val path: Stri
 
     fun optUInt(key: String): UInt? = args.optNumber(key)?.let { Marshal.uint(it, name(key)) }
 
-    /** An optional unsigned 64-bit decimal string. */
     /** A required unsigned 64-bit decimal the Kotlin SDK takes as `ULong` ([ShieldedMarshal.ulong]). */
     fun ulong(key: String): ULong = ShieldedMarshal.ulong(string(key), name(key))
 
+    /** An optional unsigned 64-bit decimal string. */
     fun optULong(key: String): ULong? = optString(key)?.let { ShieldedMarshal.ulong(it, name(key)) }
 
     /**
