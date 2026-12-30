@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.moderation
 
+import java.math.BigInteger
 import java.util.Base64
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareHolding
 
 // The values the wallet's contract fee claim and moderation calls return (protocol version
 // 14), decoded from the JSON `platform-wallet-ffi` writes
@@ -49,8 +51,19 @@ enum class ContractModeratorsPotTeam(val jsonName: String) {
 data class ContractFeeClaimEligibility(
     /** The contract asked about. */
     val contractId: String,
-    /** The wallet's identities that may claim the owner pot: the contract owner, when this wallet holds it. */
+    /**
+     * The wallet's identities that may claim the owner pot: the contract owner, when this
+     * wallet holds it, or, for a contract that declares fee shares, the identities that hold
+     * a holding of them now.
+     */
     val ownerPotClaimants: List<String>,
+    /**
+     * What a claim of the owner pot would pay each of its claimants, for a contract that
+     * declares fee shares (protocol version 16); empty for any other contract. Rust computes
+     * each amount from the holding, the pot and the contract. It is what the holding was
+     * owed when it was read: a claim is worth sending when that is more than its fee.
+     */
+    val feeShareOwed: List<ContractFeeShareOwed>,
     /** The wallet's identities that may claim the moderators pot. */
     val moderatorsPotClaimants: List<String>,
     /** Who the moderators pot belongs to. */
@@ -62,6 +75,55 @@ data class ContractFeeClaimEligibility(
         ContractFeePot.MODERATORS -> moderatorsPotClaimants
     }
 }
+
+/** What a claim of a shared owner pot would pay one identity, as Rust computed it when the holding was read. */
+data class ContractFeeShareOwed(
+    val identityId: String,
+    /** The credits its holding is owed. */
+    val owed: ULong,
+)
+
+/**
+ * What the wait of a claim established about the payout the claim made out of a shared owner
+ * pot. Rust decides it from the proof and the receipt. [jsonName] is the name the JSON writes.
+ */
+enum class ContractSharedOwnerPotPayout(val jsonName: String) {
+    /** The claim paid the claimant's holding. */
+    HOLDING("holding"),
+
+    /**
+     * The claim executed in a block that also records a payout of the whole pot by the
+     * claimant: the contract gained its fee shares in that block, and the proof does not say
+     * whether this claim was that payout or paid the holding after it. The last claim of
+     * [ClaimedContractFees.potAfterClaim] names the claimant and the block's time.
+     */
+    WHOLE_POT_OR_HOLDING("wholePotOrHolding"),
+
+    /** The proved block holds no receipt of the claim, so nothing is established about a payout. */
+    NOT_ESTABLISHED("notEstablished"),
+}
+
+/**
+ * The state of a shared owner pot beside the pot and the claimant's balance
+ * ([ClaimedContractFees.sharedOwnerPot]). It names no amount paid: no proof establishes one
+ * for every order of a block's transitions. [ContractFeeClaimEligibility.feeShareOwed] gives
+ * what a holding is owed before a claim.
+ */
+data class ContractSharedOwnerPotClaim(
+    /** The identity that claimed, base58. */
+    val claimantId: String,
+    /** What the wait established about the payout the claim made. */
+    val payout: ContractSharedOwnerPotPayout,
+    /** The claimant's holding in the proved state; null when it has none: the claim removed one without shares. */
+    val holding: ContractFeeShareHolding?,
+    /**
+     * What the holding is owed again in the proved state: 0 right after a claim that paid
+     * it, unless a fee reached the pot later in the block.
+     */
+    val owed: ULong,
+    /** What the holders were ever paid out of the pot, 128 bits wide. */
+    val paidOut: BigInteger,
+)
 
 /** The balance of one identity after a claim, as the claim's proof shows it. */
 data class ContractFeeClaimBalance(
@@ -84,10 +146,19 @@ data class ClaimedContractFees(
     val potAfterClaim: ContractFeePotState,
     /**
      * The balance after the claim of every identity the proof shows: every recipient the
-     * contract names, or, for a claim by a member of an elected contract's seated team, the
-     * claimant alone. In identity id order.
+     * contract names, or, for a claim by a member of an elected contract's seated team or of
+     * a shared owner pot, the claimant alone. In identity id order.
      */
     val balances: List<ContractFeeClaimBalance>,
+    /**
+     * Set for the owner pot of a contract that shares it among the holders of its fee shares
+     * (protocol version 16), null for a pot paid out whole: the claimant's holding and what
+     * the wait established about the payout. [potAfterClaim] is then the owner pot in the
+     * proved state, and its last claim is the last payout of the whole pot, absent when
+     * there was none. Which of the two a claim is follows from what the network held when it
+     * took the claim, as Rust read it, not from the contract the caller holds.
+     */
+    val sharedOwnerPot: ContractSharedOwnerPotClaim?,
 )
 
 /**

@@ -27,6 +27,8 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     complete: true,
   },
   contractModerationEntries: { entries: [], nextStartAfter: null },
+  contractFeeShareHolders: { holders: [], nextStartAfter: null },
+  contractFeeShareOffers: { offers: [], nextStartAfter: null },
   contractDocumentRemovals: { removals: [], nextStartAfter: null },
   contractDocumentRemovalsByIds: { removals: [], nextStartAfter: null },
   contractTeamActions: {

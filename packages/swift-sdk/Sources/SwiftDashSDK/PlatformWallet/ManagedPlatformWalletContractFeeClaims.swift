@@ -111,6 +111,34 @@ extension ManagedPlatformWallet {
         pot: ContractFeePot,
         signer: KeychainSigner
     ) async throws -> ClaimedContractFees {
+        try await claimContractFees(
+            claimantIdentityId: claimantIdentityId, contractId: contractId, pot: pot,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``claimContractFees(claimantIdentityId:contractId:pot:signer:)`` with
+    /// the evidence of its wait (``WalletWriteEvidence``) beside the claim.
+    /// Refuses, fails and succeeds exactly as the plain call does.
+    public func claimContractFeesWithWaitResult(
+        claimantIdentityId: Identifier,
+        contractId: Identifier,
+        pot: ContractFeePot,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ClaimedContractFees> {
+        let (value, evidence) = try await claimContractFees(
+            claimantIdentityId: claimantIdentityId, contractId: contractId, pot: pot,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func claimContractFees<Evidence>(
+        claimantIdentityId: Identifier,
+        contractId: Identifier,
+        pot: ContractFeePot,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ClaimedContractFees, evidence: Evidence) {
         // The FFI reads exactly 32 bytes of each identifier.
         guard claimantIdentityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("claimantIdentityId must be exactly 32 bytes")
@@ -123,7 +151,8 @@ extension ManagedPlatformWallet {
         let claimantBytes = [UInt8](claimantIdentityId)
         let contractBytes = [UInt8](contractId)
         let potTag = pot.ffiTag
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: ClaimedContractFees, evidence: Evidence) in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
             defer { if let p = jsonPtr { platform_wallet_string_free(p) } }
 
@@ -131,32 +160,34 @@ extension ManagedPlatformWallet {
             // `createDocument` for why a bare `_ = signer` is unreliable
             // under -O): a wallet deinit mid-call would destroy the handle
             // the FFI is still using.
-            let result = withExtendedLifetime((self, signer)) {
-                claimantBytes.withUnsafeBufferPointer { claimantBp in
-                    contractBytes.withUnsafeBufferPointer { contractBp in
-                        platform_wallet_contract_fee_claim(
-                            handle,
-                            claimantBp.baseAddress!,
-                            contractBp.baseAddress!,
-                            potTag,
-                            signerHandle,
-                            &jsonPtr
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    claimantBytes.withUnsafeBufferPointer { claimantBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp in
+                            platform_wallet_contract_fee_claim_with_wait_result(
+                                handle,
+                                claimantBp.baseAddress!,
+                                contractBp.baseAddress!,
+                                potTag,
+                                signerHandle,
+                                &jsonPtr,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-
-            try result.check()
-            guard let jsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "contract_fee_claim returned no JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let json = String(cString: jsonPtr)
-            return try PlatformWalletError.readingPaidOutput {
-                try ClaimedContractFees.decode(fromJSON: json)
-            }
+            }, value: {
+                guard let jsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "contract_fee_claim returned no JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let json = String(cString: jsonPtr)
+                return try PlatformWalletError.readingPaidOutput {
+                    try ClaimedContractFees.decode(fromJSON: json)
+                }
+            })
         }.value
     }
 }

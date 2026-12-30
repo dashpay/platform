@@ -3,6 +3,15 @@ package org.dashfoundation.dashsdk.reactnative
 import java.util.Base64
 import org.dashfoundation.dashsdk.documents.DocumentEraseNotSubmittedReason
 import org.dashfoundation.dashsdk.documents.DocumentEraseOutcome
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareHoldersPage
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareHolding
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareHoldingState
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareOffer
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareOfferState
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareOffersPage
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareOpenOffer
+import org.dashfoundation.dashsdk.feeshares.ContractFeeSharePurchaseState
+import org.dashfoundation.dashsdk.feeshares.ContractFeeShareTransferState
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.moderation.ClaimedContractFees
@@ -20,6 +29,7 @@ import org.dashfoundation.dashsdk.moderation.ContractModerationEntriesPage
 import org.dashfoundation.dashsdk.moderation.ContractModerationOffer
 import org.dashfoundation.dashsdk.moderation.ContractModerationReason
 import org.dashfoundation.dashsdk.moderation.ContractModerationStatus
+import org.dashfoundation.dashsdk.moderation.ContractSharedOwnerPotClaim
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionEvent
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionSignature
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionsPage
@@ -278,6 +288,9 @@ internal object ContractsResults {
     fun eligibility(eligibility: ContractFeeClaimEligibility): Map<String, Any?> = mapOf(
         "contractId" to eligibility.contractId,
         "ownerPotClaimants" to eligibility.ownerPotClaimants,
+        "feeShareOwed" to eligibility.feeShareOwed.map {
+            mapOf("identityId" to it.identityId, "owed" to it.owed.toString())
+        },
         "moderatorsPotClaimants" to eligibility.moderatorsPotClaimants,
         "moderatorsPotTeam" to eligibility.moderatorsPotTeam.jsonName,
     )
@@ -289,6 +302,80 @@ internal object ContractsResults {
         "balances" to claimed.balances.map {
             mapOf("identityId" to it.identityId, "balance" to it.balance.toString())
         },
+        "sharedOwnerPot" to claimed.sharedOwnerPot?.let(::sharedOwnerPot),
+    )
+
+    // ── Contract fee shares (protocol version 16) ──────────────────────
+    //
+    // Credits cross as decimal strings, as every 64-bit quantity of this package does, and
+    // so do the two values 128 bits wide. A number of shares fits a JavaScript number.
+
+    private fun sharedOwnerPot(shared: ContractSharedOwnerPotClaim): Map<String, Any?> = mapOf(
+        "claimantId" to shared.claimantId,
+        "payout" to shared.payout.jsonName,
+        "holding" to shared.holding?.let(::feeShareHolding),
+        "owed" to shared.owed.toString(),
+        "paidOut" to shared.paidOut.toString(),
+    )
+
+    private fun feeShareHolding(holding: ContractFeeShareHolding): Map<String, Any?> = mapOf(
+        "shares" to holding.shares.toDouble(),
+        "settledIndex" to holding.settledIndex.toString(),
+        "unclaimed" to holding.unclaimed.toString(),
+    )
+
+    private fun feeShareOffer(offer: ContractFeeShareOffer): Map<String, Any?> = mapOf(
+        "shares" to offer.shares.toDouble(),
+        "pricePerShare" to offer.pricePerShare.toString(),
+    )
+
+    fun feeShareHoldingState(state: ContractFeeShareHoldingState): Map<String, Any?> = mapOf(
+        "contractId" to state.contractId,
+        "holding" to state.holding?.let(::feeShareHolding),
+        "potCredits" to state.potCredits.toString(),
+        "paidOut" to state.paidOut?.toString(),
+    )
+
+    fun feeShareHoldersPage(page: ContractFeeShareHoldersPage): Map<String, Any?> = mapOf(
+        "holders" to page.holders.map { feeShareHolding(it.holding) + ("identityId" to it.identityId) },
+        "nextStartAfter" to page.nextStartAfter,
+    )
+
+    fun feeShareOpenOffer(offer: ContractFeeShareOpenOffer): Map<String, Any?> = mapOf(
+        "sellerId" to offer.sellerId,
+        "shares" to offer.shares.toDouble(),
+        "pricePerShare" to offer.pricePerShare.toString(),
+    )
+
+    fun feeShareOffersPage(page: ContractFeeShareOffersPage): Map<String, Any?> = mapOf(
+        "offers" to page.offers.map(::feeShareOpenOffer),
+        "nextStartAfter" to page.nextStartAfter,
+    )
+
+    fun feeShareTransferState(state: ContractFeeShareTransferState): Map<String, Any?> = mapOf(
+        "contractId" to state.contractId,
+        "senderId" to state.senderId,
+        "senderHolding" to state.senderHolding?.let(::feeShareHolding),
+        "senderOffer" to state.senderOffer?.let(::feeShareOffer),
+        "recipientId" to state.recipientId,
+        "recipientHolding" to state.recipientHolding?.let(::feeShareHolding),
+    )
+
+    fun feeShareOfferState(state: ContractFeeShareOfferState): Map<String, Any?> = mapOf(
+        "contractId" to state.contractId,
+        "sellerId" to state.sellerId,
+        "offer" to state.offer?.let(::feeShareOffer),
+    )
+
+    fun feeSharePurchaseState(state: ContractFeeSharePurchaseState): Map<String, Any?> = mapOf(
+        "contractId" to state.contractId,
+        "buyerId" to state.buyerId,
+        "buyerHolding" to state.buyerHolding?.let(::feeShareHolding),
+        "buyerBalance" to state.buyerBalance.toString(),
+        "sellerId" to state.sellerId,
+        "sellerHolding" to state.sellerHolding?.let(::feeShareHolding),
+        "sellerOffer" to state.sellerOffer?.let(::feeShareOffer),
+        "sellerBalance" to state.sellerBalance?.toString(),
     )
 
     fun moderationOffer(offer: ContractModerationOffer): Map<String, Any?> = mapOf(

@@ -13,6 +13,7 @@ use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMeth
 use dpp::identity::Identity;
 use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -23,10 +24,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dpp::identity::signer::Signer;
 
 use dash_sdk::platform::readable::utc_text_pair;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::key_disable::key_disable_refusal_now;
 use super::key_limits::{added_key_refusal_text, key_limits_refusal};
@@ -55,6 +58,8 @@ impl IdentityWallet {
     /// there. The seed is asked for once, after Platform accepted the update, and only when such
     /// a key was added; when it cannot be read, the update still succeeds and those keys are
     /// stored without coordinates.
+    ///
+    /// Returns what the wait for the update established ([`WriteStep::IdentityUpdate`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn update_identity_with_external_signer<S>(
         &self,
@@ -65,14 +70,13 @@ impl IdentityWallet {
         signer: &S,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-        use dpp::state_transition::proof_result::StateTransitionProofResult;
 
         refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
 
@@ -192,16 +196,23 @@ impl IdentityWallet {
             )
             .await?;
 
-        if let Err(e) = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
+        let waited = match state_transition
+            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(
+                &self.core.sdk,
+                settings,
+            )
             .await
         {
-            self.take_rejected_revision(identity_id, transition_revision, &e)
-                .await;
-            return Err(identity_update_failure(e));
-        }
+            Ok(waited) => waited,
+            Err(e) => {
+                self.take_rejected_revision(identity_id, transition_revision, &e)
+                    .await;
+                return Err(identity_update_failure(e));
+            }
+        };
 
-        self.apply_landed_update(
+        self.settle_landed_update(
+            waited,
             identity_id,
             identity_index,
             transition_revision,
@@ -211,6 +222,37 @@ impl IdentityWallet {
             key_seed,
         )
         .await
+    }
+
+    /// Takes an update whose wait answered `waited` into the wallet's copy of the identity
+    /// ([`Self::apply_landed_update`]), and hands back what that wait established.
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_landed_update(
+        &self,
+        waited: TypedWaitResult<StateTransitionProofResult>,
+        identity_id: &Identifier,
+        identity_index: Option<u32>,
+        transition_revision: u64,
+        added_keys: Vec<IdentityPublicKey>,
+        external_key_ids: &[KeyID],
+        disabled_ids: Vec<u32>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> WalletResult<Written<()>> {
+        let (_proved, wait) = split_typed_wait(waited);
+        self.apply_landed_update(
+            identity_id,
+            identity_index,
+            transition_revision,
+            added_keys,
+            external_key_ids,
+            disabled_ids,
+            key_seed,
+        )
+        .await?;
+        Ok(Written {
+            value: (),
+            evidence: WriteEvidence::waited(WriteStep::IdentityUpdate, wait),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -363,6 +405,9 @@ impl IdentityWallet {
     /// last key of a level or the last transfer key `identity` has.
     /// [`Self::update_identity_with_external_signer`] (the one the FFI and the hosts use) does all
     /// of it before anything is signed.
+    ///
+    /// Returns the proved result with what the wait for the update established
+    /// ([`WriteStep::IdentityUpdate`]).
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,
@@ -371,8 +416,7 @@ impl IdentityWallet {
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<dpp::state_transition::proof_result::StateTransitionProofResult, dash_sdk::Error>
-    {
+    ) -> Result<Written<StateTransitionProofResult>, dash_sdk::Error> {
         use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
@@ -419,11 +463,11 @@ impl IdentityWallet {
         .await
         .map_err(dash_sdk::Error::Protocol)?;
 
-        let result = state_transition
-            .broadcast_and_wait(&self.core.sdk, settings)
+        let waited = state_transition
+            .broadcast_and_wait_with_wait_result(&self.core.sdk, settings)
             .await?;
 
-        Ok(result)
+        Ok(Written::waited(WriteStep::IdentityUpdate, waited))
     }
 }
 

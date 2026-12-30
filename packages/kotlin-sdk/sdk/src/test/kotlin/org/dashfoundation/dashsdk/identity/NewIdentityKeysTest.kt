@@ -548,7 +548,7 @@ class NewIdentityKeysTest {
         val identityId = ByteArray(32) { 4 }
         val registration = IdentityRegistration(
             registerFromAccountAddressesNative = RegisterFromAccountAddressesNativeCall {
-                    wallet, identityIndex, pubkeysBlob, signer, resolver, account, amount ->
+                    wallet, identityIndex, pubkeysBlob, signer, resolver, account, amount, _ ->
                 forwarded = listOf(wallet, identityIndex, pubkeysBlob.toList(), signer, resolver, account, amount)
                 identityId
             },

@@ -130,7 +130,7 @@ fn payout_script() -> CoreScript {
     CoreScript::new_p2pkh([0x51; 20])
 }
 
-fn is_unconfirmed(settled: &WalletResult<u64>) -> bool {
+fn is_unconfirmed(settled: &WalletResult<Written<u64>>) -> bool {
     matches!(
         settled,
         Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed {
@@ -232,8 +232,17 @@ async fn should_return_the_balance_of_a_masternode_withdrawal_proved_executed() 
             || std::future::ready(Ok(proved_balance(Some(7), Some(0)))),
             no_document_read,
         )
-        .await;
-        assert_matches!(settled, Ok(7));
+        .await
+        .expect("the withdrawal executed");
+        // The balance comes back with what the wait established, whole: its receipt proved
+        // the execution, and no document was read to add to it.
+        assert_eq!(
+            settled,
+            Written::waited(
+                WriteStep::IdentityCreditWithdrawal,
+                proved_balance(Some(7), Some(0)).map(|_| 7)
+            )
+        );
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -263,7 +272,17 @@ async fn should_not_take_a_proved_balance_for_a_masternode_withdrawal_that_execu
         )
         .await
     };
-    assert_matches!(settle(None, Ok(true)).await, Ok(7));
+    // The document shows the execution: the evidence is still the wait's, which holds no
+    // receipt, and nothing of the document's read is added to it.
+    assert_eq!(
+        settle(None, Ok(true))
+            .await
+            .expect("the withdrawal executed"),
+        Written::waited(
+            WriteStep::IdentityCreditWithdrawal,
+            proved_balance(Some(7), None).map(|_| 7)
+        )
+    );
     for (receipt_code, document) in [
         (None, Ok(false)),
         (Some(40210), Ok(false)),
@@ -608,7 +627,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     };
     // Every refusal here happens before dispatch: assert that class, then
     // judge the error it wraps.
-    fn refused(result: &WalletResult<u64>) -> Option<&PlatformWalletError> {
+    fn refused(result: &WalletResult<Written<u64>>) -> Option<&PlatformWalletError> {
         let error = result.as_ref().err()?;
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });

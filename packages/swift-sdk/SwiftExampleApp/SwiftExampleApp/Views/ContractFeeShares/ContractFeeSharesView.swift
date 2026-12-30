@@ -37,13 +37,15 @@ struct ContractFeeSharesView: View {
     @State private var eligibility: ContractFeeClaimEligibility?
     @State private var eligibilityError: String?
     @State private var form: FeeShareForm?
-    /// The request being sent, `nil` when none is.
-    @State private var sending: FeeShareRequest?
-    /// The identity the last request was sent as, base58: another one may be
-    /// picked while its outcome or failure is still shown.
-    @State private var sentAs: String?
-    @State private var outcome: FeeShareOutcome?
-    @State private var errorText: String?
+    /// The contract's request in flight and what the last one came to. It
+    /// outlives this screen, which may be left while a request is sent.
+    @ObservedObject private var writes: FeeShareWrites
+    private var sending: FeeShareRequest? { writes.sending }
+
+    init(scope: ModerationScope) {
+        self.scope = scope
+        _writes = ObservedObject(wrappedValue: FeeShareWrites.of(scope))
+    }
 
     /// The identities of the loaded wallets on the current network.
     private var actors: [FeeShareActor] {
@@ -91,6 +93,9 @@ struct ContractFeeSharesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reloadAll() }
         .task(id: actor?.id) { await reloadAll() }
+        .onChange(of: writes.ended) { _, _ in
+            Task { await reloadAll() }
+        }
         .sheet(item: $form) { form in
             FeeShareFormSheet(
                 form: form,
@@ -118,8 +123,6 @@ struct ContractFeeSharesView: View {
             ownOffer.clear()
             eligibility = nil
             eligibilityError = nil
-            outcome = nil
-            errorText = nil
         }
     }
 
@@ -154,9 +157,9 @@ struct ContractFeeSharesView: View {
 
     @ViewBuilder
     private var resultSection: some View {
-        if sending != nil || errorText != nil || outcome != nil {
+        if sending != nil || writes.errorText != nil || writes.outcome != nil {
             Section("Last Action") {
-                if let sentAs {
+                if let sentAs = writes.sentAs {
                     ModerationFieldRow(label: "Sent as", value: label(forIdentity: sentAs), monospaced: true)
                         .accessibilityIdentifier("contractFeeShares.sentAs")
                 }
@@ -167,11 +170,11 @@ struct ContractFeeSharesView: View {
                         identifier: "contractFeeShares.sending"
                     )
                 }
-                if let errorText {
+                if let errorText = writes.errorText {
                     ModerationMessageRow(
                         kind: .error, text: errorText, identifier: "contractFeeShares.error")
                 }
-                if let outcome {
+                if let outcome = writes.outcome {
                     FeeShareOutcomeView(outcome: outcome, label: label(forIdentity:))
                         .accessibilityIdentifier("contractFeeShares.result")
                 }
@@ -268,31 +271,24 @@ struct ContractFeeSharesView: View {
               let wallet = walletManager.wallet(for: actor.walletId),
               let actorId = Data.identifier(fromBase58: actor.identityIdBase58),
               let contractIdBytes = Data.identifier(fromBase58: contractId) else {
-            sentAs = nil
-            errorText = DocumentActionError.noWallet.localizedDescription
+            writes.refuse(DocumentActionError.noWallet.localizedDescription)
             return
         }
         // Fresh `KeychainSigner` per action, as `CreateDocumentView` does.
         let signer = KeychainSigner(
             modelContainer: modelContext.container, network: appState.currentNetwork)
-        sending = request
-        sentAs = actor.identityIdBase58
-        errorText = nil
-        outcome = nil
-        Task {
-            do {
-                outcome = try await perform(
-                    request, wallet: wallet, actorId: actorId, contractId: contractIdBytes, signer: signer)
-            } catch {
-                errorText = feeShareWriteErrorText(error, what: request.title.lowercased())
-            }
-            sending = nil
-            await reloadAll()
+        writes.send(
+            request,
+            as: actor.identityIdBase58,
+            failureText: { feeShareWriteErrorText($0, what: request.title.lowercased()) }
+        ) {
+            try await Self.perform(
+                request, wallet: wallet, actorId: actorId, contractId: contractIdBytes, signer: signer)
         }
     }
 
     /// One wallet call for `request`, its numbers passed on as they are.
-    private func perform(
+    private static func perform(
         _ request: FeeShareRequest,
         wallet: ManagedPlatformWallet,
         actorId: Data,

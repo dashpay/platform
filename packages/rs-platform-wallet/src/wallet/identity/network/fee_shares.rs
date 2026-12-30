@@ -23,7 +23,6 @@
 
 use std::sync::Arc;
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::fee_shares::{
     fee_shares_requirement, ContractFeeShareOfferState, ContractFeeSharePurchaseState,
     ContractFeeShareTransferState, FeeShareItemState, FeeSharePurchaseTransitionBuilder,
@@ -44,6 +43,7 @@ use super::signing_key::{usable_signing_key_of_purposes, SigningAttempts};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::{split_typed_wait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 
 /// The one level a batch carrying a fee share item is signed at.
@@ -105,14 +105,39 @@ impl FeeShareSend {
             Self::Purchase(builder) => builder.owner_id(),
         }
     }
+
+    /// The step the item this sends is in the evidence of its write, read off the builder
+    /// that makes the item: an offer and its withdrawal share a builder, and the step follows
+    /// the offer the builder holds.
+    fn step(&self) -> WriteStep {
+        match self {
+            Self::Transfer(_) => WriteStep::FeeShareTransfer,
+            Self::SetPrice(builder) => match builder.offer {
+                Some(_) => WriteStep::FeeShareOffer,
+                None => WriteStep::FeeShareOfferWithdrawal,
+            },
+            Self::Purchase(_) => WriteStep::FeeSharePurchase,
+        }
+    }
 }
 
-/// What a sent item's wait established that the wallet keeps: the state its proof shows, the
-/// block it is of, and the signer's balance there.
+/// What a sent item's wait returned: the state its proof shows, and the rest of what the wait
+/// established, the block it is of and the signer's balance there among it.
 struct FeeShareSent {
     state: FeeShareItemState,
-    metadata: ResponseMetadata,
-    signer_balance: Option<Credits>,
+    wait: WaitResult,
+}
+
+/// `written` as the state of the one kind of item its write sent, which `of_kind` picks.
+fn state_of_kind<T>(
+    written: Written<FeeShareItemState>,
+    of_kind: impl FnOnce(FeeShareItemState) -> Result<T, FeeShareItemState>,
+) -> WalletResult<Written<T>> {
+    let Written { value, evidence } = written;
+    match of_kind(value) {
+        Ok(value) => Ok(Written { value, evidence }),
+        Err(other) => Err(unexpected_state(other)),
+    }
 }
 
 /// A proof that is not of the kind of item sent: rs-sdk refuses one before it gets here.
@@ -128,7 +153,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the state the proof shows: the holdings of both and the sender's offer.
     ///
     /// The sender keeps what the shares earned until now. The state is the affected state at
-    /// the proof's block, not evidence that the transfer executed.
+    /// the proof's block, not evidence that the transfer executed. What the wait for the
+    /// transfer established comes back beside it ([`WriteStep::FeeShareTransfer`]).
     ///
     /// # Errors
     /// * [`PlatformWalletError::ContractNotFound`] and failed reads before anything is signed,
@@ -147,17 +173,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         to_identity_id: Identifier,
         shares: u32,
         signer: &S,
-    ) -> WalletResult<ContractFeeShareTransferState> {
+    ) -> WalletResult<Written<ContractFeeShareTransferState>> {
         let send = FeeShareSend::Transfer(FeeShareTransferTransitionBuilder::new(
             contract_id,
             from_identity_id,
             to_identity_id,
             shares,
         ));
-        match self.send_fee_share_item(send, signer).await? {
-            FeeShareItemState::Transfer(state) => Ok(state),
-            other => Err(unexpected_state(other)),
-        }
+        state_of_kind(
+            self.send_fee_share_item(send, signer).await?,
+            |state| match state {
+                FeeShareItemState::Transfer(state) => Ok(state),
+                other => Err(other),
+            },
+        )
     }
 
     /// Offer `shares` of the fee shares `seller_identity_id` holds of `contract_id` for sale
@@ -165,7 +194,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the proof shows: the seller's offer.
     ///
     /// The offered shares stay in the seller's holding and keep earning. The state is the
-    /// affected state at the proof's block, not evidence that the offer was set.
+    /// affected state at the proof's block, not evidence that the offer was set. What the wait
+    /// for the offer established comes back beside it ([`WriteStep::FeeShareOffer`]).
     ///
     /// # Errors
     /// As [`Self::fee_share_transfer_with_external_signer`], with dpp refusing no shares and
@@ -177,21 +207,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         shares: u32,
         price_per_share: Credits,
         signer: &S,
-    ) -> WalletResult<ContractFeeShareOfferState> {
+    ) -> WalletResult<Written<ContractFeeShareOfferState>> {
         let send = FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::offer(
             contract_id,
             seller_identity_id,
             shares,
             price_per_share,
         ));
-        match self.send_fee_share_item(send, signer).await? {
-            FeeShareItemState::Offer(state) => Ok(state),
-            other => Err(unexpected_state(other)),
-        }
+        state_of_kind(
+            self.send_fee_share_item(send, signer).await?,
+            |state| match state {
+                FeeShareItemState::Offer(state) => Ok(state),
+                other => Err(other),
+            },
+        )
     }
 
     /// Withdraw the offer `seller_identity_id` has of the fee shares of `contract_id`, and
-    /// return the state the proof shows: no offer, once the withdrawal executed.
+    /// return the state the proof shows: no offer, once the withdrawal executed. What the wait
+    /// for the withdrawal established comes back beside it
+    /// ([`WriteStep::FeeShareOfferWithdrawal`]).
     ///
     /// # Errors
     /// As [`Self::fee_share_transfer_with_external_signer`], with Platform refusing the
@@ -201,15 +236,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         seller_identity_id: Identifier,
         contract_id: Identifier,
         signer: &S,
-    ) -> WalletResult<ContractFeeShareOfferState> {
+    ) -> WalletResult<Written<ContractFeeShareOfferState>> {
         let send = FeeShareSend::SetPrice(FeeShareSetPriceTransitionBuilder::withdraw(
             contract_id,
             seller_identity_id,
         ));
-        match self.send_fee_share_item(send, signer).await? {
-            FeeShareItemState::Offer(state) => Ok(state),
-            other => Err(unexpected_state(other)),
-        }
+        state_of_kind(
+            self.send_fee_share_item(send, signer).await?,
+            |state| match state {
+                FeeShareItemState::Offer(state) => Ok(state),
+                other => Err(other),
+            },
+        )
     }
 
     /// Buy `shares` of the fee shares `seller_identity_id` offers of `contract_id`, for
@@ -227,7 +265,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// otherwise.
     ///
     /// The balances of the buyer and, when this wallet holds it, of the seller are kept as
-    /// the proof's block confirms them.
+    /// the proof's block confirms them. What the wait for the purchase established comes back
+    /// beside the state ([`WriteStep::FeeSharePurchase`]).
     ///
     /// # Errors
     /// As [`Self::fee_share_transfer_with_external_signer`], with dpp refusing no shares, a
@@ -241,7 +280,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         shares: u32,
         total_agreed_price: Credits,
         signer: &S,
-    ) -> WalletResult<ContractFeeSharePurchaseState> {
+    ) -> WalletResult<Written<ContractFeeSharePurchaseState>> {
         let send = FeeShareSend::Purchase(FeeSharePurchaseTransitionBuilder::new(
             contract_id,
             buyer_identity_id,
@@ -249,22 +288,27 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             shares,
             total_agreed_price,
         ));
-        match self.send_fee_share_item(send, signer).await? {
-            FeeShareItemState::Purchase(state) => Ok(state),
-            other => Err(unexpected_state(other)),
-        }
+        state_of_kind(
+            self.send_fee_share_item(send, signer).await?,
+            |state| match state {
+                FeeShareItemState::Purchase(state) => Ok(state),
+                other => Err(other),
+            },
+        )
     }
 
     /// Sends a batch of the one fee share item `send` builds: fetches and registers the
     /// contract, picks a key by dpp's rules, checks it right before the SDK call, and passes
     /// a key the signer turns out not to hold over for the next one. The balances the proof
-    /// of the item shows are kept as its block confirms them.
+    /// of the item shows are kept as its block confirms them, and the state comes back with
+    /// what the item's wait established.
     async fn send_fee_share_item<S: Signer<IdentityPublicKey>>(
         &self,
         send: FeeShareSend,
         signer: &S,
-    ) -> WalletResult<FeeShareItemState> {
+    ) -> WalletResult<Written<FeeShareItemState>> {
         let (identity_id, contract_id, item) = (send.signer_id(), send.contract_id(), send.item());
+        let step = send.step();
         // A wallet's first write may be this one, with an SDK that still holds a version from
         // before protocol version 16, at which dpp refuses every fee share item as not
         // active: the network is asked for its version first, which raises the SDK's. A
@@ -304,8 +348,23 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 },
             )
             .await?;
-        self.persist_fee_share_balances(identity_id, &sent).await;
-        Ok(sent.state)
+        Ok(self.settle_fee_share_item(identity_id, step, sent).await)
+    }
+
+    /// Keeps the balances the wait of a sent item proved
+    /// ([`Self::persist_fee_share_balances`]), and hands back the state its proof shows with
+    /// what that wait established, as `step`.
+    async fn settle_fee_share_item(
+        &self,
+        signer_id: Identifier,
+        step: WriteStep,
+        sent: FeeShareSent,
+    ) -> Written<FeeShareItemState> {
+        self.persist_fee_share_balances(signer_id, &sent).await;
+        Written {
+            value: sent.state,
+            evidence: WriteEvidence::waited(step, sent.wait),
+        }
     }
 
     /// Checks `signing_key` for the item, the signer last, and makes the SDK call of the
@@ -321,33 +380,33 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let sdk = &self.core.sdk;
         Ok(match send {
             FeeShareSend::Transfer(builder) => {
-                let waited = sdk
-                    .fee_share_transfer_with_wait_result(builder, signing_key, signer)
-                    .await?;
+                let (state, wait) = split_typed_wait(
+                    sdk.fee_share_transfer_with_wait_result(builder, signing_key, signer)
+                        .await?,
+                );
                 FeeShareSent {
-                    state: FeeShareItemState::Transfer(waited.value),
-                    metadata: waited.metadata,
-                    signer_balance: waited.owner_balance,
+                    state: FeeShareItemState::Transfer(state),
+                    wait,
                 }
             }
             FeeShareSend::SetPrice(builder) => {
-                let waited = sdk
-                    .fee_share_set_price_with_wait_result(builder, signing_key, signer)
-                    .await?;
+                let (state, wait) = split_typed_wait(
+                    sdk.fee_share_set_price_with_wait_result(builder, signing_key, signer)
+                        .await?,
+                );
                 FeeShareSent {
-                    state: FeeShareItemState::Offer(waited.value),
-                    metadata: waited.metadata,
-                    signer_balance: waited.owner_balance,
+                    state: FeeShareItemState::Offer(state),
+                    wait,
                 }
             }
             FeeShareSend::Purchase(builder) => {
-                let waited = sdk
-                    .fee_share_purchase_with_wait_result(builder, signing_key, signer)
-                    .await?;
+                let (state, wait) = split_typed_wait(
+                    sdk.fee_share_purchase_with_wait_result(builder, signing_key, signer)
+                        .await?,
+                );
                 FeeShareSent {
-                    state: FeeShareItemState::Purchase(waited.value),
-                    metadata: waited.metadata,
-                    signer_balance: waited.owner_balance,
+                    state: FeeShareItemState::Purchase(state),
+                    wait,
                 }
             }
         })
@@ -357,13 +416,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// the signer's, and for a purchase the seller's when this wallet holds it. An identity
     /// the wallet does not hold is left alone.
     async fn persist_fee_share_balances(&self, signer_id: Identifier, sent: &FeeShareSent) {
-        let mut balances = vec![(signer_id, sent.signer_balance)];
+        let mut balances = vec![(signer_id, sent.wait.owner_balance)];
         if let FeeShareItemState::Purchase(state) = &sent.state {
             balances.push((state.buyer_id, Some(state.buyer_balance)));
             balances.push((state.seller_id, state.seller_balance));
         }
         for (identity_id, balance) in balances {
-            self.persist_proven_owner_balance(&identity_id, balance, sent.metadata.clone())
+            self.persist_proven_owner_balance(&identity_id, balance, sent.wait.metadata.clone())
                 .await;
         }
     }

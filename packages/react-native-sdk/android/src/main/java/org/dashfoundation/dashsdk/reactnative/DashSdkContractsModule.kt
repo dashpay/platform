@@ -14,10 +14,14 @@ import org.dashfoundation.dashsdk.wallet.contractModerationOffer
 import org.dashfoundation.dashsdk.wallet.createPrivateDocumentEntry
 import org.dashfoundation.dashsdk.wallet.deleteContractDocument
 import org.dashfoundation.dashsdk.wallet.moderateContractUser
+import org.dashfoundation.dashsdk.wallet.offerFeeShares
 import org.dashfoundation.dashsdk.wallet.privateDocumentCreateFee
 import org.dashfoundation.dashsdk.wallet.privateDocumentRecipientKeys
 import org.dashfoundation.dashsdk.wallet.proposeSettledContractDocumentDeletion
+import org.dashfoundation.dashsdk.wallet.purchaseFeeShares
 import org.dashfoundation.dashsdk.wallet.restoreContractDocument
+import org.dashfoundation.dashsdk.wallet.transferFeeShares
+import org.dashfoundation.dashsdk.wallet.withdrawFeeShareOffer
 
 /**
  * The contracts area's module, `DashSdkContracts`: the codegen spec of
@@ -638,6 +642,148 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 signerHandle = entry.manager.signerHandle,
             )
             map(ContractsResults.claimedFees(claimed))
+        }
+
+    // ── Contract fee shares (protocol version 16) ──────────────────────
+    //
+    // Each override reads its arguments and makes one Kotlin SDK call. A number of shares and
+    // a price are passed on as they are: the SDK and Platform say what they may be.
+
+    /** `Sdk.contractFeeShares.holding(contractId, identityId)`. */
+    override fun contractFeeShareHolding(
+        managerId: String?,
+        contractId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val contract = Marshal.present(contractId, "contractId")
+        val identity = Marshal.present(identityId, "identityId")
+        entry(managerId).sdk.contractFeeShares.holding(contract, identity)
+            ?.let { map(ContractsResults.feeShareHoldingState(it)) }
+    }
+
+    /** `Sdk.contractFeeShares.holders(contractId, startAfter, limit)`. */
+    override fun contractFeeShareHolders(
+        managerId: String?,
+        contractId: String?,
+        options: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val contract = Marshal.present(contractId, "contractId")
+        val given = ContractArgs.optional(options, "options")
+        val startAfter = given?.optString("startAfter")
+        val limit = given?.optUInt("limit")
+        entry(managerId).sdk.contractFeeShares.holders(contract, startAfter, limit)
+            ?.let { map(ContractsResults.feeShareHoldersPage(it)) }
+    }
+
+    /** `Sdk.contractFeeShares.offers(contractId, startAfter, limit)`. */
+    override fun contractFeeShareOffers(
+        managerId: String?,
+        contractId: String?,
+        options: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val contract = Marshal.present(contractId, "contractId")
+        val given = ContractArgs.optional(options, "options")
+        val startAfter = given?.optString("startAfter")
+        val limit = given?.optUInt("limit")
+        entry(managerId).sdk.contractFeeShares.offers(contract, startAfter, limit)
+            ?.let { map(ContractsResults.feeShareOffersPage(it)) }
+    }
+
+    /** `Sdk.contractFeeShares.offer(contractId, sellerId)`. */
+    override fun contractFeeShareOffer(
+        managerId: String?,
+        contractId: String?,
+        sellerId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val contract = Marshal.present(contractId, "contractId")
+        val seller = Marshal.present(sellerId, "sellerId")
+        entry(managerId).sdk.contractFeeShares.offer(contract, seller)
+            ?.let { map(ContractsResults.feeShareOpenOffer(it)) }
+    }
+
+    /** `ManagedPlatformWallet.transferFeeShares(senderIdentityId, contractId, recipientIdentityId, shares, signerHandle)`. */
+    override fun transferFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val wallet = walletIdBytes(walletId)
+            val given = ContractArgs.of(args, "args")
+            val sender = given.id("senderId")
+            val contract = given.id("contractId")
+            val recipient = given.id("recipientId")
+            val shares = given.uint("shares")
+            val entry = entry(managerId)
+            val state = entry.wallet(wallet).transferFeeShares(
+                senderIdentityId = sender,
+                contractId = contract,
+                recipientIdentityId = recipient,
+                shares = shares,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.feeShareTransferState(state))
+        }
+
+    /** `ManagedPlatformWallet.offerFeeShares(sellerIdentityId, contractId, shares, pricePerShare, signerHandle)`. */
+    override fun offerFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val wallet = walletIdBytes(walletId)
+            val given = ContractArgs.of(args, "args")
+            val seller = given.id("sellerId")
+            val contract = given.id("contractId")
+            val shares = given.uint("shares")
+            val price = given.ulong("pricePerShare")
+            val entry = entry(managerId)
+            val state = entry.wallet(wallet).offerFeeShares(
+                sellerIdentityId = seller,
+                contractId = contract,
+                shares = shares,
+                pricePerShare = price,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.feeShareOfferState(state))
+        }
+
+    /** `ManagedPlatformWallet.withdrawFeeShareOffer(sellerIdentityId, contractId, signerHandle)`. */
+    override fun withdrawFeeShareOffer(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val wallet = walletIdBytes(walletId)
+            val given = ContractArgs.of(args, "args")
+            val seller = given.id("sellerId")
+            val contract = given.id("contractId")
+            val entry = entry(managerId)
+            val state = entry.wallet(wallet).withdrawFeeShareOffer(
+                sellerIdentityId = seller,
+                contractId = contract,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.feeShareOfferState(state))
+        }
+
+    /**
+     * `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId, contractId, sellerIdentityId, shares,
+     * totalAgreedPrice, signerHandle)`.
+     */
+    override fun purchaseFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val wallet = walletIdBytes(walletId)
+            val given = ContractArgs.of(args, "args")
+            val buyer = given.id("buyerId")
+            val contract = given.id("contractId")
+            val seller = given.id("sellerId")
+            val shares = given.uint("shares")
+            val total = given.ulong("totalAgreedPrice")
+            val entry = entry(managerId)
+            val state = entry.wallet(wallet).purchaseFeeShares(
+                buyerIdentityId = buyer,
+                contractId = contract,
+                sellerIdentityId = seller,
+                shares = shares,
+                totalAgreedPrice = total,
+                signerHandle = entry.manager.signerHandle,
+            )
+            map(ContractsResults.feeSharePurchaseState(state))
         }
 
     /** `ManagedPlatformWallet.contractModerationOffer(contractId)`. */

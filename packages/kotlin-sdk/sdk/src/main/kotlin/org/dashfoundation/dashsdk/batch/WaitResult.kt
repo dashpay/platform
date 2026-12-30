@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.batch
 
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 
 /**
@@ -10,3 +12,52 @@ import org.dashfoundation.dashsdk.errors.readingPaidOutput
 internal fun waitEvidenceOf(json: String?): WaitEvidence = readingPaidOutput("wait evidence") {
     BatchJson.waitEvidence(checkNotNull(json) { "the write succeeded but returned no wait evidence" })
 }
+
+/**
+ * The evidence a successful wallet write handed back (`platform_wallet_*_with_wait_result`),
+ * or why there is none to read: [WalletWriteEvidenceResult.NotWritten] for no text,
+ * [WalletWriteEvidenceResult.Unreadable] for text that is not the object the contract
+ * describes. It never throws for the evidence: the write's success is its result code's, so
+ * nothing in the text turns it into a failure. A step name or an absent reason this version
+ * does not know is kept as written.
+ */
+internal fun walletWriteEvidenceOf(json: String?): WalletWriteEvidenceResult {
+    if (json == null) return WalletWriteEvidenceResult.NotWritten
+    return try {
+        WalletWriteEvidenceResult.Available(BatchJson.walletWriteEvidence(json))
+    } catch (e: Throwable) {
+        WalletWriteEvidenceResult.Unreadable(e.toString())
+    }
+}
+
+/**
+ * The evidence of a successful wallet write that returns nothing, from the text its native
+ * call returned. Built inside the handback guard ([readingPaidOutput]): only a failure to
+ * build the result itself (the heap cannot hold it) is thrown, with Rust's handback class
+ * ([failure]), since the write already went through.
+ */
+internal fun walletWriteEvidenceResult(
+    json: String?,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+): WalletWriteEvidenceResult = readingPaidOutput("the write's evidence", failure) { walletWriteEvidenceOf(json) }
+
+/**
+ * The output of a successful wallet write, [value], with the evidence its native call put into
+ * [waitResultOut], read as [walletWriteEvidenceResult] reads it.
+ *
+ * [value] is read inside the handback guard and the function is inline, so nothing is
+ * allocated between the paid call's return and the guard: a primitive output (a balance) is
+ * boxed inside it, and a failure to box it, or to build the result, carries Rust's handback
+ * class ([failure]) like any other failure to hand back a paid output. Run the native call
+ * before, not inside [value]: a refusal thrown there is the call's, not a hand-back failure.
+ */
+internal inline fun <T> walletWriteResult(
+    waitResultOut: Array<String?>,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+    value: () -> T,
+): WalletWriteResult<T> = readingPaidOutput("the write's result", failure) {
+    WalletWriteResult(value(), walletWriteEvidenceOf(waitResultOut[0]))
+}
+
+/** A slot for a wallet write's evidence: the JNI puts the text into its one element. */
+internal fun waitResultSlot(): Array<String?> = arrayOfNulls(1)

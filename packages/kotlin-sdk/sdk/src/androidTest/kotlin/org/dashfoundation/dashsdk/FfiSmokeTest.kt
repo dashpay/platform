@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.AppTransitionNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
+import org.dashfoundation.dashsdk.ffi.ContractFeeSharesNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractSaveNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
@@ -42,6 +43,7 @@ import org.dashfoundation.dashsdk.ffi.QueriesNative
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.TransitionNative
+import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
@@ -511,6 +513,91 @@ class FfiSmokeTest {
             ContractModerationNative.getDocumentRemovals(0L, contract, "note", null, -2)
         }
         assertEquals(1, badLimit.code)
+    }
+
+    /**
+     * The fee share reads and writes (protocol version 16) bind with the descriptors
+     * `ContractFeeSharesNative` declares. Each read reaches its C function, which refuses a
+     * null SDK handle. Each write reaches its C function, which finds no wallet under handle
+     * 0. A number of shares the C type cannot carry is refused by the JNI layer with code 1
+     * before any C call, and so is a signer handle of 0. The calls themselves need a protocol
+     * version 16 network; their Rust side is covered by the FFI crates' tests.
+     */
+    @Test
+    fun contractFeeSharesSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        val contract = "11111111111111111111111111111111"
+        val id = ByteArray(32)
+        val noLimit = ContractModerationNative.NO_LIMIT
+        // A live signer that holds no keys: the native functions take a signer pointer, and a
+        // made-up one would be undefined behaviour the moment a function read it.
+        val signer = SignerNative.createSigner(
+            object : NativeSignerBridge() {
+                override fun signAsync(pubkeyBytes: ByteArray, keyType: Int, data: ByteArray, completionToken: Long) {
+                    SignerNative.completeSign(
+                        completionToken,
+                        null,
+                        SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                        "test signer holds no keys",
+                    )
+                }
+
+                override fun canSignWith(pubkeyBytes: ByteArray, keyType: Int): Boolean = false
+            },
+        )
+        assertTrue("createSigner returned a null handle", signer != 0L)
+        try {
+            feeShareSymbolsBind(contract, id, noLimit, signer)
+        } finally {
+            SignerNative.destroySigner(signer)
+        }
+    }
+
+    private fun feeShareSymbolsBind(contract: String, id: ByteArray, noLimit: Long, signer: Long) {
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.getHolding(0L, contract, contract)
+        }
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.getHolders(0L, contract, null, noLimit)
+        }
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.getOffers(0L, contract, contract, 20)
+        }
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.getOffer(0L, contract, contract)
+        }
+        val badLimit = assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.getHolders(0L, contract, null, -2)
+        }
+        assertEquals(1, badLimit.code)
+
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.transfer(0L, id, id, id, 1, signer)
+        }
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.offer(0L, id, id, 1, 1, signer)
+        }
+        assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, signer)
+        }
+        assertThrows(DashSDKException::class.java) {
+            // The largest price 64 bits hold, as its two's-complement Long.
+            ContractFeeSharesNative.purchase(0L, id, id, id, 1, ULong.MAX_VALUE.toLong(), signer)
+        }
+        for (badShares in listOf(-1L, UInt.MAX_VALUE.toLong() + 1)) {
+            val refused = assertThrows(DashSDKException::class.java) {
+                ContractFeeSharesNative.transfer(0L, id, id, id, badShares, signer)
+            }
+            assertEquals(1, refused.code)
+        }
+        val noSigner = assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.withdrawOffer(0L, id, id, 0L)
+        }
+        assertEquals(1, noSigner.code)
+        val shortId = assertThrows(DashSDKException::class.java) {
+            ContractFeeSharesNative.offer(0L, ByteArray(31), id, 1, 1, signer)
+        }
+        assertEquals(1, shortId.code)
     }
 
     @Test
@@ -1652,7 +1739,7 @@ class FfiSmokeTest {
             listOf(FundingInput(addressType = 0, hash = ByteArray(20) { 7 }, credits = 1_000)),
         )
         val error = assertThrows(DashSDKException::class.java) {
-            CreditsNative.topUpIdentityFromAddresses(0L, ByteArray(32) { 9 }, inputs, 0L)
+            CreditsNative.topUpIdentityFromAddresses(0L, ByteArray(32) { 9 }, inputs, 0L, null)
         }
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 3, error.code)
     }
