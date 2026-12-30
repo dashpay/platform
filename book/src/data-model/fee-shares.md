@@ -334,7 +334,7 @@ The consequence: shares a seller receives later, or that are released later, are
 
 Two rules of the declaration say when a share may move. They bind a transfer, an offer and a purchase alike. Otherwise a locked share could be sold by transferring it and being paid elsewhere. "Now" is always the time of the block. A locked share earns like any other, and its holder can claim.
 
-**The contract-wide lock.** `lockedUntil` is a time before which no share of the contract is transferred, offered or bought (`ContractFeeSharesLockedError`, 41128). From that time on the lock is over for good. A contract without `lockedUntil` has no such lock.
+**The contract-wide lock.** `lockedUntil` is a time before which no share of the contract is transferred, offered or bought (`ContractFeeSharesLockedError`, 41128). From that time on the lock is over for good. A contract without `lockedUntil` has no such lock. No offer can be made during the lock, so a purchase sent then finds none and is refused for that (`FeeShareOfferNotFoundError`, 41130).
 
 **The gradual release.** An allocation may carry a `release` rule, which frees its shares over time:
 
@@ -526,7 +526,7 @@ The response is a `ContractFeeShareHoldingState` or a `Proof`, with the response
 
 ### `getContractFeeShareHolders`
 
-The identities that hold shares of a contract, page by page, in identity id order.
+The holdings of a contract, page by page, in identity id order. A holding with no shares left and credits still to claim is listed too.
 
 ```proto
 message GetContractFeeShareHoldersRequestV0 {
