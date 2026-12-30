@@ -153,7 +153,7 @@ impl IdentityWallet {
     ///   for a config declaring `roles` or `feeShares` where that version
     ///   admits one, the config version carrying them (a declaration of fee
     ///   shares is held to dpp's rules for one before the contract is
-    ///   signed) — since protocol v12 the network
+    ///   signed). Since protocol v12 the network
     ///   rejects a V0 config, so a hardcoded "0" tag would fail. A
     ///   flags-only or absent config deserializes into a valid config of
     ///   the tagged version because every field of the config has a serde
