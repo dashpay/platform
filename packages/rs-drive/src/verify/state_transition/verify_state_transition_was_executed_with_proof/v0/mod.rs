@@ -1571,10 +1571,9 @@ impl Drive {
                     // A transfer of fee shares writes the signer's holding and the
                     // recipient's, and moves no credits: the proof holds both holdings, or
                     // shows that an identity holds none (a sender left with no shares and
-                    // nothing unclaimed is removed), each verified as a subset of it, and
-                    // they must agree on the state they are read from. The keys follow from
-                    // the transition and its signer alone, so the same keys are read whatever
-                    // the contract the verifier holds declares. Every generation of this
+                    // nothing unclaimed is removed), read together as a subset of it. The
+                    // keys follow from the transition and its signer alone, so the same keys
+                    // are read whatever the contract the verifier holds declares. Every generation of this
                     // verifier runs this body, and decoding refuses a batch carrying a fee
                     // share item as not active on every protocol version, so no earlier
                     // verification changes.
@@ -1587,27 +1586,15 @@ impl Drive {
                                 contract_id
                             )),
                         ))?;
-                        let (root_hash, sender_holding) = Drive::verify_contract_fee_share_holding(
+                        let (root_hash, mut holdings) = Drive::verify_contract_fee_share_holdings(
                             proof,
                             contract_id,
-                            owner_id,
+                            &[owner_id, recipient_id],
                             true,
                             platform_version,
                         )?;
-                        let (recipient_root_hash, recipient_holding) =
-                            Drive::verify_contract_fee_share_holding(
-                                proof,
-                                contract_id,
-                                recipient_id,
-                                true,
-                                platform_version,
-                            )?;
-                        if recipient_root_hash != root_hash {
-                            return Err(Error::Proof(ProofError::CorruptedProof(
-                                "the two holdings of a fee share transfer proof are read from different states"
-                                    .to_string(),
-                            )));
-                        }
+                        let sender_holding = holdings.remove(&owner_id);
+                        let recipient_holding = holdings.remove(&recipient_id);
                         Ok((
                             root_hash,
                             VerifiedContractFeeShareTransfer(ContractFeeShareTransferState {

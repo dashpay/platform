@@ -466,14 +466,23 @@ mod batch_transition_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn v0_set_transitions_filters_out_token_transitions() {
+    fn should_refuse_to_set_transitions_a_version_0_batch_cannot_hold() {
         let mut batch = make_batch_v0(vec![make_delete_transition(1)]);
         let mixed = vec![
             BatchedTransition::Document(make_delete_transition(2)),
             BatchedTransition::Token(make_token_burn_transition(3, 100)),
         ];
-        batch.set_transitions(mixed);
-        // Token transitions should be filtered out, only document kept
+        let before = batch.clone();
+        // Refused as a whole, rather than keeping the document and dropping the token
+        assert!(matches!(
+            batch.set_transitions(mixed),
+            Err(ProtocolError::NotSupported(_))
+        ));
+        assert_eq!(batch, before);
+
+        batch
+            .set_transitions(vec![BatchedTransition::Document(make_delete_transition(2))])
+            .expect("a version 0 batch holds documents");
         assert_eq!(batch.transitions.len(), 1);
     }
 
@@ -664,7 +673,9 @@ mod batch_transition_tests {
             BatchedTransition::Document(make_delete_transition(1)),
             BatchedTransition::Token(make_token_burn_transition(2, 100)),
         ];
-        batch.set_transitions(transitions);
+        batch
+            .set_transitions(transitions)
+            .expect("a version 1 batch holds every kind");
         assert_eq!(batch.transitions.len(), 2);
     }
 

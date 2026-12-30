@@ -138,8 +138,6 @@ use crate::state_transition::batch_transition::accessors::DocumentsBatchTransiti
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-#[cfg(feature = "state-transition-signing")]
-use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionSignable, BatchTransitionSplitContent,
@@ -1610,6 +1608,15 @@ impl StateTransition {
                 active_version_range_for_contract(data_contract_update_transition.data_contract())
             }
             StateTransition::Batch(batch_transition) => {
+                // A fee share item (the `share` kind) exists where the version tables select fee
+                // shares, which is from the version named here once one does. Binaries from
+                // before the kind cannot decode it, so an earlier version rejects the batch
+                // without charging, exactly as they do. It is asked first: no other member is
+                // from a later version, so the batch is active where this one is. Until a
+                // protocol version selects fee shares the range holds no version at all.
+                if batch_carries_a_share_transition(batch_transition) {
+                    return FEE_SHARE_ITEM_VERSIONS;
+                }
                 // Earlier binaries cannot decode a nested V1 claim. Below protocol version 16
                 // both that decode failure and this range check give an unpaid InvalidEncoding in a block.
                 if batch_carries_a_version_1_claim_to_pool(batch_transition) {
@@ -1618,14 +1625,6 @@ impl StateTransition {
                 // Version 2 of the document base (the action fee agreement) exists from
                 // protocol version 14. Binaries from before it cannot decode one, so an
                 // earlier version rejects the batch without charging, exactly as they do.
-                // A fee share item (the `share` kind) exists where the version tables select fee
-                // shares, which is from the version named here once one does. Binaries from
-                // before the kind cannot decode it, so an earlier version rejects the batch
-                // without charging, exactly as they do. Until a protocol version selects fee
-                // shares the range holds no version at all.
-                if batch_carries_a_share_transition(batch_transition) {
-                    return FEE_SHARE_ITEM_VERSIONS;
-                }
                 if batch_carries_a_version_2_document_base(batch_transition) {
                     return 14..=LATEST_VERSION;
                 }
@@ -2320,22 +2319,7 @@ impl StateTransition {
                 st.verify_public_key_is_enabled(identity_public_key)?;
             }
             StateTransition::Batch(st) => {
-                let allow_token_transfer_keys = st.transitions_len() == 1
-                    && (st
-                        .first_transition()
-                        .expect("expected first transition with len 1")
-                        .as_transition_token_claim()
-                        .is_some()
-                        || st
-                            .first_transition()
-                            .expect("expected first transition with len 1")
-                            .as_transition_token_transfer()
-                            .is_some());
-                let allowed_key_purposes = if allow_token_transfer_keys {
-                    vec![Purpose::AUTHENTICATION, Purpose::TRANSFER]
-                } else {
-                    vec![Purpose::AUTHENTICATION]
-                };
+                let allowed_key_purposes = st.purpose_requirement();
                 if !options.allow_signing_with_any_purpose
                     && !allowed_key_purposes.contains(&identity_public_key.purpose())
                 {

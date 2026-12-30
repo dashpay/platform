@@ -315,7 +315,10 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         }
     }
 
-    fn set_transitions(&mut self, transitions: Vec<BatchedTransition>) {
+    fn set_transitions(
+        &mut self,
+        transitions: Vec<BatchedTransition>,
+    ) -> Result<(), ProtocolError> {
         match self {
             BatchTransition::V0(v0) => v0.set_transitions(transitions),
             BatchTransition::V1(v1) => v1.set_transitions(transitions),

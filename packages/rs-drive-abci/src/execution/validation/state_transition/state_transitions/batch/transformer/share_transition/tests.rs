@@ -17,6 +17,9 @@ use crate::execution::validation::state_transition::processor::v1::tests::signed
 use crate::execution::validation::state_transition::state_transitions::contract_user_moderation::tests::{
     assert_paid_with_code, assert_success, assert_unpaid_with_code, Actor, CRITICAL_KEY_ID,
 };
+use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
+use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
+use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
@@ -37,7 +40,8 @@ use dpp::data_contract::DataContract;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::TimestampMillis;
+use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::{IdentityPublicKey, TimestampMillis};
 use dpp::platform_value::Identifier;
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
@@ -82,6 +86,7 @@ const MAX_TRANSITIONS_EXCEEDED: u32 = 10412;
 const NON_INCREASING_BATCH_NONCE: u32 = 10429;
 const NOT_ACTIVE: u32 = 10603;
 const INVALID_SIGNATURE_PUBLIC_KEY_SECURITY_LEVEL: u32 = 20004;
+const CONTRACT_BOUNDED_KEY_OUT_OF_BOUNDS: u32 = 20014;
 const INVALID_FEE_SHARE_AMOUNT: u32 = 10907;
 const FEE_SHARE_TRANSFER_TO_OURSELF: u32 = 10908;
 const RECIPIENT_IDENTITY_DOES_NOT_EXIST: u32 = 40216;
@@ -1868,6 +1873,78 @@ async fn should_refuse_a_transfer_signed_with_the_master_key() {
         setup.holding(&setup.owner, Some(&transaction)),
         held(600_000, 0, 0)
     );
+}
+
+/// A contract group has no fee shares among its members, so a key bound to one covers no
+/// transfer whatever the group holds: the refusal is paid, and the memberships of the
+/// contract, which could not change it, are not read.
+#[tokio::test]
+async fn should_refuse_a_group_bound_key_without_reading_the_memberships() {
+    let setup = Setup::new([600_000, 300_000, 100_000]).await;
+    let transfer = setup.transfer(&setup.owner, setup.stranger.id(), 1).await;
+    let mut signer = setup.owner.identity.clone().into_partial_identity_info();
+    let Some(IdentityPublicKey::V0(key)) = signer.loaded_public_keys.get_mut(&setup.owner.key.id())
+    else {
+        panic!("expected the signing key");
+    };
+    key.contract_bounds = Some(ContractBounds::ContractGroup {
+        id: Identifier::from([0x61; 32]),
+    });
+    let state = setup.platform.state.load();
+    let platform_ref = PlatformRef {
+        drive: &setup.platform.drive,
+        state: &state,
+        config: &setup.platform.config,
+        core_rpc: &setup.platform.core_rpc,
+    };
+    let mut execution_context =
+        StateTransitionExecutionContext::default_for_platform_version(version())
+            .expect("expected an execution context");
+
+    let action = transfer
+        .transform_into_action_for_signer(
+            &platform_ref,
+            &BlockInfo::default(),
+            &None,
+            Some(&signer),
+            ValidationMode::Validator,
+            &mut execution_context,
+            None,
+        )
+        .expect("expected to transform the batch")
+        .into_data()
+        .expect("expected an action");
+    let StateTransitionAction::BatchAction(batch) = &action else {
+        panic!("expected a batch action, got {action:?}");
+    };
+    assert!(batch
+        .contract_group_memberships(&setup.contract.id())
+        .is_none());
+
+    let result = transfer
+        .validate_advanced_structure_from_state(
+            &BlockInfo::default(),
+            setup.platform.config.network,
+            &action,
+            Some(&signer),
+            &mut execution_context,
+            version(),
+        )
+        .expect("expected a verdict, not an internal error");
+    assert_eq!(
+        result
+            .errors
+            .iter()
+            .map(|error| error.code())
+            .collect::<Vec<_>>(),
+        vec![CONTRACT_BOUNDED_KEY_OUT_OF_BOUNDS]
+    );
+    assert!(matches!(
+        result.data,
+        Some(StateTransitionAction::BumpIdentityDataContractNonceAction(
+            _
+        ))
+    ));
 }
 
 /// What check tx reserves follows the action it built: for a transfer whose state was not

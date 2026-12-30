@@ -8,6 +8,7 @@ use crate::util::grove_operations::BatchDeleteApplyType;
 use crate::util::type_constants::DEFAULT_HASH_SIZE_U32;
 use dpp::identifier::Identifier;
 use dpp::version::PlatformVersion;
+use grovedb::EstimatedLayerCount::PotentiallyAtMaxElements;
 use grovedb::{MaybeTree, TransactionArg, TreeType};
 
 impl Drive {
@@ -26,7 +27,7 @@ impl Drive {
         {
             Drive::add_estimation_costs_for_contract_fee_shares(
                 contract_id.to_buffer(),
-                platform_version.system_limits.max_contract_fee_shares,
+                PotentiallyAtMaxElements,
                 estimated_costs_only_with_layer_info,
                 &platform_version.drive,
             )?;
