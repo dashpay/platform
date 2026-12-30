@@ -12,19 +12,19 @@ import Foundation
 /// `PlatformWalletError.p2pqkhAddressStorageUnsupported`.
 ///
 /// Every level of their derivation path is hardened, so the wallet cannot
-/// extend them without its mnemonic, and it does so in groups. A host
-/// therefore tops them up itself, at a moment the Keychain can be read, such
-/// as after the user unlocked the app:
+/// extend them without its mnemonic, and a balance sync alone does not find
+/// the credits of an address the wallet has not derived. A host therefore
+/// makes one call when a wallet is restored and each time it is unlocked,
+/// while the Keychain can be read:
 ///
 /// ```swift
-/// if try await addresses.p2pqkhAddressesToDerive() > 0 {
-///     try await addresses.deriveP2pqkhAddresses()
-/// }
+/// let found = try await manager.discoverP2pqkhAddresses(walletId: walletId)
+/// // Unless found.showsEveryCredit, credits may be missing: say so, and call again later.
 /// ```
 ///
-/// Do so once after turning the storage on for a wallet that is already
-/// stored, and from time to time after that: receiving at an address makes
-/// the wallet want a further one.
+/// It derives what is missing and syncs until nothing is, so do not loop over
+/// `deriveP2pqkhAddresses(keyType:storage:)` and a sync for that. Deriving
+/// alone is for a wallet that needs an address now, such as one to receive at.
 ///
 /// Their credits are spent by the calls named `…WithP2pqkh`; every other spend
 /// of this class draws from P2PKH addresses alone.
@@ -181,8 +181,9 @@ extension ManagedPlatformAddressWallet {
 
     /// How many P2PQKH addresses the wallet should hold and does not: those of
     /// `keyType`, and those missing from its addresses of other key types.
-    /// Above zero, `deriveP2pqkhAddresses(keyType:storage:)` is due: see the
-    /// extension's own documentation for when to ask.
+    /// Zero does not say that every used address was found: only
+    /// `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`
+    /// can. Above zero, `deriveP2pqkhAddresses(keyType:storage:)` adds them.
     ///
     /// No mnemonic is read and no network call is made, so a locked device
     /// can answer it. Throws `.p2pqkhAddressStorageUnsupported` on a manager
@@ -202,6 +203,10 @@ extension ManagedPlatformAddressWallet {
     /// Derive the P2PQKH addresses the wallet should hold and does not, store
     /// them, and return the new ones: those of `keyType`, and those missing
     /// from its addresses of other key types. Each record names its `keyType`.
+    ///
+    /// For a wallet that needs an address now. To find what a restored or
+    /// unlocked wallet holds, use
+    /// `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`.
     ///
     /// Needs the mnemonic: Rust reads it from `storage` for this call through
     /// a `MnemonicResolver` and wipes it, so call it while the Keychain can
