@@ -168,7 +168,7 @@ struct SwiftExampleAppApp: App {
                 }
                 // A search for post-quantum addresses holds the seed, so it
                 // is stopped in the background and started again after it.
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     guard phase != .inactive else { return }
                     walletManagerStore.setP2pqkhSearchesInBackground(phase == .background)
                 }
@@ -660,9 +660,18 @@ struct SwiftExampleAppApp: App {
 /// content would re-read these values only when one of the scene's own
 /// objects publishes. This view observes the manager instead, and as a leaf
 /// it is the only view that re-renders on every progress tick.
+///
+/// It also starts the failed searches for post-quantum addresses again once
+/// SPV can serve quorum keys, for the same reason in the same place.
 private struct QuorumSourceRefresh: View {
     @ObservedObject var walletManager: PlatformWalletManager
     let platformState: AppState
+
+    private var spvServesQuorums: Bool {
+        walletManager.spvIsRunning
+            && walletManager.spvProgress.headers?.state == .synced
+            && walletManager.spvProgress.masternodes?.state == .synced
+    }
 
     var body: some View {
         Color.clear
@@ -671,6 +680,9 @@ private struct QuorumSourceRefresh: View {
             }
             .onChange(of: walletManager.spvIsRunning) { _, _ in
                 platformState.refreshQuorumSource()
+            }
+            .onChange(of: spvServesQuorums) { _, serves in
+                if serves { walletManager.p2pqkhDiscoveryCoordinator.searchFailedAgain() }
             }
     }
 }

@@ -923,6 +923,10 @@ public class PlatformWalletManager: ObservableObject {
     /// ends them instead of waiting for all their passes.
     var runningP2pqkhDiscoveryStops: [UUID: P2pqkhDiscoveryStop] = [:]
 
+    /// How many resets of the Platform address sync state run. A search that
+    /// starts meanwhile is stopped at once.
+    var platformAddressResetsUnderWay = 0
+
     /// Test seam for the native search behind [`discoverP2pqkhAddresses`];
     /// same contract as [`nativeTeardownCalls`].
     internal var nativeDiscoverP2pqkhCall: DiscoverP2pqkhCall =

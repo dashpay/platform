@@ -22,8 +22,8 @@ public enum P2pqkhDiscoveryEnd: Sendable, Equatable, CaseIterable {
     /// The search ran as many passes as one search may and was not done. The
     /// same call continues from where this one ended.
     case passLimit
-    /// The search was stopped (`P2pqkhDiscoveryStop.stop()`, a cancelled task
-    /// or the manager's `shutdown()`).
+    /// The search was stopped (`P2pqkhDiscoveryStop.stop()`, a cancelled task,
+    /// or the manager's `shutdown()` or `resetPlatformAddressSyncState()`).
     case stopped
     /// The Platform address sync state was reset while the search ran, or the
     /// manager takes no balance pass because a reset or a shutdown is under
@@ -147,8 +147,9 @@ extension PlatformWalletManager {
     /// nor a request.
     ///
     /// The search takes several network round trips. `stop` ends it early, as
-    /// do cancelling the calling task, which stops `stop`, and the manager's
-    /// `shutdown()`: each returns `.stopped` and does not throw. It counts as
+    /// do cancelling the calling task, the manager's `shutdown()` and its
+    /// `resetPlatformAddressSyncState()`, all through `stop`: each returns
+    /// `.stopped` (a reset also `.syncClosed`) and does not throw. It counts as
     /// an async operation of the manager until it returned, so meanwhile
     /// `deleteWallet(walletId:)` and
     /// `removeIdentityFromLiveWallets(identityId:)` are refused: stop it and
@@ -177,6 +178,7 @@ extension PlatformWalletManager {
         let running = UUID()
         runningP2pqkhDiscoveryStops[running] = stop
         defer { runningP2pqkhDiscoveryStops[running] = nil }
+        if platformAddressResetsUnderWay > 0 { stop.stop() }
 
         let handle = self.handle
         let call = nativeDiscoverP2pqkhCall
