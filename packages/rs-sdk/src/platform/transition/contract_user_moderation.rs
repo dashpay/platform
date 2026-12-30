@@ -1015,6 +1015,8 @@ impl ModerateContractUserWithWaitResult for Identity {
 /// contracts). So the provider is asked for the contract again after it was given it, and one
 /// that still does not resolve it is refused here: its verifier could not read the result.
 ///
+/// A contract the network proves absent is [`Error::MissingDependency`].
+///
 /// Returns the contract when it was fetched.
 pub(super) async fn ensure_provider_resolves_contract(
     sdk: &Sdk,
@@ -1036,7 +1038,10 @@ pub(super) async fn ensure_provider_resolves_contract(
     let contract =
         DataContract::fetch_with_settings(sdk, contract_id, settings.unwrap_or_default())
             .await?
-            .ok_or_else(|| Error::Generic(format!("data contract {contract_id} does not exist")))?;
+            .ok_or_else(|| {
+                // A proved absence, typed so a binding can report it as not found.
+                Error::MissingDependency("data contract".into(), format!("{contract_id}"))
+            })?;
     let contract = Arc::new(contract);
     provider.register_data_contract(contract.clone());
     if provider
