@@ -503,7 +503,7 @@ In JSON, `$transition` names the kind and `$action` the action. `$identity-contr
 
 ## Queries
 
-Two queries read fee shares. Both take `prove`, and answer with the values or with a proof of them. Both refuse a contract that does not exist, and a node below protocol version 16 refuses both. The messages below are abridged from `platform.proto`.
+Three queries read fee shares. Each takes `prove`, and answers with the values or with a proof of them. Each refuses a contract that does not exist, and a node below protocol version 16 refuses all three. The messages below are abridged from `platform.proto`.
 
 ### `getContractFeeShareHolding`
 
@@ -552,18 +552,44 @@ message ContractFeeShareHolder {
 
 The response is a list of `ContractFeeShareHolder` or a `Proof`, with the response metadata. A page with fewer holders than its limit is the last one. To read the next page, pass the last identity id of this page as `start_after`. A proof shows that the page is complete, so a node cannot leave a holder out. A limit of 0 or above 100 is refused.
 
+### `getContractFeeShareOffers`
+
+The open offers of a contract, page by page, in the order of the seller's identity id.
+
+```proto
+message GetContractFeeShareOffersRequestV0 {
+  bytes contract_id = 1;
+  optional bytes start_after = 2;  // an identity id; unset for the first page
+  optional uint32 limit = 3;       // 1 to 100; unset asks for 100
+  bool prove = 4;
+}
+
+message ContractFeeShareOffer {
+  bytes seller_id = 1;
+  uint32 shares = 2;
+  uint64 price_per_share = 3;
+}
+```
+
+The response is a list of `ContractFeeShareOffer` or a `Proof`, with the response metadata. Pages work as those of `getContractFeeShareHolders` do. The offers are **not sorted by price**: a client that wants the cheapest one reads every page.
+
+To read the offer of one seller, ask for a page of 1 that starts right before the seller's id. The proof of that page shows the seller's offer, or that it has none.
+
+An offer can change or be gone by the time a purchase executes. See [Buying: `purchase`](#buying-purchase) for how `totalAgreedPrice` protects the buyer.
+
 ### What an empty answer means
 
-| Case | `getContractFeeShareHolding` | `getContractFeeShareHolders` |
+| Case | `getContractFeeShareHolding` | `getContractFeeShareHolders`, `getContractFeeShareOffers` |
 |---|---|---|
 | The contract does not exist | refused | refused |
 | The contract declares no fee shares | no `holding`, no `paid_out`, and the pot's credits | an empty page |
 | The contract declares them and the identity holds none | no `holding`; `paid_out` is set, 0 at first | not applicable |
-| `start_after` is past the last holder | not applicable | an empty page |
+| `start_after` is past the last holder or seller | not applicable | an empty page |
+| The contract declares them and nobody offers any | not applicable | an empty page of offers |
 
 `paid_out` tells a contract without fee shares from an identity without a holding: it is written with the first holdings and never removed.
 
-No query lists the offers of a contract on the code this page describes. An identity's own offer is in the proof of its `setPrice`, and the seller's offer is in the proof of a purchase.
+An identity's own offer is also in the proof of its `setPrice`, and the seller's offer is in the proof of a purchase.
 
 ## Proofs
 
@@ -665,7 +691,11 @@ In a batch of several items, an item refused with a fee undoes the items before 
 
 ## Client support
 
-This chapter describes what a node accepts and answers. The Rust SDK and the JavaScript SDKs already send the two queries. Their calls to claim a holding and to transfer and sell shares follow, and are not described here yet.
+This chapter describes what a node accepts and answers.
+
+- **Rust SDK** (`dash-sdk`): sends the three queries, and claims, transfers, offers and buys shares. `Sdk::fetch_contract_fee_share_offer` reads the offer of one seller. The writes are `Sdk::fee_share_transfer`, `Sdk::fee_share_set_price` and `Sdk::fee_share_purchase`, and a holding is claimed with the claim every fee pot has.
+- **Rust wallet** (`platform-wallet`): the same writes, signed with a key of the wallet's identity.
+- **JavaScript SDKs**: send the three queries. Their calls to claim, transfer and sell shares follow, as do those of the mobile SDKs.
 
 ## See also
 
