@@ -188,32 +188,65 @@ extension PlatformWalletManager {
         key: String,
         destinationAddress: String? = nil
     ) async throws -> UInt64 {
+        try await trackedMasternodeWithdraw(
+            proTxHash: proTxHash, amountCredits: amountCredits, role: role, key: key,
+            destinationAddress: destinationAddress, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``trackedMasternodeWithdraw(proTxHash:amountCredits:role:key:destinationAddress:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// new balance. Refuses, fails and succeeds exactly as the plain call
+    /// does, `.masternodeWithdrawalUnconfirmed` included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func trackedMasternodeWithdrawWithWaitResult(
+        proTxHash: Data,
+        amountCredits: UInt64,
+        role: MasternodeKeyRole,
+        key: String,
+        destinationAddress: String? = nil
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await trackedMasternodeWithdraw(
+            proTxHash: proTxHash, amountCredits: amountCredits, role: role, key: key,
+            destinationAddress: destinationAddress, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func trackedMasternodeWithdraw<Evidence>(
+        proTxHash: Data,
+        amountCredits: UInt64,
+        role: MasternodeKeyRole,
+        key: String,
+        destinationAddress: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE, proTxHash.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "Manager not configured, or proTxHash not 32 bytes")
         }
         let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt64, evidence: Evidence) in
             var newBalance: UInt64 = 0
-            let ffiResult = proTxHash.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
-                let hashPtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                return key.withCString { cKey in
-                    if let destination = destinationAddress {
-                        return destination.withCString { cDest in
-                            platform_wallet_manager_tracked_masternode_withdraw(
-                                handle, hashPtr, amountCredits, role.rawValue, cKey, cDest,
-                                &newBalance)
+            return try waitEvidence.walletCall({ waitResultOut in
+                proTxHash.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
+                    let hashPtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    return key.withCString { cKey in
+                        if let destination = destinationAddress {
+                            return destination.withCString { cDest in
+                                platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
+                                    handle, hashPtr, amountCredits, role.rawValue, cKey, cDest,
+                                    &newBalance, waitResultOut)
+                            }
                         }
+                        return platform_wallet_manager_tracked_masternode_withdraw_with_wait_result(
+                            handle, hashPtr, amountCredits, role.rawValue, cKey, nil, &newBalance,
+                            waitResultOut)
                     }
-                    return platform_wallet_manager_tracked_masternode_withdraw(
-                        handle, hashPtr, amountCredits, role.rawValue, cKey, nil, &newBalance)
                 }
-            }
-            let result = PlatformWalletResult(ffiResult)
-            guard result.isSuccess else {
-                throw PlatformWalletError(result: result)
-            }
-            return newBalance
+            }, value: { newBalance })
         }.value
     }
 

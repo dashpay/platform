@@ -142,6 +142,114 @@ final class WalletWriteEvidenceFamiliesTests: XCTestCase {
             })
     }
 
+    func testShouldFailAlikeInBothFormsOfAnIdentityWrite() async throws {
+        let wallet = wallet()
+        let signer = try signer()
+        await assertSameRefusal(
+            "identity update",
+            plain: {
+                try await wallet.updateIdentity(
+                    identityId: Self.id(1), disablePublicKeyIds: [2], signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.updateIdentityWithWaitResult(
+                    identityId: Self.id(1), disablePublicKeyIds: [2], signer: signer)
+            })
+        await assertSameRefusal(
+            "key limits update",
+            plain: {
+                try await wallet.updateIdentityKeyLimits(
+                    identityId: Self.id(1), keyId: 2, addBudget: 1_000, signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.updateIdentityKeyLimitsWithWaitResult(
+                    identityId: Self.id(1), keyId: 2, addBudget: 1_000, signer: signer)
+            })
+    }
+
+    func testShouldFailAlikeInBothFormsOfADpnsWrite() async throws {
+        let wallet = wallet()
+        let signer = try signer()
+        await assertSameRefusal(
+            "DPNS registration",
+            plain: {
+                _ = try await wallet.registerDpnsName(identityId: Self.id(1), name: "alice", signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.registerDpnsNameWithWaitResult(
+                    identityId: Self.id(1), name: "alice", signer: signer)
+            })
+        await assertSameRefusal(
+            "DPNS name price",
+            plain: {
+                _ = try await wallet.setDpnsNamePrice(
+                    ownerIdentityId: Self.id(1), name: "alice", priceCredits: 1_000, signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.setDpnsNamePriceWithWaitResult(
+                    ownerIdentityId: Self.id(1), name: "alice", priceCredits: 1_000, signer: signer)
+            })
+        await assertSameRefusal(
+            "DPNS give-up",
+            plain: {
+                _ = try await wallet.giveUpDpnsName(
+                    ownerIdentityId: Self.id(1), name: "alice", expectedDocumentId: Self.id(3),
+                    method: .delete, signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.giveUpDpnsNameWithWaitResult(
+                    ownerIdentityId: Self.id(1), name: "alice", expectedDocumentId: Self.id(3),
+                    method: .delete, signer: signer)
+            })
+    }
+
+    func testShouldFailAlikeInBothFormsOfAProposalWrite() async throws {
+        let wallet = wallet()
+        let signer = try signer()
+        await assertSameRefusal(
+            "decision proposal edit",
+            plain: {
+                _ = try await wallet.editDecisionProposal(
+                    ownerIdentityId: Self.id(1), proposalId: Self.id(2),
+                    edit: DecisionProposalEdit(title: "A new title"), signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.editDecisionProposalWithWaitResult(
+                    ownerIdentityId: Self.id(1), proposalId: Self.id(2),
+                    edit: DecisionProposalEdit(title: "A new title"), signer: signer)
+            })
+    }
+
+    func testShouldFailAlikeInBothFormsOfAModerationAndAFeeShareWrite() async throws {
+        let wallet = wallet()
+        let signer = try signer()
+        // The six moderation writes share one body.
+        await assertSameRefusal(
+            "team action approval",
+            plain: {
+                _ = try await wallet.approveContractTeamAction(
+                    moderatorIdentityId: Self.id(1), contractId: Self.id(2), actionId: Self.id(3),
+                    signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.approveContractTeamActionWithWaitResult(
+                    moderatorIdentityId: Self.id(1), contractId: Self.id(2), actionId: Self.id(3),
+                    signer: signer)
+            })
+        await assertSameRefusal(
+            "fee share transfer",
+            plain: {
+                _ = try await wallet.transferFeeShares(
+                    senderIdentityId: Self.id(1), contractId: Self.id(2), recipientIdentityId: Self.id(3),
+                    shares: 1, signer: signer)
+            },
+            withEvidence: {
+                _ = try await wallet.transferFeeSharesWithWaitResult(
+                    senderIdentityId: Self.id(1), contractId: Self.id(2), recipientIdentityId: Self.id(3),
+                    shares: 1, signer: signer)
+            })
+    }
+
     func testShouldFailAlikeInBothFormsOfAnAppTransition() async throws {
         let wallet = wallet()
         await assertSameRefusal(
@@ -152,6 +260,86 @@ final class WalletWriteEvidenceFamiliesTests: XCTestCase {
             withEvidence: {
                 _ = try await wallet.submitAppTransitionWithWaitResult(
                     Data([1, 2, 3]), mayHaveBeenSent: false)
+            })
+    }
+}
+
+/// The masternode writes of `PlatformWalletManager` and their
+/// `...WithWaitResult` forms, through the real exports with a manager handle
+/// that names no manager: Rust's handle registry refuses it before anything
+/// is signed or sent, and both forms fail with the same error.
+@MainActor
+final class WalletWriteEvidenceManagerFamiliesTests: XCTestCase {
+    private static let noopCalls: PlatformWalletNativeTeardownCalls = {
+        let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        return PlatformWalletNativeTeardownCalls(
+            spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok,
+            dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok)
+    }()
+
+    private static func id(_ byte: UInt8) -> Data { Data(repeating: byte, count: 32) }
+
+    private func refusal(_ write: () async throws -> Void) async -> String {
+        do {
+            try await write()
+            return "succeeded"
+        } catch {
+            return String(describing: error)
+        }
+    }
+
+    private func assertSameRefusal(
+        _ name: String,
+        plain: () async throws -> Void,
+        withEvidence: () async throws -> Void,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let plainRefusal = await refusal(plain)
+        let evidenceRefusal = await refusal(withEvidence)
+        XCTAssertNotEqual(plainRefusal, "succeeded", name, file: file, line: line)
+        XCTAssertEqual(plainRefusal, evidenceRefusal, name, file: file, line: line)
+    }
+
+    func testShouldFailAlikeInBothFormsOfAMasternodeWrite() async {
+        let manager = PlatformWalletManager.makeForTesting(handle: 901, calls: Self.noopCalls)
+        await assertSameRefusal(
+            "masternode vote",
+            plain: {
+                _ = try await manager.castMasternodeContestedResourceVote(
+                    walletId: Self.id(1), proTxHash: Self.id(2),
+                    dataContractId: "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec",
+                    documentTypeName: "domain", indexName: "parentNameAndLabel",
+                    indexValues: ["dash", "alice"], choice: .abstain)
+            },
+            withEvidence: {
+                _ = try await manager.castMasternodeContestedResourceVoteWithWaitResult(
+                    walletId: Self.id(1), proTxHash: Self.id(2),
+                    dataContractId: "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec",
+                    documentTypeName: "domain", indexName: "parentNameAndLabel",
+                    indexValues: ["dash", "alice"], choice: .abstain)
+            })
+        await assertSameRefusal(
+            "masternode withdrawal",
+            plain: {
+                _ = try await manager.masternodeWithdraw(
+                    walletId: Self.id(1), proTxHash: Self.id(2), amountCredits: 1_000, signingKey: .owner)
+            },
+            withEvidence: {
+                _ = try await manager.masternodeWithdrawWithWaitResult(
+                    walletId: Self.id(1), proTxHash: Self.id(2), amountCredits: 1_000, signingKey: .owner)
+            })
+        await assertSameRefusal(
+            "tracked masternode withdrawal",
+            plain: {
+                _ = try await manager.trackedMasternodeWithdraw(
+                    proTxHash: Self.id(2), amountCredits: 1_000, role: .owner, key: "not a key")
+            },
+            withEvidence: {
+                _ = try await manager.trackedMasternodeWithdrawWithWaitResult(
+                    proTxHash: Self.id(2), amountCredits: 1_000, role: .owner, key: "not a key")
             })
     }
 }
