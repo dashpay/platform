@@ -918,6 +918,21 @@ public class PlatformWalletManager: ObservableObject {
     /// seam for its native call. Always `nil` in production.
     internal var nativeOpAdmissionObserver: ((String) -> Void)?
 
+    /// The wallets and stops of the searches for P2PQKH addresses that run, so
+    /// that [`shutdown()`], which waits for them as for every admitted
+    /// operation, ends them instead of waiting for all their passes, and
+    /// [`lockWallet(walletId:)`] ends those that may hold the wallet's seed.
+    var runningP2pqkhDiscoveryStops: [UUID: (walletId: Data, stop: P2pqkhDiscoveryStop)] = [:]
+
+    /// How many resets of the Platform address sync state run. A search that
+    /// starts meanwhile is stopped at once.
+    var platformAddressResetsUnderWay = 0
+
+    /// Test seam for the native search behind [`discoverP2pqkhAddresses`];
+    /// same contract as [`nativeTeardownCalls`].
+    internal var nativeDiscoverP2pqkhCall: DiscoverP2pqkhCall =
+        platform_wallet_manager_discover_p2pqkh_addresses
+
     /// Test seam for the native wallet removal behind [`deleteWallet`]; same
     /// contract as [`nativeTeardownCalls`].
     internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
@@ -1248,6 +1263,8 @@ public class PlatformWalletManager: ObservableObject {
         }
 
         shutdownRequested = true
+        // The drain below waits for these; what they found so far is stored.
+        runningP2pqkhDiscoveryStops.values.forEach { $0.stop.stop() }
         let h = handle
         drainingNativeHandle = h
         handle = NULL_HANDLE
@@ -1508,12 +1525,13 @@ public class PlatformWalletManager: ObservableObject {
     /// and behaves as it did before these addresses existed.
     ///
     /// Turning it on derives nothing for a wallet that is already stored:
-    /// `loadFromPersistor` restores the rows there are, without a seed. Once
-    /// the mnemonic can be read, such as after the user unlocked the app,
-    /// ask each wallet's
-    /// `ManagedPlatformAddressWallet.p2pqkhAddressesToDerive(keyType:)` and,
-    /// above zero, call `deriveP2pqkhAddresses(keyType:storage:)`. Do the
-    /// same later on, as used addresses call for further ones.
+    /// `loadFromPersistor` restores the rows there are, without a seed. Used
+    /// addresses call for further ones too, and a restored wallet may have
+    /// used more than it first derives. Call
+    /// `discoverP2pqkhAddresses(walletId:keyType:storage:stop:)` once for each
+    /// wallet that is restored, and each time the mnemonic can be read again,
+    /// such as after the user unlocked the app: it derives and looks until
+    /// nothing is missing.
     ///
     /// `resetPlatformAddressSyncState()` does not reach these rows: see there
     /// what the host has to clear.
@@ -2885,8 +2903,15 @@ public class PlatformWalletManager: ObservableObject {
     /// a wallet that has none, until the next `unlockWallet`. A stored
     /// mnemonic is untouched, so a wallet whose mnemonic is in the Keychain
     /// keeps signing. A call already reading the phrase finishes with its
-    /// copy. The held phrase is per process and wallet id, so this locks the
-    /// wallet for every manager that has loaded it.
+    /// copy. A search for the wallet's post-quantum addresses
+    /// (`discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`) can hold
+    /// the seed for minutes, so this manager's are told to stop. This does not
+    /// wait for them: a step under way, such as a balance pass, is finished
+    /// first and can still end or fail the search in its own way. Rust wipes
+    /// the seed when the search returns. One called later runs if the mnemonic
+    /// can still be read, as every call that needs it does. The held phrase is
+    /// per process and wallet id, so this locks the wallet for every manager
+    /// that has loaded it.
     ///
     /// The key exchange wrapping key Rust holds for a wallet this manager has
     /// loaded is dropped too, so the next key exchange sync or send asks the
@@ -2896,6 +2921,9 @@ public class PlatformWalletManager: ObservableObject {
     /// - Returns: whether a mnemonic was held.
     @discardableResult
     public func lockWallet(walletId: Data) -> Bool {
+        runningP2pqkhDiscoveryStops.values
+            .filter { $0.walletId == walletId }
+            .forEach { $0.stop.stop() }
         if let wallet = wallets[walletId] {
             // Fails only for a handle Rust no longer knows, which holds no key.
             _ = nativeForgetKeyExchangeWrappingKeyCall(wallet.handle)

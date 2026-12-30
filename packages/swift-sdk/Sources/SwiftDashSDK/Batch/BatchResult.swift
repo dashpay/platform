@@ -327,8 +327,9 @@ public struct BatchOtherValue: Sendable, Equatable {
 
 /// Reads one tagged value: its `type` and `tag`, then the typed case they
 /// name. A pair this SDK does not know becomes `BatchOtherValue`; a known
-/// pair whose fields are not as specified is an unreadable answer.
-private func readTagged<Value>(
+/// pair whose fields are not as specified is an unreadable answer. Also reads
+/// the tagged values of a wallet write's evidence (`WalletWriteAbsentWait`).
+func readTagged<Value>(
     _ value: BatchJSONValue,
     path: String,
     known: [UInt16: String],

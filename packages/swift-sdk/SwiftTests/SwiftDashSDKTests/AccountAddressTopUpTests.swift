@@ -27,6 +27,7 @@ final class AccountAddressTopUpTests: XCTestCase {
         var signerWasNull = true
         var resolverWasNull = true
         var calls = 0
+        var waitResultOutWasNull = false
     }
 
     func testRejectsIdentityIdThatIsNot32BytesBeforeTheFFI() async throws {
@@ -35,8 +36,8 @@ final class AccountAddressTopUpTests: XCTestCase {
             _ = try await wallet().topUpFromAccountAddresses(
                 identityId: Data(repeating: 1, count: 31), accountIndex: 0,
                 amountCredits: 1, feeReserveCredits: 1,
-                signer: try signer(), storage: WalletStorage()
-            ) { _, _, _, _, _, _, _, _ in
+                signer: try signer(), storage: WalletStorage(), waitEvidence: .discard
+            ) { _, _, _, _, _, _, _, _, _ in
                 recorder.calls += 1
                 return PlatformWalletFFIResult(
                     code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
@@ -58,9 +59,10 @@ final class AccountAddressTopUpTests: XCTestCase {
         let balance = try await wallet().topUpFromAccountAddresses(
             identityId: identityId, accountIndex: 7,
             amountCredits: 123_456, feeReserveCredits: 789,
-            signer: try signer(), storage: WalletStorage()
-        ) { _, idPtr, accountIndex, amount, feeReserve, signer, resolver, outBalance in
+            signer: try signer(), storage: WalletStorage(), waitEvidence: .discard
+        ) { _, idPtr, accountIndex, amount, feeReserve, signer, resolver, outBalance, waitResultOut in
             recorder.calls += 1
+            recorder.waitResultOutWasNull = waitResultOut == nil
             recorder.identityId = Data(bytes: idPtr!, count: 32)
             recorder.accountIndex = accountIndex
             recorder.amount = amount
@@ -70,9 +72,10 @@ final class AccountAddressTopUpTests: XCTestCase {
             outBalance!.pointee = 42
             return PlatformWalletFFIResult(
                 code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-        }
+        }.value
 
         XCTAssertEqual(balance, 42)
+        XCTAssertTrue(recorder.waitResultOutWasNull, "the plain form asks for no evidence")
         XCTAssertEqual(recorder.calls, 1)
         XCTAssertEqual(recorder.identityId, identityId)
         XCTAssertEqual(recorder.accountIndex, 7)

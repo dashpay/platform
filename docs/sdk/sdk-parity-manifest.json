@@ -6688,10 +6688,10 @@
       ],
       "hosts": {
         "swift": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
-          "restart": "required",
-          "reason": "The C exports exist (platform_wallet_manager_discover_p2pqkh_addresses, platform_wallet_p2pqkh_discovery_stop_create, platform_wallet_p2pqkh_discovery_stop, platform_wallet_p2pqkh_discovery_stop_destroy) and the Swift SDK does not wrap them yet. SwiftExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesView. The wrapper and the calls at restore and at unlock are the next pull request of the series."
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "PlatformWalletManager.discoverP2pqkhAddresses marshals the one call, P2pqkhDiscoveryStop owns the stop, and cancelling the task or shutting the manager down stops the search; when to derive and sync is platform-wallet's. SwiftExampleApp searches once per loaded wallet at each start and after a wallet is restored (P2pqkhDiscoveryCoordinator) and shows how the last search ended in PostQuantumAddressesView, with a warning when Rust says that the balance may be short (shows_every_credit). Partial because TEST_PLAN ADDR-23 has not been run: no public network runs protocol version 16."
         },
         "kotlin": {
           "sdk": "unsupported",
@@ -6731,6 +6731,30 @@
           "file": "packages/rs-unified-sdk-jni/src/platform_address_p2pqkh.rs",
           "id": "should_name_the_discovery_fields_kotlin_reads_and_number_its_end",
           "command": "cargo test -p rs-unified-sdk-jni --lib platform_address_p2pqkh",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhDiscoveryTests.swift",
+          "id": "testShouldReadOnlyCompleteAsComplete",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhDiscoveryTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhDiscoveryTests.swift",
+          "id": "testShouldGoOnAfterARestartFromWhatAFailedSearchDerived",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhDiscoveryTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhDiscoveryTests.swift",
+          "id": "testShouldEndTheSearchAndWaitForItOnShutdown",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhDiscoveryTests",
           "covers_restart": false
         }
       ]
