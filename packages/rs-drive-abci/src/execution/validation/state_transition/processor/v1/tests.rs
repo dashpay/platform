@@ -665,8 +665,7 @@ async fn should_process_contracts_documents_updates_and_withdrawals_alike_under_
     identity_at_revision_1.set_revision(1);
     let mut identity_at_revision_2 = sender.identity.clone();
     identity_at_revision_2.set_revision(2);
-    // A classical key type that may still not be added (an ECDSA_SECP256K1 key may, below
-    // MASTER)
+    // A classical key type that may still not be added (an ECDSA_SECP256K1 key may)
     let (classical_key, classical_signer) = update_adding(KeyType::BLS12_381, &mut rng);
     let classical_update = IdentityUpdateTransition::try_from_identity_with_signer(
         &identity_at_revision_1,

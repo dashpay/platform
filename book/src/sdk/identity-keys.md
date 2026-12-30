@@ -328,8 +328,9 @@ and a DER signature. A proof of possession that does not verify, in either half,
 `BasicMLDSAECDSAP384Error` (20022).
 
 It is a post-quantum key and is allowed for every purpose and security level a key that signs
-may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the two types a new `MASTER` key
-may have, and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
+may have, but not for `ENCRYPTION` or `DECRYPTION`. It is one of the types a new `MASTER` key
+may have ([Which key types a new master key may have](#which-key-types-a-new-master-key-may-have)),
+and the one the wallets register. Like the other keys that sign, it is unique to an identity, is found by
 `RIPEMD160(SHA256(pubkey))`, and is added with a proof of possession. Checking one signature
 costs 500,000 credits, the sum of the `ML_DSA_65` and `ECDSA_P384` entries: on the machine that
 measured it a check took about 437 microseconds. The key type has its own emergency switch,
@@ -463,9 +464,10 @@ holds even if the lattice problem ML-DSA rests on is broken:
 - `SLH_DSA_SHA2_128S`, which rests on its hash function alone.
 
 One classical type is taken as well, for the transition: `ECDSA_SECP256K1`, the master key type
-of every identity registered before protocol version 16 and of the identities older applications
-still create. A quantum computer breaks such a key, so a wallet does not register one on a new
-identity, and a later protocol version stops taking it.
+the wallets registered before protocol version 16 and the one older applications still register.
+(Before 16 the protocol took a master key of any key type; this is the wallets' choice, not a
+rule of those versions.) A quantum computer breaks such a key, so a wallet does not register one
+on a new identity, and a later protocol version stops taking it.
 
 A key of another post-quantum type that signs, `ML_DSA_65`, `ML_DSA_65_HASH256` or `ML_DSA_44`,
 is refused at `MASTER` with `IdentityPublicKeyTypeNotAllowedForMasterError` (10543) and may still

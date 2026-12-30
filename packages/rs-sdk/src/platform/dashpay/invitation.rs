@@ -825,7 +825,7 @@ fn preflight_keys_map(keys_map: &BTreeMap<u32, IdentityPublicKey>) -> Result<(),
 /// signed in a verified answer, whose rules Platform applies to the claim. The
 /// version this SDK builds operations with does not judge them: it may be
 /// older or newer than the network's, and from protocol version 16 the rules
-/// are not stricter at each version (16 refuses a lasting secp256k1 key 15
+/// are not stricter at each version (16 refuses an ECDSA_HASH160 key 15
 /// takes, 15 cannot decode a post-quantum key 16 takes). That the SDK can build
 /// the keys' format is checked apart, by [`validate_claim_keys_active`].
 /// Refused when no verified answer showed the network's version, or when this
