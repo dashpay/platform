@@ -135,12 +135,15 @@ in Rust, Swift, Kotlin and React Native):
 
 | Intent | A request from this identity to the contact exists | None exists |
 |---|---|---|
-| `first` | Nothing is published or paid: the outcome is `alreadySent`, with that request | It is sent |
-| `again` | Another one is sent, and paid for each time | It is sent |
+| `first` | Nothing is published or paid: the outcome is `alreadySent`, with that request (React Native gives the outcome alone) | It is sent |
+| `again` | Another one is sent, and paid for each time. Where the wallet finds one that it did not know of when the call was made, that one is the answer, as `alreadySent`, and nothing is paid | It is sent |
 
 - The wallet reads, with a proof, what the identity sent before it decides. So `first` also
   finds a request that another device with the same phrase sent, whichever type it has. Where
   that cannot be read the call fails as not sent, and nothing is paid on a guess.
+- Two devices with the same phrase that send privately at about the same time can both pay: a
+  device cannot see the other one's request before it is on Platform, and proving a payment
+  takes a minute or two.
 - Of two calls of one wallet that overlap at most one is paid. The other one is refused, or answered with
   the request the first one sent. `again` is answered the same way with a request that was
   sent after the wallet last knew of one.
@@ -160,6 +163,10 @@ in Rust, Swift, Kotlin and React Native):
   as the user asked, before waiting for the wallet's seed: a request sent during that wait is
   then the answer, and not paid for again. The C interface does it before it asks the host for
   the mnemonic.
+- One case is refused instead of answered: a private send that finds that a public request, whose
+  outcome was open and which the caller does not know to have arrived, is on Platform. It gives
+  wallet code 131 (`PublicContactRequestAlreadyDelivered`), with nothing sent or paid, as the two
+  identities are linked on chain already. Tell the user; `again` then sends a private one as well.
 
 Before version 5.2 these calls had no `intent` and sent and paid again each time.
 
