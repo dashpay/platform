@@ -1,6 +1,9 @@
 use crate::address_funds::PlatformAddress;
 use crate::asset_lock::StoredAssetLockInfo;
 use crate::balances::credits::TokenAmount;
+use crate::data_contract::config::fee_shares::{
+    ContractFeeShareClaimState, ContractFeeShareTransferState,
+};
 use crate::data_contract::config::moderation::{
     ContractDocumentRemoval, ContractModerationListStatuses,
 };
@@ -280,6 +283,25 @@ pub enum StateTransitionProofResult {
     // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
     #[try_into(ignore)]
     VerifiedCreatedIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
+    /// Returned by a `ContractFeeClaim` of the owner pot of a contract that declares fee
+    /// shares, where each holder of the shares claims for itself, from a state that holds the
+    /// contract's fee shares: the claimant's balance and holding, the pot, what was paid out,
+    /// what the holding is owed there, and the pot's last claim from before the fee shares.
+    /// See [`ContractFeeShareClaimState`] for what it does and does not say about the claim.
+    ///
+    /// A verifier whose contract declares no fee shares, and a state from before the contract
+    /// declared them, give `VerifiedContractFeeClaim` instead: the proof is of the same keys
+    /// either way.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareClaim(ContractFeeShareClaimState),
+    /// Returned by a batch of one transfer of fee shares: the holdings of the transfer's signer
+    /// and of its recipient, as the proof shows them. See [`ContractFeeShareTransferState`]
+    /// for what it does and does not say about the transfer. No credits move, so no balance
+    /// but the signer's is proved, beside the result.
+    // Kept out of the `TryInto` derive: match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedContractFeeShareTransfer(ContractFeeShareTransferState),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -703,6 +725,135 @@ mod json_convertible_tests {
         assert!(
             refused.is_err(),
             "the created keys are not a whole identity"
+        );
+    }
+
+    /// The claim of a fee share holding carries credits, 64 bits, and an index and a total
+    /// paid out, 128 bits: above what JavaScript holds exactly they travel as strings, and
+    /// come back as they went, also above what 64 bits hold.
+    #[test]
+    fn should_round_trip_a_fee_share_claim_through_json_with_large_amounts_as_strings() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareClaimState, ContractFeeShareHolding,
+        };
+        use crate::data_contract::document_type::action_fees::ContractFeePotLastClaim;
+        use crate::serialization::JsonConvertible;
+
+        let original =
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+                contract_id: Identifier::new([0xab; 32]),
+                claimant_id: Identifier::new([0xcd; 32]),
+                balance: 9_007_199_254_740_993,
+                holding: Some(ContractFeeShareHolding {
+                    shares: 600_000,
+                    // One above what 64 bits hold.
+                    settled_index: 18_446_744_073_709_551_616,
+                    unclaimed: 7,
+                }),
+                pot_credits: 12,
+                paid_out: 340_282_366_920_938_463_463_374_607_431_768_211_455,
+                owed: 9_007_199_254_740_993,
+                last_claim: Some(ContractFeePotLastClaim {
+                    epoch_index: 3,
+                    time_ms: 1_700_000_000_000,
+                    claimant_id: Identifier::new([0xcd; 32]),
+                }),
+            });
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareClaim": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "claimantId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "balance": "9007199254740993",
+                    "holding": {
+                        "shares": 600_000,
+                        "settledIndex": "18446744073709551616",
+                        "unclaimed": 7,
+                    },
+                    "potCredits": 12,
+                    "paidOut": "340282366920938463463374607431768211455",
+                    "owed": "9007199254740993",
+                    "lastClaim": {
+                        "epochIndex": 3,
+                        "timeMs": 1_700_000_000_000u64,
+                        "claimantId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
+        );
+
+        // A holding the claim removed, small numbers, and no last claim.
+        let removed =
+            StateTransitionProofResult::VerifiedContractFeeShareClaim(ContractFeeShareClaimState {
+                contract_id: Identifier::new([0xab; 32]),
+                claimant_id: Identifier::new([0xcd; 32]),
+                balance: 12,
+                holding: None,
+                pot_credits: 0,
+                paid_out: 9_007_199_254_740_991,
+                owed: 0,
+                last_claim: None,
+            });
+        let json = removed.to_json().expect("to_json");
+        let state = &json["VerifiedContractFeeShareClaim"];
+        assert_eq!(state["holding"], json!(null));
+        assert_eq!(state["lastClaim"], json!(null));
+        // The largest integer JavaScript holds exactly is still a number.
+        assert_eq!(state["paidOut"], json!(9_007_199_254_740_991u64));
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            removed
+        );
+    }
+
+    /// The transfer of fee shares carries two holdings, one of which may be gone, each with
+    /// an index of 128 bits that travels as a string above what JavaScript holds exactly.
+    #[test]
+    fn should_round_trip_a_fee_share_transfer_through_json() {
+        use crate::data_contract::config::fee_shares::{
+            ContractFeeShareHolding, ContractFeeShareTransferState,
+        };
+        use crate::serialization::JsonConvertible;
+
+        let original = StateTransitionProofResult::VerifiedContractFeeShareTransfer(
+            ContractFeeShareTransferState {
+                contract_id: Identifier::new([0xab; 32]),
+                sender_id: Identifier::new([0xcd; 32]),
+                sender_holding: None,
+                recipient_id: Identifier::new([0xef; 32]),
+                recipient_holding: Some(ContractFeeShareHolding {
+                    shares: 250_000,
+                    settled_index: 9_007_199_254_740_993,
+                    unclaimed: 7,
+                }),
+            },
+        );
+        let json = original.to_json().expect("to_json");
+        assert_eq!(
+            json,
+            json!({
+                "VerifiedContractFeeShareTransfer": {
+                    "contractId": "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t",
+                    "senderId": "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v",
+                    "senderHolding": null,
+                    "recipientId": Identifier::new([0xef; 32]),
+                    "recipientHolding": {
+                        "shares": 250_000,
+                        "settledIndex": "9007199254740993",
+                        "unclaimed": 7,
+                    },
+                },
+            })
+        );
+        assert_eq!(
+            StateTransitionProofResult::from_json(json).expect("from_json"),
+            original
         );
     }
 

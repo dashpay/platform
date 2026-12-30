@@ -29,6 +29,7 @@ pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V2: DriveStateTransitionMethodV
                 token_burn_transition: 0,
                 token_mint_transition: 0,
                 token_transfer_transition: 0,
+                share_transfer_transition: None,
                 documents_batch_transition: 0,
                 identity_create_transition: 0,
                 identity_create_from_addresses_transition: 0,

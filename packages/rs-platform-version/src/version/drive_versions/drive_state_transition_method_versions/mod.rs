@@ -45,6 +45,10 @@ pub struct DriveStateTransitionActionConvertToHighLevelOperationsMethodVersions 
     pub token_burn_transition: FeatureVersion,
     pub token_mint_transition: FeatureVersion,
     pub token_transfer_transition: FeatureVersion,
+    /// The conversion of a transfer of fee shares (a `share` item of a batch) to Drive
+    /// operations: the signer's nonce, then the two holdings as the transfer leaves them.
+    /// `None` before protocol version 16, where the kind does not exist.
+    pub share_transfer_transition: OptionalFeatureVersion,
     pub documents_batch_transition: FeatureVersion,
     pub identity_create_transition: FeatureVersion,
     pub identity_create_from_addresses_transition: FeatureVersion,

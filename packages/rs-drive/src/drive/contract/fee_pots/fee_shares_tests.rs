@@ -165,7 +165,7 @@ fn paid_out(
     drive: &Drive,
     contract: &DataContract,
     platform_version: &PlatformVersion,
-) -> Option<u64> {
+) -> Option<u128> {
     drive
         .fetch_contract_fee_shares_paid_out(contract.id(), None, platform_version)
         .expect("expected to read what was paid out")
@@ -315,7 +315,7 @@ fn should_write_one_holding_per_allocation_and_nothing_paid_out_with_a_contract_
     assert_eq!(keys, vec![b"H".as_slice(), b"O", b"P"]);
     assert!(fee_shares_tree[0].1.is_any_tree());
     assert!(fee_shares_tree[1].1.is_any_tree());
-    assert_eq!(fee_shares_tree[2].1, Element::new_item(vec![0; 8]));
+    assert_eq!(fee_shares_tree[2].1, Element::new_item(vec![0; 16]));
     let mut offers_path = path_vec(contract_fee_shares_path(contract.id_ref().as_bytes()));
     offers_path.push(CONTRACT_FEE_SHARE_OFFERS_KEY.to_vec());
     assert!(elements_under(&drive, offers_path, platform_version).is_empty());
@@ -688,7 +688,7 @@ fn should_report_a_malformed_stored_holding_as_corrupted_state() {
         matches!(
             &result,
             Err(Error::Drive(DriveError::CorruptedDriveState(message)))
-                if message.contains("expected 20 bytes")
+                if message.contains("expected 28 bytes")
         ),
         "{result:?}"
     );

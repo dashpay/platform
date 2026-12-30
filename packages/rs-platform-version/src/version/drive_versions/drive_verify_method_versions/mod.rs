@@ -55,6 +55,17 @@ pub struct DriveVerifyContractModerationMethodVersions {
     pub verify_contract_team_action_signers: FeatureVersion,
     pub verify_contract_team_action_signature: FeatureVersion,
     pub verify_contract_moderation_action_counts: FeatureVersion,
+    /// `verify_contract_fee_share_holding`: one identity's holding of a contract's fee shares,
+    /// or that it holds none, as the proof of the claim of a holding shows it. `Some(0)` from
+    /// `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version 16), `None` before.
+    pub verify_contract_fee_share_holding: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_holding_state`: one identity's holding of a contract's fee
+    /// shares, the owner fee pot and what was paid out of it, for the query. `None` before
+    /// protocol version 16.
+    pub verify_contract_fee_share_holding_state: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_holders`: one page of the holders of a contract's fee shares,
+    /// for the query. `None` before protocol version 16.
+    pub verify_contract_fee_share_holders: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

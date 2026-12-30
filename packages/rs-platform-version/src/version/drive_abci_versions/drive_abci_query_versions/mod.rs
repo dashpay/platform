@@ -133,6 +133,14 @@ pub struct DriveAbciQueryContractModerationVersions {
     pub contract_moderation_action_counts: FeatureVersionBounds,
     /// The two fee pots a contract's document action fees collect in
     pub contract_fee_pots: FeatureVersionBounds,
+    /// One identity's holding of a contract's fee shares, with the owner fee pot and what was
+    /// paid out of it. The Drive reads it serves (`fetch_contract_fee_share_holding`,
+    /// `prove_contract_fee_share_holding_state`) are not active before protocol version 16
+    pub contract_fee_share_holding: FeatureVersionBounds,
+    /// One page of the holders of a contract's fee shares. The Drive reads it serves
+    /// (`fetch_contract_fee_share_holders`, `prove_contract_fee_share_holders`) are not active
+    /// before protocol version 16
+    pub contract_fee_share_holders: FeatureVersionBounds,
 }
 
 /// The contract group queries: a group's stored information, one page of its members of one

@@ -530,7 +530,18 @@ impl DriveOperation<'_> {
     /// because no batch repeats their keys: the total system credits
     /// ([`SystemOperationType`]) and address balances ([`AddressFundsOperationType`]). Their
     /// docs say what keeps it so; a change that could repeat one must extend this merge first.
+    ///
+    /// What a contract's shareholders were paid out is merged the same way: it only ever
+    /// grows, by additions computed from the committed total. A fee share holding is written
+    /// as given, so its writes cannot be merged: a batch that writes or removes one holding
+    /// more than once is refused ([`Self::refuse_repeated_fee_share_holding_writes`]).
+    ///
+    /// Both are inert on every protocol version up to 15, which this merge also runs on: the
+    /// fee shares operations are built only by generation 1 of the contract fee claim's
+    /// conversion, which protocol version 16 alone selects, so no batch of an earlier version
+    /// carries one and each of its batches is merged exactly as before.
     pub fn merge_balance_writes(operations: Vec<Self>) -> Result<Vec<Self>, Error> {
+        Self::refuse_repeated_fee_share_holding_writes(&operations)?;
         // Most batches make at most one such write: nothing to merge, and no map to build.
         if operations
             .iter()
@@ -573,6 +584,45 @@ impl DriveOperation<'_> {
         Ok(merged)
     }
 
+    /// Refuses a batch that writes or removes one identity's holding of one contract's fee
+    /// shares more than once.
+    ///
+    /// A holding is written as whoever built the operation settled it, from the holding
+    /// committed before the batch, and GroveDB keeps only the last write of a key: a second
+    /// write would discard what the first one settled. Nothing builds such a batch. A claim
+    /// writes the claimant's holding once, and a transfer the sender's and the recipient's,
+    /// which are different identities. A batch of several items applies each item as a Drive
+    /// batch of its own, so two transfers by one holder never share one.
+    pub fn refuse_repeated_fee_share_holding_writes(operations: &[Self]) -> Result<(), Error> {
+        let mut written = BTreeSet::new();
+        for operation in operations {
+            let DriveOperation::ContractFeePotOperation(
+                ContractFeePotOperationType::SetFeeShareHolding {
+                    contract_id,
+                    identity_id,
+                    ..
+                }
+                | ContractFeePotOperationType::RemoveFeeShareHolding {
+                    contract_id,
+                    identity_id,
+                }
+                | ContractFeePotOperationType::EstimateFeeShareHoldingWrite {
+                    contract_id,
+                    identity_id,
+                },
+            ) = operation
+            else {
+                continue;
+            };
+            if !written.insert((*contract_id, *identity_id)) {
+                return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                    "a batch writes one fee share holding more than once",
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Refuses a batch whose token operations write one identity's balance of a token, one
     /// token's total supply, or the total one token's shielded pool holds, more than once.
     ///
@@ -597,12 +647,13 @@ impl DriveOperation<'_> {
 }
 
 /// A key an identity balance, a contract fee pot or a prefunded specialized balance operation
-/// writes
+/// writes, or the total a contract's shareholders were paid out
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum BalanceKey {
     Identity([u8; 32]),
     FeePot(Identifier, ContractFeePot),
     PrefundedSpecializedBalance(Identifier),
+    FeeSharesPaidOut(Identifier),
 }
 
 /// A key a token operation writes: an identity's balance of a token, a token's total supply,
@@ -736,6 +787,12 @@ fn balance_write(operation: &DriveOperation) -> Option<(BalanceKey, i128)> {
             BalanceKey::PrefundedSpecializedBalance(*prefunded_specialized_balance_id),
             -(*remove_balance as i128),
         )),
+        DriveOperation::ContractFeePotOperation(
+            ContractFeePotOperationType::AddToFeeSharesPaidOut {
+                contract_id,
+                amount,
+            },
+        ) => Some((BalanceKey::FeeSharesPaidOut(*contract_id), *amount as i128)),
         _ => None,
     }
 }
@@ -793,6 +850,20 @@ fn net_balance_write<'a>(key: BalanceKey, net: i128) -> Result<Option<DriveOpera
                     remove_balance: amount,
                 },
             )
+        }
+        (BalanceKey::FeeSharesPaidOut(contract_id), true) => {
+            DriveOperation::ContractFeePotOperation(
+                ContractFeePotOperationType::AddToFeeSharesPaidOut {
+                    contract_id,
+                    amount,
+                },
+            )
+        }
+        // Only additions are merged at this key, so their sum is never below zero.
+        (BalanceKey::FeeSharesPaidOut(_), false) => {
+            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                "the credits paid out to a contract's shareholders never fall",
+            )));
         }
     }))
 }

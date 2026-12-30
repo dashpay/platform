@@ -125,6 +125,8 @@ macro_rules! bundles {
                             | TokenTransition::DirectPurchase(_)
                             | TokenTransition::SetPriceForDirectPurchase(_) => None,
                         },
+                        // A fee share transition carries no bundle
+                        BatchedTransition::Share(_) => None,
                     };
                     views.extend(bundle);
                 }
@@ -219,6 +221,8 @@ pub(super) fn group_bundles(
                     groups.push(None);
                 }
             }
+            // A fee share transition carries no bundle
+            BatchedTransition::Share(_) => {}
         }
     }
     Ok(groups)

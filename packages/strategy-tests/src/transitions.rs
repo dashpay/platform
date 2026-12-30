@@ -433,7 +433,7 @@ fn key_type_may_be_added(key: &IdentityPublicKey, platform_version: &PlatformVer
 
 /// Whether [`make_keys_addable`] leaves `key` as it is at `platform_version`: a key a transition
 /// may add there, but for a lasting ECDSA_SECP256K1 signing key. The version still admits that
-/// one below MASTER while identities move to post-quantum keys, but a wallet registers
+/// one, at MASTER too, while identities move to post-quantum keys, but a wallet registers
 /// post-quantum signing keys from protocol version 16, and those are what the strategies are to
 /// exercise there. An ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION stays: no signing key can
 /// serve those purposes.
@@ -1650,8 +1650,8 @@ mod tests {
         }
     }
 
-    /// A lasting ECDSA_SECP256K1 signing key is replaced too, though the version still admits it
-    /// below MASTER, so the strategies exercise the post-quantum keys a wallet registers. One for
+    /// A lasting ECDSA_SECP256K1 signing key is replaced too, though the version still admits
+    /// it, so the strategies exercise the post-quantum keys a wallet registers. One for
     /// ENCRYPTION is kept as it is.
     #[test]
     fn should_replace_a_lasting_secp256k1_signing_key_the_version_still_admits() {

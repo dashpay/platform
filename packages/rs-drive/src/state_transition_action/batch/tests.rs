@@ -3387,7 +3387,21 @@ mod action_fees {
         ResolvedDocumentActionFee {
             contract_id: id(contract),
             contract_owner_id: id(contract_owner),
+            contract_declares_fee_shares: false,
             fee: DocumentActionFee { owner, moderators },
+        }
+    }
+
+    /// The same fee on a contract that declares fee shares
+    fn shared_fee(
+        contract: u8,
+        contract_owner: u8,
+        owner: u64,
+        moderators: u64,
+    ) -> ResolvedDocumentActionFee {
+        ResolvedDocumentActionFee {
+            contract_declares_fee_shares: true,
+            ..fee(contract, contract_owner, owner, moderators)
         }
     }
 
@@ -3447,6 +3461,60 @@ mod action_fees {
         let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
         assert_eq!(removed, Some((id(9), 100)));
         assert_eq!(added, vec![(id(1), ContractFeePot::Moderators, 100)]);
+    }
+
+    /// On a contract that declares fee shares the owner pot belongs to the holders of the
+    /// shares, so the contract owner pays the owner part like anyone else: what the owner
+    /// owes, and the operations that charge it, are those of any other payer.
+    #[test]
+    fn should_charge_the_contract_owner_the_owner_part_on_a_contract_with_fee_shares() {
+        let fees = [shared_fee(1, 9, 10, 100)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 110);
+        assert_eq!(
+            fees[0].owed_by(&id(9)),
+            DocumentActionFee {
+                owner: 10,
+                moderators: 100
+            }
+        );
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 110)));
+        assert_eq!(
+            added,
+            vec![
+                (id(1), ContractFeePot::Owner, 10),
+                (id(1), ContractFeePot::Moderators, 100)
+            ]
+        );
+        // Anyone else pays what they always paid.
+        assert_eq!(action_fees_total(&id(5), &fees).expect("total"), 110);
+        assert_eq!(fees[0].owed_by(&id(5)), fees[0].owed_by(&id(9)));
+
+        // A fee with an owner part alone moves it, where a contract without fee shares
+        // charges its owner nothing.
+        let fees = [shared_fee(1, 9, 10, 0)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 10);
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 10)));
+        assert_eq!(added, vec![(id(1), ContractFeePot::Owner, 10)]);
+    }
+
+    /// One payer who owns both contracts: the waiver holds for the contract without fee
+    /// shares and not for the one with them.
+    #[test]
+    fn should_waive_the_owner_part_per_contract() {
+        let fees = [fee(1, 9, 10, 100), shared_fee(2, 9, 20, 200)];
+        assert_eq!(action_fees_total(&id(9), &fees).expect("total"), 320);
+        let (removed, added) = summarize(action_fee_operations(id(9), &fees).expect("operations"));
+        assert_eq!(removed, Some((id(9), 320)));
+        assert_eq!(
+            added,
+            vec![
+                (id(1), ContractFeePot::Moderators, 100),
+                (id(2), ContractFeePot::Owner, 20),
+                (id(2), ContractFeePot::Moderators, 200)
+            ]
+        );
     }
 
     #[test]

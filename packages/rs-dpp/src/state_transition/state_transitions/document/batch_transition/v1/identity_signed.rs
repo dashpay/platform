@@ -1,6 +1,7 @@
 use crate::identity::SecurityLevel::{CRITICAL, HIGH, MEDIUM};
 use crate::identity::{KeyID, Purpose, SecurityLevel};
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::{
     TokenTransitionActionType, TokenTransitionActionTypeGetter,
 };
@@ -56,7 +57,16 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
     }
 
     fn security_level_requirement(&self, purpose: Purpose) -> Vec<SecurityLevel> {
-        if purpose == Purpose::TRANSFER {
+        // A batch carrying a fee share item takes a CRITICAL key whatever its purpose, so a
+        // weaker one is refused with the signature, before anything is charged. A batch with a
+        // token item takes one too, but keeps the answer it shipped with here, and is refused
+        // later. Edited in place in a shipped generation: decoding refuses a batch carrying a
+        // fee share item as not active on every protocol version, and every other batch gets
+        // the answer it got.
+        let carries_a_share = self
+            .transitions_iter()
+            .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)));
+        if purpose == Purpose::TRANSFER || carries_a_share {
             vec![CRITICAL]
         } else {
             // These are the available key levels that must sign the state transition
@@ -73,6 +83,13 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
         // shipped body did (`should_keep_v1_purpose_requirement_as_shipped_for_every_batch`).
         let lone_token_action = match (self.transitions_len(), self.first_transition()) {
             (1, Some(BatchedTransitionRef::Token(token))) => Some(token.action_type()),
+            // A lone transfer of fee shares takes the keys a lone token transfer takes. Also
+            // edited in place: decoding refuses a batch carrying a fee share item as not active
+            // on every protocol version (`StateTransition::check_active_version`), so no batch
+            // a network takes reaches this arm.
+            (1, Some(BatchedTransitionRef::Share(ShareTransition::Transfer(_)))) => {
+                Some(TokenTransitionActionType::Transfer)
+            }
             _ => None,
         };
         Self::signing_key_purposes(lone_token_action).to_vec()
