@@ -30,6 +30,9 @@ use std::fmt::{Debug, Formatter};
 
 /// This simple signer is only to be used in tests
 ///
+/// It holds no key sets and refuses to sign for a `P2pqsh` address, as every shipped signer does:
+/// the witness of one is made with dpp alone (`AddressWitness::p2pqsh_from_keys`).
+///
 /// Persisted strategies (`strategy-tests`) carry it in a format of their own that older
 /// binaries read in full or refuse: a field added here needs a new version of that format.
 #[derive(Default, Clone, PartialEq, Encode, Decode)]
