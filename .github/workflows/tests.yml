@@ -104,7 +104,6 @@ jobs:
       js-lint: ${{ steps.js-jobs.outputs.lint }}
       js-test-jobs: ${{ steps.js-jobs.outputs.test-jobs }}
       js-dependencies: ${{ steps.plan.outputs.js-dependencies }}
-      full-wasm-optimization: ${{ steps.plan.outputs.full-wasm-optimization }}
       rust: ${{ steps.plan.outputs.rust }}
       rust-wasm: ${{ steps.plan.outputs.rust-wasm }}
       rust-wasm-tests: ${{ steps.plan.outputs.rust-wasm-tests }}
@@ -438,11 +437,6 @@ jobs:
     secrets: inherit
     uses: ./.github/workflows/tests-build-js.yml
     with:
-      fast-wasm: >-
-        ${{ github.event_name == 'pull_request' && needs.changes.outputs.full-wasm-optimization == 'false' &&
-            (contains(needs.changes.outputs.js-packages, '"@dashevo/wasm-sdk"') ||
-             contains(needs.changes.outputs.js-packages, '"@dashevo/wasm-dpp2"') ||
-             contains(needs.changes.outputs.js-packages, '"@dashevo/evo-sdk"')) }}
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
       filter: >-

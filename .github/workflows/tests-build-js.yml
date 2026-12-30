@@ -1,10 +1,6 @@
 on:
   workflow_call:
     inputs:
-      fast-wasm:
-        description: Skip whole-program optimization for filtered PR unit tests
-        type: boolean
-        default: false
       rust-x64:
         description: JSON runner labels from the trusted image selection step
         type: string
@@ -93,12 +89,8 @@ jobs:
       - name: Build JS packages
         env:
           FILTER: ${{ inputs.filter }}
-          FAST_WASM: ${{ inputs.fast-wasm }}
         run: |
           if [ -n "$FILTER" ]; then
-            if [ "$FAST_WASM" = true ]; then
-              export CARGO_BUILD_PROFILE=dev CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_DEV_DEBUG=0
-            fi
             yarn run ultra --recursive --filter "$FILTER" --build
           else
             yarn build
