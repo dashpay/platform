@@ -134,7 +134,7 @@ struct FeeShareFormSheet: View {
         .accessibilityIdentifier("contractFeeShares.form.offer")
         Section {
             sharesField
-            TextField("Most you pay in all (credits)", text: $totalText)
+            TextField("Most you pay for the shares (credits)", text: $totalText)
                 .keyboardType(.numberPad)
                 .accessibilityIdentifier("contractFeeShares.form.totalAgreedPrice")
         } header: {
