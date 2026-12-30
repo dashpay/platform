@@ -20,6 +20,8 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
 import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscovery
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryEnd
 import org.dashfoundation.dashsdk.wallet.P2pqkhFunds
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
@@ -160,6 +162,35 @@ class AddressesResultsTest {
         assertEquals(
             mapOf("proven" to "500", "unprovenAddresses" to "2"),
             AddressesResults.postQuantumBalance(P2pqkhBalance(500, 2)),
+        )
+    }
+
+    @Test
+    fun `should convert a search for post-quantum addresses and keep Rust's word on the balance`() {
+        assertEquals(
+            mapOf("end" to "complete", "derived" to "40", "passes" to 3.0, "showsEveryCredit" to true),
+            AddressesResults.postQuantumDiscovery(P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, 40, 3, true)),
+        )
+        // The flag is copied, not read from the end.
+        assertEquals(
+            mapOf("end" to "complete", "derived" to "0", "passes" to 0.0, "showsEveryCredit" to false),
+            AddressesResults.postQuantumDiscovery(P2pqkhDiscovery(P2pqkhDiscoveryEnd.COMPLETE, 0, 0, false)),
+        )
+    }
+
+    @Test
+    fun `should name every end of a search as PostQuantumDiscoveryEnd does`() {
+        assertEquals(
+            listOf(
+                "notEnded",
+                "complete",
+                "networkWithoutAddressType",
+                "unresolved",
+                "passLimit",
+                "stopped",
+                "syncClosed",
+            ),
+            P2pqkhDiscoveryEnd.entries.map(AddressesResults::postQuantumDiscoveryEnd),
         )
     }
 

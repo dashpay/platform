@@ -91,7 +91,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | **A tracked asset lock whose use did not reach Platform** | `RNID-02`, `ID-16`, `ADDR-03`, `RNSH-02` | End the app after the Core broadcast of a registration, a top-up or a funding, then open it again. |
 | **Tokens for each rule under test** | `Domain=Token`, the shielded token rows | A token whose rules let the acting identity alone do the action; a group-governed token with two member identities on the device; a token with a shielded pool. |
 | **A way to cut the network and to kill and relaunch the app** | `restart` rows, the "may have been sent" rows | After a relaunch the app opens nothing by itself: `openManager` and `loadWallets` come first. |
-| **A manager opened with `storesPostQuantumAddresses`** | `RNADDR-04` | Set when the manager is opened, before the wallet is created. |
+| **A manager opened with `storesPostQuantumAddresses`** | `RNADDR-04`, `ADDR-26` | Set when the manager is opened, before the wallet is created. |
 | **A device whose stored data may be lost** | `RNSYS-03` | Run it last: clearing every category deletes every stored row. |
 | **Maestro and a Release build** | `RNSYS-16` | `npm run e2e:install-maestro` once, then a Release build installed on an emulator or a simulator of its own: the flow clears the app's data and, on iOS, the simulator's whole Keychain. |
 | **Both platforms, for cross-platform rows** | rows whose notes say so | An emulator and a simulator each holding a wallet, for a row that sends from one platform's app to the other's, or two installs restored from one phrase (`SH-28`, `ID-43`). |
@@ -239,6 +239,7 @@ The wallet's balances are what the last Platform address sync stored, so run `sy
 | ADDR-10 | **Platform address balance change history** | Platform | Common | ✅ | ✅ | read-only | Wallets > Platform addresses > Balance history (`platformAddressBalanceHistory`), or `platformAddressDetail-history-button`. `platformAddressBalanceHistory` with `platformAddressBalanceHistory-includeCompacted-yes` (the default here; `no` reads the recent zone only) and `platformAddressBalanceHistory-minProvedHeight-input` 0 for a first read; each read then puts its `provedHeight` there, so a later read never uses an older page. Rows: `platformAddressBalanceHistory-recent-<n>` (block, address, `set to` or `added`) and `platformAddressBalanceHistory-compacted-<n>`. Pages are proof-verified; the wallet's P2PKH addresses and its own post-quantum (P2PQKH) ones. Pass: a wallet that never had credits shows no rows; after `ADDR-09` an `added` row at the top-up block; after `ADDR-02` `set to` rows for the spent sources and an `added` row for an own destination; a credit or a spend of the wallet's own `dash1q…` (`tdash1q…` off mainnet) address shows as a row with that address too (from protocol version 16 only those can be credited). A read that cannot get a page at that height rejects with `domain` `wallet`, `code` 83. |
 | ADDR-11 | **Address-sync queries in the catalog: recent / compacted changes, trunk / branch state** | Platform | Uncommon | ✅ | ✅ | read-only | Settings > Platform queries > Address sync queries (`addressSyncQueries`): `getRecentAddressBalanceChanges` (`getRecentAddressBalanceChanges-startHeight-input`; one server page), `getCompactedAddressBalanceChanges` (`getCompactedAddressBalanceChanges-startBlockHeight-input`; at most one page) and `getAddressTrunkState`. A trunk leaf `getAddressTrunkState-leaves-<n>` opens Address branch state (`addressBranchState`) with key, hash, checkpoint height and estimated count filled. `addressBranchQueryDepth` fills `getAddressBranchState-depth-input` with the depth Rust picks, then `getAddressBranchState`; its leaves `getAddressBranchState-leaves-<n>` open deeper branches. Results are network-wide. The allowed depth comes from the platform version (6 to 9 today) and the server and proof check enforce it, so 5 or 10 shows their error; a mistyped hash fails with a proof error, a stale checkpoint is refused by the server (checkpoint not found). |
 | ADDR-12 | **Query the public keys addresses have stored** | Platform | Uncommon | ✅ | ✅ | read-only | Settings > Platform queries > Address info (`addressQueries`): put the addresses in `getAddressInfos-addresses-input` (storage bytes, one per line; `platformAddressStorageBytes` appends a bech32m one), then `getAddressPublicKeys`. Needs protocol version 16: on an older network, and for an empty list, it rejects. Pass: one entry per distinct address, with `publicKey` `null` or its `keyType` and `data`. A P2PQKH address that has spent with a witness asking to store its key shows an ML-DSA-65 key of 1,952 bytes (or an SLH-DSA-SHA2-128s key of 32); a fresh P2PQKH address, and every P2PKH or P2SH address, shows none; bytes that are no address show Rust's error. |
+| ADDR-26 | **Restore a wallet with more than 20 used post-quantum addresses and see the full balance with no address call pressed** | Platform | Common | ✅ | ✅ | post-quantum, restart, devnet | Swift plan `ADDR-23`. The app calls `discoverPostQuantumAddresses` by itself, once per wallet, when `loadWallets`, `createWallet` or `unlockWalletWithMnemonic` returns on a manager opened with `openManager-storesPostQuantumAddresses-true`; Rust derives and syncs until nothing is missing. Fixtures: a network at protocol version 16; a wallet that received credits at more than 20 post-quantum addresses, 32 for example (`ADDR-02` to `postQuantumReceiveAddress-bech32m`, which moves on after each), its phrase and the sum. Steps and pass: (1) on an install without the wallet, open such a manager and `createWallet` with the phrase, then open Wallets > Platform addresses > Post-quantum addresses (`postQuantumAddresses`) and press nothing: `postQuantum-search-status` reads `Searching`, then `Complete`, with no `postQuantum-search-warning`. `postQuantumBalance` then gives the full sum as `proven`, `postQuantumAddressesToDerive` gives 0, and `postQuantumAddresses` lists every used address with its credits. (2) Close the app, open it again, `openManager` and `loadWallets`: the same sum, and the status ends `Complete`. (3) Press `discoverPostQuantumAddresses`, then `discoverPostQuantumAddresses-stop-button`, before the first search after a relaunch has ended: the output's `end` is `stopped` and the warning says that the balance may be missing credits; press `discoverPostQuantumAddresses` again and it ends `complete`. (4) Press `deleteWallet` while the status reads `Searching`: the wallet is deleted, with no refusal for an operation in flight. (5) Cut the network and press `discoverPostQuantumAddresses` right after a relaunch: the status reads `Failed` or `Not complete`, with the warning. (6) Send the app to the background while the status reads `Searching` and return: the search goes on by itself and ends `Complete`. (7) On a relaunch, after `openManager`, set `setQuorumMode` to `spv` (Settings > SDK and quorums), then `loadWallets` with SPV not running: the status reads `Failed`; `startSpv` and `startPlatformAddressSync`, and after the first pass that succeeds for the wallet (`platformAddressSyncWalletResult` with `success` true in the event log) it ends `Complete` with nothing more pressed. A search that fails again is not repeated by itself. (8) Press `lockWallet` while the status reads `Searching`: the call settles only once the search has ended, the status reads `Not complete`, and going to the background and back starts no search; `unlockWallet` that gives `true` starts one. Below protocol version 16 the status reads `Nothing to find yet` and `postQuantum-search-note` says that the network does not have these addresses yet, with no warning. Fail: a balance that grows only after a call is pressed, or `Complete` with a funded address missing. Not yet run on a device. |
 | RNADDR-01 | **View the wallet's Platform addresses and balances** | Platform | Common | ✅ | ✅ | read-only | Wallets > Platform addresses > Platform addresses (`platformAddresses`), after `ADDR-07`. `platformAddresses` lists the stored rows as `platformAddresses-rows-<n>` (bech32m address, account, index, balance, used); a row opens Platform address (`platformAddressDetail`) with each field as `platformAddressDetail-<field>` and buttons to transfer, withdraw, top up and see the history. `platformAddressBalances` lists the P2PKH addresses with the balances the address wallet holds (`platformAddressBalances-rows-<n>`), and `platformAddressTotalCredits` gives the total, post-quantum addresses included. Pass: the detail matches its row, and the balances agree with `getAddressInfo` (`ADDR-01`) for the same addresses. Android's `platformAddressBalances` lists only addresses that hold credits; iOS lists every one. |
 | RNADDR-02 | **Withdraw a chosen amount of address credits → Core L1** | Cross | Thorough | ✅ | ✅ | withdrawal | Withdraw to Core (`withdrawPlatformCredits`), set up as in `ADDR-04`, with an amount in credits in `withdrawPlatform-amount-input` (1 DASH is 100,000,000,000 credits). `preflightPlatformWithdrawalAmount` plans exactly that amount (`withdrawPlatform-preflight`; its value adds `inputCount`, `minWithdrawable` and `maxWithdrawable`), then `withdrawPlatformCreditsAmount`. Rust takes the largest balances first until they cover the amount and the fee, which comes from what stays on the largest; from protocol version 14 the Core fee comes out of the amount. Fixture: three funded addresses, for example 4, 3 and 1 DASH, post-quantum ones from protocol version 16. Pass: an amount above the largest balance uses two addresses (`inputCount` 2) and leaves the third untouched; an amount above `maxWithdrawable` gives `canWithdraw` false and the withdrawal rejects before signing. Swift plan `ADDR-05`. |
 | RNADDR-03 | **Top-up balance reflects exactly once (no double-credit)** | Cross | Thorough | ✅ | ✅ | regression | Before `ADDR-09`, note `platformAddressTotalCredits` and the `balance` of the address it will top up (`getAddressInfo` on `addressQueries` with its storage bytes, `platformAddressDetail-storageBytes`). An address Platform has never credited reads `null`: take its balance before as 0, so the balance after is the rise. Run `ADDR-09`, then read both again: the address's rise is the net credit (the funded amount less the Platform fee). Then `startPlatformAddressSync` and wait for at least one more `platformAddressSyncCompleted` in the Sync home log; run `ADDR-08` (reset, then `syncPlatformAddressNow`); reload (`dev-reload-button`), open the manager, load the wallet and sync again. Pass: the total rose once, by that net credit, and stays at that through every step, and `getAddressInfo` of the address keeps giving the balance it had right after the top-up, which is its stored `balance`. Fail: the topped-up address shows about twice its balance on Platform. Fixtures as `ADDR-09`. Swift plan `ADDR-09` (Kotlin `ADDR-09` is the top-up itself). |
@@ -562,13 +563,13 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 342 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 343 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 332 | 337 |
+| ✅ runs in full | 333 | 338 |
 | ⚠️ runs in part | 7 | 3 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -579,7 +580,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Tier | iOS | Android | Automatable? |
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
-| Common | 74 | 74 | yes |
+| Common | 75 | 75 | yes |
 | Thorough | 111 | 110 | yes |
 | Uncommon | 125 | 127 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
@@ -589,7 +590,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 34 | 34 |
-| Platform | 218 | 219 |
+| Platform | 219 | 220 |
 | Cross | 32 | 32 |
 | Shielded | 53 | 53 |
 
@@ -601,7 +602,7 @@ The rows of each category, by section.
 
 - **Core / Wallet**: `CORE-01..07`, `CORE-09..10`, `CORE-14..20`, `CORE-22..24`, `CORE-42`, `CORE-47`, `RNCORE-01..14`
 - **Identity**: `ID-01..12`, `ID-14`, `ID-16..21`, `ID-26`, `ID-28..29`, `ID-33`, `ID-36`, `ID-43`, `RNID-01..11`, `MNP2SH-11`, `MNP2SH-14`
-- **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..07`
+- **Address**: `ADDR-01..04`, `ADDR-06..12`, `ADDR-26`, `RNADDR-01..07`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..08`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..09`
 - **Contract**: `DC-01..10`, `RNDC-01..09`, `ACL-18`, `ACL-20`, `ACL-26`
@@ -621,7 +622,7 @@ Tags are cross-cutting. A row may appear under several.
 - **proposal**: `VOTE-08..20`, `RNVOTE-08..09`
 - **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `RNDPNS-01`, `RNDPNS-03`, `VOTE-01..06`, `RNVOTE-01`, `RNVOTE-06..07`
 - **negative**: `ID-36`, `RNID-08`, `RNID-10..11`, `RNADDR-07`, `ACL-20`, `RNDOC-05..06`, `ACL-19`, `RNTOK-14`, `DP-41`, `DP-46`, `DP-65`
-- **restart**: `RNCORE-02`, `ID-05`, `RNTOK-13`, `RNSH-02`, `SH-19..20`, `SH-23`, `SH-28`, `SH-42`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `DP-64`
+- **restart**: `RNCORE-02`, `ID-05`, `ADDR-26`, `RNTOK-13`, `RNSH-02`, `SH-19..20`, `SH-23`, `SH-28`, `SH-42`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `DP-64`
 - **withdrawal**: `CORE-47`, `ID-10`, `ID-19..20`, `ID-36`, `RNID-06`, `MNP2SH-11`, `MNP2SH-14`, `ADDR-04`, `RNADDR-02`, `SH-08`, `SH-16`
 - **regression**: `ID-18`, `MNP2SH-11`, `MNP2SH-14`, `RNADDR-03`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `RNSYS-16`
 - **testnet**: `MNP2SH-11`, `MNP2SH-14`, `ACL-18`, `ACL-20`, `ACL-26`, `ACL-19`
@@ -632,13 +633,13 @@ Tags are cross-cutting. A row may appear under several.
 - **batch**: `RNTOK-12..13`
 - **fees**: `SH-19`, `SYS-02`
 - **p2sh**: `RNID-04`, `MNP2SH-11`
-- **post-quantum**: `ID-26`, `ID-28..29`, `DP-43`, `DP-61..65`, `DP-67..69`
+- **post-quantum**: `ID-26`, `ID-28..29`, `ADDR-26`, `DP-43`, `DP-61..65`, `DP-67..69`
 - **streaming**: `ID-43`, `DP-48`
 - **upgrade**: `MNP2SH-14`, `DP-46`
 - **aggregation**: `RNDOC-03`
 - **distribution**: `RNTOK-14`
 - **signing**: `ID-28..29`, `DP-60`
-- **devnet**: `ID-29`, `DP-43`, `DP-61..65`, `DP-67..69`
+- **devnet**: `ID-29`, `ADDR-26`, `DP-43`, `DP-61..65`, `DP-67..69`
 
 ---
 
@@ -656,6 +657,7 @@ Rows here use the Kotlin plan's IDs. A Swift plan row with another ID, or with n
 | `ADDR-15` | `RNADDR-07` |
 | `ADDR-16` | `ADDR-09`, `ADDR-03` |
 | `ADDR-17` | `ADDR-02`, `ADDR-04`, `RNADDR-02`, `ID-06`, `ID-08`, `SH-03` |
+| `ADDR-23` | `ADDR-26` |
 | `CORE-25` | `RNID-05` |
 | `CORE-26` | `RNID-06` |
 | `CORE-44` | `CORE-47` |

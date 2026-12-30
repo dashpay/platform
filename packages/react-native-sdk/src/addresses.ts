@@ -67,7 +67,11 @@
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
+import { runPostQuantumDiscovery } from './internal/post-quantum-discovery';
+import type { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
 import type { Credits, Hex, ManagerId, Txid, UInt64String, WalletId } from './types';
+
+export { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -409,6 +413,68 @@ export interface PostQuantumReceiveAddressOptions {
 /** Options of {@link postQuantumAddressesToDerive} and {@link derivePostQuantumAddresses}. Omitted: the Swift SDK's default key type. */
 export interface PostQuantumKeyTypeOptions {
   keyType?: number;
+}
+
+/** Options of {@link discoverPostQuantumAddresses}. */
+export interface DiscoverPostQuantumAddressesOptions extends PostQuantumKeyTypeOptions {
+  /** Ends the search early. Omitted: only closing the manager ends it. */
+  stop?: PostQuantumDiscoveryStop;
+}
+
+/**
+ * How a search for a wallet's post-quantum addresses ended, by the names of
+ * the SDKs' `P2pqkhDiscoveryEnd`. Only `complete` says that every address was
+ * found. Whether the balance may be short is
+ * {@link PostQuantumDiscovery.showsEveryCredit}, never a list of ends.
+ *
+ * - `notEnded`: no end was reported, or one this version does not know.
+ * - `complete`: the wallet holds every address up to Rust's gap limit past
+ *   the highest used one in each account, and a balance pass of this session
+ *   looked at every one.
+ * - `networkWithoutAddressType`: the network does not have the address type
+ *   yet. The addresses the wallet lacked were derived and stored, and no pass
+ *   looked at them.
+ * - `unresolved`: several passes in a row found no further address used and
+ *   still left the state of an address unknown.
+ * - `passLimit`: the search ran as many passes as one search may and was not
+ *   done. The same call continues from there.
+ * - `stopped`: the search was stopped, its wallet was locked, its manager
+ *   closed, or the Platform address sync state was reset.
+ * - `syncClosed`: the Platform address sync state was reset while the search
+ *   ran, or the balance sync was shutting down.
+ */
+export type PostQuantumDiscoveryEnd =
+  | 'notEnded'
+  | 'complete'
+  | 'networkWithoutAddressType'
+  | 'unresolved'
+  | 'passLimit'
+  | 'stopped'
+  | 'syncClosed';
+
+/** What {@link discoverPostQuantumAddresses} did and how it ended. */
+export interface PostQuantumDiscovery {
+  end: PostQuantumDiscoveryEnd;
+  /** How many addresses the search derived and stored. */
+  derived: UInt64String;
+  /** How many balance passes the search ran. */
+  passes: number;
+  /**
+   * Whether the credits the wallet shows for its post-quantum addresses are
+   * all it owns there, as far as the search can say. Rust's answer: true
+   * after a complete search, and on a network without the address type, where
+   * no credit can be at such an address. While it is false, and after a
+   * rejection, tell the user that the balance may be missing credits. It
+   * speaks only for the key type searched and those the wallet already holds
+   * addresses of.
+   */
+  showsEveryCredit: boolean;
+  /**
+   * Whether every address was found and looked at (`end` is `complete`), of
+   * the key type searched and those the wallet already holds addresses of.
+   * When false, search again later.
+   */
+  isComplete: boolean;
 }
 
 /** A Platform address's balance and nonce, as Platform proves them. */
@@ -884,10 +950,11 @@ export function walletAssetLocks(managerId: ManagerId, walletId: WalletId): Prom
 // `configure(sdk:modelContainer:storesP2pqkhAddresses:)`, Kotlin
 // `PlatformWalletManager(..., storesP2pqkhAddresses)`): open the manager with
 // `openManager`'s `storesPostQuantumAddresses: true`. Without it the lists
-// are empty, the balance is zero and the calls that count, derive or offer
-// an address reject with the SDK's error. Each Android call is the
-// `ManagedPlatformWallet` extension of the same name; a call that derives
-// passes the manager's `mnemonicResolverHandle`.
+// are empty, the balance is zero and the calls that count, derive, search or
+// offer an address reject with the SDK's error. Each Android call but the
+// search, which is the manager's, is the `ManagedPlatformWallet` extension of
+// the same name; a call that derives passes the manager's
+// `mnemonicResolverHandle`.
 
 /**
  * Every post-quantum address the wallet holds, with what Platform is proven
@@ -936,8 +1003,11 @@ export function postQuantumReceiveAddress(
 }
 
 /**
- * How many post-quantum addresses the wallet should hold and does not.
- * Above zero, {@link derivePostQuantumAddresses} is due. No mnemonic.
+ * How many post-quantum addresses the wallet should hold and does not, as far
+ * as it knows which are used. No mnemonic. For a screen that shows the count:
+ * zero does not say that every used address was found. When a wallet is
+ * restored or unlocked, call {@link discoverPostQuantumAddresses}, which
+ * derives what is missing itself.
  * iOS: `platformAddressWallet().p2pqkhAddressesToDerive(keyType:)`.
  * Android: `ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType)`.
  */
@@ -954,6 +1024,11 @@ export function postQuantumAddressesToDerive(
  * stores them, and returns the new ones. Reads the mnemonic (Keychain on
  * iOS, Keystore-wrapped storage on Android), so call it while the device is
  * unlocked.
+ *
+ * For a screen that needs an address now. When a wallet is restored or
+ * unlocked, call {@link discoverPostQuantumAddresses} once instead, and never
+ * loop over this call and a sync: a sync can find one of the new addresses
+ * used, which makes more due, and when to derive those is Rust's to decide.
  * iOS: `platformAddressWallet().deriveP2pqkhAddresses(keyType:)`.
  * Android: `ManagedPlatformWallet.deriveP2pqkhAddresses(mnemonicResolverHandle, keyType)`.
  */
@@ -963,6 +1038,58 @@ export function derivePostQuantumAddresses(
   options: PostQuantumKeyTypeOptions = {},
 ): Promise<PostQuantumAddressRecord[]> {
   return call(() => NativeDashSdkAddresses.derivePostQuantumAddresses(managerId, walletId, options));
+}
+
+/**
+ * Finds every post-quantum address of a wallet that holds or held credits:
+ * Rust derives the addresses the wallet lacks, runs a balance pass, and does
+ * both again until a pass finds no further address used. A balance sync
+ * alone cannot: it can mark an address used, but the addresses after it
+ * derive from the mnemonic, which the wallet does not keep.
+ *
+ * Call it once when a wallet is restored (after `createWallet` with an
+ * existing mnemonic) and once each time it is unlocked: after `loadWallets`
+ * at an app start, or after `unlockWalletWithMnemonic` for a `hostHeld`
+ * wallet. Do not loop over it, or over {@link derivePostQuantumAddresses} and
+ * a sync.
+ *
+ * A search covers the key type it is asked for and every one the wallet
+ * already holds addresses of; a restored wallet holds only the default one. A
+ * host that hands out addresses of another key type calls this for that one
+ * too.
+ *
+ * Only {@link PostQuantumDiscovery.isComplete} says that every address was
+ * found, and {@link PostQuantumDiscovery.showsEveryCredit} whether the
+ * balance may be short. After any other end, and after a rejection, the
+ * wallet keeps what was derived and found, and the same call continues from
+ * there.
+ *
+ * Rust reads the mnemonic at most once, when there first is an address to
+ * derive, and holds the seed until the search ends. A wallet that lacks no
+ * address, and whose addresses a pass of this session already looked at,
+ * costs neither a read of the mnemonic nor a request.
+ *
+ * It takes several network round trips, and can take minutes. `options.stop`
+ * ends it early, for a host that goes to the background; `lockWallet`,
+ * closing the manager, a JavaScript reload and `resetPlatformAddressSyncState`
+ * end it too, the last as `stopped` or `syncClosed`. On iOS `deleteWallet` and
+ * `removeIdentityFromDevice` are refused while a search of the manager runs:
+ * stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+ * search itself and waits for it, 30 seconds at most.
+ *
+ * Rejects on a manager opened without `storesPostQuantumAddresses: true`, and
+ * when the wallet is not loaded, the mnemonic cannot be read or is another
+ * wallet's, the store refuses what was derived or found, or a balance pass
+ * fails.
+ * iOS: `PlatformWalletManager.discoverP2pqkhAddresses(walletId:keyType:storage:stop:)`.
+ * Android: `PlatformWalletManager.discoverP2pqkhAddresses(walletId, keyType, stop)`.
+ */
+export function discoverPostQuantumAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  options: DiscoverPostQuantumAddressesOptions = {},
+): Promise<PostQuantumDiscovery> {
+  return runPostQuantumDiscovery(managerId, walletId, options);
 }
 
 /**
