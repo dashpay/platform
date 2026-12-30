@@ -69,7 +69,6 @@ mod tests {
     use crate::state_transition::batch_transition::share_set_price_transition::validate_structure::ShareSetPriceTransitionStructureValidation;
     use crate::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransitionV0;
     use assert_matches::assert_matches;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
 
     const OWNER: [u8; 32] = [1; 32];
     const CONTRACT: [u8; 32] = [3; 32];
@@ -89,13 +88,15 @@ mod tests {
 
     fn validate(transition: &ShareSetPriceTransition) -> SimpleConsensusValidationResult {
         transition
-            .validate_structure(Identifier::from(OWNER), &TEST_PLATFORM_V10)
+            .validate_structure(Identifier::from(OWNER), PlatformVersion::latest())
             .expect("expected the structure to be judged")
     }
 
     #[test]
     fn should_accept_the_smallest_and_the_largest_offer_and_a_withdrawal() {
-        let max_shares = TEST_PLATFORM_V10.system_limits.max_contract_fee_shares;
+        let max_shares = PlatformVersion::latest()
+            .system_limits
+            .max_contract_fee_shares;
         assert!(validate(&set_price(None)).is_valid());
         assert!(validate(&set_price(Some((1, 1)))).is_valid());
         assert!(validate(&set_price(Some((max_shares, 1)))).is_valid());
@@ -111,7 +112,9 @@ mod tests {
 
     #[test]
     fn should_refuse_an_offer_of_no_shares_or_of_more_than_a_contract_can_have() {
-        let max_shares = TEST_PLATFORM_V10.system_limits.max_contract_fee_shares;
+        let max_shares = PlatformVersion::latest()
+            .system_limits
+            .max_contract_fee_shares;
         for shares in [0, max_shares + 1, u32::MAX] {
             let result = validate(&set_price(Some((shares, 5))));
             assert_matches!(
@@ -141,7 +144,9 @@ mod tests {
 
     #[test]
     fn should_refuse_an_offer_that_costs_more_credits_than_there_are() {
-        let max_shares = TEST_PLATFORM_V10.system_limits.max_contract_fee_shares;
+        let max_shares = PlatformVersion::latest()
+            .system_limits
+            .max_contract_fee_shares;
         for (shares, price_per_share) in [
             // One credit above the most there are.
             (1, MAX_CREDITS + 1),
@@ -163,7 +168,8 @@ mod tests {
 
     #[test]
     fn should_refuse_a_set_price_as_not_active_where_fee_shares_are_not_selected() {
-        for protocol_version in [15, 16] {
+        // Every protocol version before 16, where fee shares start
+        for protocol_version in 1..16 {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             for transition in [set_price(Some((1, 1))), set_price(None)] {

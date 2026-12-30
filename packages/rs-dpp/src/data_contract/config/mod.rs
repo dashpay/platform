@@ -437,7 +437,7 @@ impl DataContractConfig {
 
     /// [`Self::version_to_read`] for a config that may also declare fee shares
     /// (`declares_fee_shares`: its `feeShares` is present and not null), which only version 3
-    /// carries either. The readers of this module ask it; no client assembles fee shares yet.
+    /// carries either. The readers of this module ask it.
     fn version_to_read_declaring(
         declares_roles: bool,
         declares_fee_shares: bool,

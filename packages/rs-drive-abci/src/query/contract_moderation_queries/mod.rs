@@ -307,8 +307,8 @@ pub(super) mod tests {
     use dpp::identifier::Identifier;
     use dpp::platform_value::platform_value;
     use dpp::tests::fixtures::get_data_contract_fixture;
-    use dpp::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
     use dpp::version::PlatformVersion;
+    use dpp::version::LATEST_VERSION;
     use drive::drive::contract::moderation::types::ContractTeamActionWrite;
     use drive::drive::Drive;
     use drive::util::batch::{ContractModerationOperationType, DriveOperation};
@@ -325,8 +325,8 @@ pub(super) mod tests {
     /// The reason [`warn`] gives.
     pub const WARNING_REASON: &str = "first strike";
 
-    /// The one version that selects fee shares. No network runs it.
-    pub const FEE_SHARES_PROTOCOL_VERSION: u32 = TEST_PROTOCOL_VERSION_10;
+    /// The latest protocol version, which selects fee shares.
+    pub const FEE_SHARES_PROTOCOL_VERSION: u32 = LATEST_VERSION;
 
     /// Stores a contract declaring fee shares, with one allocation per `(identity, shares)`.
     pub fn store_contract_with_fee_shares(

@@ -33,15 +33,14 @@ use dpp::fee::fee_result::FeeResult;
 use dpp::identifier::Identifier;
 use dpp::platform_value::platform_value;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::mocks::v10_test::TEST_PLATFORM_V10;
 use dpp::version::PlatformVersion;
 use grovedb::query_result_type::QueryResultType;
 use grovedb::{Element, PathQuery, Query};
 use std::collections::BTreeMap;
 
-/// The platform version that selects fee shares. No network runs it.
+/// The latest protocol version, which selects fee shares.
 fn fee_shares_version() -> &'static PlatformVersion {
-    &TEST_PLATFORM_V10
+    PlatformVersion::latest()
 }
 
 fn holder(byte: u8) -> Identifier {
@@ -422,20 +421,19 @@ fn should_cover_the_holdings_of_an_elected_contract_with_every_list_by_the_estim
 
 #[test]
 fn should_keep_no_fee_shares_tree_for_a_contract_declaring_none() {
-    for platform_version in [fee_shares_version(), PlatformVersion::latest()] {
-        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
-        let mut contract = ordinary_contract(platform_version);
-        apply(&drive, &contract, true, platform_version);
-        change(&mut contract, platform_version);
-        apply(&drive, &contract, true, platform_version);
+    let platform_version = fee_shares_version();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let mut contract = ordinary_contract(platform_version);
+    apply(&drive, &contract, true, platform_version);
+    change(&mut contract, platform_version);
+    apply(&drive, &contract, true, platform_version);
 
-        assert!(!has_fee_shares_tree(&drive, &contract, platform_version));
-        assert_eq!(
-            holding_of(&drive, &contract, holder(0x41), platform_version),
-            None
-        );
-        assert_eq!(paid_out(&drive, &contract, platform_version), None);
-    }
+    assert!(!has_fee_shares_tree(&drive, &contract, platform_version));
+    assert_eq!(
+        holding_of(&drive, &contract, holder(0x41), platform_version),
+        None
+    );
+    assert_eq!(paid_out(&drive, &contract, platform_version), None);
 }
 
 /// Fee shares may be added once, by an update, also to a contract stored with a version 2
@@ -553,8 +551,7 @@ fn should_leave_the_holdings_as_they_are_when_a_contract_with_fee_shares_is_upda
 
 /// A contract that declares no fee shares is written by generation 4 of the insertion exactly
 /// as by generation 3, which protocol version 15 runs: the same fee, estimated and applied, and
-/// the same state, for the creation and for an update. The same holds under the version that
-/// selects fee shares, whose own state differs from the latest version's from the start.
+/// the same state, for the creation and for an update.
 #[test]
 fn should_write_and_charge_an_ordinary_contract_as_before() {
     let run = |platform_version: &PlatformVersion| {
@@ -571,27 +568,22 @@ fn should_write_and_charge_an_ordinary_contract_as_before() {
         (fees, created, root_hash(&drive, platform_version))
     };
 
-    let mut fees_by_version = vec![];
-    for platform_version in [PlatformVersion::latest(), fee_shares_version()] {
-        assert_eq!(
-            platform_version
-                .drive
-                .methods
-                .contract
-                .insert
-                .insert_contract,
-            4
-        );
-        let mut generation_3 = platform_version.clone();
-        generation_3.drive.methods.contract.insert.insert_contract = 3;
+    let platform_version = fee_shares_version();
+    assert_eq!(
+        platform_version
+            .drive
+            .methods
+            .contract
+            .insert
+            .insert_contract,
+        4
+    );
+    let mut generation_3 = platform_version.clone();
+    generation_3.drive.methods.contract.insert.insert_contract = 3;
 
-        let before = run(&generation_3);
-        assert_eq!(run(platform_version), before);
-        assert!(before.0.iter().all(|fee| fee.storage_fee > 0));
-        fees_by_version.push(before.0);
-    }
-    // The two versions charge the same.
-    assert_eq!(fees_by_version[0], fees_by_version[1]);
+    let before = run(&generation_3);
+    assert_eq!(run(platform_version), before);
+    assert!(before.0.iter().all(|fee| fee.storage_fee > 0));
 }
 
 /// The fee shares tree holds no credits: creating it leaves the sum of all credits, which every
