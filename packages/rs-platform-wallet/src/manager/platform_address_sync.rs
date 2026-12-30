@@ -7,9 +7,13 @@ use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use dash_sdk::platform::address_sync::{AddressSyncConfig, AddressSyncResult};
+use dpp::identity::KeyType;
 use key_wallet::PlatformP2PKHAddress;
 
-use crate::wallet::PlatformAddressTag;
+use crate::wallet::platform_addresses::p2pqkh::P2pqkhDiscoveryPass;
+use crate::wallet::{
+    P2pqkhDiscovery, P2pqkhSeedResolver, PlatformAddressTag, P2PQKH_DISCOVERY_PASS_LIMIT,
+};
 
 use dash_async::ThreadRegistry;
 
@@ -238,11 +242,123 @@ impl PlatformAddressSyncManager {
         let wallet =
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
 
+        self.pass_over(&wallet).await
+    }
+
+    /// One balance pass over `wallet`, with the shared configuration. The caller holds the
+    /// turn.
+    async fn pass_over(
+        &self,
+        wallet: &PlatformWallet,
+    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
+    {
         let config = self.current_config();
         let synced = wallet.platform().sync_balances(config).await;
         // As after a pass of the loop, which may not be running.
         wallet.settle_open_operations().await;
         synced
+    }
+
+    /// Finds every `P2pqkh` address of the wallet that holds or held credits, in one call:
+    /// derives the addresses of `key_type` the wallet lacks, runs a balance pass over the
+    /// wallet, and does both again until a pass finds no further address used. What the wallet
+    /// lacks is what [`PlatformAddressWallet::p2pqkh_addresses_to_derive`] counts: in each
+    /// platform payment account, every address up to the gap limit past the highest used one.
+    ///
+    /// For a host to call once when a wallet is restored and each time it is unlocked. The
+    /// wallet keeps no seed and these addresses derive from the seed alone, so a balance pass
+    /// can mark an address used and cannot derive the ones past it. A wallet restored with more
+    /// used addresses than the gap limit would show a part of its credits until it was handed
+    /// its seed again, once for every further stretch. A host must not make up for that with a
+    /// loop of its own over [`PlatformAddressWallet::derive_p2pqkh_addresses`] and a sync.
+    ///
+    /// `seed` is asked for the wallet's seed at most once, when the search first has an address
+    /// to derive, and not at all when the wallet lacks none: a search of a wallet that is
+    /// complete reads no keychain. The search keeps the seed until it ends, across its passes,
+    /// and wipes it then.
+    ///
+    /// Each pass is one of the manager's: it takes the turn the background loop's passes and
+    /// [`Self::sync_wallet`] take, runs with the shared configuration, and covers the wallet's
+    /// `P2pkh` addresses too. A wallet whose states a pass of this session already made current
+    /// gets no pass, so a search that follows a sync and has nothing to derive asks the network
+    /// nothing. While another pass has the turn the search waits, and takes what that pass
+    /// found.
+    ///
+    /// The result says how the search ended, and only [`P2pqkhDiscoveryEnd::Complete`] says
+    /// that nothing is missing. One search runs for a wallet at a time; a second waits for the
+    /// first. [`PlatformAddressWallet::stop_p2pqkh_discovery`] ends it early, between two of
+    /// its steps.
+    ///
+    /// On a network that does not have the address type yet the addresses the wallet lacks are
+    /// derived, no pass runs, and the search ends as
+    /// [`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`].
+    ///
+    /// # Errors
+    ///
+    /// After every error the wallet keeps, and has stored, the addresses derived and the
+    /// balances found before it. The same call continues from there.
+    ///
+    /// - [`PlatformWalletError::WalletNotFound`] when no wallet is registered under
+    ///   `wallet_id`, or it was removed while the search ran.
+    /// - [`PlatformWalletError::P2pqkhAddressStorageUnsupported`],
+    ///   [`PlatformWalletError::KeyDerivation`] for a key type no such address may use, and
+    ///   [`PlatformWalletError::AccountNotFound`], as
+    ///   [`PlatformAddressWallet::p2pqkh_addresses_to_derive`] returns them. The seed is not
+    ///   asked for.
+    /// - The error of `seed` when it could not produce the seed.
+    /// - [`PlatformWalletError::SeedMismatch`], [`PlatformWalletError::PersisterStore`] and the
+    ///   other errors of [`PlatformAddressWallet::derive_p2pqkh_addresses`].
+    /// - The error of a balance pass that failed ([`PlatformAddressWallet::sync_balances`]),
+    ///   and the SDK's error when the network's protocol version could not be asked.
+    /// - [`PlatformWalletError::AddressSync`] when other passes kept the turn for two minutes.
+    ///
+    /// [`PlatformAddressWallet::p2pqkh_addresses_to_derive`]: crate::wallet::PlatformAddressWallet::p2pqkh_addresses_to_derive
+    /// [`PlatformAddressWallet::derive_p2pqkh_addresses`]: crate::wallet::PlatformAddressWallet::derive_p2pqkh_addresses
+    /// [`PlatformAddressWallet::stop_p2pqkh_discovery`]: crate::wallet::PlatformAddressWallet::stop_p2pqkh_discovery
+    /// [`PlatformAddressWallet::sync_balances`]: crate::wallet::PlatformAddressWallet::sync_balances
+    /// [`P2pqkhDiscoveryEnd::Complete`]: crate::wallet::P2pqkhDiscoveryEnd::Complete
+    /// [`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`]: crate::wallet::P2pqkhDiscoveryEnd::NetworkWithoutAddressType
+    pub async fn discover_p2pqkh_addresses(
+        &self,
+        wallet_id: &WalletId,
+        key_type: KeyType,
+        seed: P2pqkhSeedResolver<'_>,
+    ) -> Result<P2pqkhDiscovery, PlatformWalletError> {
+        let wallet = {
+            let wallets = self.wallets.load();
+            wallets.get(wallet_id).cloned()
+        };
+        let wallet =
+            wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
+        wallet
+            .platform()
+            .discover_p2pqkh_addresses_with(
+                key_type,
+                seed,
+                P2PQKH_DISCOVERY_PASS_LIMIT,
+                async || {
+                    let _permit = match self.sync.admit() {
+                        Admission::Admitted(permit) => permit,
+                        Admission::Busy => return Ok(P2pqkhDiscoveryPass::Busy),
+                        Admission::Closed => return Ok(P2pqkhDiscoveryPass::Closed),
+                    };
+                    self.pass_over(&wallet).await?;
+                    Ok(P2pqkhDiscoveryPass::Ran)
+                },
+            )
+            .await
+    }
+
+    /// Stops the search for the `P2pqkh` addresses of the wallet registered under `wallet_id`
+    /// that is running, and any that waits behind it
+    /// ([`PlatformAddressWallet::stop_p2pqkh_discovery`]). Does nothing when no wallet is
+    /// registered under the id.
+    ///
+    /// [`PlatformAddressWallet::stop_p2pqkh_discovery`]: crate::wallet::PlatformAddressWallet::stop_p2pqkh_discovery
+    pub fn stop_p2pqkh_discovery(&self, wallet_id: &WalletId) {
+        if let Some(wallet) = self.wallets.load().get(wallet_id) {
+            wallet.platform().stop_p2pqkh_discovery();
+        }
     }
 }
 

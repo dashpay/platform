@@ -3,10 +3,11 @@
 //! `*_with_mnemonic_resolver` spends of `platform-wallet-ffi`: the list, the
 //! balance, the addresses awaiting storage, the receive address, how many to
 //! derive, the derive, the refresh, the transfer, the withdrawals and their
-//! preflights.
+//! preflights. The search for the wallet's addresses and its stop
+//! (`platform_wallet_manager_*_p2pqkh_discovery`) take the manager's handle.
 //!
-//! Which addresses exist, which one is offered, how many are missing, which
-//! inputs pay and the fee are all `platform-wallet`'s. This module narrows the
+//! Which addresses exist, which one is offered, how many are missing, when
+//! more are derived, which inputs pay and the fee are all `platform-wallet`'s. This module narrows the
 //! JVM values to the FFI widths (refusing a value out of range), runs each
 //! call against a transient platform-address handle and copies the results,
 //! each address in the forms Rust writes it out
@@ -18,6 +19,7 @@ use crate::destinations::{
     credit_destinations, decode_rows, parse_destination_credit_rows, DestinationCreditRow,
 };
 use crate::dpns_marketplace::read_cstring;
+use crate::manager_snapshots::read_wallet_id;
 use crate::platform_address_amounts::{
     amount_preflight_json, json_long, non_negative_u32, non_negative_u64, preflight_message,
     serialize_to_jstring, with_address_wallet,
@@ -31,9 +33,10 @@ use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWallet
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use platform_wallet_ffi::{
-    InputSelectionType, P2pqkhBalanceFFI, PlatformAddressDestinationCreditFFI,
-    WithdrawalAmountPreflightFFI, WithdrawalPreflightFFI, PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT,
-    PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE, PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN,
+    InputSelectionType, P2pqkhBalanceFFI, P2pqkhDiscoveryEndFFI, P2pqkhDiscoveryFFI,
+    PlatformAddressDestinationCreditFFI, WithdrawalAmountPreflightFFI, WithdrawalPreflightFFI,
+    PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT, PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE,
+    PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN,
 };
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use serde::Serialize;
@@ -75,6 +78,26 @@ struct RecordJson {
     /// `null` until a proof has spoken for the address.
     funds: Option<FundsJson>,
     is_used: bool,
+}
+
+/// What a search for the wallet's P2PQKH addresses did and how it ended.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveryJson {
+    /// How the search ended: the number of its `P2pqkhDiscoveryEndFFI`.
+    end: u32,
+    /// How many addresses the search derived and stored.
+    derived: i64,
+    /// How many balance passes the search ran.
+    passes: u32,
+}
+
+fn discovery_json(discovery: &P2pqkhDiscoveryFFI) -> Result<DiscoveryJson, String> {
+    Ok(DiscoveryJson {
+        end: discovery.end as u32,
+        derived: json_long(discovery.derived, "derived")?,
+        passes: discovery.passes,
+    })
 }
 
 /// The full-balance preflight with P2PQKH addresses counted.
@@ -464,6 +487,79 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_derive(
             };
             json_or_throw(env, rows)
         })
+    })
+}
+
+/// `P2pqkhNative.discover(managerHandle, walletId, keyType, resolverHandle):
+/// String`: find every P2PQKH address of the wallet that holds or held
+/// credits, in one call. Rust derives what the wallet lacks, runs balance
+/// passes until one finds no further address used, and reads the mnemonic
+/// through `resolverHandle` at most once, only when an address is missing.
+/// Returns `{end, derived, passes}`, `end` being the number of the search's
+/// `P2pqkhDiscoveryEndFFI`: only `1` (complete) says that nothing is
+/// missing. Blocks for the search; Kotlin calls it off the main thread.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    key_type: jint,
+    resolver_handle: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(key_type) = key_type_byte(env, key_type) else {
+            return ptr::null_mut();
+        };
+        let Some(wallet_id) = read_wallet_id(env, &wallet_id) else {
+            return ptr::null_mut();
+        };
+        if resolver_handle == 0 {
+            throw_sdk_exception(env, 1, "resolverHandle must not be 0");
+            return ptr::null_mut();
+        }
+        let mut discovery = P2pqkhDiscoveryFFI {
+            derived: 0,
+            passes: 0,
+            end: P2pqkhDiscoveryEndFFI::NotEnded,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_discover_p2pqkh_addresses(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                key_type,
+                resolver_handle as *mut MnemonicResolverHandle,
+                &mut discovery,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        serialize_to_jstring(env, discovery_json(&discovery))
+    })
+}
+
+/// `P2pqkhNative.stopDiscovery(managerHandle, walletId)`: stop the search
+/// for the wallet's P2PQKH addresses that is running, and any that waits
+/// behind it. Returns at once; the search returns before its next step.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_stopDiscovery(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wallet_id) = read_wallet_id(env, &wallet_id) else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_stop_p2pqkh_discovery(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+            )
+        };
+        let _ = take_pwffi_error(env, result);
     })
 }
 
@@ -898,6 +994,43 @@ mod tests {
         ] {
             assert!(text.contains(field), "{field} missing from {text}");
         }
+    }
+
+    #[test]
+    fn should_name_the_discovery_fields_kotlin_reads_and_number_its_end() {
+        let complete = discovery_json(&P2pqkhDiscoveryFFI {
+            derived: 32,
+            passes: 3,
+            end: P2pqkhDiscoveryEndFFI::Complete,
+        })
+        .expect("fits");
+        assert_eq!(
+            serde_json::to_string(&complete).expect("serializable"),
+            r#"{"end":1,"derived":32,"passes":3}"#
+        );
+        for (end, number) in [
+            (P2pqkhDiscoveryEndFFI::NotEnded, 0),
+            (P2pqkhDiscoveryEndFFI::Complete, 1),
+            (P2pqkhDiscoveryEndFFI::NetworkWithoutAddressType, 2),
+            (P2pqkhDiscoveryEndFFI::Unresolved, 3),
+            (P2pqkhDiscoveryEndFFI::PassLimit, 4),
+            (P2pqkhDiscoveryEndFFI::Stopped, 5),
+            (P2pqkhDiscoveryEndFFI::SyncClosed, 6),
+        ] {
+            let json = discovery_json(&P2pqkhDiscoveryFFI {
+                derived: 0,
+                passes: 0,
+                end,
+            })
+            .expect("fits");
+            assert_eq!(json.end, number);
+        }
+        let too_many = discovery_json(&P2pqkhDiscoveryFFI {
+            derived: u64::MAX,
+            passes: 0,
+            end: P2pqkhDiscoveryEndFFI::Complete,
+        });
+        assert!(too_many.is_err());
     }
 
     #[test]

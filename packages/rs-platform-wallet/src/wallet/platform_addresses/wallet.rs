@@ -26,7 +26,9 @@ use crate::wallet::platform_wallet::WalletId;
 
 use crate::wallet::persister::WalletPersister;
 
-use super::p2pqkh::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash};
+use super::p2pqkh::{
+    P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhDiscoveryControl,
+};
 use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::platform::address_sync::AddressProvider;
@@ -78,6 +80,9 @@ pub struct PlatformAddressWallet {
     /// when it succeeds. Read and written through [`Self::p2pqkh_unstored`], never held across an
     /// `.await`.
     pub(crate) p2pqkh_unstored: Arc<SyncMutex<BTreeSet<P2pqkhAddressHash>>>,
+    /// What the searches for the wallet's `P2pqkh` addresses share
+    /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`).
+    pub(crate) p2pqkh_discovery: Arc<P2pqkhDiscoveryControl>,
     pub(crate) ledger: Arc<WalletLedger>,
 }
 
@@ -113,6 +118,7 @@ impl PlatformAddressWallet {
             persister,
             p2pqkh: Arc::new(SyncRwLock::new(P2pqkhAddressBook::default())),
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
+            p2pqkh_discovery: Arc::default(),
             ledger,
         }
     }

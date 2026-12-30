@@ -97,6 +97,8 @@
     "platform_address_wallet_derive_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_wallet_manager_discover_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_manager_stop_p2pqkh_discovery": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
     "platform_address_wallet_transfer_typed_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/transfer.rs",
     "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
@@ -6569,6 +6571,68 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/util/OwnPlatformAddressesTest.kt",
           "id": "should show the post-quantum address with the classical one retired",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests 'org.dashfoundation.example.util.OwnPlatformAddressesTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.discover_p2pqkh",
+      "title": "Find every post-quantum (P2PQKH) Platform address of a wallet in one call: derive what is missing and sync until nothing is",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_manager_discover_p2pqkh_addresses",
+        "platform_wallet_manager_stop_p2pqkh_discovery"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets",
+        "platform_p2pqkh_addresses",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The C exports exist (platform_wallet_manager_discover_p2pqkh_addresses, platform_wallet_manager_stop_p2pqkh_discovery) and the Swift SDK does not wrap them yet. SwiftExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesView. The wrapper and the calls at restore and at unlock are the next pull request of the series."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "rs-unified-sdk-jni exports P2pqkhNative.discover and P2pqkhNative.stopDiscovery (platform_address_p2pqkh.rs) and the Kotlin SDK declares and wraps neither yet. KotlinExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesScreen. The wrapper and the calls at restore and at unlock follow the Swift pull request of the series."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/scan_model_tests/discovery.rs",
+          "id": "should_find_every_used_address_of_a_restored_wallet_in_one_search",
+          "command": "RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib scan_model_tests::discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/scan_model_tests/discovery.rs",
+          "id": "should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there",
+          "command": "RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib scan_model_tests::discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+          "id": "should_derive_what_the_wallet_lacks_from_the_resolved_seed_and_say_how_it_ended",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh_discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/platform_address_p2pqkh.rs",
+          "id": "should_name_the_discovery_fields_kotlin_reads_and_number_its_end",
+          "command": "cargo test -p rs-unified-sdk-jni --lib platform_address_p2pqkh",
           "covers_restart": false
         }
       ]

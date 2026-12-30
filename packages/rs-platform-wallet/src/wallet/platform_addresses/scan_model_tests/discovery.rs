@@ -1,0 +1,718 @@
+//! The search for a wallet's `P2pqkh` addresses, against the model of the chain: it derives what
+//! the wallet lacks and runs passes until a pass leaves nothing missing.
+
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::wallet::platform_addresses::p2pqkh::{
+    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryPass, P2PQKH_DISCOVERY_PASS_LIMIT,
+    P2PQKH_GAP_LIMIT,
+};
+use crate::WalletResult;
+
+const KEY_TYPE: KeyType = DEFAULT_P2PQKH_KEY_TYPE;
+const GAP: usize = P2PQKH_GAP_LIMIT as usize;
+const CREDITS: u64 = 1_000;
+
+fn address_at(address_index: u32) -> P2pqkhAddressHash {
+    let branch = P2pqkhAddressBranch::new(0, KEY_TYPE);
+    derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, branch.slot(address_index)).unwrap()
+}
+
+/// A chain on which the first `used` addresses of account 0 were each paid [`CREDITS`].
+fn chain_with_used(used: u32) -> Chain {
+    let mut chain = Chain {
+        tip: 10,
+        ..Default::default()
+    };
+    for address_index in 0..used {
+        pay(&mut chain, address_at(address_index), CREDITS);
+    }
+    chain
+}
+
+/// One balance pass over `wallet`, answered by `chain` as `plan` says.
+async fn pass(
+    wallet: &PlatformWallet,
+    chain: &Chain,
+    plan: Plan,
+) -> WalletResult<P2pqkhDiscoveryPass> {
+    wallet
+        .platform()
+        .run_pass(None, async |provider, config, last_scan| {
+            pass_over(chain, NOW, plan, provider, config, last_scan).await
+        })
+        .await?;
+    Ok(P2pqkhDiscoveryPass::Ran)
+}
+
+/// A resolver of the wallet's seed that counts how often it is asked.
+fn counting_seed(asked: &AtomicUsize) -> impl Fn() -> WalletResult<Zeroizing<[u8; 64]>> + '_ {
+    move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(Zeroizing::new(seed()))
+    }
+}
+
+fn no_seed() -> WalletResult<Zeroizing<[u8; 64]>> {
+    panic!("the search has no address to derive and must not ask for the seed")
+}
+
+async fn no_pass() -> WalletResult<P2pqkhDiscoveryPass> {
+    panic!("the search must not ask for a balance pass")
+}
+
+/// A search over `chain` in which every pass goes as `plan` says.
+async fn search(
+    wallet: &PlatformWallet,
+    chain: &Chain,
+    plan: Plan,
+    seed: &(dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync),
+) -> WalletResult<P2pqkhDiscovery> {
+    wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(KEY_TYPE, seed, P2PQKH_DISCOVERY_PASS_LIMIT, async || {
+            pass(wallet, chain, plan).await
+        })
+        .await
+}
+
+fn used_addresses(wallet: &PlatformWallet) -> usize {
+    let addresses = wallet.platform().p2pqkh_addresses();
+    addresses.iter().filter(|record| record.used).count()
+}
+
+/// The case found in QA: a wallet restored from its phrase starts with 20 addresses, and 32 of
+/// its addresses were paid. One search finds them all.
+#[tokio::test]
+async fn should_find_every_used_address_of_a_restored_wallet_in_one_search() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+
+    // 20 more past index 19, then 12 more past index 31; the third pass finds none used.
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 32,
+            passes: 3,
+        }
+    );
+    assert!(found.is_complete());
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the seed is read once");
+    assert_eq!(platform.p2pqkh_addresses().len(), 32 + GAP);
+    assert_eq!(used_addresses(&wallet), 32);
+    let balance = platform.p2pqkh_balance();
+    assert_eq!(balance.proven, 32 * CREDITS);
+    assert!(balance.is_complete());
+    assert_eq!(
+        platform.p2pqkh_addresses_to_derive(KEY_TYPE).await.unwrap(),
+        0
+    );
+    assert!(follows_changes(&wallet).await);
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+}
+
+#[tokio::test]
+async fn should_go_on_for_as_long_as_each_pass_finds_a_further_address_used() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(70);
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+    // Three passes each let it derive 20 more, the fourth 10 more, and the fifth finds none.
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 70,
+            passes: 5,
+        }
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_balance().proven, 70 * CREDITS);
+}
+
+#[tokio::test]
+async fn should_ask_for_no_seed_and_no_pass_once_nothing_is_missing() {
+    let (wallet, _store) = registered_wallet().await;
+    let chain = chain_with_used(0);
+
+    // No address is used: one pass looks at the first 20, and no seed is needed.
+    let first = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        first,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 0,
+            passes: 1,
+        }
+    );
+
+    // The states are current and nothing is missing: the next search asks nothing at all.
+    let again = wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &no_seed, P2PQKH_DISCOVERY_PASS_LIMIT, no_pass)
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        again,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 0,
+            passes: 0,
+        }
+    );
+}
+
+#[tokio::test]
+async fn should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    let asked = AtomicUsize::new(0);
+    let seed = counting_seed(&asked);
+
+    let passes = AtomicUsize::new(0);
+    let failed = platform
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, P2PQKH_DISCOVERY_PASS_LIMIT, async || {
+            let plan = Plan {
+                fails: passes.fetch_add(1, Ordering::SeqCst) == 1,
+                ..Default::default()
+            };
+            pass(&wallet, &chain, plan).await
+        })
+        .await;
+    assert!(failed.is_err(), "the second pass failed: {failed:?}");
+
+    // The first pass's finds and the addresses derived after it are held and stored.
+    assert_eq!(platform.p2pqkh_addresses().len(), 2 * GAP);
+    assert_eq!(used_addresses(&wallet), GAP);
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+    assert!(
+        !platform.p2pqkh_balance().is_complete(),
+        "the addresses no pass looked at do not read as empty"
+    );
+
+    let found = search(&wallet, &chain, Plan::default(), &seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 12,
+            passes: 2,
+        }
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 32 * CREDITS);
+}
+
+#[tokio::test]
+async fn should_end_as_unresolved_when_passes_keep_leaving_a_state_unknown() {
+    let (wallet, _store) = registered_wallet().await;
+    let chain = chain_with_used(0);
+    let unresolved = Plan {
+        unresolved: Some(0),
+        ..Default::default()
+    };
+
+    let found = search(&wallet, &chain, unresolved, &no_seed)
+        .await
+        .expect("the passes end well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Unresolved,
+            derived: 0,
+            passes: 3,
+        }
+    );
+    assert!(!found.is_complete());
+    assert!(!follows_changes(&wallet).await);
+}
+
+/// A state the wallet read from its store says what an address held when it was written, not
+/// what it holds now: a pass that leaves such an address unresolved has not looked at it.
+#[tokio::test]
+async fn should_not_read_as_complete_while_a_stored_state_was_not_looked_at_again() {
+    let (wallet, _store) = registered_wallet().await;
+    let chain = chain_with_used(0);
+    let found = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+
+    // The wallet starts again and holds a state for every address, from its store.
+    let stored = held_by(&wallet).await;
+    restart(&wallet, &stored).await;
+    assert!(wallet.platform().p2pqkh_balance().is_complete());
+
+    let unresolved = Plan {
+        unresolved: Some(0),
+        ..Default::default()
+    };
+    let found = search(&wallet, &chain, unresolved, &no_seed)
+        .await
+        .expect("the passes end well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Unresolved);
+    assert_eq!(found.passes, 3);
+}
+
+#[tokio::test]
+async fn should_finish_when_a_later_pass_resolves_what_an_earlier_one_left_unknown() {
+    let (wallet, _store) = registered_wallet().await;
+    let chain = chain_with_used(0);
+
+    let passes = AtomicUsize::new(0);
+    let found = wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || {
+                let first = passes.fetch_add(1, Ordering::SeqCst) == 0;
+                let plan = Plan {
+                    unresolved: first.then_some(0),
+                    ..Default::default()
+                };
+                pass(&wallet, &chain, plan).await
+            },
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 0,
+            passes: 2,
+        }
+    );
+}
+
+#[tokio::test]
+async fn should_stop_at_the_pass_limit_and_not_read_as_complete() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    let asked = AtomicUsize::new(0);
+    let seed = counting_seed(&asked);
+
+    let found = platform
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, 1, async || {
+            pass(&wallet, &chain, Plan::default()).await
+        })
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::PassLimit,
+            derived: GAP,
+            passes: 1,
+        }
+    );
+    assert!(!found.is_complete());
+    assert!(!platform.p2pqkh_balance().is_complete());
+
+    let rest = search(&wallet, &chain, Plan::default(), &seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(rest.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(platform.p2pqkh_balance().proven, 32 * CREDITS);
+}
+
+#[tokio::test]
+async fn should_stop_before_its_next_step_when_asked_and_keep_what_it_found() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    let asked = AtomicUsize::new(0);
+    let seed = counting_seed(&asked);
+
+    // Asked while no search runs, it stops none.
+    platform.stop_p2pqkh_discovery();
+
+    let stopped = platform
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, P2PQKH_DISCOVERY_PASS_LIMIT, async || {
+            let ran = pass(&wallet, &chain, Plan::default()).await;
+            platform.stop_p2pqkh_discovery();
+            ran
+        })
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        stopped,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Stopped,
+            derived: 0,
+            passes: 1,
+        }
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        used_addresses(&wallet),
+        GAP,
+        "the pass under way was recorded"
+    );
+
+    let found = search(&wallet, &chain, Plan::default(), &seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(found.derived, 32);
+}
+
+#[tokio::test]
+async fn should_begin_no_pass_once_asked_to_stop_while_it_derived() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    // A wallet that holds none of its addresses yet, so the search starts by deriving.
+    *platform.p2pqkh_book_mut() = P2pqkhAddressBook::default();
+
+    let stop_then_give_the_seed = || {
+        platform.stop_p2pqkh_discovery();
+        Ok(Zeroizing::new(seed()))
+    };
+    let stopped = platform
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &stop_then_give_the_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            no_pass,
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        stopped,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Stopped,
+            derived: GAP,
+            passes: 0,
+        }
+    );
+    // What it derived before it stopped is held and stored.
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+}
+
+#[tokio::test]
+async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_too() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(0);
+
+    let release = Notify::new();
+    let passes_of_the_second = AtomicUsize::new(0);
+    let first = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            release.notified().await;
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let second = platform.discover_p2pqkh_addresses_with(
+        KEY_TYPE,
+        &no_seed,
+        P2PQKH_DISCOVERY_PASS_LIMIT,
+        async || {
+            passes_of_the_second.fetch_add(1, Ordering::SeqCst);
+            pass(&wallet, &chain, Plan::default()).await
+        },
+    );
+    let stop_then_release = async {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            passes_of_the_second.load(Ordering::SeqCst),
+            0,
+            "the second search waits for the first"
+        );
+        platform.stop_p2pqkh_discovery();
+        release.notify_one();
+    };
+
+    let (first, second, ()) = tokio::join!(first, second, stop_then_release);
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.end, P2pqkhDiscoveryEnd::Stopped);
+    assert_eq!(first.passes, 1);
+    assert_eq!(second.end, P2pqkhDiscoveryEnd::Stopped);
+    assert_eq!(second.passes, 0);
+    assert_eq!(passes_of_the_second.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(0);
+
+    let asked_for_a_turn = AtomicUsize::new(0);
+    let found = platform
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || {
+                if asked_for_a_turn.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Ok(P2pqkhDiscoveryPass::Busy);
+                }
+                pass(&wallet, &chain, Plan::default()).await
+            },
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(found.passes, 1, "a turn it did not get is no pass");
+    assert_eq!(asked_for_a_turn.load(Ordering::SeqCst), 3);
+
+    let (wallet, _store) = registered_wallet().await;
+    let closed = wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || Ok(P2pqkhDiscoveryPass::Closed),
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        closed,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::SyncClosed,
+            derived: 0,
+            passes: 0,
+        }
+    );
+}
+
+/// Another pass, the background loop's, may run between two steps of a search and find what
+/// the search was looking for. The search takes it: it derives past the address that pass
+/// found used, and ends once nothing is missing.
+#[tokio::test]
+async fn should_take_what_a_pass_of_another_caller_found_while_it_waited() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(32);
+    let asked = AtomicUsize::new(0);
+    let seed = counting_seed(&asked);
+
+    let found = platform
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &seed, P2PQKH_DISCOVERY_PASS_LIMIT, async || {
+            // The turn is another's, whose pass runs over the wallet meanwhile.
+            pass(&wallet, &chain, Plan::default()).await?;
+            Ok(P2pqkhDiscoveryPass::Busy)
+        })
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 32,
+            passes: 0,
+        }
+    );
+    assert_eq!(platform.p2pqkh_balance().proven, 32 * CREDITS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_fail_when_other_passes_keep_the_turn() {
+    let (wallet, _store) = registered_wallet().await;
+    let began = tokio::time::Instant::now();
+
+    let refused = wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || Ok(P2pqkhDiscoveryPass::Busy),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::AddressSync(_))),
+        "{refused:?}"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn should_refuse_a_seed_of_another_wallet_and_the_failure_of_the_seed_s_source() {
+    let (wallet, _store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(1);
+
+    let unreadable = || {
+        Err(PlatformWalletError::KeyDerivation(
+            "the keychain is locked".to_string(),
+        ))
+    };
+    let refused = search(&wallet, &chain, Plan::default(), &unreadable).await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::KeyDerivation(_))),
+        "{refused:?}"
+    );
+
+    let foreign = || Ok(Zeroizing::new([7u8; 64]));
+    let refused = search(&wallet, &chain, Plan::default(), &foreign).await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::SeedMismatch { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        platform.p2pqkh_addresses().len(),
+        GAP,
+        "nothing was derived"
+    );
+    assert_eq!(
+        platform.p2pqkh_addresses_to_derive(KEY_TYPE).await.unwrap(),
+        1,
+        "the pass before the refusal marked the address used, and the wallet says it lacks one"
+    );
+}
+
+#[tokio::test]
+async fn should_derive_and_run_no_pass_on_a_network_without_the_address_type() {
+    let since = PlatformAddress::P2pqkh(Default::default()).initial_protocol_version();
+    let (_, wallet, _store) =
+        registered_wallet_and_manager_on(cold_mock_sdk_on_network_at(since - 1)).await;
+    let platform = wallet.platform();
+
+    // The wallet holds the addresses it derived when it was registered: nothing to do.
+    let dormant = platform
+        .discover_p2pqkh_addresses_with(KEY_TYPE, &no_seed, P2PQKH_DISCOVERY_PASS_LIMIT, no_pass)
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        dormant,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::NetworkWithoutAddressType,
+            derived: 0,
+            passes: 0,
+        }
+    );
+    assert!(!dormant.is_complete());
+
+    // A wallet that holds none, as one registered on a host that did not store them yet, is
+    // handed them ahead of the network.
+    *platform.p2pqkh_book_mut() = P2pqkhAddressBook::default();
+    let asked = AtomicUsize::new(0);
+    let derived = platform
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &counting_seed(&asked),
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            no_pass,
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        derived,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::NetworkWithoutAddressType,
+            derived: GAP,
+            passes: 0,
+        }
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+}
+
+#[tokio::test]
+async fn should_take_the_manager_s_turn_for_a_pass_and_run_none_while_the_sync_is_closed() {
+    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let sync = manager.platform_address_sync();
+
+    let unknown = sync
+        .discover_p2pqkh_addresses(&[9u8; 32], KEY_TYPE, &no_seed)
+        .await;
+    assert!(
+        matches!(unknown, Err(PlatformWalletError::WalletNotFound(_))),
+        "{unknown:?}"
+    );
+
+    let quiesced = sync.quiesce_held().await.expect("no pass is in flight");
+    let closed = sync
+        .discover_p2pqkh_addresses(&wallet.wallet_id(), KEY_TYPE, &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        closed,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::SyncClosed,
+            derived: 0,
+            passes: 0,
+        }
+    );
+    assert!(!sync.is_syncing(), "the turn was given back");
+    drop(quiesced);
+}
+
+#[tokio::test]
+async fn should_stop_a_search_through_the_manager_by_the_wallet_s_id() {
+    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let sync = manager.platform_address_sync();
+    let chain = chain_with_used(0);
+
+    // No wallet under the id: nothing happens.
+    sync.stop_p2pqkh_discovery(&[9u8; 32]);
+
+    let stopped = wallet
+        .platform()
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || {
+                let ran = pass(&wallet, &chain, Plan::default()).await;
+                sync.stop_p2pqkh_discovery(&wallet.wallet_id());
+                ran
+            },
+        )
+        .await
+        .expect("the search ends well");
+    // The one pass left nothing missing, and the search was told to stop before it could say
+    // so: it does not claim an end it did not reach.
+    assert_eq!(stopped.end, P2pqkhDiscoveryEnd::Stopped);
+    assert_eq!(stopped.passes, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_wait_for_the_manager_s_turn_while_another_pass_has_it() {
+    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let sync = manager.platform_address_sync();
+    assert!(sync.wedge_sync_slot_for_test());
+
+    let refused = sync
+        .discover_p2pqkh_addresses(&wallet.wallet_id(), KEY_TYPE, &no_seed)
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::AddressSync(_))),
+        "{refused:?}"
+    );
+    assert!(sync.is_syncing(), "the other pass still has the turn");
+    sync.release_sync_slot_for_test();
+}

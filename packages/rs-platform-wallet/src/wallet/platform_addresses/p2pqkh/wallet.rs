@@ -311,7 +311,8 @@ impl PlatformAddressWallet {
 
     /// How many `P2pqkh` addresses of `key_type` the wallet should hold and does not: the
     /// addresses [`Self::derive_p2pqkh_addresses`] would derive. Above zero, the wallet needs
-    /// its seed to offer a receive address or to find what its further addresses hold.
+    /// its seed to offer a receive address or to find what its further addresses hold, and
+    /// the credits it shows for these addresses may be a part of what it owns.
     ///
     /// The count does not depend on the network's protocol version: a wallet on a network
     /// that does not have the address type yet lacks the same addresses, and may be handed
@@ -349,8 +350,12 @@ impl PlatformAddressWallet {
     /// of another key type the wallet already holds addresses of is completed too.
     ///
     /// The wallet keeps no seed once it is registered, and these addresses derive from the seed
-    /// alone, so this is how it comes by more of them: its host calls it whenever it has the seed
-    /// at hand, at unlock or before a spend. An address derived here has no proven state yet.
+    /// alone, so this is how it comes by more of them. An address derived here has no proven state
+    /// yet, and only a balance pass shows whether it was used and calls for further ones. A host
+    /// does not make that round itself: when a wallet is restored and when it is unlocked it calls
+    /// `PlatformAddressSyncManager::discover_p2pqkh_addresses`, which derives and looks until
+    /// nothing is missing. This call is for a host that needs an address now, as before it shows
+    /// one to receive at.
     ///
     /// Nothing is asked of the network, whatever protocol version it runs: on one that does
     /// not have the address type yet the addresses derived here are held and stored, and stay
@@ -1060,7 +1065,7 @@ impl PlatformAddressWallet {
         }
     }
 
-    async fn platform_payment_accounts(
+    pub(super) async fn platform_payment_accounts(
         &self,
     ) -> WalletResult<(Network, Vec<(u32, ExtendedPubKey)>)> {
         let state = self.ledger.read().await.map_err(|_| {
@@ -1080,7 +1085,7 @@ impl PlatformAddressWallet {
         Ok((wallet.network, accounts))
     }
 
-    fn p2pqkh_branches(
+    pub(super) fn p2pqkh_branches(
         &self,
         key_type: KeyType,
         accounts: &[(u32, ExtendedPubKey)],
