@@ -83,6 +83,19 @@ impl OlderRequestAskedFor {
     }
 }
 
+/// A private contact request that was asked for, with what the wallet had sent its recipient by then
+/// (`PlatformWallet::ask_for_private_contact_request`).
+///
+/// A send needs the wallet's seed, which a host may wait for, as for an unlock. It asks first: a
+/// request that another call sends during that wait is the answer then, and not paid for again.
+#[cfg(feature = "shielded")]
+#[derive(Debug)]
+pub struct AskedContactRequest {
+    pub(crate) sender: Identifier,
+    pub(crate) recipient: Identifier,
+    pub(crate) asked_for: OlderRequestAskedFor,
+}
+
 /// What a call asks for whose recipient is not known yet, as from a scanned code
 /// ([`DashPayView::older_requests_before`]).
 pub(super) struct OlderRequestsBefore {
@@ -110,10 +123,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         recipient: &Identifier,
         intent: ContactRequestIntent,
     ) -> WalletResult<OlderRequestAskedFor> {
-        Ok(self
-            .older_requests_before(sender, intent)
-            .await?
-            .asked_for(recipient))
+        Ok(match intent {
+            ContactRequestIntent::First => OlderRequestAskedFor::First,
+            ContactRequestIntent::Again => OlderRequestAskedFor::Again {
+                sent_before: self
+                    .core
+                    .ledger()
+                    .read()
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?
+                    .identity_manager
+                    .managed_identity(sender)
+                    .and_then(|managed| managed.dashpay().outgoing_request(recipient))
+                    .cloned(),
+            },
+        })
     }
 
     /// The same for a call that has to find out who the recipient is.
@@ -149,41 +173,57 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(OlderRequestsBefore { intent, sent })
     }
 
-    /// Whether the public request the wallet tracks as sent from `sender` to `recipient` carries a
-    /// shielded address. A host may not keep that field of a request it stored, so where the tracked
-    /// one has none, the document is read. An error where that finds none: nothing says then what the
-    /// request carried.
-    pub(super) async fn sent_request_carries_shielded_address(
+    /// Refuses a request without a shielded address, of either kind, that would take the place of a
+    /// public one with ([`PlatformWalletError::ShieldedNotBound`]): the contact puts the new one in
+    /// the place of the one before it, and would lose the address that one gave. So could a restored
+    /// or second install without its shielded side.
+    ///
+    /// A host may not keep that field of a request it stored, so where the tracked one has none, the
+    /// document is read. Refused too where that finds none: nothing says then what the request
+    /// carried. A request that answers the call by now is left to the last look at it.
+    pub(super) async fn refuse_dropping_the_shielded_address(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
-    ) -> WalletResult<bool> {
+        asked_for: &OlderRequestAskedFor,
+    ) -> WalletResult<()> {
         let tracked = self
             .core
             .ledger()
             .read()
-            .await?
+            .await
+            .map_err(|_| {
+                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+            })?
             .identity_manager
             .managed_identity(sender)
             .and_then(|managed| managed.dashpay().outgoing_request(recipient))
-            .filter(|sent| !sent.came_privately() && !sent.came_through_key_exchange())
+            .filter(|sent| {
+                !sent.came_privately()
+                    && !sent.came_through_key_exchange()
+                    && !asked_for.is_answered_by(sent)
+            })
             .cloned();
         let Some(tracked) = tracked else {
-            return Ok(false);
+            return Ok(());
         };
-        if tracked.encrypted_shielded_address.is_some() {
-            return Ok(true);
+        let carried = tracked.encrypted_shielded_address.is_some() || {
+            let (document, _) = self
+                .find_sent_contact_request(sender, recipient, tracked.account_reference)
+                .await?;
+            document
+                .ok_or_else(|| {
+                    PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
+                        "the contact request sent to {recipient} before was not found on Platform, \
+                         so it is not known whether it gave them a shielded address"
+                    )))
+                })?
+                .encrypted_shielded_address
+                .is_some()
+        };
+        if carried {
+            return Err(PlatformWalletError::ShieldedNotBound);
         }
-        let (document, _) = self
-            .find_sent_contact_request(sender, recipient, tracked.account_reference)
-            .await?;
-        document
-            .map(|sent| sent.encrypted_shielded_address.is_some())
-            .ok_or_else(|| {
-                PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
-                    "the contact request sent to {recipient} before was not found on Platform, so \
-                     it is not known whether it gave them a shielded address"
-                )))
-            })
+        Ok(())
     }
 }

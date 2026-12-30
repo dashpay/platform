@@ -83,6 +83,8 @@ pub use wallet::core::{
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
+#[cfg(feature = "shielded")]
+pub use wallet::identity::network::AskedContactRequest;
 pub use wallet::identity::network::ShownContactCode;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{

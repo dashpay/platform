@@ -187,6 +187,8 @@ pub use private_contact_request_v2_send::{
 pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // What a send of DashPay's older request types is asked for, and what it came to.
 mod contact_request_intent;
+#[cfg(feature = "shielded")]
+pub use contact_request_intent::AskedContactRequest;
 pub use contact_request_intent::{ContactRequestIntent, ContactRequestOutcome};
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;

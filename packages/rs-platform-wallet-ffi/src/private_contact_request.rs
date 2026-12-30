@@ -588,8 +588,23 @@ unsafe fn send_private_contact_request_inner(
         Err(result) => return result,
     };
 
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(pair) => pair,
+    let wallet = match resolve_manager_wallet(handle, &wallet_id) {
+        Ok(wallet) => wallet,
+        Err(result) => return result,
+    };
+    // Before the host is asked for the mnemonic, which can wait for its user: a
+    // request another call sends meanwhile is then found and not paid for again.
+    let asked = {
+        let wallet = Arc::clone(&wallet);
+        block_on_worker(async move {
+            wallet
+                .ask_for_private_contact_request(&sender, &recipient, intent)
+                .await
+        })
+    };
+    let asked = unwrap_result_or_return!(asked);
+    let coordinator = match resolve_shielded_coordinator(handle) {
+        Ok(coordinator) => coordinator,
         Err(result) => return result,
     };
     let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
@@ -617,9 +632,7 @@ unsafe fn send_private_contact_request_inner(
                 &coordinator,
                 seed.as_ref(),
                 account,
-                &sender,
-                &recipient,
-                intent,
+                asked,
                 label,
                 AutoAcceptProofSource::from_option(proof),
                 signer,
@@ -1217,6 +1230,79 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         assert_eq!((out, outcome), (NULL_HANDLE, 9));
+    }
+
+    /// The host can wait for its user before it gives the mnemonic, and another call can send a
+    /// request to the contact meanwhile. So what was sent before is noted first: while the wallet's
+    /// state cannot be read, the host is not asked.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_note_what_was_sent_before_the_host_is_asked_for_the_mnemonic() {
+        use crate::dashpay::CONTACT_REQUEST_INTENT_AGAIN;
+        use crate::runtime::runtime;
+        use crate::test_fixtures::{mock_manager, refusing_signer, CountingResolver};
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+        use std::time::Duration;
+
+        let manager = mock_manager();
+        let dir = tempfile::tempdir().expect("a folder");
+        let wallet = runtime().block_on(async {
+            manager
+                .configure_shielded(dir.path().join("tree.sqlite"))
+                .await
+                .expect("a shielded store");
+            manager
+                .create_wallet_from_seed_bytes(
+                    key_wallet::Network::Testnet,
+                    &[11; 64],
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("a wallet")
+        });
+        let wallet_id = wallet.wallet_id();
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+        let host = CountingResolver::new(None);
+        let (resolver, signer) = (host.handle(), refusing_signer());
+        let (resolver_addr, signer_addr) = (resolver as usize, signer as usize);
+
+        std::thread::scope(|scope| {
+            let state = wallet.state_mut_blocking();
+            let send = scope.spawn(move || {
+                let id = [2u8; 32];
+                let (mut request, mut outcome) = (NULL_HANDLE, 9u8);
+                unsafe {
+                    platform_wallet_manager_send_private_contact_request(
+                        handle,
+                        wallet_id.as_ptr(),
+                        resolver_addr as *mut MnemonicResolverHandle,
+                        0,
+                        id.as_ptr(),
+                        [3u8; 32].as_ptr(),
+                        CONTACT_REQUEST_INTENT_AGAIN,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                        signer_addr as *mut SignerHandle,
+                        &mut request,
+                        &mut outcome,
+                    )
+                }
+                .code
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(host.asked(), 0, "asked before the state was read");
+            drop(state);
+            let code = send.join().expect("the send");
+            assert_ne!(code, PlatformWalletFFIResultCode::Success);
+        });
+        assert_eq!(host.asked(), 1);
+        unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+        }
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }
 
     /// As the private send: the reply is signed by the identity signer.

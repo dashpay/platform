@@ -43,8 +43,9 @@ use super::contact_claim::ContactClaim;
 use super::contact_request_intent::OlderRequestAskedFor;
 use super::contact_requests::{
     ingest_received_requests, ingest_sent_requests, newest_received_per_sender,
-    newest_sent_per_recipient, predates, records_or_supersedes, tear_down_stale_external_accounts,
-    AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
+    newest_sent_per_recipient, predates, records_or_supersedes, refuse_beside_a_request_under_way,
+    tear_down_stale_external_accounts, AutoAcceptProofSource, ContactCryptoProvider,
+    PreparedContactRequest, ReplyOutcome,
 };
 use super::contacts::has_receiving_account;
 use super::loading::FoldStoreFailure;
@@ -780,18 +781,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .private_pair_journaled(sender_identity_id, recipient_identity_id);
         let reserved = self
             .with_managed(sender_identity_id, |managed| {
-                let unconfirmed = managed
-                    .dashpay()
-                    .public_contact_request_unconfirmed(recipient_identity_id);
-                let is_reply = matches!(asked_for, OlderRequestAskedFor::Reply);
+                if !matches!(asked_for, OlderRequestAskedFor::Reply) {
+                    refuse_beside_a_request_under_way(
+                        managed,
+                        recipient_identity_id,
+                        held_by_wallet,
+                    )?;
+                }
                 if let Some(sent) = managed
                     .dashpay()
                     .outgoing_request(recipient_identity_id)
-                    .filter(|sent| (is_reply || !unconfirmed) && asked_for.is_answered_by(sent))
+                    .filter(|sent| asked_for.is_answered_by(sent))
                 {
                     return Ok(PrivatePairReservation::AlreadySent(sent.clone()));
                 }
-                if unconfirmed {
+                if managed
+                    .dashpay()
+                    .public_contact_request_unconfirmed(recipient_identity_id)
+                {
                     return Err(PlatformWalletError::PublicContactRequestUnconfirmed(
                         *recipient_identity_id,
                     )
@@ -1328,6 +1335,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 crypto,
             )
             .await?;
+        if shielded_address.is_none() {
+            self.refuse_dropping_the_shielded_address(
+                sender_identity_id,
+                recipient_identity_id,
+                asked_for,
+            )
+            .await?;
+        }
         let extended_public_key: [u8; COMPACT_XPUB_LEN] =
             xpub_bytes.as_slice().try_into().map_err(|_| {
                 PlatformWalletError::InvalidIdentityData(format!(

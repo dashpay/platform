@@ -4196,7 +4196,10 @@ async fn should_answer_a_waiting_call_with_the_request_sent_meanwhile() {
 #[tokio::test]
 async fn should_not_replace_a_request_with_an_address_by_one_without() {
     // Kept by the host, read from the document, or in neither
-    for (kept, found) in [(true, false), (false, true), (false, false)] {
+    for (kept, found, privately) in [(true, false), (false, true), (false, false)]
+        .into_iter()
+        .flat_map(|(kept, found)| [false, true].map(|privately| (kept, found, privately)))
+    {
         let (alice, bob) = participants();
         let alice_crypto = crypto_for(ALICE_PHRASE);
         let signed = Arc::new(AtomicUsize::new(0));
@@ -4248,16 +4251,21 @@ async fn should_not_replace_a_request_with_an_address_by_one_without() {
                 .add_sent_contact_request(request, &iw.persister)
                 .unwrap();
         }
-        let refused = wallet
-            .test_dashpay()
-            .send_public_asking(
+        let (view, again) = (wallet.test_dashpay(), ContactRequestIntent::Again);
+        let refused = if privately {
+            view.send_private_asking(
                 &alice,
                 &bob,
-                ContactRequestIntent::Again,
+                again,
                 &alice_signer,
                 &alice_crypto,
+                no_payment,
             )
-            .await;
+            .await
+        } else {
+            view.send_public_asking(&alice, &bob, again, &alice_signer, &alice_crypto)
+                .await
+        };
         if kept || found {
             assert_matches!(
                 source_of(&refused),
@@ -4357,6 +4365,103 @@ async fn should_not_say_already_sent_while_a_later_request_may_land() {
             "{intent:?}"
         );
     }
+}
+
+/// So it is while the later one is being sent, before anything is known of its outcome.
+#[tokio::test]
+async fn should_not_say_already_sent_while_another_send_runs() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    let earlier = ContactRequest::new(
+        alice.id(),
+        bob.id(),
+        ENCRYPTION_KEY_ID,
+        DECRYPTION_KEY_ID,
+        7,
+        vec![7; 96],
+        100,
+        BLOCK_TIME_MS,
+    );
+    track_sent(&wallet, earlier.clone()).await;
+    let view = wallet.test_dashpay();
+    let first = ContactRequestIntent::First;
+    let again = view
+        .older_request_asked_for(&alice.id(), &bob.id(), ContactRequestIntent::Again)
+        .await
+        .unwrap();
+    let running = view
+        .claim_public_pair(&alice.id(), &bob.id(), &again, false)
+        .await
+        .unwrap()
+        .claimed();
+    let refused = [
+        view.send_public_asking(&alice, &bob, first, &alice_signer, &alice_crypto)
+            .await,
+        view.send_private_asking(
+            &alice,
+            &bob,
+            first,
+            &alice_signer,
+            &alice_crypto,
+            no_payment,
+        )
+        .await,
+    ];
+    for refused in refused {
+        assert_matches!(
+            source_of(&refused),
+            Err(PlatformWalletError::PublicContactRequestUnconfirmed(_))
+        );
+        assert_eq!(
+            refused.unwrap_err().payment_delivery(),
+            crate::PaymentDelivery::NotSent
+        );
+    }
+    running.release().await;
+    let answer = view
+        .send_public_asking(&alice, &bob, first, &alice_signer, &alice_crypto)
+        .await;
+    assert_matches!(answer, Ok(ContactRequestOutcome::AlreadySent(sent)) if sent == earlier);
+}
+
+/// A request that answers the call by now is not one that the call would replace: the call goes on to
+/// find it, and is not refused for the address it carries.
+#[tokio::test]
+async fn should_guard_the_address_only_of_the_request_it_would_replace() {
+    let (alice, bob) = participants();
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    let view = wallet.test_dashpay();
+    let again = ContactRequestIntent::Again;
+    let (alice_id, bob_id) = (alice.id(), bob.id());
+    let before = view
+        .older_request_asked_for(&alice_id, &bob_id, again)
+        .await
+        .unwrap();
+    let mut request = ContactRequest::new(
+        alice_id,
+        bob_id,
+        ENCRYPTION_KEY_ID,
+        DECRYPTION_KEY_ID,
+        7,
+        vec![7; 96],
+        100,
+        BLOCK_TIME_MS,
+    );
+    request.encrypted_shielded_address = Some(vec![9; 64]);
+    track_sent(&wallet, request).await;
+    for answered in [before, OlderRequestAskedFor::First] {
+        view.refuse_dropping_the_shielded_address(&alice_id, &bob_id, &answered)
+            .await
+            .unwrap();
+    }
+    let replaces = view
+        .older_request_asked_for(&alice_id, &bob_id, again)
+        .await
+        .unwrap();
+    let refused = view
+        .refuse_dropping_the_shielded_address(&alice_id, &bob_id, &replaces)
+        .await;
+    assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
 }
 
 /// The wallet knew of the public request already when another one was asked for: that it was
@@ -6457,13 +6562,15 @@ async fn should_hold_removal_while_a_private_contact_request_is_paid_for_from_th
     let (alice_id, bob_id) = (alice.id(), bob.id());
 
     let store = coordinator.store().write().await;
+    let asked = alice_wallet
+        .ask_for_private_contact_request(&alice_id, &bob_id, ContactRequestIntent::First)
+        .await
+        .unwrap();
     let mut send = Box::pin(alice_wallet.send_private_contact_request(
         &coordinator,
         &alice_seed,
         0,
-        &alice_id,
-        &bob_id,
-        ContactRequestIntent::First,
+        asked,
         None,
         AutoAcceptProofSource::None,
         &alice_signer,
@@ -7100,7 +7207,7 @@ async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
     };
     let (public, (claimed, private)) = tokio::join!(public, private);
     assert!(claimed);
-    assert_matches!(&private, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
+    assert_matches!(source_of(&private), Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
             if *recipient == bob.id());
     assert!(paid.lock().unwrap().is_empty());
     assert!(
@@ -10477,6 +10584,19 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
             .add_sent_contact_request(public.clone(), &iw.persister)
             .unwrap();
     }
+    // It gave no shielded address that the private one would take away
+    expect_sent_request(
+        &alice_wallet,
+        &alice,
+        &bob,
+        public.account_reference,
+        Some(sent_request_document(
+            &alice,
+            &bob,
+            public.account_reference,
+        )),
+    )
+    .await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
         .test_dashpay()

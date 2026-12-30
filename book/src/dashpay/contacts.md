@@ -150,11 +150,16 @@ in Rust, Swift, Kotlin and React Native):
   price, for a contact whose payments do not arrive.
 - A repeated request carries the same Core key as the one before it, so the contact gets no
   new Dash addresses. Only the shielded address in it is new.
-- The contact replaces the earlier request with the repeated one. A public request without a
-  shielded address would take away the one they have. So such a repeat is refused, with nothing
-  sent, while the wallet's shielded side is not bound, and in a build without one.
-- While a public request to the contact may still land, neither intent is answered with an
-  older one: the call is refused until a sync settles it.
+- The contact replaces the earlier request with the repeated one. A request without a shielded
+  address would take away the one an earlier public request gave them. So such a repeat is
+  refused, with nothing sent, while the wallet's shielded side is not bound, and in a build
+  without one.
+- While another request to the contact is being sent or may still land, neither intent is
+  answered with an older one: the call is refused, and a sync settles the other request.
+- In Rust, a private send takes what `ask_for_private_contact_request` gave. Call that as soon
+  as the user asked, before waiting for the wallet's seed: a request sent during that wait is
+  then the answer, and not paid for again. The C interface does it before it asks the host for
+  the mnemonic.
 
 Before version 5.2 these calls had no `intent` and sent and paid again each time.
 

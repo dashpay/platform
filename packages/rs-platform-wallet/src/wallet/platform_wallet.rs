@@ -150,8 +150,8 @@ use {
     crate::util::now_ms,
     crate::wallet::identity::StoredKeyExchange,
     crate::{
-        AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, ContactRequestIntent,
-        ContactRequestOutcome, EstablishedContact, KeyExchangeRequestIntent,
+        AskedContactRequest, AutoAcceptProofSource, ContactCryptoProvider, ContactRequest,
+        ContactRequestIntent, ContactRequestOutcome, EstablishedContact, KeyExchangeRequestIntent,
         KeyExchangeRequestOutcome, KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider,
         NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
     },

@@ -492,6 +492,33 @@ fn track_sent_contact_request(
         ))
 }
 
+/// Refuses a call for a request to `recipient` while another one to them is being sent or may still
+/// land, of any type. "Already sent" with an older one would say nothing of it. `journaled`: a payment
+/// for one, saved before a restart, is unresolved (`WalletPersister::private_pair_journaled`).
+pub(super) fn refuse_beside_a_request_under_way(
+    managed: &ManagedIdentity,
+    recipient: &Identifier,
+    journaled: bool,
+) -> WalletResult<()> {
+    let dashpay = managed.dashpay();
+    if dashpay.public_contact_request_unconfirmed(recipient)
+        || dashpay.public_contact_request_claimed(recipient)
+    {
+        return Err(
+            PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
+        );
+    }
+    if journaled
+        || dashpay.private_reply_pending(recipient)
+        || dashpay.key_exchange_request_pending(recipient)
+    {
+        return Err(PlatformWalletError::PrivateContactRequestPending(
+            *recipient,
+        ));
+    }
+    Ok(())
+}
+
 fn private_pair_refusal(
     managed: &ManagedIdentity,
     persister: &WalletPersister,
@@ -761,15 +788,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .identity_manager
             .managed_identity_mut(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
-        // One that may still land is a request the user would not be told of by "already sent"
-        if asked_for.reads_sent_public_requests()
-            && managed
-                .dashpay()
-                .public_contact_request_unconfirmed(recipient)
-        {
-            return Err(
-                PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
-            );
+        if !matches!(asked_for, OlderRequestAskedFor::Reply) {
+            let journaled = self.persister.private_pair_journaled(sender, recipient);
+            refuse_beside_a_request_under_way(managed, recipient, journaled)?;
         }
         if let Some(sent) = managed
             .dashpay()
@@ -907,15 +928,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        // The contact puts this request in the place of the one before it, with the address that one
-        // gave: a restored or second install without its shielded side would take it from them
-        if shielded_address.is_none()
-            && self
-                .sent_request_carries_shielded_address(sender_identity_id, recipient_identity_id)
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?
-        {
-            return Err(PlatformWalletError::ShieldedNotBound.before_dispatch());
+        if shielded_address.is_none() {
+            self.refuse_dropping_the_shielded_address(
+                sender_identity_id,
+                recipient_identity_id,
+                asked_for,
+            )
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         }
 
         let prepared = self

@@ -25,20 +25,38 @@ pub(super) fn key_exchange_target(bucket: u8, entry: Vec<u8>) -> PrivateDocument
 }
 
 impl PlatformWallet {
-    /// Send a DashPay private contact request (protocol version 15) from
-    /// `sender_identity_id` to `recipient_identity_id`, paying for it from
-    /// `account`'s shielded notes: nothing on chain names either identity. A first request
-    /// (`intent`) to a contact who already has one from the sender is answered with it, and nothing
-    /// is paid.
+    /// Asks for a DashPay private contact request from `sender_identity_id` to
+    /// `recipient_identity_id`, a first one or another one as `intent` says, for
+    /// [`Self::send_private_contact_request`] to send. A host calls it as soon as its user asked,
+    /// before it waits for the wallet's seed ([`AskedContactRequest`]).
+    pub async fn ask_for_private_contact_request(
+        &self,
+        sender_identity_id: &Identifier,
+        recipient_identity_id: &Identifier,
+        intent: ContactRequestIntent,
+    ) -> WalletResult<AskedContactRequest> {
+        Ok(AskedContactRequest {
+            sender: *sender_identity_id,
+            recipient: *recipient_identity_id,
+            asked_for: self
+                .identity()
+                .dashpay()
+                .older_request_asked_for(sender_identity_id, recipient_identity_id, intent)
+                .await?,
+        })
+    }
+
+    /// Send the DashPay private contact request (protocol version 15) that was `asked` for
+    /// ([`Self::ask_for_private_contact_request`]), paying for it from `account`'s shielded notes:
+    /// nothing on chain names either identity. A first request to a contact who already has one from
+    /// the sender is answered with it, and nothing is paid.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         seed: &[u8],
         account: u32,
-        sender_identity_id: &Identifier,
-        recipient_identity_id: &Identifier,
-        intent: ContactRequestIntent,
+        asked: AskedContactRequest,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -50,17 +68,17 @@ impl PlatformWallet {
         C: ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
     {
-        let identity = self.identity();
-        let dashpay = identity.dashpay();
-        // Before the keys are waited for
-        let asked_for = dashpay
-            .older_request_asked_for(sender_identity_id, recipient_identity_id, intent)
-            .await?;
+        let AskedContactRequest {
+            sender,
+            recipient,
+            asked_for,
+        } = asked;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        dashpay
+        self.identity()
+            .dashpay()
             .send_private_request(
-                sender_identity_id,
-                recipient_identity_id,
+                &sender,
+                &recipient,
                 asked_for,
                 account_label,
                 auto_accept_proof,
@@ -71,8 +89,8 @@ impl PlatformWallet {
                         coordinator,
                         keyset,
                         account,
-                        sender_identity_id,
-                        recipient_identity_id,
+                        &sender,
+                        &recipient,
                         entry,
                         started,
                         prover,
