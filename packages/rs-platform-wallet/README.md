@@ -41,7 +41,9 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformAddressSyncManager::discover_p2pqkh_addresses` once. It reads the
   seed only when an address is missing and repeats derive and pass until none
   is. Only `P2pqkhDiscoveryEnd::Complete` says that the credits shown are all of
-  them. A host runs no loop of its own over `derive_p2pqkh_addresses`.
+  them. A host runs no loop of its own over `derive_p2pqkh_addresses`. It makes
+  the `P2pqkhDiscoveryStop` before it starts the search and stops it when the
+  wallet is locked.
 - **Core payments spend only final coins**, confirmed or InstantSend-locked,
   the wallet's own change included. `CoreFundsAwaitingFinality` tells the user
   to wait, not to add funds.

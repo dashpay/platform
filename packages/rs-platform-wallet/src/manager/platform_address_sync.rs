@@ -12,7 +12,8 @@ use key_wallet::PlatformP2PKHAddress;
 
 use crate::wallet::platform_addresses::p2pqkh::P2pqkhDiscoveryPass;
 use crate::wallet::{
-    P2pqkhDiscovery, P2pqkhSeedResolver, PlatformAddressTag, P2PQKH_DISCOVERY_PASS_LIMIT,
+    P2pqkhDiscovery, P2pqkhDiscoveryStop, P2pqkhSeedResolver, PlatformAddressTag,
+    P2PQKH_DISCOVERY_PASS_LIMIT,
 };
 
 use dash_async::ThreadRegistry;
@@ -286,8 +287,10 @@ impl PlatformAddressSyncManager {
     ///
     /// The result says how the search ended, and only [`P2pqkhDiscoveryEnd::Complete`] says
     /// that nothing is missing. One search runs for a wallet at a time; a second waits for the
-    /// first. [`PlatformAddressWallet::stop_p2pqkh_discovery`] ends it early, between two of
-    /// its steps.
+    /// first. `stop` ends it early, between two of its steps: the host makes the
+    /// [`P2pqkhDiscoveryStop`] before it calls this, so a stop at any time after that is seen. A
+    /// reset of the wallet's platform address sync state ends it too, as
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`], and it runs no pass after the reset.
     ///
     /// On a network that does not have the address type yet the addresses the wallet lacks are
     /// derived, no pass runs, and the search ends as
@@ -310,11 +313,12 @@ impl PlatformAddressSyncManager {
     ///   other errors of [`PlatformAddressWallet::derive_p2pqkh_addresses`].
     /// - The error of a balance pass that failed ([`PlatformAddressWallet::sync_balances`]),
     ///   and the SDK's error when the network's protocol version could not be asked.
-    /// - [`PlatformWalletError::AddressSync`] when other passes kept the turn for two minutes.
+    /// - [`PlatformWalletError::AddressSync`] when other passes kept the turn for two minutes
+    ///   and the search found nothing new meanwhile.
     ///
     /// [`PlatformAddressWallet::p2pqkh_addresses_to_derive`]: crate::wallet::PlatformAddressWallet::p2pqkh_addresses_to_derive
     /// [`PlatformAddressWallet::derive_p2pqkh_addresses`]: crate::wallet::PlatformAddressWallet::derive_p2pqkh_addresses
-    /// [`PlatformAddressWallet::stop_p2pqkh_discovery`]: crate::wallet::PlatformAddressWallet::stop_p2pqkh_discovery
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`]: crate::wallet::P2pqkhDiscoveryEnd::SyncClosed
     /// [`PlatformAddressWallet::sync_balances`]: crate::wallet::PlatformAddressWallet::sync_balances
     /// [`P2pqkhDiscoveryEnd::Complete`]: crate::wallet::P2pqkhDiscoveryEnd::Complete
     /// [`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`]: crate::wallet::P2pqkhDiscoveryEnd::NetworkWithoutAddressType
@@ -323,6 +327,7 @@ impl PlatformAddressSyncManager {
         wallet_id: &WalletId,
         key_type: KeyType,
         seed: P2pqkhSeedResolver<'_>,
+        stop: &P2pqkhDiscoveryStop,
     ) -> Result<P2pqkhDiscovery, PlatformWalletError> {
         let wallet = {
             let wallets = self.wallets.load();
@@ -330,35 +335,24 @@ impl PlatformAddressSyncManager {
         };
         let wallet =
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
+        let pass = async || {
+            let _turn = match self.sync.admit() {
+                Admission::Admitted(turn) => turn,
+                Admission::Busy => return Ok(P2pqkhDiscoveryPass::Busy),
+                Admission::Closed => return Ok(P2pqkhDiscoveryPass::Closed),
+            };
+            // A reset waits for the turn before it marks the search, so with the turn held
+            // this says whether one ended before the turn was taken.
+            if wallet.platform().p2pqkh_discovery_was_reset() {
+                return Ok(P2pqkhDiscoveryPass::Closed);
+            }
+            self.pass_over(&wallet).await?;
+            Ok(P2pqkhDiscoveryPass::Ran)
+        };
         wallet
             .platform()
-            .discover_p2pqkh_addresses_with(
-                key_type,
-                seed,
-                P2PQKH_DISCOVERY_PASS_LIMIT,
-                async || {
-                    let _permit = match self.sync.admit() {
-                        Admission::Admitted(permit) => permit,
-                        Admission::Busy => return Ok(P2pqkhDiscoveryPass::Busy),
-                        Admission::Closed => return Ok(P2pqkhDiscoveryPass::Closed),
-                    };
-                    self.pass_over(&wallet).await?;
-                    Ok(P2pqkhDiscoveryPass::Ran)
-                },
-            )
+            .discover_p2pqkh_addresses_with(key_type, seed, stop, P2PQKH_DISCOVERY_PASS_LIMIT, pass)
             .await
-    }
-
-    /// Stops the search for the `P2pqkh` addresses of the wallet registered under `wallet_id`
-    /// that is running, and any that waits behind it
-    /// ([`PlatformAddressWallet::stop_p2pqkh_discovery`]). Does nothing when no wallet is
-    /// registered under the id.
-    ///
-    /// [`PlatformAddressWallet::stop_p2pqkh_discovery`]: crate::wallet::PlatformAddressWallet::stop_p2pqkh_discovery
-    pub fn stop_p2pqkh_discovery(&self, wallet_id: &WalletId) {
-        if let Some(wallet) = self.wallets.load().get(wallet_id) {
-            wallet.platform().stop_p2pqkh_discovery();
-        }
     }
 }
 

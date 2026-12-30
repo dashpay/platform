@@ -1,25 +1,35 @@
 //! FFI bindings for the search for a wallet's `P2pqkh` platform addresses:
 //! one call that derives the addresses the wallet lacks from its seed and
 //! runs balance passes until a pass finds no further address used, and the
-//! call that stops it.
+//! stop a host ends it with.
 //!
-//! They take the manager's handle, not the platform address wallet's: each
-//! pass of the search is one of the manager's balance sync passes.
+//! The search takes the manager's handle, not the platform address
+//! wallet's: each of its passes is one of the manager's balance sync passes.
+
+use std::sync::Mutex;
 
 use dpp::identity::KeyType;
-use platform_wallet::{P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhSeedResolver};
+use once_cell::sync::Lazy;
+use platform_wallet::{
+    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryStop, P2pqkhSeedResolver,
+    PlatformWalletError,
+};
 use rs_sdk_ffi::MnemonicResolverHandle;
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{
     big_stack_spawn_failed, ensure_not_on_runtime, run_on_big_stack_thread, runtime,
 };
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 use super::p2pqkh::key_type_of;
+
+/// The stops hosts hold (`platform_wallet_p2pqkh_discovery_stop_create`).
+static P2PQKH_DISCOVERY_STOP_STORAGE: Lazy<HandleStorage<P2pqkhDiscoveryStop>> =
+    Lazy::new(HandleStorage::new);
 
 /// How a search for a wallet's `P2pqkh` addresses ended
 /// (`platform_wallet::P2pqkhDiscoveryEnd`). Only `Complete` says that the
@@ -44,11 +54,11 @@ pub enum P2pqkhDiscoveryEndFFI {
     /// The search ran as many passes as one search may and was not done.
     /// The same call continues from where this one ended.
     PassLimit = 4,
-    /// The search was asked to stop
-    /// (`platform_wallet_manager_stop_p2pqkh_discovery`).
+    /// The search was stopped (`platform_wallet_p2pqkh_discovery_stop`).
     Stopped = 5,
-    /// The manager's balance sync takes no pass: its state is being reset,
-    /// or the manager is shutting down.
+    /// The wallet's platform address sync state was reset while the search
+    /// ran, or the manager's balance sync takes no pass because a reset or a
+    /// shutdown is under way. The search runs no pass after a reset.
     SyncClosed = 6,
 }
 
@@ -95,6 +105,55 @@ impl From<P2pqkhDiscovery> for P2pqkhDiscoveryFFI {
     }
 }
 
+/// The result the mnemonic resolver failed with, kept so the export returns
+/// it with its own code and message.
+struct ResolverFailure(PlatformWalletFFIResult);
+
+// SAFETY: the result owns its strings, and nothing else points at them.
+unsafe impl Send for ResolverFailure {}
+
+/// Make a stop for one search for a wallet's `P2pqkh` addresses
+/// (`platform_wallet_manager_discover_p2pqkh_addresses`).
+///
+/// Make it before the search is started and hand the search its handle.
+/// `platform_wallet_p2pqkh_discovery_stop` then ends that search whenever it
+/// is called after this, also before the search took its first step: a host
+/// that stops from another thread cannot see how far the search is. Destroy
+/// it with `platform_wallet_p2pqkh_discovery_stop_destroy` once the search
+/// returned.
+#[no_mangle]
+pub extern "C" fn platform_wallet_p2pqkh_discovery_stop_create() -> Handle {
+    P2PQKH_DISCOVERY_STOP_STORAGE.insert(P2pqkhDiscoveryStop::new())
+}
+
+/// End the search that was handed the stop `stop_handle`: it returns with
+/// `P2pqkhDiscoveryEndFFI::Stopped` before its next step. A balance pass
+/// under way is finished first, so the search may take as long as one pass
+/// to return, and what it derived and found so far stays.
+///
+/// For a host that locks the wallet or goes to the background while a
+/// search holds the seed. A search handed this stop afterwards ends at
+/// once, so make a new stop for the next search.
+///
+/// Returns at once and asks nothing of the network. Fails when
+/// `stop_handle` names no stop.
+#[no_mangle]
+pub extern "C" fn platform_wallet_p2pqkh_discovery_stop(
+    stop_handle: Handle,
+) -> PlatformWalletFFIResult {
+    let option = P2PQKH_DISCOVERY_STOP_STORAGE.with_item(stop_handle, P2pqkhDiscoveryStop::stop);
+    unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
+/// Free a stop made by `platform_wallet_p2pqkh_discovery_stop_create`. A
+/// search that was handed it keeps running and can no longer be stopped. A
+/// handle that names no stop is ignored.
+#[no_mangle]
+pub extern "C" fn platform_wallet_p2pqkh_discovery_stop_destroy(stop_handle: Handle) {
+    P2PQKH_DISCOVERY_STOP_STORAGE.remove(stop_handle);
+}
+
 /// Find every `P2pqkh` address of the wallet `wallet_id` that holds or held
 /// credits, in one call: derive the addresses of `key_type` the wallet
 /// lacks, run a balance pass over the wallet, and do both again until a
@@ -114,8 +173,11 @@ impl From<P2pqkhDiscovery> for P2pqkhDiscoveryFFI {
 ///
 /// The call blocks until the search ends, which takes several network
 /// round trips for every stretch of used addresses. Call it off the main
-/// thread. `platform_wallet_manager_stop_p2pqkh_discovery` ends it early.
-/// A second call for the same wallet waits for the first.
+/// thread. `stop_handle` is the stop that ends it early
+/// (`platform_wallet_p2pqkh_discovery_stop_create`), or `NULL_HANDLE` for a
+/// search nothing stops. A second call for the same wallet waits for the
+/// first. A reset of the platform address sync state ends it as
+/// `SyncClosed`.
 ///
 /// On success `out_discovery` says what the search did and how it ended.
 /// Only `P2pqkhDiscoveryEndFFI::Complete` says that nothing is missing: for
@@ -127,11 +189,12 @@ impl From<P2pqkhDiscovery> for P2pqkhDiscoveryFFI {
 /// (`platform_address_wallet_p2pqkh_addresses`) shows them.
 ///
 /// Fails without asking the resolver for anything when no wallet is
-/// registered under `wallet_id`, on a host that does not store `P2pqkh`
-/// addresses, and for a key type no such address may use. Fails when the
-/// resolver gives no seed or another wallet's, when the store refuses the
-/// derived addresses, when a balance pass fails, and when other balance
-/// passes keep the turn for two minutes.
+/// registered under `wallet_id`, when `stop_handle` names no stop, on a
+/// host that does not store `P2pqkh` addresses, and for a key type no such
+/// address may use. Fails with the resolver's own result when it gives no
+/// seed. Fails when the seed is another wallet's, when the store refuses
+/// the derived addresses, when a balance pass fails, and when other balance
+/// passes keep the turn for two minutes while the search finds nothing new.
 ///
 /// # Safety
 /// `wallet_id` must point to 32 readable bytes. `mnemonic_resolver_handle`
@@ -144,6 +207,7 @@ pub unsafe extern "C" fn platform_wallet_manager_discover_p2pqkh_addresses(
     wallet_id: *const u8,
     key_type: u8,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    stop_handle: Handle,
     out_discovery: *mut P2pqkhDiscoveryFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_discovery);
@@ -153,14 +217,35 @@ pub unsafe extern "C" fn platform_wallet_manager_discover_p2pqkh_addresses(
     let key_type: KeyType = unwrap_result_or_return!(key_type_of(key_type));
     unwrap_result_or_return!(ensure_not_on_runtime("searching for P2PQKH addresses"));
     let wallet_id = wallet_id.cast::<[u8; 32]>().read_unaligned();
+    // The search keeps its own reference, so the stop still reaches it if
+    // the host frees the handle early.
+    let stop = if stop_handle == NULL_HANDLE {
+        P2pqkhDiscoveryStop::new()
+    } else {
+        let option = P2PQKH_DISCOVERY_STOP_STORAGE.with_item(stop_handle, Clone::clone);
+        unwrap_option_or_return!(option)
+    };
 
     // Wait outside the registry guard: the search runs for several passes.
     let option = PLATFORM_WALLET_MANAGER_STORAGE
         .with_item(handle, |manager| manager.platform_address_sync_arc());
     let sync = unwrap_option_or_return!(option);
     let resolver_addr = mnemonic_resolver_handle as usize;
-    // SAFETY: the caller keeps the resolver valid for the call.
-    let resolve = move || unsafe { resolve_identity_key_seed(resolver_addr, &wallet_id) };
+    let resolver_failure: Mutex<Option<ResolverFailure>> = Mutex::new(None);
+    let resolve = || {
+        // SAFETY: the caller keeps the resolver valid for the call.
+        let resolved = unsafe {
+            resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, &wallet_id)
+        };
+        resolved.map_err(|failure| {
+            if let Ok(mut kept) = resolver_failure.lock() {
+                *kept = Some(ResolverFailure(failure));
+            }
+            PlatformWalletError::KeyDerivation(
+                "the mnemonic resolver gave no seed for the wallet".to_string(),
+            )
+        })
+    };
     let seed: P2pqkhSeedResolver<'_> = &resolve;
     // On a big-stack thread: a pass verifies proofs, which recurses past the
     // stacks of the threads a host calls from. Not `block_on_worker`, whose
@@ -169,44 +254,25 @@ pub unsafe extern "C" fn platform_wallet_manager_discover_p2pqkh_addresses(
     // `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id`
     // does.
     let searched = run_on_big_stack_thread(|| {
-        runtime().block_on(sync.discover_p2pqkh_addresses(&wallet_id, key_type, seed))
+        runtime().block_on(sync.discover_p2pqkh_addresses(&wallet_id, key_type, seed, &stop))
     });
     let result = match searched {
         Ok(result) => result,
         Err(error) => return big_stack_spawn_failed("the search for P2PQKH addresses", error),
     };
-    *out_discovery = unwrap_result_or_return!(result).into();
-    PlatformWalletFFIResult::ok()
-}
-
-/// Stop the search for the `P2pqkh` addresses of the wallet `wallet_id`
-/// that is running, and any that waits behind it: each returns with
-/// `P2pqkhDiscoveryEndFFI::Stopped` before its next step. A balance pass
-/// under way is finished first, so the search may take as long as one pass
-/// to return, and what it derived and found so far stays.
-///
-/// For a host that locks the wallet or goes to the background while a
-/// search holds the seed. A search started after this call is not stopped.
-/// With no search running, or no wallet registered under `wallet_id`, the
-/// call does nothing and succeeds.
-///
-/// Returns at once and asks nothing of the network.
-///
-/// # Safety
-/// `wallet_id` must point to 32 readable bytes.
-#[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_stop_p2pqkh_discovery(
-    handle: Handle,
-    wallet_id: *const u8,
-) -> PlatformWalletFFIResult {
-    check_ptr!(wallet_id);
-    let wallet_id = wallet_id.cast::<[u8; 32]>().read_unaligned();
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-        manager
-            .platform_address_sync()
-            .stop_p2pqkh_discovery(&wallet_id);
-    });
-    unwrap_option_or_return!(option);
+    let discovery = match result {
+        Ok(discovery) => discovery,
+        Err(error) => {
+            // The resolver's own result says why no seed was read; the
+            // wallet's error for it says only that none was.
+            let kept = resolver_failure.into_inner().ok().flatten();
+            return match kept {
+                Some(ResolverFailure(result)) => result,
+                None => error.into(),
+            };
+        }
+    };
+    *out_discovery = discovery.into();
     PlatformWalletFFIResult::ok()
 }
 
@@ -222,7 +288,7 @@ mod tests {
     use crate::platform_addresses::PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        mock_manager_over, noop_persister, p2pqkh_storing_persister, CountingResolver,
+        message, mock_manager_over, noop_persister, p2pqkh_storing_persister, CountingResolver,
     };
 
     /// A key type the fixture's wallet holds no address of yet.
@@ -273,6 +339,16 @@ mod tests {
         key_type: u8,
         resolver: &CountingResolver,
     ) -> (PlatformWalletFFIResult, P2pqkhDiscoveryFFI) {
+        discover_with_stop(handle, wallet_id, key_type, resolver, NULL_HANDLE)
+    }
+
+    fn discover_with_stop(
+        handle: Handle,
+        wallet_id: &[u8; 32],
+        key_type: u8,
+        resolver: &CountingResolver,
+        stop_handle: Handle,
+    ) -> (PlatformWalletFFIResult, P2pqkhDiscoveryFFI) {
         let mut discovery = unwritten();
         let resolver_handle = resolver.handle();
         let result = unsafe {
@@ -281,6 +357,7 @@ mod tests {
                 wallet_id.as_ptr(),
                 key_type,
                 resolver_handle,
+                stop_handle,
                 &mut discovery,
             )
         };
@@ -384,12 +461,27 @@ mod tests {
     fn should_report_no_end_when_the_search_fails() {
         let (handle, wallet_id) = manager_and_wallet_on(p2pqkh_storing_persister());
 
-        // The host holds no mnemonic for the wallet.
+        // The host holds no mnemonic for the wallet: the resolver's own
+        // result comes back, as from the derive export.
         let empty = CountingResolver::new(None);
         let (result, discovery) = discover(handle, &wallet_id, OTHER_KEY_TYPE, &empty);
-        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert!(
+            message(&result).contains("mnemonic resolver"),
+            "{}",
+            message(&result)
+        );
         assert_eq!(discovery, P2pqkhDiscoveryFFI::NOT_ENDED);
         assert_eq!(empty.asked(), 1);
+        // A stop handle that names no stop.
+        let (result, discovery) =
+            discover_with_stop(handle, &wallet_id, OTHER_KEY_TYPE, &empty, u64::MAX);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert_eq!(discovery, P2pqkhDiscoveryFFI::NOT_ENDED);
+        assert_eq!(empty.asked(), 1, "the seed is not read for it");
 
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
         // No wallet under the id.
@@ -418,6 +510,7 @@ mod tests {
                 std::ptr::null(),
                 OTHER_KEY_TYPE,
                 resolver_handle,
+                NULL_HANDLE,
                 &mut discovery,
             )
         };
@@ -429,6 +522,7 @@ mod tests {
                 wallet_id.as_ptr(),
                 OTHER_KEY_TYPE,
                 std::ptr::null_mut(),
+                NULL_HANDLE,
                 &mut discovery,
             )
         };
@@ -439,6 +533,7 @@ mod tests {
                 wallet_id.as_ptr(),
                 OTHER_KEY_TYPE,
                 resolver_handle,
+                NULL_HANDLE,
                 std::ptr::null_mut(),
             )
         };
@@ -470,27 +565,54 @@ mod tests {
     }
 
     #[test]
-    fn should_take_a_stop_with_and_without_a_wallet_under_the_id() {
+    fn should_end_a_search_that_was_stopped_before_it_began_and_only_that_one() {
         let (handle, wallet_id) = manager_and_wallet_on(p2pqkh_storing_persister());
-
-        for id in [wallet_id, [9u8; 32]] {
-            let result =
-                unsafe { platform_wallet_manager_stop_p2pqkh_discovery(handle, id.as_ptr()) };
-            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-        }
-        // A stop with no search running stops none that starts after it.
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        let (result, discovery) = discover(handle, &wallet_id, OTHER_KEY_TYPE, &resolver);
+
+        // The stop comes before the search, as from a thread that cannot
+        // see how far the search is.
+        let stop = platform_wallet_p2pqkh_discovery_stop_create();
+        assert_ne!(stop, NULL_HANDLE);
+        assert_eq!(
+            platform_wallet_p2pqkh_discovery_stop(stop).code,
+            PlatformWalletFFIResultCode::Success
+        );
+        let (result, discovery) =
+            discover_with_stop(handle, &wallet_id, OTHER_KEY_TYPE, &resolver, stop);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            discovery,
+            P2pqkhDiscoveryFFI {
+                derived: 0,
+                passes: 0,
+                end: P2pqkhDiscoveryEndFFI::Stopped,
+            }
+        );
+        assert_eq!(resolver.asked(), 0, "a stopped search reads no seed");
+
+        // A search with another stop, or with none, runs.
+        let other = platform_wallet_p2pqkh_discovery_stop_create();
+        let (result, discovery) =
+            discover_with_stop(handle, &wallet_id, OTHER_KEY_TYPE, &resolver, other);
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(discovery.derived, P2PQKH_GAP_LIMIT as u64);
+        assert_eq!(
+            discovery.end,
+            P2pqkhDiscoveryEndFFI::NetworkWithoutAddressType
+        );
 
-        let result =
-            unsafe { platform_wallet_manager_stop_p2pqkh_discovery(handle, std::ptr::null()) };
-        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
-        let result = unsafe {
-            platform_wallet_manager_stop_p2pqkh_discovery(NULL_HANDLE, wallet_id.as_ptr())
-        };
-        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        // A freed stop names none.
+        platform_wallet_p2pqkh_discovery_stop_destroy(stop);
+        platform_wallet_p2pqkh_discovery_stop_destroy(other);
+        platform_wallet_p2pqkh_discovery_stop_destroy(other);
+        assert_eq!(
+            platform_wallet_p2pqkh_discovery_stop(other).code,
+            PlatformWalletFFIResultCode::NotFound
+        );
+        assert_eq!(
+            platform_wallet_p2pqkh_discovery_stop(NULL_HANDLE).code,
+            PlatformWalletFFIResultCode::NotFound
+        );
 
         PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }

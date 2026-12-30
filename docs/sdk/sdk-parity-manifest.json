@@ -98,7 +98,9 @@
     "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_wallet_manager_discover_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
-    "platform_wallet_manager_stop_p2pqkh_discovery": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop_create": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop_destroy": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
     "platform_address_wallet_transfer_typed_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/transfer.rs",
     "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
@@ -6581,7 +6583,9 @@
       "area": "shared_policy",
       "shared_apis": [
         "platform_wallet_manager_discover_p2pqkh_addresses",
-        "platform_wallet_manager_stop_p2pqkh_discovery"
+        "platform_wallet_p2pqkh_discovery_stop_create",
+        "platform_wallet_p2pqkh_discovery_stop",
+        "platform_wallet_p2pqkh_discovery_stop_destroy"
       ],
       "required_persistence_capabilities": [
         "atomic_changesets",
@@ -6593,13 +6597,13 @@
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "The C exports exist (platform_wallet_manager_discover_p2pqkh_addresses, platform_wallet_manager_stop_p2pqkh_discovery) and the Swift SDK does not wrap them yet. SwiftExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesView. The wrapper and the calls at restore and at unlock are the next pull request of the series."
+          "reason": "The C exports exist (platform_wallet_manager_discover_p2pqkh_addresses, platform_wallet_p2pqkh_discovery_stop_create, platform_wallet_p2pqkh_discovery_stop, platform_wallet_p2pqkh_discovery_stop_destroy) and the Swift SDK does not wrap them yet. SwiftExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesView. The wrapper and the calls at restore and at unlock are the next pull request of the series."
         },
         "kotlin": {
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "rs-unified-sdk-jni exports P2pqkhNative.discover and P2pqkhNative.stopDiscovery (platform_address_p2pqkh.rs) and the Kotlin SDK declares and wraps neither yet. KotlinExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesScreen. The wrapper and the calls at restore and at unlock follow the Swift pull request of the series."
+          "reason": "rs-unified-sdk-jni exports P2pqkhNative.discover and the three P2pqkhNative.discoveryStop functions (platform_address_p2pqkh.rs) and the Kotlin SDK declares and wraps neither yet. KotlinExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesScreen. The wrapper and the calls at restore and at unlock follow the Swift pull request of the series."
         }
       },
       "verification": [

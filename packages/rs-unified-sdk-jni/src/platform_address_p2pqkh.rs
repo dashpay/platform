@@ -3,8 +3,9 @@
 //! `*_with_mnemonic_resolver` spends of `platform-wallet-ffi`: the list, the
 //! balance, the addresses awaiting storage, the receive address, how many to
 //! derive, the derive, the refresh, the transfer, the withdrawals and their
-//! preflights. The search for the wallet's addresses and its stop
-//! (`platform_wallet_manager_*_p2pqkh_discovery`) take the manager's handle.
+//! preflights. The search for the wallet's addresses
+//! (`platform_wallet_manager_discover_p2pqkh_addresses`) takes the manager's
+//! handle and the handle of the stop that ends it early.
 //!
 //! Which addresses exist, which one is offered, how many are missing, when
 //! more are derived, which inputs pay and the fee are all `platform-wallet`'s. This module narrows the
@@ -490,14 +491,70 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_derive(
     })
 }
 
-/// `P2pqkhNative.discover(managerHandle, walletId, keyType, resolverHandle):
-/// String`: find every P2PQKH address of the wallet that holds or held
-/// credits, in one call. Rust derives what the wallet lacks, runs balance
-/// passes until one finds no further address used, and reads the mnemonic
-/// through `resolverHandle` at most once, only when an address is missing.
-/// Returns `{end, derived, passes}`, `end` being the number of the search's
-/// `P2pqkhDiscoveryEndFFI`: only `1` (complete) says that nothing is
-/// missing. Blocks for the search; Kotlin calls it off the main thread.
+/// `P2pqkhNative.discoveryStopCreate(): Long`: a stop for one search for a
+/// wallet's P2PQKH addresses. Kotlin makes it before it starts the search,
+/// so a stop at any time after that ends the search, and frees it with
+/// `discoveryStopDestroy` once the search returned.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discoveryStopCreate(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let handle = platform_wallet_ffi::platform_wallet_p2pqkh_discovery_stop_create();
+        match jlong::try_from(handle) {
+            Ok(handle) => handle,
+            Err(_) => {
+                platform_wallet_ffi::platform_wallet_p2pqkh_discovery_stop_destroy(handle);
+                throw_sdk_exception(
+                    env,
+                    1,
+                    "the discovery stop handle does not fit in a signed 64-bit value",
+                );
+                0
+            }
+        }
+    })
+}
+
+/// `P2pqkhNative.discoveryStop(stopHandle)`: end the search that was handed
+/// this stop. Returns at once; the search returns before its next step.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discoveryStop(
+    mut env: JNIEnv,
+    _class: JClass,
+    stop_handle: jlong,
+) {
+    guard(&mut env, (), |env| {
+        let result =
+            platform_wallet_ffi::platform_wallet_p2pqkh_discovery_stop(stop_handle as Handle);
+        let _ = take_pwffi_error(env, result);
+    })
+}
+
+/// `P2pqkhNative.discoveryStopDestroy(stopHandle)`: free a stop. A handle
+/// that names none is ignored.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discoveryStopDestroy(
+    mut env: JNIEnv,
+    _class: JClass,
+    stop_handle: jlong,
+) {
+    guard(&mut env, (), |_env| {
+        platform_wallet_ffi::platform_wallet_p2pqkh_discovery_stop_destroy(stop_handle as Handle);
+    })
+}
+
+/// `P2pqkhNative.discover(managerHandle, walletId, keyType, resolverHandle,
+/// stopHandle): String`: find every P2PQKH address of the wallet that holds
+/// or held credits, in one call. Rust derives what the wallet lacks, runs
+/// balance passes until one finds no further address used, and reads the
+/// mnemonic through `resolverHandle` at most once, only when an address is
+/// missing. `stopHandle` is the stop that ends it early, or `0` for a search
+/// nothing stops. Returns `{end, derived, passes}`, `end` being the number of
+/// the search's `P2pqkhDiscoveryEndFFI`: only `1` (complete) says that
+/// nothing is missing. Blocks for the search; Kotlin calls it off the main
+/// thread.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover(
     mut env: JNIEnv,
@@ -506,6 +563,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover
     wallet_id: JByteArray,
     key_type: jint,
     resolver_handle: jlong,
+    stop_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(key_type) = key_type_byte(env, key_type) else {
@@ -529,6 +587,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover
                 wallet_id.as_ptr(),
                 key_type,
                 resolver_handle as *mut MnemonicResolverHandle,
+                stop_handle as Handle,
                 &mut discovery,
             )
         };
@@ -536,30 +595,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover
             return ptr::null_mut();
         }
         serialize_to_jstring(env, discovery_json(&discovery))
-    })
-}
-
-/// `P2pqkhNative.stopDiscovery(managerHandle, walletId)`: stop the search
-/// for the wallet's P2PQKH addresses that is running, and any that waits
-/// behind it. Returns at once; the search returns before its next step.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_stopDiscovery(
-    mut env: JNIEnv,
-    _class: JClass,
-    manager_handle: jlong,
-    wallet_id: JByteArray,
-) {
-    guard(&mut env, (), |env| {
-        let Some(wallet_id) = read_wallet_id(env, &wallet_id) else {
-            return;
-        };
-        let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_stop_p2pqkh_discovery(
-                manager_handle as Handle,
-                wallet_id.as_ptr(),
-            )
-        };
-        let _ = take_pwffi_error(env, result);
     })
 }
 

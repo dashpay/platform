@@ -57,8 +57,8 @@ pub use balance_history::{
 pub use p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
     P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhDiscovery, P2pqkhDiscoveryEnd,
-    P2pqkhSeedResolver, P2pqkhSeedSigner, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
-    P2PQKH_DISCOVERY_PASS_LIMIT, P2PQKH_GAP_LIMIT,
+    P2pqkhDiscoveryStop, P2pqkhSeedResolver, P2pqkhSeedSigner, WithP2pqkhSigner,
+    DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_DISCOVERY_PASS_LIMIT, P2PQKH_GAP_LIMIT,
 };
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,

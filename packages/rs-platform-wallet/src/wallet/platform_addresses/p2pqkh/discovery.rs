@@ -1,14 +1,16 @@
 //! Finding every `P2pqkh` address of a wallet: the addresses it lacks are derived from its seed
 //! and looked at with a balance pass, again and again, until a pass leaves none missing.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dash_sdk::platform::address_sync::AddressProvider;
 use dpp::identity::KeyType;
 use tokio::sync::Mutex;
-use tokio::time::Instant;
+use tokio::time::{sleep, Instant};
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::error::PlatformWalletError;
@@ -29,8 +31,51 @@ const UNRESOLVED_PASSES_IN_A_ROW: u32 = 3;
 /// How long a search waits before it asks again for a turn another balance pass has.
 const TURN_WAIT: Duration = Duration::from_millis(50);
 
-/// How long a search waits in all for a turn other balance passes keep, before it fails.
+/// How long a search waits for a turn other balance passes keep, without finding anything
+/// new meanwhile, before it fails.
 const TURN_WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+/// How many times in a row the wallet may lack an address and a derivation add none before the
+/// search fails. Another caller's derivation can come first once; more than that would be a
+/// search that goes round without getting anywhere.
+const DERIVATIONS_OF_NOTHING_IN_A_ROW: u32 = 3;
+
+/// What a host stops a search for a wallet's `P2pqkh` addresses with. The host makes one before
+/// it starts the search and hands the search a reference, so a [`stop`](Self::stop) at any time
+/// after that ends the search, also one that has not begun its first step yet. Clones stop the
+/// same search.
+#[derive(Debug, Clone, Default)]
+pub struct P2pqkhDiscoveryStop(CancellationToken);
+
+impl P2pqkhDiscoveryStop {
+    /// A stop no search was stopped with yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ends every search that was handed this stop: each ends as
+    /// [`P2pqkhDiscoveryEnd::Stopped`] before its next step. A balance pass under way is
+    /// finished first, and what the search derived and found so far stays. A search handed this
+    /// stop later ends at once.
+    pub fn stop(&self) {
+        self.0.cancel();
+    }
+
+    /// Whether [`stop`](Self::stop) was called.
+    pub fn is_stopped(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// `what`, or `None` when the search is stopped before `what` ends. Only for a wait that
+    /// can be given up with nothing lost.
+    async fn unless_stopped<T>(&self, what: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = self.0.cancelled() => None,
+            ended = what => Some(ended),
+        }
+    }
+}
 
 /// Produces the wallet's BIP39 seed on demand, for a search for its `P2pqkh` addresses to derive
 /// the ones the wallet lacks. A search asks at most once, the first time it has an address to
@@ -59,11 +104,12 @@ pub enum P2pqkhDiscoveryEnd {
     /// The search ran [`P2PQKH_DISCOVERY_PASS_LIMIT`] passes and was not done. The same call
     /// continues from where this one ended.
     PassLimit,
-    /// The search was asked to stop
-    /// ([`PlatformAddressWallet::stop_p2pqkh_discovery`]).
+    /// The search was asked to stop ([`P2pqkhDiscoveryStop::stop`]).
     Stopped,
-    /// The wallet manager's balance sync takes no pass: its state is being reset, or the manager
-    /// is shutting down.
+    /// The wallet's platform address sync state was reset while the search ran, or the wallet
+    /// manager's balance sync takes no pass: a reset is under way, or the manager is shutting
+    /// down. A reset leaves the wallet without balances until its host asks for a sync, so the
+    /// search runs no pass after one.
     SyncClosed,
 }
 
@@ -112,22 +158,28 @@ enum SearchStep {
     Done,
 }
 
-/// What the searches of one wallet share: one runs at a time, and all of them can be told to
-/// stop.
+/// What the searches of one wallet share: one runs at a time, and a reset of the wallet's
+/// platform address sync state ends the one that runs.
 #[derive(Debug, Default)]
 pub(crate) struct P2pqkhDiscoveryControl {
     running: Mutex<()>,
-    stops: AtomicU64,
+    /// Whether the sync state was reset since the search that runs began.
+    reset: AtomicBool,
 }
 
 impl PlatformAddressWallet {
-    /// Stops the search for this wallet's `P2pqkh` addresses that is running, and any that
-    /// waits behind it: each ends as [`P2pqkhDiscoveryEnd::Stopped`] before its next step. A
-    /// balance pass under way is finished first, and what the search derived and found so far
-    /// stays. A search started after this call is not stopped, and with no search running the
-    /// call does nothing.
-    pub fn stop_p2pqkh_discovery(&self) {
-        self.p2pqkh_discovery.stops.fetch_add(1, Ordering::AcqRel);
+    /// Ends the search for this wallet's `P2pqkh` addresses that is running, as
+    /// [`P2pqkhDiscoveryEnd::SyncClosed`]: the wallet's platform address sync state is being
+    /// reset. Called before the reset takes its locks.
+    pub(crate) fn end_p2pqkh_discovery_for_a_reset(&self) {
+        self.p2pqkh_discovery.reset.store(true, Ordering::Release);
+    }
+
+    /// Whether the wallet's platform address sync state was reset since the search that runs
+    /// began. A caller that holds the balance sync's turn learns from `false` that no reset
+    /// ended before it took the turn, as a reset waits for the turn before it marks this.
+    pub(crate) fn p2pqkh_discovery_was_reset(&self) -> bool {
+        self.p2pqkh_discovery.reset.load(Ordering::Acquire)
     }
 
     /// What a search for the addresses of `key_type` has left to do.
@@ -164,37 +216,68 @@ impl PlatformAddressWallet {
         &self,
         key_type: KeyType,
         seed: P2pqkhSeedResolver<'_>,
+        stop: &P2pqkhDiscoveryStop,
         pass_limit: u32,
         mut pass: impl AsyncFnMut() -> WalletResult<P2pqkhDiscoveryPass>,
     ) -> WalletResult<P2pqkhDiscovery> {
+        let mut found = P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Stopped,
+            derived: 0,
+            passes: 0,
+        };
+        // Refuses a wallet that takes no seed for these addresses, before anything else.
+        self.p2pqkh_addresses_to_derive(key_type).await?;
         let control = Arc::clone(&self.p2pqkh_discovery);
-        // Read before the wait below, so a stop also ends a search that waits its turn.
-        let stops = control.stops.load(Ordering::Acquire);
-        let stopped = || control.stops.load(Ordering::Acquire) != stops;
-        let _running = control.running.lock().await;
+        let Some(_running) = stop.unless_stopped(control.running.lock()).await else {
+            return Ok(found);
+        };
+        // A reset that ended before this search began is not this search's.
+        control.reset.store(false, Ordering::Release);
 
         let mut held_seed: Option<Zeroizing<[u8; 64]>> = None;
-        let mut derived = 0;
-        let mut passes = 0;
         // The passes of this search that ran since it last derived an address: none of them
         // found a further address used.
         let mut passes_that_found_none = 0;
+        let mut derivations_of_nothing = 0;
         let mut waiting_for_a_turn_since: Option<Instant> = None;
         let mut on_network = false;
-        let end = loop {
-            if stopped() {
+        found.end = loop {
+            if stop.is_stopped() {
                 break P2pqkhDiscoveryEnd::Stopped;
             }
-            if self.p2pqkh_addresses_to_derive(key_type).await? > 0 {
-                let seed = match &held_seed {
-                    Some(seed) => seed,
-                    None => held_seed.insert(seed()?),
-                };
-                let found = self.derive_p2pqkh_addresses(seed, key_type).await?.len();
-                derived += found;
-                if found > 0 {
-                    passes_that_found_none = 0;
+            if self.p2pqkh_discovery_was_reset() {
+                break P2pqkhDiscoveryEnd::SyncClosed;
+            }
+            // Waits for a pass under way over this wallet, another caller's included.
+            let Some(step) = stop.unless_stopped(self.p2pqkh_search_step(key_type)).await else {
+                break P2pqkhDiscoveryEnd::Stopped;
+            };
+            match step? {
+                SearchStep::Done => break P2pqkhDiscoveryEnd::Complete,
+                SearchStep::Derive => {
+                    let seed = match &held_seed {
+                        Some(seed) => seed,
+                        None => held_seed.insert(seed()?),
+                    };
+                    let added = self.derive_p2pqkh_addresses(seed, key_type).await?.len();
+                    found.derived += added;
+                    if added > 0 {
+                        passes_that_found_none = 0;
+                        derivations_of_nothing = 0;
+                        waiting_for_a_turn_since = None;
+                        continue;
+                    }
+                    derivations_of_nothing += 1;
+                    if derivations_of_nothing >= DERIVATIONS_OF_NOTHING_IN_A_ROW {
+                        return Err(PlatformWalletError::AddressOperation(
+                            "the wallet still lacks P2PQKH addresses after deriving them; the \
+                             search for them kept what it found"
+                                .to_string(),
+                        ));
+                    }
+                    continue;
                 }
+                SearchStep::Pass => {}
             }
             // After the addresses are derived: a wallet may hold them ahead of the network. A
             // network that has the address type keeps it, so it is asked until it says so.
@@ -204,24 +287,19 @@ impl PlatformAddressWallet {
             if !on_network {
                 break P2pqkhDiscoveryEnd::NetworkWithoutAddressType;
             }
-            match self.p2pqkh_search_step(key_type).await? {
-                SearchStep::Done => break P2pqkhDiscoveryEnd::Complete,
-                SearchStep::Derive => continue,
-                SearchStep::Pass => {}
-            }
             if passes_that_found_none >= UNRESOLVED_PASSES_IN_A_ROW {
                 break P2pqkhDiscoveryEnd::Unresolved;
             }
-            if passes >= pass_limit {
+            if found.passes >= pass_limit {
                 break P2pqkhDiscoveryEnd::PassLimit;
             }
-            // Asked while the addresses were derived: no pass is begun for it.
-            if stopped() {
+            // Asked while the network's version was: no pass is begun for it.
+            if stop.is_stopped() {
                 break P2pqkhDiscoveryEnd::Stopped;
             }
             match pass().await? {
                 P2pqkhDiscoveryPass::Ran => {
-                    passes += 1;
+                    found.passes += 1;
                     passes_that_found_none += 1;
                     waiting_for_a_turn_since = None;
                 }
@@ -237,15 +315,13 @@ impl PlatformAddressWallet {
                             TURN_WAIT_LIMIT.as_secs()
                         )));
                     }
-                    tokio::time::sleep(TURN_WAIT).await;
+                    if stop.unless_stopped(sleep(TURN_WAIT)).await.is_none() {
+                        break P2pqkhDiscoveryEnd::Stopped;
+                    }
                 }
                 P2pqkhDiscoveryPass::Closed => break P2pqkhDiscoveryEnd::SyncClosed,
             }
         };
-        Ok(P2pqkhDiscovery {
-            end,
-            derived,
-            passes,
-        })
+        Ok(found)
     }
 }

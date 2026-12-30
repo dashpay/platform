@@ -19,7 +19,8 @@ pub use derivation::{
     P2pqkhAddressHash, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_KEY_CLASS,
 };
 pub use discovery::{
-    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhSeedResolver, P2PQKH_DISCOVERY_PASS_LIMIT,
+    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryStop, P2pqkhSeedResolver,
+    P2PQKH_DISCOVERY_PASS_LIMIT,
 };
 pub(crate) use discovery::{P2pqkhDiscoveryControl, P2pqkhDiscoveryPass};
 pub use signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
