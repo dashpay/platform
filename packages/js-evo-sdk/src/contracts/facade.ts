@@ -503,6 +503,12 @@ export class ContractsFacade {
    * paid out at most once per epoch, and an empty pot refuses the claim. The result proves
    * the balance of every recipient the contract names, or of the claimant alone for a seated
    * elected team, which the contract does not name.
+   *
+   * The result is one of two shapes. A contract that gained fee shares after the claim was
+   * checked shares its owner pot among their holders, and the result is then the state of
+   * that pot (`ContractSharedOwnerPotClaimResult`): `sharedOwnerPot` is set, with what the
+   * wait established about the payout, and the three `lastClaim` fields are absent when the
+   * pot was never paid out whole. Tell the two apart by `result.sharedOwnerPot`.
    */
   async claimFees(options: wasm.ContractClaimFeesOptions): Promise<wasm.ContractClaimFeesResult> {
     const w = await this.sdk.getWasmSdkConnected();

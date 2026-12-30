@@ -3,7 +3,7 @@ use super::*;
 use crate::test_support::prelude::*;
 use crate::test_support::signing::{lock_checking_signer, wallet_with_signing_keys_on};
 use dash_sdk::platform::transition::contract_fee_claim::{
-    ClaimedContractFees, ClaimedFeeShareHolding,
+    ClaimedContractFees, SharedOwnerPotClaim, SharedOwnerPotPayout,
 };
 use dash_sdk::{
     drive::query::{OrderClause, WhereClause, WhereOperator},
@@ -740,12 +740,13 @@ async fn should_broadcast_the_claim_of_a_fee_share_holding() {
     );
 }
 
-/// The balance the proof of a holding's claim shows is the claimant's, and is kept.
+/// The balance the proof of a claim of a shared owner pot shows is the claimant's, and is
+/// kept, whatever the wait established about the payout: the balance is proved either way.
 #[tokio::test]
-async fn should_keep_the_proved_balance_of_the_claimant_of_a_fee_share_holding() {
+async fn should_keep_the_proved_balance_of_the_claimant_of_a_shared_owner_pot() {
     let wallet =
         wallet_with_signing_keys_on(proposals_sdk(), Arc::new(NoPlatformPersistence)).await;
-    let claimed = ContractFeeClaimResult::FeeShareHolding(ClaimedFeeShareHolding {
+    let claimed = ContractFeeClaimResult::SharedOwnerPot(SharedOwnerPotClaim {
         state: ContractFeeShareClaimState {
             contract_id: id(0xEE),
             claimant_id: owner(),
@@ -760,7 +761,7 @@ async fn should_keep_the_proved_balance_of_the_claimant_of_a_fee_share_holding()
             owed: 0,
             last_claim: None,
         },
-        claimed: Some(120),
+        payout: SharedOwnerPotPayout::WholePotOrHolding,
     });
     let metadata = ResponseMetadata {
         height: 42,

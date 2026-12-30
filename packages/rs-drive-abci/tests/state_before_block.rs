@@ -1907,7 +1907,7 @@ fn should_read_the_claim_of_a_holding_once_the_contract_from_before_the_fee_shar
             answer(),
         )
         .expect("expected the answer to verify with the contract that declares the fee shares");
-        let holding_left = ContractFeeShareHolding {
+        let holding_after = ContractFeeShareHolding {
             shares: 600_000,
             settled_index: 12,
             unclaimed: 0,
@@ -1919,7 +1919,7 @@ fn should_read_the_claim_of_a_holding_once_the_contract_from_before_the_fee_shar
                     contract_id,
                     claimant_id: fixture.holder_id,
                     balance: fixture.holder_balance_before + HOLDER_PAID,
-                    holding: Some(holding_left),
+                    holding: Some(holding_after),
                     pot_credits: FEES_TAKEN_IN - HOLDER_PAID,
                     paid_out: u128::from(HOLDER_PAID),
                     owed: 0,
@@ -1929,33 +1929,16 @@ fn should_read_the_claim_of_a_holding_once_the_contract_from_before_the_fee_shar
         );
         assert!(verified.receipt.is_some());
 
-        // The state before the block names the claimant's holding as one, so the two states
-        // say what the block paid it
-        let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
-            panic!("expected the state before the block");
-        };
-        let StateTransitionProofResult::VerifiedStateEntries(entries) = &before.state else {
-            panic!("expected the keys of a claim, got {:?}", before.state);
-        };
-        let held_before = entries
-            .iter()
-            .find_map(|entry| match (&entry.key, &entry.state) {
-                (
-                    StateKey::FeeShareHolding {
-                        contract_id: of_contract,
-                        identity_id,
-                    },
-                    EntryState::Value(StateValue::FeeShareHolding(holding)),
-                ) if *of_contract == contract_id && *identity_id == fixture.holder_id => {
-                    Some(*holding)
-                }
-                _ => None,
-            })
-            .expect("expected the holding before the block");
-        assert_eq!(held_before, ContractFeeShareHolding::new_allocated(600_000));
+        // The state before the block is read beside it. It is the same for every transition
+        // of the block, so it cannot say what one of them paid: the reading carries the
+        // receipt, which says the claim executed in this block, and the state the block left.
+        assert!(matches!(
+            verified.state_before_block,
+            StateBeforeBlockVerification::Verified(_)
+        ));
         assert_eq!(
-            held_before.paid_between(Some(&holding_left)),
-            Some(HOLDER_PAID)
+            verified.receipt.as_ref().map(|receipt| receipt.code),
+            Some(0)
         );
     }
 }

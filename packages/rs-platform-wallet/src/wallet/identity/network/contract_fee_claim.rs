@@ -76,10 +76,17 @@ pub struct ContractFeeClaimEligibility {
 
 impl IdentityWallet {
     /// Claim `pot` of `contract_id`, signed by `claimant_identity_id`, an identity this wallet
-    /// holds, and return the claim as its proof shows it: a pot paid out whole, with its last
-    /// claim, the credits left in it and the balances it paid, or, for the owner pot of a
-    /// contract that declares fee shares, the claimant's holding paid what it was owed, with
-    /// what the claim paid and the holding left ([`ContractFeeClaimResult`]).
+    /// holds, and return what the wait of the claim proved ([`ContractFeeClaimResult`]): a
+    /// pot paid out whole, with its last claim, the credits left in it and the balances it
+    /// paid, or, for the owner pot of a contract that shares it among the holders of its fee
+    /// shares, the state of the claimant's holding and of the pot, with what the claim's
+    /// receipt and block establish about the payout it made
+    /// ([`SharedOwnerPotClaim::payout`](dash_sdk::platform::transition::contract_fee_claim::SharedOwnerPotClaim::payout)).
+    /// That result names no amount paid, which no proof gives for every order of a block's
+    /// transitions: [`ContractFeeClaimEligibility::fee_share_owed`] is what a holding is owed
+    /// before the claim. When the contract gained its fee shares in the claim's own block,
+    /// the result says whether the claim was the payout of the whole pot, when that is
+    /// established, and that it is open when it is not.
     ///
     /// rs-sdk picks the signing key (the claimant's first CRITICAL authentication key without
     /// contract bounds that `signer` can sign with), fetches the contract again for the proof

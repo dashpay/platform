@@ -1,22 +1,25 @@
-//! The result of a contract fee claim: which of the two claims the network executed, what a
-//! holding was paid, and the second reading of a proof with the contract fetched again when
-//! this client's copy is from before the contract declared its fee shares.
+//! The result of a contract fee claim: what the wait of a claim proves of the payout it made,
+//! and the second reading of a proof with the contract fetched again when this client's copy
+//! is from before the contract declared its fee shares.
 
 use super::*;
 use crate::platform::transition::broadcast::StateBeforeBlockVerification;
 use crate::sdk::put_test_support::{
     assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
-    PutFixture, StateBefore,
+    PutFixture, StateBefore, EXECUTED_AT,
 };
 use crate::SdkBuilder;
 use dash_context_provider::ContextProviderError;
-use dpp::data_contract::accessors::v0::DataContractV0Setters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
 use dpp::data_contract::config::fee_shares::{ContractFeeShareAllocation, ContractFeeShares};
+use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::identity::IdentityV0;
 use dpp::prelude::CoreBlockHeight;
-use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use dpp::state_transition::proof_result::{
+    EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateValue,
+};
 use dpp::tests::fixtures::get_data_contract_fixture;
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
 use std::sync::atomic::AtomicUsize;
@@ -142,17 +145,51 @@ fn state_before(held: Option<ContractFeeShareHolding>) -> StateTransitionProofRe
     ])
 }
 
-fn before_block(state: StateTransitionProofResult) -> StateBeforeBlock {
-    StateBeforeBlock {
-        state,
-        owner_balance: None,
-        metadata: Default::default(),
-        proof: Default::default(),
+/// The time of the block the claim's wait is of in these tests.
+const CLAIM_BLOCK_TIME_MS: u64 = 1_700_000_600_000;
+
+/// The metadata of the block the claim's wait is of.
+fn claim_block() -> ResponseMetadata {
+    ResponseMetadata {
+        height: EXECUTED_AT,
+        time_ms: CLAIM_BLOCK_TIME_MS,
+        ..Default::default()
+    }
+}
+
+/// The receipt of a claim that executed in the block [`claim_block`] names.
+fn executed_receipt() -> VerifiedTransactionReceipt {
+    VerifiedTransactionReceipt {
+        block_height: EXECUTED_AT,
+        code: 0,
+        gas_used: 123,
+    }
+}
+
+/// A payout of the whole pot signed by `claimant` in a block of the time `time_ms`.
+fn whole_pot_payout(claimant: [u8; 32], time_ms: u64) -> ContractFeePotLastClaim {
+    ContractFeePotLastClaim {
+        epoch_index: 3,
+        time_ms,
+        claimant_id: id(claimant),
+    }
+}
+
+/// The state of a shared owner pot with `last_claim` as its last payout of the whole pot and
+/// `paid_out` paid to holdings.
+fn shared_pot(last_claim: Option<ContractFeePotLastClaim>, paid_out: u128) -> SharedOwnerPotClaim {
+    SharedOwnerPotClaim {
+        state: ContractFeeShareClaimState {
+            last_claim,
+            paid_out,
+            ..claim_state(Some(holding(600_000, 12, 0)))
+        },
+        payout: SharedOwnerPotPayout::NotEstablished,
     }
 }
 
 #[test]
-fn should_read_the_claim_the_network_executed_from_its_proof() {
+fn should_read_what_the_proof_of_a_claim_shows() {
     let claimed = ContractFeeClaimResult::try_from(whole_pot()).expect("expected a claim");
     let ContractFeeClaimResult::WholePot(pot) = &claimed else {
         panic!("expected the payout of a whole pot, got {claimed:?}");
@@ -163,13 +200,15 @@ fn should_read_the_claim_the_network_executed_from_its_proof() {
     assert_eq!(claimed.balances(), BTreeMap::from([(id(OWNER), 4_000)]));
 
     let claimed = ContractFeeClaimResult::try_from(fee_share_claim()).expect("expected a claim");
-    let ContractFeeClaimResult::FeeShareHolding(held) = &claimed else {
-        panic!("expected the claim of a holding, got {claimed:?}");
+    let ContractFeeClaimResult::SharedOwnerPot(shared) = &claimed else {
+        panic!("expected the state of a shared owner pot, got {claimed:?}");
     };
-    // The proof of the claim's own block does not say what the claim paid.
-    assert_eq!(held.claimed, None);
-    assert_eq!(held.holding_left(), Some(holding(600_000, 12, 0)));
-    assert_eq!(held.state.owed, 0);
+    // The proof of the claim's own block does not say what payout the claim made: that
+    // takes the claim's receipt.
+    assert_eq!(shared.payout, SharedOwnerPotPayout::NotEstablished);
+    assert_eq!(shared.holding(), Some(holding(600_000, 12, 0)));
+    assert_eq!(shared.last_whole_pot_payout(), None);
+    assert_eq!(shared.state.owed, 0);
     assert_eq!(claimed.contract_id(), contract(true).id());
     assert_eq!(claimed.pot(), ContractFeePot::Owner);
     assert_eq!(
@@ -184,76 +223,177 @@ fn should_read_the_claim_the_network_executed_from_its_proof() {
     assert!(error.to_string().contains("expected a contract fee claim"));
 }
 
-/// A caller that asks for the payout of a whole pot is told when the claim paid a holding,
-/// and is not given a payout that did not happen.
+/// A caller that asks for the payout of a whole pot is told when the proof is of a shared
+/// owner pot, and is not given a payout that did not happen.
 #[test]
-fn should_not_read_the_claim_of_a_holding_as_the_payout_of_a_whole_pot() {
+fn should_not_read_the_state_of_a_shared_owner_pot_as_the_payout_of_a_whole_pot() {
     assert!(ClaimedContractFees::try_from(whole_pot()).is_ok());
     let error = ClaimedContractFees::try_from(fee_share_claim())
-        .expect_err("expected the claim of a holding to be refused");
+        .expect_err("expected the state of a shared owner pot to be refused");
     assert!(
         error.to_string().contains("ContractFeeClaimResult"),
         "{error}"
     );
 }
 
+/// The record of a payout of the whole pot is the claimant's own, of one block's time.
 #[test]
-fn should_tell_what_the_block_paid_a_holding_from_the_state_before_it() {
-    let claimed = |after: Option<ContractFeeShareHolding>,
-                   before: Option<StateTransitionProofResult>| {
-        ClaimedFeeShareHolding {
-            state: claim_state(after),
-            claimed: None,
-        }
-        .with_state_before_block(before.map(before_block).as_ref())
-        .claimed
+fn should_tell_a_whole_pot_payout_by_the_claimant_at_a_block_time_from_any_other() {
+    let recorded = |last_claim| {
+        shared_pot(last_claim, 1).records_whole_pot_payout_by_claimant_at(CLAIM_BLOCK_TIME_MS)
     };
-    let after = Some(holding(600_000, 12, 0));
-
-    // 600,000 shares settled at 0 and claimed at index 12, the example of the claim.
-    assert_eq!(
-        claimed(after, Some(state_before(Some(holding(600_000, 0, 0))))),
-        Some(7_200_000)
-    );
-    // What was unclaimed before is paid too.
-    assert_eq!(
-        claimed(after, Some(state_before(Some(holding(600_000, 5, 40))))),
-        Some(40 + 600_000 * 7)
-    );
-    // A holding without shares is paid what it had unclaimed, and is gone.
-    assert_eq!(
-        claimed(None, Some(state_before(Some(holding(0, 9, 77))))),
-        Some(77)
-    );
-
-    // Without the state before the block nothing says what was paid.
-    assert_eq!(claimed(after, None), None);
-    // Nor does a state that shows no holding before, or one whose shares changed since.
-    assert_eq!(claimed(after, Some(state_before(None))), None);
-    assert_eq!(
-        claimed(after, Some(state_before(Some(holding(500_000, 0, 0))))),
-        None
-    );
-    // A state before the block that does not answer for the holding at all.
-    assert_eq!(
-        claimed(
-            after,
-            Some(StateTransitionProofResult::VerifiedStateEntries(vec![]))
-        ),
-        None
-    );
-    assert_eq!(claimed(after, Some(whole_pot())), None);
+    assert!(recorded(Some(whole_pot_payout(
+        CLAIMANT,
+        CLAIM_BLOCK_TIME_MS
+    ))));
+    // Another identity's, an earlier block's, and none at all.
+    assert!(!recorded(Some(whole_pot_payout(
+        OWNER,
+        CLAIM_BLOCK_TIME_MS
+    ))));
+    assert!(!recorded(Some(whole_pot_payout(
+        CLAIMANT,
+        CLAIM_BLOCK_TIME_MS - 1
+    ))));
+    assert!(!recorded(None));
 }
 
-/// A context provider that holds contracts and nothing else.
+/// With the receipt of a claim that executed in the proved block, the block's state says
+/// which payout the claim made in every case but one.
+#[test]
+fn should_establish_the_payout_of_a_claim_from_its_receipt_and_the_state_of_its_block() {
+    let read = |last_claim, paid_out| {
+        shared_pot(last_claim, paid_out)
+            .with_wait_evidence(Some(executed_receipt()), &claim_block())
+    };
+    let payout = |result| match result {
+        ContractFeeClaimResult::SharedOwnerPot(shared) => shared.payout,
+        whole => panic!("expected the state of a shared owner pot, got {whole:?}"),
+    };
+
+    // No payout of the whole pot by the claimant at the block's time: the claim paid the
+    // holding. So with no payout of the whole pot at all, with one from an earlier block
+    // (the stale contract case, once read again), and with another identity's.
+    for last_claim in [
+        None,
+        Some(whole_pot_payout(CLAIMANT, CLAIM_BLOCK_TIME_MS - 60_000)),
+        Some(whole_pot_payout(OWNER, CLAIM_BLOCK_TIME_MS)),
+    ] {
+        assert_eq!(
+            payout(read(last_claim, 7_200_000)),
+            SharedOwnerPotPayout::Holding,
+            "{last_claim:?}"
+        );
+    }
+
+    // The claimant's payout of the whole pot at the block's time, and nothing ever paid to a
+    // holding: the claim was that payout, made before the update that added the fee shares
+    // in the same block. It is the result of a whole pot, as a contract without fee shares
+    // reads it.
+    let own_payout = whole_pot_payout(CLAIMANT, CLAIM_BLOCK_TIME_MS);
+    assert_eq!(
+        read(Some(own_payout), 0),
+        ContractFeeClaimResult::WholePot(ClaimedContractFees {
+            contract_id: contract(true).id(),
+            pot: ContractFeePot::Owner,
+            last_claim: own_payout,
+            remaining_credits: 5_145_000,
+            balances: BTreeMap::from([(id(CLAIMANT), 9_000_000)]),
+        })
+    );
+
+    // The same record, and holdings were paid: this claim was that payout, or it paid the
+    // claimant's holding after the claimant's other transition made that payout. The block's
+    // state is the same for both, so neither is asserted.
+    let ambiguous = read(Some(own_payout), 1);
+    let ContractFeeClaimResult::SharedOwnerPot(shared) = &ambiguous else {
+        panic!("expected the state of a shared owner pot, got {ambiguous:?}");
+    };
+    assert_eq!(shared.payout, SharedOwnerPotPayout::WholePotOrHolding);
+    assert_eq!(shared.last_whole_pot_payout(), Some(own_payout));
+    assert_eq!(shared.holding(), Some(holding(600_000, 12, 0)));
+
+    // An executed claim that left neither record is state nothing writes: nothing is made
+    // of it.
+    assert_eq!(payout(read(None, 0)), SharedOwnerPotPayout::NotEstablished);
+}
+
+/// Without a receipt that shows the claim executed in the proved block, the state is the
+/// affected state alone, and nothing is established from it: not a payout to the holding,
+/// and not a whole pot.
+#[test]
+fn should_establish_nothing_without_a_receipt_of_the_claim_in_the_proved_block() {
+    let own_payout = Some(whole_pot_payout(CLAIMANT, CLAIM_BLOCK_TIME_MS));
+    let receipts = [
+        None,
+        // Included and refused: the claim did not execute.
+        Some(VerifiedTransactionReceipt {
+            code: 41112,
+            ..executed_receipt()
+        }),
+        // Executed in another block than the one the state is of.
+        Some(VerifiedTransactionReceipt {
+            block_height: EXECUTED_AT - 1,
+            ..executed_receipt()
+        }),
+    ];
+    for receipt in receipts {
+        for (last_claim, paid_out) in [(None, 7_200_000), (own_payout, 0), (own_payout, 1)] {
+            let result =
+                shared_pot(last_claim, paid_out).with_wait_evidence(receipt, &claim_block());
+            assert_eq!(
+                result,
+                ContractFeeClaimResult::SharedOwnerPot(shared_pot(last_claim, paid_out)),
+                "{receipt:?} {last_claim:?} {paid_out}"
+            );
+        }
+    }
+}
+
+/// The question whether a proof's state holds fee shares is asked with the tables the answer
+/// is read with: an SDK pinned before protocol version 16 asks an answer signed at 16 with
+/// the tables of 16, and an answer signed before 16 is not asked at all.
+#[test]
+fn should_ask_the_proof_with_the_tables_its_answer_is_signed_at() {
+    let at = |protocol_version| {
+        PlatformVersion::get(protocol_version).expect("expected a known protocol version")
+    };
+    let asked_at = |stored, signed_at| {
+        fee_share_question_version(at(stored), signed_at).map(|version| version.protocol_version)
+    };
+    // The reader of the question exists from protocol version 16.
+    assert_eq!(asked_at(16, 16), Some(16));
+    // Pinned at 14 or 15, answered by a network at 16: asked with the tables of 16.
+    assert_eq!(asked_at(14, 16), Some(16));
+    assert_eq!(asked_at(15, 16), Some(16));
+    // Ahead of the network: the SDK's own tables read an answer signed at an older version.
+    assert_eq!(asked_at(16, 15), Some(16));
+    // An answer signed before 16, read with tables from before 16: nothing to ask.
+    assert_eq!(asked_at(15, 15), None);
+    assert_eq!(asked_at(14, 15), None);
+}
+
+/// A context provider that holds contracts and nothing else, and can be made to fail every
+/// read of one.
 #[derive(Default)]
-struct Contracts(Mutex<BTreeMap<Identifier, Arc<DataContract>>>);
+struct Contracts {
+    held: Mutex<BTreeMap<Identifier, Arc<DataContract>>>,
+    fails: bool,
+}
 
 impl Contracts {
     fn holding(contract: &DataContract) -> Arc<Self> {
         let contracts = Self::default();
         contracts.register_data_contract(Arc::new(contract.clone()));
         Arc::new(contracts)
+    }
+
+    /// Whether the contract held for the claimed contract's id declares fee shares.
+    fn declares_fee_shares(&self) -> bool {
+        self.get_data_contract(&contract(true).id(), version())
+            .ok()
+            .flatten()
+            .is_some_and(|contract| contract.config().fee_shares().is_some())
     }
 }
 
@@ -263,11 +403,16 @@ impl ContextProvider for Contracts {
         id: &Identifier,
         _: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        Ok(self.0.lock().expect("the lock is held").get(id).cloned())
+        if self.fails {
+            return Err(ContextProviderError::Generic(
+                "the contract store cannot be read".to_string(),
+            ));
+        }
+        Ok(self.held.lock().expect("the lock is held").get(id).cloned())
     }
 
     fn register_data_contract(&self, contract: Arc<DataContract>) {
-        self.0
+        self.held
             .lock()
             .expect("the lock is held")
             .insert(contract.id(), contract);
@@ -315,9 +460,7 @@ struct Reading<'a> {
 impl Reading<'_> {
     async fn verify(&self) -> Result<StateTransitionResultAroundBlock, Error> {
         self.verifications.fetch_add(1, Ordering::SeqCst);
-        let declares =
-            held_contract_declares_fee_shares(self.provider, &contract(true).id(), version());
-        if declares {
+        if self.provider.declares_fee_shares() {
             Ok(read(fee_share_claim()))
         } else {
             (self.stale)()
@@ -376,7 +519,6 @@ async fn should_read_a_claim_again_with_the_contract_fetched_once_when_its_copy_
         let verified = verify_owner_pot_claim_wait(
             &sdk,
             contract(true).id(),
-            provider.as_ref(),
             &refetched,
             || Ok(Some(true)),
             || reading.verify(),
@@ -388,11 +530,7 @@ async fn should_read_a_claim_again_with_the_contract_fetched_once_when_its_copy_
         assert_eq!(reading.verifications.load(Ordering::SeqCst), 2);
         assert!(refetched.load(Ordering::SeqCst));
         // The contract fetched is the one the provider holds from here on.
-        assert!(held_contract_declares_fee_shares(
-            provider.as_ref(),
-            &contract(true).id(),
-            version()
-        ));
+        assert!(provider.declares_fee_shares());
     }
 }
 
@@ -403,6 +541,7 @@ async fn should_read_a_claim_again_with_the_contract_fetched_once_when_its_copy_
 async fn should_not_read_a_claim_when_the_contract_fetched_again_does_not_help() {
     for stale in [read_as_a_whole_pot, refused_without_a_last_claim] {
         for fetched in [None, Some(contract(false))] {
+            let fetched_again = fetched.is_some();
             let (sdk, provider) = sdk_holding(&contract(false), fetched).await;
             let reading = Reading {
                 provider: &provider,
@@ -414,7 +553,6 @@ async fn should_not_read_a_claim_when_the_contract_fetched_again_does_not_help()
             let error = verify_owner_pot_claim_wait(
                 &sdk,
                 contract(true).id(),
-                provider.as_ref(),
                 &refetched,
                 || Ok(Some(true)),
                 || reading.verify(),
@@ -429,8 +567,11 @@ async fn should_not_read_a_claim_when_the_contract_fetched_again_does_not_help()
             assert!(error
                 .into_unconfirmed()
                 .is_state_transition_result_unconfirmed());
-            // The proof was not read a second time with a contract that cannot read it.
-            assert_eq!(reading.verifications.load(Ordering::SeqCst), 1);
+            // Read a second time only with a contract that was fetched again.
+            assert_eq!(
+                reading.verifications.load(Ordering::SeqCst),
+                if fetched_again { 2 } else { 1 }
+            );
         }
     }
 }
@@ -450,7 +591,6 @@ async fn should_fetch_the_contract_again_only_once_in_a_wait() {
     let error = verify_owner_pot_claim_wait(
         &sdk,
         contract(true).id(),
-        provider.as_ref(),
         &refetched,
         || Ok(Some(true)),
         || reading.verify(),
@@ -462,22 +602,18 @@ async fn should_fetch_the_contract_again_only_once_in_a_wait() {
         matches!(error, Error::StaleDataContract { .. }),
         "{error:?}"
     );
-    assert!(!held_contract_declares_fee_shares(
-        provider.as_ref(),
-        &contract(true).id(),
-        version()
-    ));
+    assert!(!provider.declares_fee_shares());
 }
 
-/// The first reading stands, and nothing is fetched, in every other case: the contract held
-/// declares the fee shares, the state proved holds none, the producer proves no such state,
-/// or the proof cannot be asked.
+/// The first reading stands, and nothing is fetched, in every other case: it is already the
+/// reading a contract with fee shares gives, the state proved holds none, the producer proves
+/// no such state, or neither the reading nor the question of the proof succeeded.
 #[tokio::test]
-async fn should_keep_the_first_reading_when_the_contract_held_is_not_from_before_the_fee_shares() {
+async fn should_keep_the_first_reading_when_it_is_not_of_a_contract_from_before_the_fee_shares() {
     type Shown = fn() -> Result<Option<bool>, drive_proof_verifier::Error>;
     type Read = fn() -> Result<StateTransitionResultAroundBlock, Error>;
     let cases: [(bool, Shown, Read); 5] = [
-        // Held with the fee shares: the proof is not even asked.
+        // Read as a shared owner pot: the proof is not even asked.
         (
             true,
             || panic!("the proof must not be asked"),
@@ -485,12 +621,14 @@ async fn should_keep_the_first_reading_when_the_contract_held_is_not_from_before
         ),
         (false, || Ok(Some(false)), read_as_a_whole_pot),
         (false, || Ok(None), read_as_a_whole_pot),
+        (false, || Ok(Some(false)), refused_without_a_last_claim),
+        // The proof cannot be asked, and the reading failed on it too: its failure is the
+        // one reported.
         (
             false,
             || Err(drive_proof_verifier::Error::NoProofInResult),
-            read_as_a_whole_pot,
+            refused_without_a_last_claim,
         ),
-        (false, || Ok(Some(false)), refused_without_a_last_claim),
     ];
     for (declares, shown, stale) in cases {
         // No fetch is mocked: one would fail.
@@ -502,15 +640,11 @@ async fn should_keep_the_first_reading_when_the_contract_held_is_not_from_before
         };
         let refetched = AtomicBool::new(false);
 
-        let verified = verify_owner_pot_claim_wait(
-            &sdk,
-            contract(true).id(),
-            provider.as_ref(),
-            &refetched,
-            shown,
-            || reading.verify(),
-        )
-        .await;
+        let verified =
+            verify_owner_pot_claim_wait(&sdk, contract(true).id(), &refetched, shown, || {
+                reading.verify()
+            })
+            .await;
 
         assert_eq!(reading.verifications.load(Ordering::SeqCst), 1);
         assert!(!refetched.load(Ordering::SeqCst));
@@ -520,6 +654,107 @@ async fn should_keep_the_first_reading_when_the_contract_held_is_not_from_before
             (false, Err(error)) => assert!(matches!(error, Error::Proof(_)), "{error:?}"),
             (true, Err(error)) => panic!("unexpected {error:?}"),
         }
+    }
+}
+
+/// A reading that verified as the payout of a whole pot is not confirmed by a question of the
+/// proof that failed: it is held as one that may be of a contract from before the fee shares.
+/// The contract is fetched again and the answer read again, and the whole pot is returned
+/// only by a reading the contract fetched again does not change into a shared owner pot,
+/// which is never: it ends unconfirmed instead.
+#[tokio::test]
+async fn should_not_take_a_failed_question_of_the_proof_as_confirming_a_whole_pot() {
+    let cannot_be_asked = || Err(drive_proof_verifier::Error::NoProofInResult);
+
+    // The contract fetched again declares the fee shares: the claim is read with it.
+    let (sdk, provider) = sdk_holding(&contract(false), Some(contract(true))).await;
+    let reading = Reading {
+        provider: &provider,
+        stale: read_as_a_whole_pot,
+        verifications: AtomicUsize::new(0),
+    };
+    let refetched = AtomicBool::new(false);
+    let verified = verify_owner_pot_claim_wait(
+        &sdk,
+        contract(true).id(),
+        &refetched,
+        cannot_be_asked,
+        || reading.verify(),
+    )
+    .await
+    .expect("expected the claim to be read");
+    assert_eq!(verified.outcome.result(), &fee_share_claim());
+    assert_eq!(reading.verifications.load(Ordering::SeqCst), 2);
+
+    // The contract cannot be fetched again, or still declares none: the whole pot of the
+    // first reading is not returned.
+    for fetched in [None, Some(contract(false))] {
+        let (sdk, provider) = sdk_holding(&contract(false), fetched).await;
+        let reading = Reading {
+            provider: &provider,
+            stale: read_as_a_whole_pot,
+            verifications: AtomicUsize::new(0),
+        };
+        let refetched = AtomicBool::new(false);
+        let error = verify_owner_pot_claim_wait(
+            &sdk,
+            contract(true).id(),
+            &refetched,
+            cannot_be_asked,
+            || reading.verify(),
+        )
+        .await
+        .expect_err("expected the whole pot not to be returned");
+        assert!(
+            matches!(error, Error::StaleDataContract { .. }),
+            "{error:?}"
+        );
+        assert!(error
+            .into_unconfirmed()
+            .is_state_transition_result_unconfirmed());
+    }
+}
+
+/// What decides is the reading and the proof, not a look into the context provider. A
+/// provider that cannot be read changes nothing for a reading that verified: the reading of
+/// a shared owner pot is returned as it is, and the payout of a whole pot of a state without
+/// fee shares too. Neither is replaced by a report of stale data.
+#[tokio::test]
+async fn should_keep_a_verified_reading_when_the_context_provider_cannot_be_read() {
+    type Shown = fn() -> Result<Option<bool>, drive_proof_verifier::Error>;
+    type Reads = fn() -> StateTransitionProofResult;
+    let cases: [(Reads, Shown); 2] = [
+        (fee_share_claim, || panic!("the proof must not be asked")),
+        (whole_pot, || Ok(Some(false))),
+    ];
+    for (result, shown) in cases {
+        let sdk = SdkBuilder::new_mock()
+            .with_version(version())
+            .build()
+            .expect("expected a mock sdk");
+        let provider = Arc::new(Contracts {
+            fails: true,
+            ..Default::default()
+        });
+        sdk.set_context_provider(Arc::clone(&provider))
+            .expect("expected the provider to be set");
+        assert!(provider
+            .get_data_contract(&contract(true).id(), version())
+            .is_err());
+        let refetched = AtomicBool::new(false);
+        let verifications = AtomicUsize::new(0);
+
+        let verified =
+            verify_owner_pot_claim_wait(&sdk, contract(true).id(), &refetched, shown, || async {
+                verifications.fetch_add(1, Ordering::SeqCst);
+                Ok(read(result()))
+            })
+            .await
+            .expect("expected the verified reading to be kept");
+
+        assert_eq!(verified.outcome.result(), &result());
+        assert_eq!(verifications.load(Ordering::SeqCst), 1);
+        assert!(!refetched.load(Ordering::SeqCst));
     }
 }
 
@@ -599,11 +834,12 @@ async fn executed_claim(
     (sdk, identity, signer)
 }
 
-/// The claim of a holding comes back as its typed result, with what the block paid and the
-/// holding left, on a contract that declares fee shares: it is no longer refused before it is
-/// sent, and it is not an error after it executed.
+/// The claim of a holding comes back as its typed result on a contract that declares fee
+/// shares: it is no longer refused before it is sent, and it is not an error after it
+/// executed. Its receipt and the state of its block establish that it paid the holding. The
+/// result names no amount: no proof gives one for every order of a block's transitions.
 #[tokio::test]
-async fn should_claim_a_fee_share_holding_and_tell_what_it_was_paid() {
+async fn should_claim_a_fee_share_holding_and_establish_that_it_was_paid() {
     let before = state_before(Some(holding(600_000, 0, 0)));
     let (sdk, identity, signer) = executed_claim(fee_share_claim(), Some(before)).await;
 
@@ -623,20 +859,42 @@ async fn should_claim_a_fee_share_holding_and_tell_what_it_was_paid() {
         &waited,
         Some(StateBefore::of(state_before(Some(holding(600_000, 0, 0))))),
     );
-    let ContractFeeClaimResult::FeeShareHolding(claimed) = waited.value else {
-        panic!("expected the claim of a holding, got {:?}", waited.value);
+    assert!(waited.is_execution_proved());
+    let ContractFeeClaimResult::SharedOwnerPot(shared) = waited.value else {
+        panic!(
+            "expected the state of a shared owner pot, got {:?}",
+            waited.value
+        );
     };
-    assert_eq!(claimed.claimed, Some(7_200_000));
-    assert_eq!(claimed.holding_left(), Some(holding(600_000, 12, 0)));
-    assert_eq!(claimed.state.balance, 9_000_000);
-    assert_eq!(claimed.state.owed, 0);
+    assert_eq!(shared.payout, SharedOwnerPotPayout::Holding);
+    assert_eq!(shared.holding(), Some(holding(600_000, 12, 0)));
+    assert_eq!(shared.state.balance, 9_000_000);
+    assert_eq!(shared.state.owed, 0);
 }
 
-/// An answer without the state before the block still gives the holding left: what was paid
-/// is then not known, and is not made up.
+/// The state of the block a claim executed in, with a payout of the whole pot signed by the
+/// claimant at that block's time: the owner claimed the whole pot and the update that adds
+/// the fee shares landed later in the same block. The mocked block's time is 0.
+fn shared_pot_after_an_own_whole_pot_payout(paid_out: u128) -> ContractFeeShareClaimState {
+    ContractFeeShareClaimState {
+        last_claim: Some(whole_pot_payout(CLAIMANT, 0)),
+        paid_out,
+        ..claim_state(Some(holding(600_000, 12, 0)))
+    }
+}
+
+/// A claim of the whole pot, then the update that adds the fee shares, in one block: the
+/// proof of that block is read with the contract that declares the shares, and nothing was
+/// ever paid to a holding. The claim cannot have paid one, so it comes back as the payout of
+/// the whole pot it was, not as the claim of a holding.
 #[tokio::test]
-async fn should_claim_a_fee_share_holding_without_the_state_before_its_block() {
-    let (sdk, identity, signer) = executed_claim(fee_share_claim(), None).await;
+async fn should_claim_a_whole_pot_when_the_fee_shares_were_added_later_in_its_block() {
+    let state = shared_pot_after_an_own_whole_pot_payout(0);
+    let (sdk, identity, signer) = executed_claim(
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(state),
+        None,
+    )
+    .await;
 
     let claimed = identity
         .claim_contract_fees(
@@ -652,9 +910,45 @@ async fn should_claim_a_fee_share_holding_without_the_state_before_its_block() {
 
     assert_eq!(
         claimed,
-        ContractFeeClaimResult::FeeShareHolding(ClaimedFeeShareHolding {
-            state: claim_state(Some(holding(600_000, 12, 0))),
-            claimed: None,
+        ContractFeeClaimResult::WholePot(ClaimedContractFees {
+            contract_id: contract(true).id(),
+            pot: ContractFeePot::Owner,
+            last_claim: whole_pot_payout(CLAIMANT, 0),
+            remaining_credits: 5_145_000,
+            balances: BTreeMap::from([(id(CLAIMANT), 9_000_000)]),
+        })
+    );
+}
+
+/// The same block, in which a holding was paid as well: the claim was the payout of the
+/// whole pot, or it paid the claimant's holding after the claimant's other transition made
+/// that payout. The result asserts neither, and says so.
+#[tokio::test]
+async fn should_not_name_the_payout_of_a_claim_its_block_leaves_open() {
+    let state = shared_pot_after_an_own_whole_pot_payout(7_200_000);
+    let (sdk, identity, signer) = executed_claim(
+        StateTransitionProofResult::VerifiedContractFeeShareClaim(state),
+        None,
+    )
+    .await;
+
+    let claimed = identity
+        .claim_contract_fees(
+            &sdk,
+            contract(true).id(),
+            ContractFeePot::Owner,
+            None,
+            signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("expected the claim to be read");
+
+    assert_eq!(
+        claimed,
+        ContractFeeClaimResult::SharedOwnerPot(SharedOwnerPotClaim {
+            state,
+            payout: SharedOwnerPotPayout::WholePotOrHolding,
         })
     );
 }

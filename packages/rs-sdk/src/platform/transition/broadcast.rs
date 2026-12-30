@@ -1702,7 +1702,6 @@ impl TransitionSubmission<'_> {
                 verify_owner_pot_claim_wait(
                     sdk,
                     contract_id,
-                    provider,
                     refetched_contract,
                     || wait_proof_shows_fee_shares(sdk, request, response, provider),
                     || {

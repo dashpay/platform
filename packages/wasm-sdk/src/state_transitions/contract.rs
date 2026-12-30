@@ -1184,8 +1184,8 @@ export interface ContractClaimFeesOptions {
   settings?: PutSettings;
 }
 
-/** A fee pot after a claim, as the proof of the claim shows it. */
-export interface ContractClaimFeesResult {
+/** A fee pot after a claim that paid it out whole, as the proof of the claim shows it. */
+export interface ContractWholePotClaimResult {
   contractId: Identifier;
   pot: ContractFeePotKind;
   /** The epoch the pot was last paid out in: the epoch of this claim, unless it was claimed again since */
@@ -1202,21 +1202,66 @@ export interface ContractClaimFeesResult {
    * team, which the contract does not name, the claimant's balance alone
    */
   balances: Map<string, bigint>;
+  /** Never set on the result of a whole pot: it tells this result from the other one. */
+  sharedOwnerPot?: undefined;
+}
+
+/**
+ * What the wait of a claim established about the payout the claim made out of an owner pot
+ * the contract shares among the holders of its fee shares.
+ *
+ * - `'holding'`: the claim paid the claimant's holding.
+ * - `'wholePotOrHolding'`: the claim executed in a block whose state also records a payout of
+ *   the whole pot signed by the claimant at that block's time (the three `lastClaim` fields).
+ *   The contract gained its fee shares in that block. Either this claim was that payout, made
+ *   before the update, or the claimant sent that payout as another transition and this claim
+ *   paid its holding after the update. A proof shows the state at the end of a block, not the
+ *   order of its transitions, so the two are not told apart.
+ * - `'notEstablished'`: the answer carried no receipt of the claim in the proved block.
+ */
+export type SharedOwnerPotPayout = 'holding' | 'wholePotOrHolding' | 'notEstablished';
+
+/**
+ * The owner pot of a contract that shares it among the holders of its fee shares, as the
+ * proof of a claim of that pot shows it. `contractClaimFees` meets it only for a contract
+ * that gained its fee shares after the claim was checked: it refuses the owner pot of a
+ * contract that declares them before sending anything.
+ *
+ * It is the state at the proof's block, not evidence that the claim executed, and it names no
+ * amount paid: no proof establishes one for every order of a block's transitions.
+ */
+export interface ContractSharedOwnerPotClaimResult {
+  contractId: Identifier;
+  pot: 'owner';
   /**
-   * Set only when the claim paid the claimant's holding of the contract's fee shares, which
-   * `contractClaimFees` meets only for a contract that gained its fee shares after the claim
-   * was checked: it refuses the owner pot of a contract that declares them before sending
-   * anything. The three `lastClaim` fields are then of the last payout of the whole pot from
-   * before the shares, and absent when there was none. `claimed` is what the claim's block
-   * paid, when the answer showed it; `holding` what the claim left, absent once it is gone.
+   * The last payout of the whole pot: its epoch, the time of its block and the identity that
+   * signed it. All three are absent when the pot was never paid out whole, which is the usual
+   * case for a contract that declared its fee shares before anyone claimed.
    */
-  feeShareClaim?: {
-    claimed?: bigint;
+  lastClaimEpoch?: number;
+  lastClaimTimeMs?: bigint;
+  lastClaimantId?: Identifier;
+  /** The credits in the pot */
+  remainingCredits: bigint;
+  /** The claimant's balance, keyed by its base58 identity id */
+  balances: Map<string, bigint>;
+  sharedOwnerPot: {
+    /** What the wait established about the payout this claim made */
+    payout: SharedOwnerPotPayout;
+    /** The claimant's holding; absent when it has none (a holding without shares is removed by the claim that pays it) */
     holding?: { shares: number; settledIndex: bigint; unclaimed: bigint };
+    /** What the holding is owed in the proved state: 0 right after a claim */
     owed: bigint;
+    /** What the holders of the contract's fee shares were ever paid out of the pot */
     paidOut: bigint;
   };
 }
+
+/**
+ * What the wait of a fee pot claim proved. `result.sharedOwnerPot` is set exactly on a
+ * `ContractSharedOwnerPotClaimResult`, whose `lastClaim` fields may be absent.
+ */
+export type ContractClaimFeesResult = ContractWholePotClaimResult | ContractSharedOwnerPotClaimResult;
 "#;
 
 #[wasm_bindgen]
@@ -1234,14 +1279,27 @@ struct ContractClaimFeesOptionsInput {
     pot: String,
 }
 
-/// The claim of a fee share holding in the shape of `ContractClaimFeesResult`, for the one
-/// case this binding meets one: a contract that gained its fee shares after the claim was
-/// checked. The pot's credits and the claimant's balance are as the proof shows them. The
-/// three fields of the pot's last claim are set only when the pot was paid out whole before
-/// the contract declared its shares. `feeShareClaim` carries what the claim paid, when the
-/// wait showed it, and the holding left.
-fn fee_share_claim_as_pot_result(
-    claimed: &dash_sdk::platform::transition::contract_fee_claim::ClaimedFeeShareHolding,
+/// The name of what a claim's wait established about the payout the claim made out of a
+/// shared owner pot, as `SharedOwnerPotPayout` has it in TypeScript.
+fn shared_owner_pot_payout_name(
+    payout: dash_sdk::platform::transition::contract_fee_claim::SharedOwnerPotPayout,
+) -> &'static str {
+    use dash_sdk::platform::transition::contract_fee_claim::SharedOwnerPotPayout;
+    match payout {
+        SharedOwnerPotPayout::Holding => "holding",
+        SharedOwnerPotPayout::WholePotOrHolding => "wholePotOrHolding",
+        SharedOwnerPotPayout::NotEstablished => "notEstablished",
+    }
+}
+
+/// The state of a shared owner pot as `ContractSharedOwnerPotClaimResult`, for the one case
+/// this binding meets one: a contract that gained its fee shares after the claim was checked.
+/// The pot's credits and the claimant's balance are as the proof shows them. The three fields
+/// of the pot's last claim are set only when the pot was ever paid out whole, as the type
+/// says. `sharedOwnerPot` carries the claimant's holding and what the wait established about
+/// the payout the claim made. No amount paid is given: no proof establishes one.
+fn shared_owner_pot_claim_result(
+    claim: &dash_sdk::platform::transition::contract_fee_claim::SharedOwnerPotClaim,
 ) -> Result<ContractClaimFeesResultJs, WasmSdkError> {
     use wasm_dpp2::IdentifierWasm;
 
@@ -1252,7 +1310,7 @@ fn fee_share_claim_as_pot_result(
                 WasmSdkError::generic(format!("failed to set `{key}` on the fee claim result"))
             })
     };
-    let state = &claimed.state;
+    let state = &claim.state;
     let result = js_sys::Object::new();
     set_on(
         &result,
@@ -1289,42 +1347,43 @@ fn fee_share_claim_as_pot_result(
     );
     set_on(&result, "balances", balances.into())?;
 
-    let fee_share_claim = js_sys::Object::new();
-    if let Some(paid) = claimed.claimed {
-        set_on(
-            &fee_share_claim,
-            "claimed",
-            js_sys::BigInt::from(paid).into(),
-        )?;
-    }
+    let shared_owner_pot = js_sys::Object::new();
+    set_on(
+        &shared_owner_pot,
+        "payout",
+        shared_owner_pot_payout_name(claim.payout).into(),
+    )?;
     if let Some(holding) = state.holding {
-        let left = js_sys::Object::new();
-        set_on(&left, "shares", JsValue::from(holding.shares))?;
+        let held = js_sys::Object::new();
+        set_on(&held, "shares", JsValue::from(holding.shares))?;
         set_on(
-            &left,
+            &held,
             "settledIndex",
             js_sys::BigInt::from(holding.settled_index).into(),
         )?;
         set_on(
-            &left,
+            &held,
             "unclaimed",
             js_sys::BigInt::from(holding.unclaimed).into(),
         )?;
-        set_on(&fee_share_claim, "holding", left.into())?;
+        set_on(&shared_owner_pot, "holding", held.into())?;
     }
     set_on(
-        &fee_share_claim,
+        &shared_owner_pot,
         "owed",
         js_sys::BigInt::from(state.owed).into(),
     )?;
     set_on(
-        &fee_share_claim,
+        &shared_owner_pot,
         "paidOut",
         js_sys::BigInt::from(state.paid_out).into(),
     )?;
-    set_on(&result, "feeShareClaim", fee_share_claim.into())?;
+    set_on(&result, "sharedOwnerPot", shared_owner_pot.into())?;
     Ok(JsValue::from(result).into())
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod claim_result_tests;
 
 #[wasm_bindgen]
 impl WasmSdk {
@@ -1336,7 +1395,9 @@ impl WasmSdk {
     ///
     /// @param options - The claiming identity, the contract, the `pot` and the signer
     /// @returns The pot and the balances it proved: of every recipient the contract names, or
-    /// of the claimant alone for a seated elected team
+    /// of the claimant alone for a seated elected team. For a contract that gained fee shares
+    /// after the claim was checked, the state of its shared owner pot instead
+    /// (`ContractSharedOwnerPotClaimResult`, with `sharedOwnerPot` set)
     #[wasm_bindgen(js_name = "contractClaimFees")]
     pub async fn contract_claim_fees(
         &self,
@@ -1390,11 +1451,11 @@ impl WasmSdk {
         {
             ContractFeeClaimResult::WholePot(claimed) => claimed,
             // The contract gained its fee shares between the fetch above and the block that
-            // took the claim, which then paid the claimant's holding. The claim executed: it
-            // is given with the fields this result has, never as a failure. The pot's last
-            // claim is the last payout of the whole pot, from before the shares.
-            ContractFeeClaimResult::FeeShareHolding(claimed) => {
-                return fee_share_claim_as_pot_result(&claimed);
+            // took the claim, or in that block. The claim is given as what its wait proved,
+            // never as a failure: the state of the shared pot, with what is established
+            // about the payout the claim made.
+            ContractFeeClaimResult::SharedOwnerPot(claim) => {
+                return shared_owner_pot_claim_result(&claim);
             }
         };
 

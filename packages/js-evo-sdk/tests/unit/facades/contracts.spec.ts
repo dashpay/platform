@@ -793,5 +793,40 @@ describe('ContractsFacade', () => {
       expect(result.lastClaimTimeMs).to.equal(BigInt(1700000000000));
       expect(result.balances.get(moderatorId)).to.equal(BigInt(50000000));
     });
+
+    it('should return the state of a shared owner pot from claimFees() without the last claim it never had', async function run() {
+      // A contract that gained its fee shares after the claim was checked: the pot was never
+      // paid out whole, so the result has no `lastClaim` field, as its type says.
+      const claimed = {
+        contractId,
+        pot: 'owner' as const,
+        remainingCredits: BigInt(5145000),
+        balances: new Map([[moderatorId, BigInt(9000000)]]),
+        sharedOwnerPot: {
+          payout: 'holding' as const,
+          holding: { shares: 600000, settledIndex: BigInt(12), unclaimed: BigInt(0) },
+          owed: BigInt(0),
+          paidOut: BigInt(7200000),
+        },
+      };
+      this.sinon.stub(wasmSdk, 'contractClaimFees').resolves(claimed);
+
+      const result = await client.contracts.claimFees({
+        identity: Object.create(wasmSDKPackage.Identity.prototype),
+        contractId,
+        pot: 'owner' as const,
+        signer,
+      });
+
+      // `sharedOwnerPot` tells the two results apart.
+      if (result.sharedOwnerPot === undefined) {
+        throw new Error('expected the state of a shared owner pot');
+      }
+      expect(result.sharedOwnerPot.payout).to.equal('holding');
+      expect(result.sharedOwnerPot.holding?.shares).to.equal(600000);
+      expect(result.lastClaimEpoch).to.equal(undefined);
+      expect(result.lastClaimTimeMs).to.equal(undefined);
+      expect(result.lastClaimantId).to.equal(undefined);
+    });
   });
 });
