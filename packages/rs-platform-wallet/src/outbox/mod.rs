@@ -792,10 +792,18 @@ impl Outbox {
         id
     }
 
-    /// Remove every record of the wallet. The caller holds the wallet's
-    /// teardown gate, so none of its operations is being sent.
+    /// Remove every record of the wallet, and what this process noted of
+    /// them. The caller holds the wallet's teardown gate, so none of its
+    /// operations is being sent.
     pub(crate) fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
-        self.store.purge_wallet(wallet_id)
+        // Only an open operation has notes. A store that cannot list them
+        // does not stop the removal: it leaves a few bytes in memory.
+        let open = self.store.open_operations(wallet_id).unwrap_or_default();
+        let purged = self.store.purge_wallet(wallet_id)?;
+        for operation in open {
+            self.forget_notes(operation.id);
+        }
+        Ok(purged)
     }
 
     /// Send the signed transition of a reserved operation.

@@ -522,6 +522,37 @@ async fn should_start_the_recheck_gap_again_after_a_restart() {
     assert!(fixture.is_open_as(id, OperationState::Dispatched));
 }
 
+/// A removed wallet's operations leave nothing in memory. What was noted of
+/// another wallet's stays.
+#[tokio::test]
+async fn should_forget_what_was_noted_of_a_removed_wallets_operations() {
+    let fixture = Fixture::new().await;
+    let removed = fixture.dispatched(probe(Attribution::Unknown));
+    let kept = dispatched(&*fixture.store, OTHER_WALLET, probe(Attribution::Unknown));
+    for id in [removed, kept] {
+        fixture.outbox.note_nonce_offered(id);
+        fixture.pass_the_recheck_gap(id);
+    }
+
+    assert_eq!(
+        fixture
+            .outbox
+            .purge_wallet(fixture.wallet_id)
+            .expect("purged"),
+        1
+    );
+
+    assert!(!fixture.outbox.is_nonce_offered(removed));
+    assert!(fixture.outbox.is_nonce_offered(kept));
+    let noted: Vec<_> = fixture
+        .outbox
+        .first_found_consumed()
+        .keys()
+        .copied()
+        .collect();
+    assert_eq!(noted, [kept]);
+}
+
 /// The lookup by hash is refused because the network's protocol version could
 /// not be learned, which may pass.
 fn lookup_version_unconfirmed() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
