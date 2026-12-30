@@ -273,8 +273,8 @@ export interface DataContractConfig {
     roles?: Record<string, ContractRole>;
     /**
      * The contract's fee shares (config version 3): who the owner's part of its action fees
-     * belongs to. Absent when the contract declares none. No protocol version takes a
-     * contract declaring them yet: a create or update carrying them is refused as not active.
+     * belongs to. Absent when the contract declares none. From protocol version 16: before
+     * it a create or update carrying them is refused as not active.
      */
     feeShares?: ContractFeeShares;
 }

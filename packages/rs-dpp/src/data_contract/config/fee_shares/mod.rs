@@ -20,9 +20,10 @@
 //! }
 //! ```
 //!
-//! No protocol version selects fee shares yet (`validate_fee_shares` is `None` in every version
-//! table): a contract create or update declaring them is refused, unpaid, as not active
-//! (`StateTransition::check_active_version`). This module holds the declaration, its pure-data
+//! Fee shares exist from protocol version 16 (`validate_fee_shares` is `Some` in its version
+//! tables and `None` in every earlier one): before it a contract create or update declaring
+//! them is refused, unpaid, as not active (`StateTransition::check_active_version`). This
+//! module holds the declaration, its pure-data
 //! rules, the release arithmetic, and the accounting every reader of a holding shares
 //! ([`accounting`]): what one share has earned, what a holding is owed, and what a holding
 //! becomes when it is settled or claimed.

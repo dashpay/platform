@@ -426,7 +426,7 @@ export class ContractsFacade {
    * the identity, `contract` being the contract as `fetch` returns it: any contract but the one
    * the holding was read for, `state.contractId`, is refused. `holding` is undefined
    * for an identity that holds none, and so is `paidOut` for a contract that declares no fee
-   * shares, as every contract on a network today.
+   * shares.
    */
   async feeShareHolding(query: wasm.ContractFeeShareHoldingQuery): Promise<wasm.ContractFeeShareHoldingState> {
     const w = await this.sdk.getWasmSdkConnected();

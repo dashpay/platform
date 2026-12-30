@@ -61,8 +61,8 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
         // weaker one is refused with the signature, before anything is charged. A batch with a
         // token item takes one too, but keeps the answer it shipped with here, and is refused
         // later. Edited in place in a shipped generation: decoding refuses a batch carrying a
-        // fee share item as not active on every protocol version, and every other batch gets
-        // the answer it got.
+        // fee share item as not active on protocol versions up to 15, and every other batch
+        // gets the answer it got.
         let carries_a_share = self
             .transitions_iter()
             .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)));
@@ -87,8 +87,8 @@ impl StateTransitionIdentitySigned for BatchTransitionV1 {
             // transfer those of a token transfer, the setting of a price those of a token's
             // price for direct purchase, a purchase those of a token direct purchase. Also
             // edited in place: decoding refuses a batch carrying a fee share item as not active
-            // on every protocol version (`StateTransition::check_active_version`), so no batch
-            // a network takes reaches this arm.
+            // on protocol versions up to 15 (`StateTransition::check_active_version`), so no
+            // batch a network takes there reaches this arm.
             (1, Some(BatchedTransitionRef::Share(share))) => Some(match share {
                 ShareTransition::Transfer(_) => TokenTransitionActionType::Transfer,
                 ShareTransition::SetPrice(_) => {

@@ -1412,12 +1412,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - So is a token priced at 0, by a direct purchase of an identity other than the contract
 ///       owner, into its balance or into the shielded pool.
 ///
-/// 61. **Fee shares, not active yet**. A contract's config may declare shares of its owner fee
-///     pot (`feeShares`), but no protocol version, this one included, selects `validate_fee_shares`
-///     (dpp): a contract create or update declaring them is refused, unpaid, as not active. The
-///     generations that would judge and store a declaration are selected here. For any other
-///     contract they bill and write what the generations before them did (a version 3 config, which
-///     the declaration is a field of, is one byte longer, the marker that it declares none):
+/// 61. **Fee shares**. A contract's config may declare shares of its owner fee pot
+///     (`feeShares`), from this version on: it selects `validate_fee_shares` 0 (dpp), which holds
+///     a declaration to its pure-data rules. Every earlier version leaves it `None`, and a
+///     contract create or update declaring fee shares is refused there, unpaid, as not active:
+///     only a version 3 config holds a declaration, and only a format 3 contract carries one,
+///     which no version before this one takes. The generations that judge and store a
+///     declaration are selected here. For any other contract they bill and write what the
+///     generations before them did (a version 3 config, which the declaration is a field of, is
+///     one byte longer, the marker that it declares none):
 ///     - Contract create `basic_structure` 4 and update `basic_structure` 3 hold the declaration to
 ///       its rules, and create `state` 3 and update `state` 2 require the identities it names to
 ///       exist.
@@ -1465,14 +1468,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       not, with the amounts those refusals named. This covers the moderators part too, which
 ///       a sponsor owes on every contract and which reached the same error.
 ///     - The queries `getContractFeeShareHolding` and `getContractFeeShareHolders` are answered,
-///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). Until a
-///       contract can declare fee shares they answer that there are none.
+///       with proofs, from this version on (the Drive reads they serve are `Some(0)`). For a
+///       contract that declares no fee shares they answer that there are none.
 ///     - A batch may carry a third kind of item, `share`, beside `document` and `token`, whose
 ///       first action is `transfer`: the signer hands shares of a contract's fee shares to another
 ///       identity. Decoding refuses a batch carrying one as not active wherever
-///       `validate_fee_shares` is not selected, so on every protocol version, and on protocol
-///       versions up to 15 that is the outcome of software that cannot decode the item: unpaid,
-///       and never in a block. The batch `share_transfer_transition_structure_validation` `Some(0)`
+///       `validate_fee_shares` is not selected, which is every protocol version up to 15, and
+///       there that is the outcome of software that cannot decode the item: unpaid, and never
+///       in a block. The batch `share_transfer_transition_structure_validation` `Some(0)`
 ///       holds a transfer to at least one share, at most `max_contract_fee_shares`, and not to
 ///       the signer, without a fee. `share_transfer_transition_state_validation` `Some(0)` reads,
 ///       while the action is built, the signer's holding, the owner pot, what was paid out, the

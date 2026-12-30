@@ -335,10 +335,9 @@ pub(crate) fn structure() -> StructureNode {
                              what is offered for sale and what the shareholders were paid \
                              out. Only for a contract whose config declares fee shares \
                              (`config.feeShares`), created with the contract or by the \
-                             update that adds the declaration. No protocol version admits \
-                             such a contract yet. The pot itself stays where it is, in the \
-                             prefunded specialized balances. Never read by a document \
-                             transition, so it sorts below the banlist.",
+                             update that adds the declaration. The pot itself stays where \
+                             it is, in the prefunded specialized balances. Never read by a \
+                             document transition, so it sorts below the banlist.",
                     )
                     .children(vec![
                         StructureNode::fixed(

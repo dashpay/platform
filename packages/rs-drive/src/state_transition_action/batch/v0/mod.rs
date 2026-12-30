@@ -247,10 +247,9 @@ impl BatchTransitionActionV0 {
                 ) => Some(token_purchase.total_agreed_price()),
                 // The price of a purchase of fee shares leaves the signer's balance as the
                 // price of a token direct purchase does. Previously swallowed by the
-                // catch-all below, and no batch of a protocol version that takes one could
-                // hold it: decoding refuses a batch carrying a fee share item as not active
-                // on every protocol version, so the fold sees the same sequence of prices
-                // there.
+                // catch-all below. Edited in place: decoding refuses a batch carrying a fee
+                // share item as not active on protocol versions up to 15, so the fold sees
+                // the same sequence of prices there.
                 BatchedTransitionAction::ShareAction(ShareTransitionAction::PurchaseAction(
                     share_purchase,
                 )) => Some(share_purchase.price()),

@@ -36,8 +36,8 @@
 //! and the holding is written settled, or removed when it has no shares left. The pot's last
 //! claim at `[32]` is neither read nor written for such a contract: each holder claims for
 //! itself, whenever it is owed something. The arithmetic is dpp's
-//! (`data_contract::config::fee_shares::accounting`). No protocol version admits a contract
-//! that declares fee shares yet.
+//! (`data_contract::config::fee_shares::accounting`). A contract may declare fee shares from
+//! protocol version 16.
 //!
 //! A holder hands shares on with a transfer, and sells them through an offer: how many of
 //! its shares are for sale and the price of each, stored under its id. An offer holds no
