@@ -130,11 +130,15 @@ pub(crate) fn fee_share_purchase_json(state: &ContractFeeSharePurchaseState) -> 
 /// is unknown. Reading the holding and the offer again shows the state they
 /// are in, not whether this transition executed: another transition can have
 /// left the same state.
-const WRITE_PANIC_GUIDANCE: &str = "The fee share transition may or may not have been broadcast.      Do not send it again by itself: the holding and the offer read again show their state, not      whether this transition executed.";
+const WRITE_PANIC_GUIDANCE: &str = "The fee share transition may or may not have been broadcast. \
+     Do not send it again by itself: the holding and the offer read again show their state, not \
+     whether this transition executed.";
 
 /// What a host should know after a purchase panicked: the buyer may have
 /// paid.
-const PURCHASE_PANIC_GUIDANCE: &str = "The purchase may or may not have been broadcast, and the      buyer may have paid. Do not send it again by itself: the holding and the balance read again      show their state, not whether this purchase executed.";
+const PURCHASE_PANIC_GUIDANCE: &str = "The purchase may or may not have been broadcast, and the \
+     buyer may have paid. Do not send it again by itself: the holding and the balance read again \
+     show their state, not whether this purchase executed.";
 
 /// Which of the two `setPrice` operations an export asked for. The export
 /// names it, so no value of an argument selects the operation.
@@ -878,16 +882,13 @@ mod tests {
         }
     }
 
-    /// The two exports of an offer name their action: no number selects the operation.
+    /// The guidance a host may show is plain text: one space between words.
     #[test]
-    fn should_name_the_offer_action_each_export_asks_for() {
-        assert_ne!(
-            OfferAction::Set {
-                shares: 0,
-                price_per_share: 0
-            },
-            OfferAction::Withdraw
-        );
+    fn should_word_the_panic_guidance_without_runs_of_spaces() {
+        for guidance in [WRITE_PANIC_GUIDANCE, PURCHASE_PANIC_GUIDANCE] {
+            assert!(!guidance.contains("  "), "{guidance:?}");
+            assert!(guidance.contains("Do not send it again by itself"));
+        }
     }
 
     /// A holding and an offer a write proves are written by the reads' own writers.
