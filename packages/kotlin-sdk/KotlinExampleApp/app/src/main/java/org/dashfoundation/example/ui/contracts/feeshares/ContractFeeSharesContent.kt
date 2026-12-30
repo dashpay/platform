@@ -12,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,7 +23,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
@@ -83,11 +87,52 @@ private sealed class FeeShareForm {
 }
 
 /** What a fee share write returned: the state its proof shows (← `FeeShareOutcome`). */
-private sealed class FeeShareOutcome(val title: String) {
+internal sealed class FeeShareOutcome(val title: String) {
     class Claim(val claimed: ClaimedContractFees) : FeeShareOutcome("Claim proved")
     class Transfer(val state: ContractFeeShareTransferState) : FeeShareOutcome("Transfer proved")
     class Offer(val state: ContractFeeShareOfferState) : FeeShareOutcome("Offer proved")
     class Purchase(val state: ContractFeeSharePurchaseState) : FeeShareOutcome("Purchase proved")
+}
+
+/**
+ * What the Fee Shares screen keeps of a write across a configuration change (a rotation
+ * recreates the activity): the request being sent, and the state or the failure it came to.
+ * The write runs in [viewModelScope], so it is not cancelled with the composition, and the
+ * recreated screen shows "sending" and then the outcome instead of an idle form that invites
+ * a second submission. It holds display data only: no native handle, and nothing is sent
+ * again by itself.
+ */
+internal class ContractFeeSharesViewModel : ViewModel() {
+    var sending by mutableStateOf<FeeShareRequest?>(null)
+        private set
+    var outcome by mutableStateOf<FeeShareOutcome?>(null)
+        private set
+    var errorText by mutableStateOf<String?>(null)
+        private set
+
+    /** Counts the writes that ended, so the screen reads its lists again after each. */
+    var writesEnded by mutableIntStateOf(0)
+        private set
+
+    /** Sends [request] with [perform], unless a write is still in flight. */
+    fun send(request: FeeShareRequest, perform: suspend () -> FeeShareOutcome) {
+        if (sending != null) return
+        sending = request
+        errorText = null
+        outcome = null
+        viewModelScope.launch {
+            try {
+                outcome = perform()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorText = feeShareWriteErrorText(e)
+            } finally {
+                sending = null
+                writesEnded++
+            }
+        }
+    }
 }
 
 /**
@@ -105,7 +150,12 @@ private sealed class FeeShareOutcome(val title: String) {
  * No native handle is held in composition: the wallet is looked up when a call is made.
  */
 @Composable
-internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: () -> Boolean) {
+internal fun ContractFeeSharesContent(
+    sdk: Sdk,
+    contractId: String,
+    isCurrent: () -> Boolean,
+    writes: ContractFeeSharesViewModel = viewModel(),
+) {
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
     val scope = rememberCoroutineScope()
@@ -120,15 +170,19 @@ internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: (
 
     val holders = remember(contractId) { ModerationPagedLoader<ContractFeeShareHolder, String>() }
     val offers = remember(contractId) { ModerationPagedLoader<ContractFeeShareOpenOffer, String>() }
-    val holding = remember(contractId) { ModerationSingleLoader<ContractFeeShareHoldingState?>() }
-    val ownOffer = remember(contractId) { ModerationSingleLoader<ContractFeeShareOpenOffer?>() }
-    var eligibility by remember { mutableStateOf<ContractFeeClaimEligibility?>(null) }
-    var eligibilityError by remember { mutableStateOf<String?>(null) }
+    // What is read for the acting identity is kept for that identity alone: another one
+    // starts from nothing, so no action of the new identity is offered on the old one's
+    // holding, offer or amount owed while the new reads run. A form opened for the identity
+    // before is closed with it.
+    val holding = remember(contractId, actorId) { ModerationSingleLoader<ContractFeeShareHoldingState?>() }
+    val ownOffer = remember(contractId, actorId) { ModerationSingleLoader<ContractFeeShareOpenOffer?>() }
+    var eligibility by remember(contractId, actorId) { mutableStateOf<ContractFeeClaimEligibility?>(null) }
+    var eligibilityError by remember(contractId, actorId) { mutableStateOf<String?>(null) }
+    var form by remember(contractId, actorId) { mutableStateOf<FeeShareForm?>(null) }
 
-    var form by remember { mutableStateOf<FeeShareForm?>(null) }
-    var sending by remember { mutableStateOf<FeeShareRequest?>(null) }
-    var outcome by remember { mutableStateOf<FeeShareOutcome?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val sending = writes.sending
+    val outcome = writes.outcome
+    val errorText = writes.errorText
 
     val label: (String) -> String = { base58 ->
         identities.firstOrNull { Base58.encode(it.identityId) == base58 }
@@ -155,7 +209,9 @@ internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: (
         if (current != null && actorId != null) {
             holding.reload({ sdk.contractFeeShares.holding(contractId, actorId) }, isCurrent)
             ownOffer.reload({ sdk.contractFeeShares.offer(contractId, actorId) }, isCurrent)
-            // Ask the acting identity's wallet who may claim the owner pot and what each is owed.
+            // Ask the acting identity's wallet who may claim the owner pot and what each is
+            // owed. The state written is this identity's own (it is keyed by it above), and
+            // the effect that runs this is cancelled when the identity changes.
             eligibility = null
             eligibilityError = null
             try {
@@ -170,27 +226,14 @@ internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: (
             }
         }
     }
-    LaunchedEffect(contractId, actorId) { reloadAll() }
+    // Read on entry, for another acting identity, on a press of Reload, and after each write.
+    var reloads by remember { mutableIntStateOf(0) }
+    LaunchedEffect(contractId, actorId, reloads, writes.writesEnded) { reloadAll() }
 
     val send: (FeeShareRequest) -> Unit = send@{ request ->
         val current = actor ?: return@send
-        if (sending != null) return@send
-        sending = request
-        errorText = null
-        outcome = null
         form = null
-        scope.launch {
-            try {
-                outcome = performFeeShareRequest(container, current, contractId, request)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                errorText = feeShareWriteErrorText(e)
-            } finally {
-                sending = null
-            }
-            reloadAll()
-        }
+        writes.send(request) { performFeeShareRequest(container, current, contractId, request) }
     }
 
     FormSection(title = "Identity") {
@@ -213,6 +256,11 @@ internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: (
                 onSelected = { actorKey = it.identityId.toHex() },
             )
         }
+        TextButton(
+            onClick = { reloads++ },
+            enabled = !holders.isLoading && !offers.isLoading,
+            modifier = Modifier.testTag("contractFeeShares.reload"),
+        ) { Text("Reload") }
     }
 
     if (actorId != null) {
@@ -220,7 +268,6 @@ internal fun ContractFeeSharesContent(sdk: Sdk, contractId: String, isCurrent: (
             load = holding.load,
             ownOffer = ownOffer.load,
             owed = eligibility?.feeShareOwed?.firstOrNull { it.identityId == actorId }?.owed,
-            mayClaim = eligibility?.ownerPotClaimants?.contains(actorId) == true,
             eligibilityError = eligibilityError,
             enabled = sending == null,
             onClaim = { send(FeeShareRequest.Claim) },
@@ -329,13 +376,20 @@ internal fun feeShareWriteErrorText(error: Throwable): String =
         errorMessageWithCode(error) ?: "The request failed."
     }
 
-/** The acting identity's holding, what a claim would pay it, its own offer, and the actions on them. */
+/**
+ * The acting identity's holding, what a claim would pay it, its own offer, and the actions
+ * on them.
+ *
+ * @param owed what Rust says a claim of the identity's holding would pay; null when Rust named
+ *   no holding of it. Rust names one only on a contract that declares fee shares, so it also
+ *   says whether a claim from this screen is the claim of a holding: the owner pot of any
+ *   other contract is paid out whole, which is the Fee Pots section's claim.
+ */
 @Composable
 private fun HoldingSection(
     load: ModerationLoad<ContractFeeShareHoldingState?>,
     ownOffer: ModerationLoad<ContractFeeShareOpenOffer?>,
     owed: ULong?,
-    mayClaim: Boolean,
     eligibilityError: String?,
     enabled: Boolean,
     onClaim: () -> Unit,
@@ -421,7 +475,7 @@ private fun HoldingSection(
             )
             else -> Unit
         }
-        if (mayClaim) {
+        if (owed != null) {
             TextButton(
                 onClick = onClaim,
                 enabled = enabled,
@@ -515,16 +569,9 @@ private fun FeeShareFormSection(
                     totalText, { totalText = it }, "Most you pay in all (credits)",
                     "contractFeeShares.form.totalAgreedPrice",
                 )
-                val cost = FeeShareAmounts.shares(sharesText)
-                    ?.let { FeeShareAmounts.cost(it, form.offer.pricePerShare) }
-                if (cost != null) {
-                    TextButton(
-                        onClick = { totalText = cost.toString() },
-                        modifier = Modifier.testTag("contractFeeShares.form.useShownCost"),
-                    ) { Text("Use $cost credits, the cost at the price shown") }
-                }
                 HubFooter(
-                    "The total is your own limit. Platform charges the seller's price when it " +
+                    "The total is your own limit, and the form fills none in: it is the shares " +
+                        "times the price you accept for one. Platform charges the seller's price when it " +
                         "comes to less, and refuses the purchase, with a fee, when it comes to " +
                         "more. A limit above the price shown is room for the seller to raise it.",
                 )

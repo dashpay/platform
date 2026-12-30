@@ -43,6 +43,7 @@ import org.dashfoundation.dashsdk.ffi.QueriesNative
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.TransitionNative
+import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
@@ -528,8 +529,31 @@ class FfiSmokeTest {
         val contract = "11111111111111111111111111111111"
         val id = ByteArray(32)
         val noLimit = ContractModerationNative.NO_LIMIT
-        // Any non-zero value: no write below gets as far as reading the signer.
-        val signer = 1L
+        // A live signer that holds no keys: the native functions take a signer pointer, and a
+        // made-up one would be undefined behaviour the moment a function read it.
+        val signer = SignerNative.createSigner(
+            object : NativeSignerBridge() {
+                override fun signAsync(pubkeyBytes: ByteArray, keyType: Int, data: ByteArray, completionToken: Long) {
+                    SignerNative.completeSign(
+                        completionToken,
+                        null,
+                        SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE,
+                        "test signer holds no keys",
+                    )
+                }
+
+                override fun canSignWith(pubkeyBytes: ByteArray, keyType: Int): Boolean = false
+            },
+        )
+        assertTrue("createSigner returned a null handle", signer != 0L)
+        try {
+            feeShareSymbolsBind(contract, id, noLimit, signer)
+        } finally {
+            SignerNative.destroySigner(signer)
+        }
+    }
+
+    private fun feeShareSymbolsBind(contract: String, id: ByteArray, noLimit: Long, signer: Long) {
         assertThrows(DashSDKException::class.java) {
             ContractFeeSharesNative.getHolding(0L, contract, contract)
         }

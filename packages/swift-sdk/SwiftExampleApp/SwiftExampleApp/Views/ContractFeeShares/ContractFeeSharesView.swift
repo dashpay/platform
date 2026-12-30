@@ -67,7 +67,6 @@ struct ContractFeeSharesView: View {
                     load: holding.load,
                     ownOffer: ownOffer.load,
                     owed: owed(of: actor),
-                    mayClaim: eligibility?.ownerPotClaimants.contains(actor.identityIdBase58) ?? false,
                     eligibilityError: eligibilityError,
                     isSending: sending != nil,
                     onClaim: { send(.claim) },
@@ -95,6 +94,17 @@ struct ContractFeeSharesView: View {
                 actorLabel: actor.map { label(forIdentity: $0.identityIdBase58) } ?? "",
                 onSend: send
             )
+        }
+        // Another acting identity: what was read for the one before (its
+        // holding, its offer, what it is owed) and a form opened for it are
+        // dropped at once, so no action of the new identity is offered on the
+        // old one's state while the new reads run.
+        .onChange(of: actor?.id) { _, _ in
+            holding.clear()
+            ownOffer.clear()
+            eligibility = nil
+            eligibilityError = nil
+            form = nil
         }
         // A replaced SDK: drop what was read through the old one and read
         // nothing through the new one; the hub's gate shows the notice instead
@@ -319,10 +329,12 @@ func feeShareWriteErrorText(_ error: Error, what: String) -> String {
 private struct FeeShareHoldingSection: View {
     let load: ModerationLoad<ContractFeeShareHoldingState?>
     let ownOffer: ModerationLoad<ContractFeeShareOpenOffer?>
-    /// What Rust says a claim would pay, `nil` when it named none.
+    /// What Rust says a claim of the identity's holding would pay; `nil` when
+    /// Rust named no holding of it. Rust names one only on a contract that
+    /// declares fee shares, so this also says whether a claim from this
+    /// screen is the claim of a holding: the owner pot of any other contract
+    /// is paid out whole, from the Fee Pots section.
     let owed: UInt64?
-    /// Whether Rust named the identity a claimant of the owner pot.
-    let mayClaim: Bool
     let eligibilityError: String?
     let isSending: Bool
     let onClaim: () -> Void
@@ -345,7 +357,7 @@ private struct FeeShareHoldingSection: View {
                 )
             }
             offerRow
-            if mayClaim {
+            if owed != nil {
                 Button("Claim What the Holding Is Owed", action: onClaim)
                     .accessibilityIdentifier("contractFeeShares.claim")
             }

@@ -137,18 +137,10 @@ struct FeeShareFormSheet: View {
             TextField("Most you pay in all (credits)", text: $totalText)
                 .keyboardType(.numberPad)
                 .accessibilityIdentifier("contractFeeShares.form.totalAgreedPrice")
-            if let shares = FeeShareAmounts.shares(sharesText),
-               let cost = FeeShareAmounts.cost(shares: shares, pricePerShare: offer.pricePerShare) {
-                Button("Use \(cost) credits, the cost at the price shown") {
-                    totalText = String(cost)
-                }
-                .font(.caption)
-                .accessibilityIdentifier("contractFeeShares.form.useShownCost")
-            }
         } header: {
             Text("Purchase")
         } footer: {
-            Text("The total is your own limit. Platform charges the seller's price when it comes to less, and refuses the purchase, with a fee, when it comes to more. A limit above the price shown is room for the seller to raise it.")
+            Text("The total is your own limit, and the form fills none in: it is the shares times the price you accept for one. Platform charges the seller's price when it comes to less, and refuses the purchase, with a fee, when it comes to more. A limit above the price shown is room for the seller to raise it.")
         }
     }
 
