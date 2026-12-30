@@ -419,6 +419,58 @@ Rules that fall out of the table:
   [Consensus Errors](../error-handling/consensus-errors.md) and
   [Error Codes](../error-handling/error-codes.md).
 
+### Paid and unpaid refusals
+
+A refusal reaches a block in one of two forms:
+
+- **Unpaid**: errors and no action (`ConsensusValidationResult::new_with_errors`),
+  reported as `UnpaidConsensusError`. Nobody is charged and no nonce moves. A
+  proposer drops the transition and validators reject a block that holds it.
+- **Paid**: errors and a nonce bump action
+  (`ConsensusValidationResult::new_with_data_and_errors`), reported as
+  `PaidConsensusError`. The transition stays in the block, its payer pays a
+  fee, and its nonce is used.
+
+The checks up to the balance pre-checks (is allowed, signature, emergency
+switches, witnesses, nonces, basic structure and the balance pre-checks) are
+unpaid whatever they read: until they pass, nothing shows that the payer
+signed the transition, has not sent it before and can pay for it. From
+advanced structure onwards a new refusal follows one line:
+
+- **Decided by the transition and its contract alone: unpaid.** `check_tx`
+  gives the same refusal, so no honest proposer holds such a transition, and
+  charging for it would pay a proposer to add what `check_tx` refused. Make
+  sure `check_tx` runs the check. The refusal of a byte array the document
+  serializer cannot read (batch `advanced_structure` 2) is the model.
+- **Depends on other stored data that can change between a node's first check
+  and the block: paid.** An honest proposer can hold such a transition, so the
+  payer covers the reads it caused and its nonce moves on. The refusal of a
+  withdrawal over its identity's TRANSFER keys from protocol version 16
+  (withdrawal `transform_into_action` 2) is the model: Core can change a
+  payout key in the block that executes the withdrawal.
+
+"Its contract" is the data contract the transition names, as
+`transform_into_action` fetched it. Balances, keys, documents, tokens and
+totals are other stored data.
+
+The line is for new refusals. An existing refusal keeps what it does, and
+these known ones sit on the other side of it:
+
+| Refusal | Reads | In a block |
+|---|---|---|
+| Most advanced structure failures (the two advanced structure rows of the table above) | The transition and the signing identity, and its contract for a `Batch` | Paid |
+| A document that leaves out more generated text than `max_document_generated_bytes` (`DocumentGeneratedPropertiesTooLargeError`, protocol version 16) | The document and its contract | Paid |
+| A `MasternodeVote` refused at any stage | The vote poll, its fund, the voter | Unpaid: the voter does not pay for a vote, so `check_tx` runs its full state validation |
+| An `IdentityCreditTransfer` to a recipient that does not exist (`state` 0) | Whether the recipient exists | Unpaid |
+| A withdrawal above the floor of the Core-anchored limit while Platform holds too few credits (`LargeWithdrawalTotalCreditsTooLowError`, protocol version 16) | Platform's total credits | Unpaid; `check_tx` gives it too |
+| A withdrawal refused over its identity's TRANSFER keys through protocol version 15 (withdrawal `transform_into_action` 0 and 1) | The identity's keys | Unpaid |
+
+The table is what was known at protocol version 16. It is not an audit of
+every refusal, and it does not cover the transitions funded by an asset lock,
+by address inputs or from the shielded pool. Add a row when you find another.
+A new refusal on the other side of the line needs its reason in the code and
+a row here.
+
 ## Errors, panics, and arithmetic
 
 ### A panic in block execution halts the chain
@@ -716,6 +768,10 @@ and our own say in what crosses the boundary and how a failure does.
 5. If the condition only shows when the write is applied, find what validation
    can read to refuse it first. Never roll the write back and run the
    transition again as a refusal.
+6. Decide whether the refusal is paid from
+   [Paid and unpaid refusals](#paid-and-unpaid-refusals), and assert
+   `PaidConsensusError` or `UnpaidConsensusError` in the block test. For an
+   unpaid one, also test that `check_tx` gives it.
 
 **Adding GroveDB structure**
 
