@@ -79,6 +79,32 @@ for try await event in subscription {
 Delivery is at least once. Save `resumeHeight` and pass it back after a
 restart. While interrupted, read what you watch another way.
 
+## The evidence of a write
+
+A write that waits for its result has a twin ending in `WithWaitResult`, with
+the same parameters. It returns what the plain call returns and what Rust
+verified about the wait: the proof's guarantee, the owner's balance, the
+block, the receipt and, from protocol version 16, the state before the block.
+An `SDK` write returns `TypedWaitResult` (its one wait, `WaitEvidence`). A
+wallet write returns `WalletWriteResult`, with one step per state transition
+in the order they were sent, each with its `WaitEvidence` or the reason this
+call has none:
+
+```swift
+let topUp = try await wallet.topUpIdentityWithFundingWithWaitResult(
+    identityId: identityId, amountDuffs: 500_000, accountIndex: 0)
+print(topUp.value)  // the new balance, as the plain call returns it
+switch topUp.evidence {
+case .success(let evidence):
+    for step in evidence.steps { print(step.step.name, step.wait) }
+case .failure(let reason):
+    print("succeeded, no readable evidence:", reason)
+}
+```
+
+A thrown error means the write failed, as for the plain call. A returned value
+means it succeeded, whether or not its evidence could be read.
+
 ## Schema changes
 
 Changing a SwiftData model needs a new schema version. Read

@@ -55,8 +55,9 @@ final class ExternalIdentityTopUpTests: XCTestCase {
         do {
             _ = try await wallet()
                 .topUpFromAddresses(
-                    identityId: identityId, inputs: [], addressSigner: try signer()
-                ) { _, _, inputsPtr, count, _, _ in
+                    identityId: identityId, inputs: [], addressSigner: try signer(),
+                    waitEvidence: .discard
+                ) { _, _, inputsPtr, count, _, _, _ in
                     recorder.inputsWereNull = inputsPtr == nil
                     recorder.count = count
                     return PlatformWalletFFIResult(
@@ -106,15 +107,15 @@ final class ExternalIdentityTopUpTests: XCTestCase {
     func testEachWrapperDispatchesToItsOwnExport() async throws {
         let wallet = self.wallet()
         wallet.addressTopUpExports = .init(
-            any: { _, _, _, _, _, outBalance in
+            any: { _, _, _, _, _, outBalance, _ in
                 outBalance!.pointee = 3
                 return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
             },
-            managed: { _, _, _, _, _, outBalance in
+            managed: { _, _, _, _, _, outBalance, _ in
                 outBalance!.pointee = 1
                 return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
             },
-            external: { _, _, _, _, _, outBalance in
+            external: { _, _, _, _, _, outBalance, _ in
                 outBalance!.pointee = 2
                 return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
             }
@@ -147,8 +148,9 @@ final class ExternalIdentityTopUpTests: XCTestCase {
         ]
         let balance = try await wallet()
             .topUpFromAddresses(
-                identityId: identityId, inputs: inputs, addressSigner: signer
-            ) { handle, idPtr, inputsPtr, count, signerHandle, outBalance in
+                identityId: identityId, inputs: inputs, addressSigner: signer,
+                waitEvidence: .discard
+            ) { handle, idPtr, inputsPtr, count, signerHandle, outBalance, _ in
                 recorder.record(
                     handle: handle,
                     id: withUnsafeBytes(of: idPtr!.pointee) { Data($0) },
@@ -157,7 +159,7 @@ final class ExternalIdentityTopUpTests: XCTestCase {
                 )
                 outBalance!.pointee = 123_456
                 return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
-            }
+            }.value
 
         XCTAssertEqual(balance, 123_456)
         XCTAssertEqual(recorder.handle, NULL_HANDLE)
@@ -175,8 +177,9 @@ final class ExternalIdentityTopUpTests: XCTestCase {
         XCTAssertEqual(PlatformWalletResultCode.errorIdentityNotFound.rawValue, 7)
         do {
             _ = try await wallet().topUpFromAddresses(
-                identityId: identityId, inputs: [input], addressSigner: try signer()
-            ) { _, _, _, _, _, _ in
+                identityId: identityId, inputs: [input], addressSigner: try signer(),
+                waitEvidence: .discard
+            ) { _, _, _, _, _, _, _ in
                 PlatformWalletFFIResult(
                     code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_NOT_FOUND,
                     message: nil
