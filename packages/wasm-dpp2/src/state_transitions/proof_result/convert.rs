@@ -515,8 +515,8 @@ pub fn convert_proof_result(
             build_nullifier_map(nullifiers),
         )
         .into(),
-        // The claim of a holding of a contract's fee shares, which no protocol version
-        // admits yet. It has no JavaScript type until the SDKs take fee shares.
+        // The claim of a holding of a contract's fee shares (from protocol version 16). It
+        // has no JavaScript type until the SDKs take fee shares.
         StateTransitionProofResult::VerifiedContractFeeShareClaim(..) => {
             return Err(WasmDppError::generic(
                 "the proof result of a fee share claim is not supported yet",

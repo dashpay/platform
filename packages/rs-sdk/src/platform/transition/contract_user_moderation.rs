@@ -1005,26 +1005,30 @@ impl ModerateContractUserWithWaitResult for Identity {
 /// With `refresh` the contract is fetched and registered even when the provider already holds
 /// a copy, for a proof that depends on a part of the contract an update may have changed.
 /// Without it, a copy the provider holds will do.
+///
+/// Returns the contract when it was fetched.
 pub(super) async fn ensure_provider_resolves_contract(
     sdk: &Sdk,
     contract_id: Identifier,
     refresh: bool,
-) -> Result<(), Error> {
+) -> Result<Option<Arc<DataContract>>, Error> {
     let Some(provider) = sdk.context_provider() else {
-        return Ok(());
+        return Ok(None);
     };
     let resolved = provider
         .get_data_contract(&contract_id, sdk.version())
         .ok()
         .flatten()
         .is_some();
-    if refresh || !resolved {
-        let contract = DataContract::fetch(sdk, contract_id)
-            .await?
-            .ok_or_else(|| Error::Generic(format!("data contract {contract_id} does not exist")))?;
-        provider.register_data_contract(Arc::new(contract));
+    if !refresh && resolved {
+        return Ok(None);
     }
-    Ok(())
+    let contract = DataContract::fetch(sdk, contract_id)
+        .await?
+        .ok_or_else(|| Error::Generic(format!("data contract {contract_id} does not exist")))?;
+    let contract = Arc::new(contract);
+    provider.register_data_contract(contract.clone());
+    Ok(Some(contract))
 }
 
 /// Signs `action` for `contract_id` with an identity's CRITICAL authentication key, broadcasts

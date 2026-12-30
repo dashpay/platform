@@ -190,7 +190,7 @@ interface DashpayDao {
     @Query("SELECT COUNT(*) FROM dashpay_contact_profiles WHERE networkRaw = :networkRaw")
     fun countContactProfilesByNetwork(networkRaw: Int): Flow<Long>
 
-    // MARK: Payments (pull-persisted; see DashpayPaymentEntity KDoc)
+    // MARK: Payments (written by Rust; see DashpayPaymentEntity KDoc)
 
     /** Mirror of `PersistentDashpayPayment.predicate(ownerIdentityId:)`. */
     @Query("SELECT * FROM dashpay_payments WHERE ownerIdentityId = :ownerIdentityId")
@@ -209,6 +209,12 @@ interface DashpayDao {
         ownerIdentityId: ByteArray,
         counterpartyIdentityId: ByteArray,
     ): Flow<List<DashpayPaymentEntity>>
+
+    @Query(
+        "SELECT * FROM dashpay_payments WHERE networkRaw = :networkRaw " +
+            "AND ownerIdentityId = :ownerIdentityId AND txid = :txid",
+    )
+    suspend fun getPayment(networkRaw: Int, ownerIdentityId: ByteArray, txid: String): DashpayPaymentEntity?
 
     @Upsert
     suspend fun upsertPayments(payments: List<DashpayPaymentEntity>)

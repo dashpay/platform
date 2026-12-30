@@ -123,9 +123,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # A PR merge has its base as a parent. Pushes still need history
-          # to find the last green ancestor. Git fetches changed blobs for
-          # the doctest diff on demand, including files outside this checkout.
+          # The first parent of a PR merge is its base. The steps below compare
+          # with that, because the event's base.sha can be an older commit that
+          # is missing here. Pushes still need history to find the last green
+          # ancestor. Git fetches changed blobs for the doctest diff on demand,
+          # including files outside this checkout.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -146,7 +148,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: HEAD^1
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 .github/scripts/ci-tier.py base
@@ -220,7 +222,7 @@ jobs:
       - name: Check for doctest changes
         id: filter-doctests
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.tier.outputs.base }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && 'HEAD^1' || steps.tier.outputs.base }}
           TIER: ${{ steps.tier.outputs.tier }}
         run: |
           if [ "$TIER" = daily ]; then
@@ -286,7 +288,7 @@ jobs:
 
           # --no-renames: a file moved out of another crate into a wallet
           # crate must still count as a change to the source crate.
-          if ! CHANGED=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}"...HEAD); then
+          if ! CHANGED=$(git diff --no-renames --name-only HEAD^1 HEAD); then
             echo "scope=full" >> "$GITHUB_OUTPUT"
             echo "Could not diff against the PR base — using full Rust workspace tests"
             exit 0

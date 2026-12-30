@@ -27,6 +27,3 @@ impl InvalidDocumentActionError {
         }
     }
 }
-
-#[test]
-fn data_contract_create_check_tx() {}
