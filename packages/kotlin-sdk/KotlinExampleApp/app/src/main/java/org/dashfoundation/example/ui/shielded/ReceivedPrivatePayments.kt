@@ -19,6 +19,7 @@ import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayment
 import org.dashfoundation.dashsdk.wallet.ReceivedShieldedPayments
 import org.dashfoundation.example.di.AppContainer
+import org.dashfoundation.example.ui.dashpay.STORE_BUSY_TEXT
 import org.dashfoundation.example.ui.dashpay.dashPayContactNameInText
 import org.dashfoundation.example.ui.dashpay.parseDashPayProfile
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
@@ -32,7 +33,8 @@ internal const val BUSY_READ_RETRY_MS = 2_000L
  * What the wallet last said of the private payments an identity received
  * ([PlatformWalletManager.receivedShieldedPayments]). A busy wallet
  * ([DashSdkError.PlatformWallet.ShieldedBalanceBusy]) keeps the last answer, to
- * read again; any other failure takes its place.
+ * read again, but no failure before it; any other failure takes the place of the
+ * answer.
  */
 internal data class ReceivedPaymentsRead(
     val received: ReceivedShieldedPayments? = null,
@@ -43,10 +45,13 @@ internal data class ReceivedPaymentsRead(
 
     fun applyFailure(error: Throwable): ReceivedPaymentsRead =
         if (error is DashSdkError.PlatformWallet.ShieldedBalanceBusy) {
-            copy(isBusy = true)
+            ReceivedPaymentsRead(received, isBusy = true)
         } else {
             ReceivedPaymentsRead(failure = error.message ?: "unknown error")
         }
+
+    /** Said while the wallet is busy: there is no answer yet, or the last one can be out of date. */
+    val busyText: String? get() = STORE_BUSY_TEXT.takeIf { isBusy }
 
     /**
      * Whether a payment can be missing from the page of a contact because the
@@ -214,12 +219,13 @@ internal suspend fun privatePaymentOrigins(
 
 /**
  * The origin of the payment [row] stands for, null for any other row. A row that
- * an older version made of several payments has one only where they all do.
+ * an older version made of several payments has one only where that of each is
+ * known and they are all the same.
  */
 internal fun Map<String, PrivatePaymentOrigin>.of(row: ShieldedActivityEntity): PrivatePaymentOrigin? {
     if (row.kindTag != KIND_RECEIVED) return null
     return row.noteCmxs.asList().chunked(NOTE_COMMITMENT_BYTES)
-        .mapNotNull { this[it.toByteArray().toHex()] }
+        .map { this[it.toByteArray().toHex()] }
         .distinct().singleOrNull()
 }
 

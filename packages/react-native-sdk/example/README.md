@@ -21,6 +21,7 @@ of screens. The screens so far, by tab:
   `setShieldedSyncInterval`, `syncShieldedNow`, `shieldedBalance`,
   `shieldedActivity`, `shieldedDefaultAddress`,
   `prepareShieldedIdentityAddress`, `shieldedIdentityBalance`,
+  `receivedShieldedPayments`,
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
