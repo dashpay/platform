@@ -47,9 +47,11 @@ use platform_wallet::{PlatformWalletError, PrivateContact};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
-use crate::dashpay::{resolver_contact_crypto_provider, ContactRequestHandleArray};
+use crate::dashpay::{
+    hand_out_accepted_contact, resolver_contact_crypto_provider, ContactRequestHandleArray,
+    MissingShieldedAddressFFI,
+};
 use crate::error::*;
-use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::*;
@@ -486,7 +488,8 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// `CONTACT_REQUEST_STORAGE` (release with `contact_request_destroy`), and one of
 /// the `CONTACT_REQUEST_OUTCOME_*` values to `out_outcome`: only that says whether
 /// this call paid. On an error the handle is null and `out_outcome` is as the
-/// caller set it.
+/// caller set it. `out_missing_address` says why the request this call sent
+/// carries no shielded address of the sender ([`MissingShieldedAddressFFI`]).
 ///
 /// Errors follow the shielded spend contract: `ErrorShieldedSpendUnconfirmed`
 /// means the payment may already be on chain; do not send again.
@@ -503,7 +506,8 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
 ///   produced by `dash_sdk_signer_create_with_ctx`; the caller retains
 ///   ownership and pins it for the call.
-/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
+/// - `out_request_handle`, `out_outcome` and `out_missing_address` must be valid,
+///   writable pointers.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -521,6 +525,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
     signer_handle: *mut SignerHandle,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     // A panic in the proving task must not reach this `extern "C"` frame; the
     // notes may already be spent when it strikes, so the ambiguous
@@ -540,6 +545,7 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
             signer_handle,
             out_request_handle,
             out_outcome,
+            out_missing_address,
         )
     })
 }
@@ -565,10 +571,13 @@ unsafe fn send_private_contact_request_inner(
     signer_handle: *mut SignerHandle,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
     check_ptr!(out_outcome);
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
     check_ptr!(signer_handle);
@@ -645,7 +654,14 @@ unsafe fn send_private_contact_request_inner(
     });
     match result {
         Ok(outcome) => {
-            unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
+            unsafe {
+                hand_out_contact_request(
+                    outcome,
+                    out_request_handle,
+                    out_outcome,
+                    out_missing_address,
+                )
+            };
             PlatformWalletFFIResult::ok()
         }
         Err(error) => seed_mismatch_result(error)
@@ -663,7 +679,9 @@ unsafe fn send_private_contact_request_inner(
 /// incoming request. `signer_handle` is the identity signer the public accept
 /// takes (`platform_wallet_accept_contact_request_with_signer`); it signs the
 /// reply. Writes a handle into `ESTABLISHED_CONTACT_STORAGE` to
-/// `out_established_handle` (release with `established_contact_destroy`).
+/// `out_established_handle` (release with `established_contact_destroy`), and to
+/// `out_missing_address` why the reply this call sent carries no shielded address
+/// of the accepting identity ([`MissingShieldedAddressFFI`]).
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -672,7 +690,8 @@ unsafe fn send_private_contact_request_inner(
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
 ///   produced by `dash_sdk_signer_create_with_ctx`; the caller retains
 ///   ownership and pins it for the call.
-/// - `out_established_handle` must be a valid, writable pointer.
+/// - `out_established_handle` and `out_missing_address` must be valid, writable
+///   pointers.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -684,6 +703,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
     request_handle: Handle,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     // Same panic contract as the send: the reply's notes may be spent.
     catch_spend_panic("private contact request accept", || {
@@ -695,6 +715,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
             request_handle,
             signer_handle,
             out_established_handle,
+            out_missing_address,
         )
     })
 }
@@ -714,12 +735,15 @@ unsafe fn accept_private_contact_request_inner(
     request_handle: Handle,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
     check_ptr!(signer_handle);
     check_ptr!(out_established_handle);
     unsafe { *out_established_handle = NULL_HANDLE };
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -760,8 +784,10 @@ unsafe fn accept_private_contact_request_inner(
         result
     });
     match result {
-        Ok(contact) => {
-            unsafe { *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact) };
+        Ok(accepted) => {
+            unsafe {
+                hand_out_accepted_contact(accepted, out_established_handle, out_missing_address)
+            };
             PlatformWalletFFIResult::ok()
         }
         Err(error) => seed_mismatch_result(error)
@@ -776,7 +802,9 @@ unsafe fn accept_private_contact_request_inner(
 /// or by adopting the reply already sent. Which reply a request takes is the
 /// wallet's decision: this is the one accept a host calls. A private reply
 /// carries an Orchard address the contact may pay us at privately, which the
-/// wallet derives for this contact alone. Exported in every build.
+/// wallet derives for this contact alone. `out_missing_address` says why the reply
+/// this call sent, of either kind, carries none ([`MissingShieldedAddressFFI`]).
+/// Exported in every build.
 ///
 /// Only a private reply needs shielded support and the spend authority: the
 /// shielded coordinator is looked up, and the mnemonic read through
@@ -801,7 +829,8 @@ unsafe fn accept_private_contact_request_inner(
 /// - `signer_handle` must be a valid, non-destroyed `*mut SignerHandle`
 ///   produced by `dash_sdk_signer_create_with_ctx`; the caller retains
 ///   ownership and pins it for the call.
-/// - `out_established_handle` must be a valid, writable pointer.
+/// - `out_established_handle` and `out_missing_address` must be valid, writable
+///   pointers.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying_in_kind(
@@ -812,6 +841,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
     request_handle: Handle,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     let accept = || {
         accept_contact_request_replying_in_kind_inner(
@@ -822,6 +852,7 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
             request_handle,
             signer_handle,
             out_established_handle,
+            out_missing_address,
         )
     };
     // Same panic contract as the private accept: a private reply's notes may
@@ -934,12 +965,15 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
     request_handle: Handle,
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
     check_ptr!(signer_handle);
     check_ptr!(out_established_handle);
     unsafe { *out_established_handle = NULL_HANDLE };
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -1036,8 +1070,10 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
     };
 
     match result {
-        Ok(contact) => {
-            unsafe { *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact) };
+        Ok(accepted) => {
+            unsafe {
+                hand_out_accepted_contact(accepted, out_established_handle, out_missing_address)
+            };
             PlatformWalletFFIResult::ok()
         }
         Err(error) => {
@@ -1064,6 +1100,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "shielded")]
     use crate::dashpay::CONTACT_REQUEST_INTENT_FIRST;
+    use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
     use key_wallet::Seed;
     use std::ffi::CStr;
 
@@ -1195,6 +1232,7 @@ mod tests {
                 std::ptr::null_mut(),
                 &mut out,
                 &mut outcome,
+                &mut MissingShieldedAddressFFI::default(),
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
@@ -1223,6 +1261,7 @@ mod tests {
                 signer,
                 &mut out,
                 &mut outcome,
+                &mut MissingShieldedAddressFFI::default(),
             )
         };
         assert_eq!(
@@ -1289,6 +1328,7 @@ mod tests {
                     signer,
                     &mut request,
                     &mut outcome,
+                    &mut MissingShieldedAddressFFI::default(),
                 )
             };
             assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
@@ -1317,6 +1357,7 @@ mod tests {
                 0xDEAD_BEEF,
                 std::ptr::null_mut(),
                 &mut out,
+                &mut MissingShieldedAddressFFI::default(),
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
@@ -1338,6 +1379,7 @@ mod tests {
                 0xDEAD_BEEF,
                 std::ptr::null_mut(),
                 &mut out,
+                &mut MissingShieldedAddressFFI::default(),
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
@@ -1492,6 +1534,7 @@ mod tests {
                 request_handle,
                 signer,
                 &mut established,
+                &mut MissingShieldedAddressFFI::default(),
             )
         };
         // Exactly what the public accept reports for this refusal (the
@@ -1854,6 +1897,7 @@ mod tests {
                     request_handle,
                     signer,
                     &mut established,
+                    &mut MissingShieldedAddressFFI::default(),
                 )
             };
             let message = if result.message.is_null() {

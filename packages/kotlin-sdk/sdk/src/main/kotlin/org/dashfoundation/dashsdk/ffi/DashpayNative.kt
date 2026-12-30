@@ -300,7 +300,7 @@ internal object DashpayNative {
      * Scan-to-send: parse a DIP-15 auto-accept QR [uri] and send the
      * contact request it describes from [senderIdentityId] (the embedded
      * proof key lets the owner auto-accept). Blocking (network). Takes
-     * [intent] and returns two longs as [TokensNative.sendContactRequest]
+     * [intent] and returns its longs as [TokensNative.sendContactRequest]
      * does.
      * ← Swift `ManagedPlatformWallet.sendContactRequestFromQR`.
      */
@@ -446,7 +446,7 @@ internal object DashpayNative {
      * spend authority and the DashPay keys; [signerHandle] is the identity
      * signer [TokensNative.sendContactRequest] takes. The wallet derives
      * the Orchard address the request carries, one for this contact alone.
-     * Needs the `shielded` native feature. Takes [intent] and returns two
+     * Needs the `shielded` native feature. Takes [intent] and returns its
      * longs as [TokensNative.sendContactRequest] does.
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
      */
@@ -468,9 +468,8 @@ internal object DashpayNative {
      * Accept the incoming contact request [requestHandle] with a private
      * reply, paid from [account]'s shielded notes. Handles as for
      * [sendPrivateContactRequest], and the wallet derives the Orchard
-     * address the reply carries the same way. Returns the
-     * `EstablishedContact` handle (destroy via
-     * [TokensNative.establishedContactDestroy]).
+     * address the reply carries the same way. Returns its longs as
+     * [TokensNative.acceptContactRequest] does.
      * ← Swift `PlatformWalletManager.acceptPrivateContactRequest`.
      */
     @Suppress("LongParameterList")
@@ -481,7 +480,7 @@ internal object DashpayNative {
         account: Int,
         requestHandle: Long,
         signerHandle: Long,
-    ): Long
+    ): LongArray?
 
     /**
      * What a managed identity's private contact requests with [contactId]
@@ -557,5 +556,5 @@ internal object DashpayNative {
         account: Int,
         requestHandle: Long,
         signerHandle: Long,
-    ): Long
+    ): LongArray?
 }

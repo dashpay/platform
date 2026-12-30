@@ -114,7 +114,7 @@ impl PlatformWallet {
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<AcceptedContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -147,7 +147,7 @@ impl PlatformWallet {
         signer: &S,
         crypto: &C,
         payment: R,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<AcceptedContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,

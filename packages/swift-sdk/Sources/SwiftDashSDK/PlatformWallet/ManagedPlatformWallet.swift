@@ -3880,7 +3880,7 @@ extension ManagedPlatformWallet {
     /// until a follow-up FFI pushes ECDH across as well.
     ///
     /// `intent` is the user's to say. The outcome says whether this call sent the
-    /// request the contact now has.
+    /// request the contact now has, and why one it sent carries no shielded address.
     public func sendContactRequest(
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
@@ -3909,11 +3909,12 @@ extension ManagedPlatformWallet {
             () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
-            // `withExtendedLifetime` keeps both the document signer and the
+            var missingAddress = MissingShieldedAddressFFI()
+            // `withExtendedLifetime` keeps the wallet, the document signer and the
             // resolver alive across the synchronous FFI call — the optimizer
             // can otherwise drop them mid-call and a vtable callback would
             // use-after-free.
-            let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
+            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer {
                     senderBp -> PlatformWalletFFIResult in
                     recipientBytes.withUnsafeBufferPointer { recipientBp -> PlatformWalletFFIResult in
@@ -3934,7 +3935,8 @@ extension ManagedPlatformWallet {
                                         signerHandle,
                                         coreSigner.handle,
                                         &outHandle,
-                                        &outcome
+                                        &outcome,
+                                        &missingAddress
                                     )
                                 }
                             } else {
@@ -3949,7 +3951,8 @@ extension ManagedPlatformWallet {
                                     signerHandle,
                                     coreSigner.handle,
                                     &outHandle,
-                                    &outcome
+                                    &outcome,
+                                    &missingAddress
                                 )
                             }
                         }
@@ -3964,7 +3967,8 @@ extension ManagedPlatformWallet {
             try result.check()
             // The request may have been sent by now
             return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+                try ContactRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
             }
         }.value
     }
@@ -4007,7 +4011,8 @@ extension ManagedPlatformWallet {
             () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
-            let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
+            var missingAddress = MissingShieldedAddressFFI()
+            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
                     uri.withCString { uriPtr in
                         platform_wallet_send_contact_request_from_qr(
@@ -4018,7 +4023,8 @@ extension ManagedPlatformWallet {
                             signerHandle,
                             coreSigner.handle,
                             &outHandle,
-                            &outcome
+                            &outcome,
+                            &missingAddress
                         )
                     }
                 }
@@ -4026,7 +4032,8 @@ extension ManagedPlatformWallet {
             try result.check()
             // The request may have been sent by now
             return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+                try ContactRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
             }
         }.value
     }
@@ -4543,11 +4550,12 @@ extension ManagedPlatformWallet {
 
     /// Accept an incoming contact request using an externally-supplied
     /// `KeychainSigner` for the reciprocal request's document
-    /// state-transition.
+    /// state-transition. Gives the contact, and why a reply this call sent carries
+    /// no shielded address.
     public func acceptContactRequest(
         _ request: ContactRequest,
         signer: KeychainSigner
-    ) async throws -> EstablishedContact {
+    ) async throws -> AcceptedContactRequest {
         let walletHandle = self.handle
         let requestHandle = request.handle
         let signerHandle = signer.handle
@@ -4555,25 +4563,28 @@ extension ManagedPlatformWallet {
         // (ECDH + external-account registration) is derived through the Keychain
         // mnemonic resolver Rust-side, so no resident seed is needed.
         let coreSigner = MnemonicResolver()
-        let establishedHandle: Handle = try await Task.detached(
-            priority: .userInitiated
-        ) { () -> Handle in
+        return try await Task.detached(priority: .userInitiated) { () -> AcceptedContactRequest in
             var outHandle: Handle = NULL_HANDLE
-            // Keep both signers alive across the FFI call (vtable callbacks fire
-            // during it); a bare `_ = ...` lets the optimizer drop them.
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            var missingAddress = MissingShieldedAddressFFI()
+            // Keep the wallet, the request and both signers alive across the FFI call
+            // (vtable callbacks fire during it); a bare `_ = ...` lets the optimizer
+            // drop them.
+            let result = withExtendedLifetime((self, request, signer, coreSigner)) {
                 platform_wallet_accept_contact_request_with_signer(
                     walletHandle,
                     requestHandle,
                     signerHandle,
                     coreSigner.handle,
-                    &outHandle
+                    &outHandle,
+                    &missingAddress
                 )
             }
             try result.check()
-            return outHandle
+            // The reply may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+            }
         }.value
-        return EstablishedContact(handle: establishedHandle)
     }
 
     /// Ignore a contact sender (per-sender mute, = block, reversible).

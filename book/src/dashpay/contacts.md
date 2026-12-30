@@ -170,6 +170,30 @@ in Rust, Swift, Kotlin and React Native):
 
 Before version 5.2 these calls had no `intent` and sent and paid again each time.
 
+#### When a request goes out without a shielded address
+
+The wallet puts [a shielded address for the contact](#a-shielded-address-for-one-contact) in every
+`contactRequest` and `privateContactRequest` it can, in a reply too. Where it cannot, the request
+is sent all the same, and the result says why. The contact then has no address of the sender's to
+pay them at privately. In Rust it is `missing_shielded_address` of `ContactRequestOutcome::Sent`
+and of `AcceptedContactRequest`, in Swift and Kotlin `missingShieldedAddress` of the outcome of a
+send and of what an accept returns. It is empty where the request carries the address, and where
+the call sent nothing because it found an earlier request.
+
+| Reason | Meaning | Tell the user? |
+|---|---|---|
+| Network does not carry it | The network's contact requests have no field for it yet | No |
+| Built without shielded | The library has no shielded support | No |
+| Shielded not set up | The wallet's shielded side was not bound when the request was sent. A request sent again after it is can carry the address | Yes |
+| Identity not proved | The wallet's seed derives none of the identity's master keys at the index the wallet holds it at. Finding the identity again helps where that index is wrong | Yes |
+| Identity changed | The identity changed in the wallet while the address was derived. A request sent again carries the address | Yes |
+| No shielded account | The identity's index is past the ones that have a shielded account | Yes |
+
+Rust decides the last column and gives it with the reason (`is_expected`, `isExpected`): do not
+derive it from the reason. The reason names no identity, key or account.
+
+A request through a key exchange always carries the address. It is refused where there is none.
+
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity
 wallet, over `dash_sdk::platform::dashpay`.

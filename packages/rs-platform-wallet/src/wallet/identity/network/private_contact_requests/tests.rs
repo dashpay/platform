@@ -49,9 +49,11 @@ use crate::wallet::shielded::{
     PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
     SubwalletId,
 };
+use crate::EstablishedContact;
 use crate::{
     contact_code_kind, contact_code_username, ClassicalDashPayKeySlot, ContactCodeKind,
     ContactRequestIntent, ContactRequestOutcome, ContactRequestRoute, KeyExchangeKeySlot,
+    MissingShieldedAddress,
 };
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
@@ -98,6 +100,13 @@ use std::sync::{
 };
 #[cfg(feature = "shielded")]
 use tokio_util::sync::CancellationToken;
+
+/// Why the wallets of these tests, whose shielded side nobody sets up, send no shielded address.
+const NO_ADDRESS: MissingShieldedAddress = if cfg!(feature = "shielded") {
+    MissingShieldedAddress::ShieldedNotSetUp
+} else {
+    MissingShieldedAddress::BuiltWithoutShielded
+};
 
 fn source_of<T>(result: &WalletResult<T>) -> Result<&T, &PlatformWalletError> {
     result
@@ -1968,9 +1977,15 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .unwrap()
-        .into_request();
+        .unwrap();
     drop(given);
+    let ContactRequestOutcome::Sent {
+        request: sent,
+        missing_shielded_address: None,
+    } = sent
+    else {
+        panic!("sent with the address it was given: {sent:?}");
+    };
     let entry = kept.lock().unwrap().remove(0);
     assert_eq!(entry.len(), 589);
     assert_eq!(sent.sender_key_index, ENCRYPTION_KEY_ID);
@@ -2062,7 +2077,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             if sender == alice.id());
 
     let reply = Arc::new(Mutex::new(Vec::new()));
-    let established = bob_view
+    let accepted = bob_view
         .accept_contact_request_replying_in_kind(
             &received,
             &bob_signer,
@@ -2071,6 +2086,8 @@ async fn should_send_read_and_accept_a_private_contact_request() {
         )
         .await
         .unwrap();
+    assert_eq!(accepted.missing_shielded_address, Some(NO_ADDRESS));
+    let established = accepted.contact;
     assert_eq!(established.contact_identity_id, alice.id());
     assert_eq!(established.incoming_request, received);
     assert_eq!(reply.lock().unwrap().len(), 1);
@@ -2173,7 +2190,9 @@ async fn should_accept_a_public_request_replying_in_kind() {
         )
         .await
         .unwrap();
-    assert_eq!(established.contact_identity_id, alice.id());
+    assert_eq!(established.contact.contact_identity_id, alice.id());
+    // The reply was sent before, and this call knows nothing of it
+    assert_eq!(established.missing_shielded_address, None);
     assert!(paid.lock().unwrap().is_empty());
 
     let (_manager, fresh) = bob_with(&alice, &bob, vec![]).await;
@@ -4092,7 +4111,11 @@ async fn should_pay_for_another_private_request_only_when_asked_again() {
         )
         .await
         .unwrap();
-    let ContactRequestOutcome::Sent(sent) = sent else {
+    let ContactRequestOutcome::Sent {
+        request: sent,
+        missing_shielded_address: Some(NO_ADDRESS),
+    } = sent
+    else {
         panic!("nothing was sent before: {sent:?}");
     };
 
@@ -7756,7 +7779,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
         .accept_private_contact_request(&received, &bob_signer, &bob_crypto, no_payment)
         .await
         .unwrap();
-    assert_eq!(adopted.contact_identity_id, alice.id());
+    assert_eq!(adopted.contact.contact_identity_id, alice.id());
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed
             .identity
@@ -10429,7 +10452,10 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
     let (second, first) = tokio::join!(second, first);
     let first = first.unwrap();
     let second = second.unwrap();
-    assert_eq!(second.outgoing_request, first.outgoing_request);
+    assert_eq!(
+        second.contact.outgoing_request,
+        first.contact.outgoing_request
+    );
     assert_eq!(reply.lock().unwrap().len(), 1);
     assert!(!pending_to(&bob_wallet, BOB, &alice).await);
 }
@@ -10522,9 +10548,9 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
         .accept_contact_request_replying_in_kind(&received, &bob_signer, &bob_crypto, no_payment)
         .await
         .unwrap();
-    assert_eq!(established.contact_identity_id, alice.id());
-    assert_eq!(established.incoming_request, received);
-    assert!(established.outgoing_request.came_privately());
+    assert_eq!(established.contact.contact_identity_id, alice.id());
+    assert_eq!(established.contact.incoming_request, received);
+    assert!(established.contact.outgoing_request.came_privately());
     assert!(store_read(&restarted, BOB).await);
     assert!(!pending_to(&restarted, BOB, &alice).await);
 }
@@ -10582,9 +10608,9 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
         .accept_contact_request_replying_in_kind(&incoming, &bob_signer, &bob_crypto, no_payment)
         .await
         .unwrap();
-    assert_eq!(established.contact_identity_id, alice.id());
-    assert_eq!(established.incoming_request, incoming);
-    assert!(established.outgoing_request.came_privately());
+    assert_eq!(established.contact.contact_identity_id, alice.id());
+    assert_eq!(established.contact.incoming_request, incoming);
+    assert!(established.contact.outgoing_request.came_privately());
 }
 
 #[tokio::test]

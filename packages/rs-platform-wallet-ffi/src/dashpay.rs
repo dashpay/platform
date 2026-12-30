@@ -48,9 +48,10 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
 use platform_wallet::{
-    contact_code_kind, contact_code_username, ContactCodeKind, ContactRequest,
-    ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
-    KeyExchangeDecapsulation, KeyExchangeWrappingKey, PlatformWalletError, PrivateDocumentKeyPaths,
+    contact_code_kind, contact_code_username, AcceptedContactRequest, ContactCodeKind,
+    ContactRequest, ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
+    KeyExchangeDecapsulation, KeyExchangeWrappingKey, MissingShieldedAddress, PlatformWalletError,
+    PrivateDocumentKeyPaths,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -328,24 +329,115 @@ pub(crate) fn read_contact_request_intent(
     }
 }
 
-/// Hands `outcome` to the host: the request as a handle, and which outcome it is.
+/// `reason` of a [`MissingShieldedAddressFFI`]: there is nothing to say. The request the call sent
+/// carries the address, or the call sent none, or it failed.
+pub const MISSING_SHIELDED_ADDRESS_NONE: u8 = 0;
+/// The network's contact requests do not carry one yet.
+pub const MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT: u8 = 1;
+/// This library was built without shielded support.
+pub const MISSING_SHIELDED_ADDRESS_BUILT_WITHOUT_SHIELDED: u8 = 2;
+/// The wallet's shielded side was not set up when the request was sent
+/// (`platform_wallet_manager_bind_shielded`).
+pub const MISSING_SHIELDED_ADDRESS_SHIELDED_NOT_SET_UP: u8 = 3;
+/// The wallet could not prove that the identity is its own.
+pub const MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED: u8 = 4;
+/// The identity changed in the wallet while the address was derived.
+pub const MISSING_SHIELDED_ADDRESS_IDENTITY_CHANGED: u8 = 5;
+/// The identity's index is past the ones that have a shielded account.
+pub const MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT: u8 = 6;
+
+/// Why the contact request a call sent, a reply included, carries no shielded address of its sender:
+/// the contact then has none of the sender's to pay them at privately. The request was sent all the
+/// same.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MissingShieldedAddressFFI {
+    /// One of the `MISSING_SHIELDED_ADDRESS_*` values.
+    pub reason: u8,
+    /// Whether that is so for every request this wallet sends, on this network and with this library,
+    /// so that there is nothing to tell the user (`MissingShieldedAddress::is_expected`). `false`
+    /// where `reason` is `MISSING_SHIELDED_ADDRESS_NONE`.
+    pub is_expected: bool,
+}
+
+impl From<Option<MissingShieldedAddress>> for MissingShieldedAddressFFI {
+    fn from(missing: Option<MissingShieldedAddress>) -> Self {
+        let Some(missing) = missing else {
+            return Self::default();
+        };
+        let reason = match missing {
+            MissingShieldedAddress::NetworkDoesNotCarryIt => {
+                MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT
+            }
+            MissingShieldedAddress::BuiltWithoutShielded => {
+                MISSING_SHIELDED_ADDRESS_BUILT_WITHOUT_SHIELDED
+            }
+            MissingShieldedAddress::ShieldedNotSetUp => {
+                MISSING_SHIELDED_ADDRESS_SHIELDED_NOT_SET_UP
+            }
+            MissingShieldedAddress::IdentityNotProved => {
+                MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED
+            }
+            MissingShieldedAddress::IdentityChanged => MISSING_SHIELDED_ADDRESS_IDENTITY_CHANGED,
+            MissingShieldedAddress::NoShieldedAccount => {
+                MISSING_SHIELDED_ADDRESS_NO_SHIELDED_ACCOUNT
+            }
+        };
+        Self {
+            reason,
+            is_expected: missing.is_expected(),
+        }
+    }
+}
+
+/// Hands `outcome` to the host: the request as a handle, which outcome it is, and why the request
+/// that was sent carries no shielded address.
 ///
 /// # Safety
-/// Both pointers must be valid and writable.
+/// The pointers must be valid and writable.
 pub(crate) unsafe fn hand_out_contact_request(
     outcome: ContactRequestOutcome,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) {
-    let (request, number) = match outcome {
-        ContactRequestOutcome::Sent(request) => (request, CONTACT_REQUEST_OUTCOME_SENT),
+    let (request, number, missing) = match outcome {
+        ContactRequestOutcome::Sent {
+            request,
+            missing_shielded_address,
+        } => (
+            request,
+            CONTACT_REQUEST_OUTCOME_SENT,
+            missing_shielded_address,
+        ),
         ContactRequestOutcome::AlreadySent(request) => {
-            (request, CONTACT_REQUEST_OUTCOME_ALREADY_SENT)
+            (request, CONTACT_REQUEST_OUTCOME_ALREADY_SENT, None)
         }
     };
     unsafe {
         *out_request_handle = CONTACT_REQUEST_STORAGE.insert(request);
         *out_outcome = number;
+        *out_missing_address = missing.into();
+    }
+}
+
+/// Hands an accept with a reply of DashPay's older types to the host: the contact as a handle, and
+/// why the reply that was sent carries no shielded address.
+///
+/// # Safety
+/// The pointers must be valid and writable.
+pub(crate) unsafe fn hand_out_accepted_contact(
+    accepted: AcceptedContactRequest,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+) {
+    let AcceptedContactRequest {
+        contact,
+        missing_shielded_address,
+    } = accepted;
+    unsafe {
+        *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact);
+        *out_missing_address = missing_shielded_address.into();
     }
 }
 
@@ -369,7 +461,9 @@ pub(crate) unsafe fn hand_out_contact_request(
 /// `CONTACT_REQUEST_OUTCOME_*` values via `out_outcome`: only that says whether
 /// this call sent it. On an error the handle is null and `out_outcome` is as the
 /// caller set it. Release the handle via
-/// [`crate::contact_request_destroy`]. `signer_handle` must be a
+/// [`crate::contact_request_destroy`]. `out_missing_address` says why the
+/// request this call sent carries no shielded address of the sender
+/// ([`MissingShieldedAddressFFI`]). `signer_handle` must be a
 /// valid, non-destroyed handle produced by
 /// `dash_sdk_signer_create_with_ctx`; caller retains ownership.
 ///
@@ -385,7 +479,8 @@ pub(crate) unsafe fn hand_out_contact_request(
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
 ///   `*mut MnemonicResolverHandle`.
-/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
+/// - `out_request_handle`, `out_outcome` and `out_missing_address` must be valid,
+///   writable pointers.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
@@ -400,10 +495,13 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
     check_ptr!(out_outcome);
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
     let intent = unwrap_result_or_return!(read_contact_request_intent(intent));
@@ -454,7 +552,14 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     });
     let result = unwrap_option_or_return!(option);
     let outcome = unwrap_result_or_return!(result);
-    unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
+    unsafe {
+        hand_out_contact_request(
+            outcome,
+            out_request_handle,
+            out_outcome,
+            out_missing_address,
+        )
+    };
     PlatformWalletFFIResult::ok()
 }
 
@@ -494,7 +599,8 @@ pub(crate) unsafe fn read_auto_accept_proof(
 /// From a code that holds a key for the older types the request carries a proof
 /// that it came from the code. From one that holds a key for requests through a
 /// key exchange it is sent without: `contact_request_has_contact_code_proof`
-/// tells which it was. `intent`, `out_request_handle` and `out_outcome` are as for
+/// tells which it was. `intent`, `out_request_handle`, `out_outcome` and
+/// `out_missing_address` are as for
 /// [`platform_wallet_send_contact_request_with_signer`]; a request already sent is
 /// returned as it was sent, with or without a proof.
 ///
@@ -503,7 +609,8 @@ pub(crate) unsafe fn read_auto_accept_proof(
 /// - `uri` must be a valid NUL-terminated UTF-8 C string.
 /// - `signer_handle` / `core_signer_handle` must be valid, non-destroyed handles
 ///   (the caller pins both for the duration of this call).
-/// - `out_request_handle` and `out_outcome` must be valid, writable pointers.
+/// - `out_request_handle`, `out_outcome` and `out_missing_address` must be valid,
+///   writable pointers.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
@@ -515,10 +622,13 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
     check_ptr!(out_outcome);
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
     check_ptr!(uri);
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -552,7 +662,14 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     });
     let result = unwrap_option_or_return!(option);
     let outcome = unwrap_result_or_return!(result);
-    unsafe { hand_out_contact_request(outcome, out_request_handle, out_outcome) };
+    unsafe {
+        hand_out_contact_request(
+            outcome,
+            out_request_handle,
+            out_outcome,
+            out_missing_address,
+        )
+    };
     PlatformWalletFFIResult::ok()
 }
 
@@ -628,6 +745,9 @@ pub unsafe extern "C" fn platform_wallet_contact_code_kind(
 /// `signer_handle` and returns a handle into
 /// `ESTABLISHED_CONTACT_STORAGE` pointing at the newly-established
 /// contact. Release via [`crate::established_contact_destroy`].
+/// `out_missing_address` says why the reply this call sent carries no shielded
+/// address of the accepting identity ([`MissingShieldedAddressFFI`]); a reply that
+/// was sent before is adopted, and nothing is said of it.
 ///
 /// `request_handle` must be a live handle from
 /// `CONTACT_REQUEST_STORAGE` (typically obtained via
@@ -648,8 +768,11 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
     signer_handle: *mut SignerHandle,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_established_handle);
+    check_ptr!(out_missing_address);
+    unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
 
@@ -681,8 +804,8 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let contact = unwrap_result_or_return!(result);
-    *out_established_handle = ESTABLISHED_CONTACT_STORAGE.insert(contact);
+    let accepted = unwrap_result_or_return!(result);
+    unsafe { hand_out_accepted_contact(accepted, out_established_handle, out_missing_address) };
     PlatformWalletFFIResult::ok()
 }
 
@@ -2420,13 +2543,21 @@ mod tests {
 
         let request =
             || ContactRequest::new([1; 32].into(), [2; 32].into(), 1, 2, 7, vec![7; 96], 0, 0);
-        for (outcome, number) in [
-            (ContactRequestOutcome::Sent(request()), 0),
-            (ContactRequestOutcome::AlreadySent(request()), 1),
+        let sent = |missing_shielded_address| ContactRequestOutcome::Sent {
+            request: request(),
+            missing_shielded_address,
+        };
+        let not_proved = MissingShieldedAddress::IdentityNotProved;
+        for (outcome, number, reason) in [
+            (sent(None), 0, 0),
+            (sent(Some(not_proved)), 0, 4),
+            (ContactRequestOutcome::AlreadySent(request()), 1, 0),
         ] {
             let (mut handle, mut given) = (NULL_HANDLE, 9u8);
-            unsafe { hand_out_contact_request(outcome, &mut handle, &mut given) };
-            assert_eq!(given, number);
+            let mut missing = STALE_MISSING;
+            unsafe { hand_out_contact_request(outcome, &mut handle, &mut given, &mut missing) };
+            assert_eq!((given, missing.reason), (number, reason));
+            assert!(!missing.is_expected);
             let reference =
                 CONTACT_REQUEST_STORAGE.with_item(handle, |request| request.account_reference);
             assert_eq!(reference, Some(7));
@@ -2434,13 +2565,50 @@ mod tests {
         }
     }
 
-    /// Refused before the wallet is looked up, with the handle cleared and the outcome left alone.
+    /// What a caller can have left in the out-pointer before a call.
+    const STALE_MISSING: MissingShieldedAddressFFI = MissingShieldedAddressFFI {
+        reason: u8::MAX,
+        is_expected: true,
+    };
+
+    /// Hosts compare against these numbers, and take from Rust which reasons are nothing to tell.
+    #[test]
+    fn should_number_the_reasons_for_a_missing_shielded_address_as_hosts_read_them() {
+        assert_eq!(
+            MissingShieldedAddressFFI::from(None),
+            MissingShieldedAddressFFI {
+                reason: MISSING_SHIELDED_ADDRESS_NONE,
+                is_expected: false
+            }
+        );
+        assert_eq!(MISSING_SHIELDED_ADDRESS_NONE, 0);
+        for (missing, reason, is_expected) in [
+            (MissingShieldedAddress::NetworkDoesNotCarryIt, 1, true),
+            (MissingShieldedAddress::BuiltWithoutShielded, 2, true),
+            (MissingShieldedAddress::ShieldedNotSetUp, 3, false),
+            (MissingShieldedAddress::IdentityNotProved, 4, false),
+            (MissingShieldedAddress::IdentityChanged, 5, false),
+            (MissingShieldedAddress::NoShieldedAccount, 6, false),
+        ] {
+            assert_eq!(
+                MissingShieldedAddressFFI::from(Some(missing)),
+                MissingShieldedAddressFFI {
+                    reason,
+                    is_expected
+                },
+                "{missing:?}"
+            );
+        }
+    }
+
+    /// Refused before the wallet is looked up, with the handle and the reason cleared and the outcome
+    /// left alone.
     #[test]
     fn should_refuse_an_unknown_intent_on_the_older_public_sends() {
         let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
         let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
         for unknown in [2, u8::MAX] {
-            let (mut handle, mut outcome) = (41, 9u8);
+            let (mut handle, mut outcome, mut missing) = (41, 9u8, STALE_MISSING);
             let sent = unsafe {
                 platform_wallet_send_contact_request_with_signer(
                     NULL_HANDLE,
@@ -2454,6 +2622,7 @@ mod tests {
                     resolver,
                     &mut handle,
                     &mut outcome,
+                    &mut missing,
                 )
             };
             assert_eq!(
@@ -2461,8 +2630,10 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             );
             assert_eq!((handle, outcome), (NULL_HANDLE, 9));
+            assert_eq!(missing, MissingShieldedAddressFFI::default());
 
             let mut handle = 41;
+            missing = STALE_MISSING;
             let sent = unsafe {
                 platform_wallet_send_contact_request_from_qr(
                     NULL_HANDLE,
@@ -2473,6 +2644,7 @@ mod tests {
                     resolver,
                     &mut handle,
                     &mut outcome,
+                    &mut missing,
                 )
             };
             assert_eq!(
@@ -2480,6 +2652,7 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             );
             assert_eq!((handle, outcome), (NULL_HANDLE, 9));
+            assert_eq!(missing, MissingShieldedAddressFFI::default());
         }
     }
 

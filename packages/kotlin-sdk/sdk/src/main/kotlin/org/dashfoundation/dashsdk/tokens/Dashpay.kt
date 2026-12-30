@@ -52,8 +52,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * (`PlatformWalletManager.mnemonicResolverHandle`), matching the Swift
      * wrapper's internally-pinned `MnemonicResolver`. [accountLabel]
      * (encrypted by the SDK) and [autoAcceptProof] are optional. [intent] is
-     * the user's to say. Returns the request the contact has and whether this
-     * call sent it — close it (or `use {}`) when done.
+     * the user's to say. Returns the request the contact has, whether this
+     * call sent it, and why one it sent carries no shielded address — close it
+     * (or `use {}`) when done.
      */
     suspend fun sendContactRequest(
         senderIdentityId: ByteArray,
@@ -63,7 +64,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
         coreSignerHandle: Long,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
-    ): ContactRequestResult = gate.op {
+    ): ContactRequestResult = gate.opReturningCompletedResult {
         val sent = mapNativeErrors {
             TokensNative.sendContactRequest(
                 walletHandle, senderIdentityId, recipientIdentityId, intent.ffiValue,
@@ -77,27 +78,21 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * Accept the incoming request wrapped by [request], sending the
      * reciprocal request via [signerHandle] and keying the reciprocal
      * send + external-account registration through [coreSignerHandle]
-     * (the manager's `MnemonicResolverHandle`). Returns an
-     * [EstablishedContactRef] for the newly-established contact.
+     * (the manager's `MnemonicResolverHandle`). Returns the newly-established
+     * contact, and why a reply this call sent carries no shielded address —
+     * close it (or `use {}`) when done.
      */
     suspend fun acceptContactRequest(
         request: ContactRequestRef,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): EstablishedContactRef = gate.op {
-        val handle = mapNativeErrors {
+    ): AcceptedContactRequest = gate.opReturningCompletedResult {
+        val accepted = mapNativeErrors {
             TokensNative.acceptContactRequest(
                 walletHandle, request.value, signerHandle, coreSignerHandle,
             )
         }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
-        )
+        AcceptedContactRequest.of(accepted)
     }
 
     /**
@@ -337,28 +332,29 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * contact crypto through [coreSignerHandle] — port of Swift's
      * `FriendsView.acceptRequest`. Snapshots the managed identity, looks up
      * the incoming request handle by sender, calls the (already-bridged)
-     * accept, and frees every transient handle. Returns false when no such
-     * incoming request is in local state (sync first).
+     * accept, and frees every transient handle. Gives what
+     * [acceptContactRequest] does, or null when no such incoming request is in
+     * local state (sync first).
      */
     suspend fun acceptIncomingRequest(
         ourIdentityId: ByteArray,
         senderId: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Boolean = gate.op {
+    ): AcceptedContactRequest? = gate.opReturningCompletedResult {
         mapNativeErrors {
             val identityHandle = managedIdentityHandleOrZero(ourIdentityId)
-            if (identityHandle == 0L) return@mapNativeErrors false
+            if (identityHandle == 0L) return@mapNativeErrors null
             try {
                 val requestHandle =
                     TokensNative.getIncomingContactRequest(identityHandle, senderId)
-                if (requestHandle == 0L) return@mapNativeErrors false
+                if (requestHandle == 0L) return@mapNativeErrors null
                 try {
-                    val established = TokensNative.acceptContactRequest(
-                        walletHandle, requestHandle, signerHandle, coreSignerHandle,
+                    AcceptedContactRequest.of(
+                        TokensNative.acceptContactRequest(
+                            walletHandle, requestHandle, signerHandle, coreSignerHandle,
+                        ),
                     )
-                    if (established != 0L) TokensNative.establishedContactDestroy(established)
-                    true
                 } finally {
                     TokensNative.contactRequestDestroy(requestHandle)
                 }
@@ -1043,7 +1039,7 @@ class Dashpay internal constructor(private val walletHandle: Long,
         intent: ContactRequestIntent,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ContactRequestResult = gate.op {
+    ): ContactRequestResult = gate.opReturningCompletedResult {
         val sent = mapNativeErrors {
             DashpayNative.sendContactRequestFromQr(
                 walletHandle, senderIdentityId, uri, intent.ffiValue, signerHandle, coreSignerHandle,
