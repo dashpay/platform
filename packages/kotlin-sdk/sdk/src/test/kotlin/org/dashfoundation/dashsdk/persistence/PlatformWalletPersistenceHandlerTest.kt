@@ -111,6 +111,7 @@ class PlatformWalletPersistenceHandlerTest {
             Dispatchers.Unconfined,
             deriver,
             storedTransactionInputs = storedInputs,
+            storeRules = GoldenStoreRules,
         )
 
     /**
@@ -8111,6 +8112,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId, fundingTxid, fundingTxData, 2, 200, ByteArray(32) { 60 },
             1_700_000_000, 0, "Standard", 0, 90_000, 0, false, "", 1_699_999_000,
             ByteArray(0), 0, // funding tx: no inputs of ours
+            accountTypeTag = 0, accountIndex = 0,
         )
         handler.onPersistAssetLockUpsert(
             walletId = walletId,
@@ -10869,7 +10871,11 @@ class PlatformWalletPersistenceHandlerTest {
                 .allowMainThreadQueries()
                 .build()
             try {
-                body(PlatformWalletPersistenceHandler(store, Dispatchers.Unconfined, null, storedTransactionInputs = storedInputs), store)
+                val handler = PlatformWalletPersistenceHandler(
+                    store, Dispatchers.Unconfined,
+                    storedTransactionInputs = storedInputs, storeRules = GoldenStoreRules,
+                )
+                body(handler, store)
             } finally {
                 store.close()
             }

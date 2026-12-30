@@ -8,6 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.dashfoundation.dashsdk.persistence.converters.Converters
+import org.dashfoundation.dashsdk.persistence.dao.ChainForkDao
 import org.dashfoundation.dashsdk.persistence.dao.AccountDao
 import org.dashfoundation.dashsdk.persistence.dao.AssetLockDao
 import org.dashfoundation.dashsdk.persistence.dao.CoreAddressDao
@@ -397,6 +398,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun publicKeyDao(): PublicKeyDao
     abstract fun dpnsNameDao(): DpnsNameDao
     abstract fun dashpayDao(): DashpayDao
+    abstract fun chainForkDao(): ChainForkDao
     abstract fun dataContractDao(): DataContractDao
     abstract fun documentDao(): DocumentDao
     abstract fun tokenDao(): TokenDao
