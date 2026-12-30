@@ -96,7 +96,8 @@ internal sealed class FeeShareOutcome(val title: String) {
 
 /**
  * What the Fee Shares screen keeps of a write across a configuration change (a rotation
- * recreates the activity): the request being sent, and the state or the failure it came to.
+ * recreates the activity): the request being sent, the identity it is sent as, and the state
+ * or the failure it came to.
  * The write runs in [viewModelScope], so it is not cancelled with the composition, and the
  * recreated screen shows "sending" and then the outcome instead of an idle form that invites
  * a second submission. It holds display data only: no native handle, and nothing is sent
@@ -104,6 +105,14 @@ internal sealed class FeeShareOutcome(val title: String) {
  */
 internal class ContractFeeSharesViewModel : ViewModel() {
     var sending by mutableStateOf<FeeShareRequest?>(null)
+        private set
+
+    /**
+     * The identity the last request was sent as, base58. The screen's own pick starts over when
+     * it is left and opened again, so another identity may be selected while this request is
+     * pending or its failure is shown.
+     */
+    var sentAs by mutableStateOf<String?>(null)
         private set
     var outcome by mutableStateOf<FeeShareOutcome?>(null)
         private set
@@ -114,10 +123,11 @@ internal class ContractFeeSharesViewModel : ViewModel() {
     var writesEnded by mutableIntStateOf(0)
         private set
 
-    /** Sends [request] with [perform], unless a write is still in flight. */
-    fun send(request: FeeShareRequest, perform: suspend () -> FeeShareOutcome) {
+    /** Sends [request] as [actorId] with [perform], unless a write is still in flight. */
+    fun send(request: FeeShareRequest, actorId: String, perform: suspend () -> FeeShareOutcome) {
         if (sending != null) return
         sending = request
+        sentAs = actorId
         errorText = null
         outcome = null
         viewModelScope.launch {
@@ -233,7 +243,9 @@ internal fun ContractFeeSharesContent(
     val send: (FeeShareRequest) -> Unit = send@{ request ->
         val current = actor ?: return@send
         form = null
-        writes.send(request) { performFeeShareRequest(container, current, contractId, request) }
+        writes.send(request, Base58.encode(current.identityId)) {
+            performFeeShareRequest(container, current, contractId, request)
+        }
     }
 
     FormSection(title = "Identity") {
@@ -288,6 +300,14 @@ internal fun ContractFeeSharesContent(
 
     if (sending != null || errorText != null || outcome != null) {
         FormSection(title = "Last Action") {
+            writes.sentAs?.let {
+                ModerationFieldRow(
+                    label = "Sent as",
+                    value = label(it),
+                    monospaced = true,
+                    modifier = Modifier.testTag("contractFeeShares.sentAs"),
+                )
+            }
             sending?.let {
                 ModerationMessageRow(
                     ModerationMessageKind.LOADING,
