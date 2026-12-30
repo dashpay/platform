@@ -17,6 +17,7 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo, WalletCoreBal
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
+use crate::changeset::incoming_credits::IncomingCreditChangeSet;
 use crate::changeset::wallet_accounting::{apply_wallet_accounting, has_missing_accounting_inputs};
 use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
@@ -1873,11 +1874,26 @@ pub struct PlatformWalletChangeSet {
     /// exchanges they opened and the secrets wrapped again. Persistence-only on replay; see
     /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
     ///
-    /// Last, after `shielded`, so that a changeset saved before it keeps every field's position
-    /// in a sequence encoding that admits missing trailing fields. A raw bincode payload still
-    /// needs a format version of its own, as the `CoreChangeSet` note says.
+    /// After `shielded`, followed only by what was added later, so that a changeset saved before
+    /// it keeps every field's position in a sequence encoding that admits missing trailing
+    /// fields. A raw bincode payload still needs a format version of its own, as the
+    /// `CoreChangeSet` note says.
     #[cfg_attr(feature = "serde", serde(default))]
     pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
+    /// Credits other parties transferred to this wallet's identities, the height the incoming
+    /// credit stream resumes from, and the height ranges no stream scanned (gaps, whose
+    /// credits are unknown). Rows are keyed by identity and transition hash; resume heights
+    /// only move up. See [`IncomingCreditChangeSet`] for the backend's part.
+    ///
+    /// Sent only to a backend that answers `true` to
+    /// [`stores_incoming_credits`](crate::changeset::PlatformWalletPersistence::stores_incoming_credits):
+    /// with any other nothing is recorded and no height advances.
+    ///
+    /// Last, after `key_exchanges`, for the same reason as that field. `shielded`, ahead of
+    /// both, is left out by a serde build without the `shielded` feature, so a sequence
+    /// encoding is read only by a build that agrees on that feature.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub incoming_credits: Option<IncomingCreditChangeSet>,
 }
 
 macro_rules! wallet_deltas {
@@ -1898,6 +1914,7 @@ wallet_deltas! {
     asset_locks: AssetLockChangeSet,
     token_balances: TokenBalanceChangeSet,
     dpns_name_states: DpnsNameStateChangeSet,
+    incoming_credits: IncomingCreditChangeSet,
 }
 
 impl Merge for PlatformWalletChangeSet {
@@ -1913,6 +1930,11 @@ impl Merge for PlatformWalletChangeSet {
                 core.addresses_marked_used
                     .retain(|used| !is_reset(&used.account_type));
             }
+        }
+        // A removal takes what was gathered for the identity before it. `other`'s credits
+        // came with or after it, and stay.
+        if let (Some(credits), Some(identities)) = (&mut self.incoming_credits, &other.identities) {
+            credits.forget(&identities.removed);
         }
         self.core.merge(other.core);
         self.identities.merge(other.identities);
@@ -1947,6 +1969,7 @@ impl Merge for PlatformWalletChangeSet {
         if let Some(record) = other.dashpay_backfill {
             self.dashpay_backfill = Some(record);
         }
+        self.incoming_credits.merge(other.incoming_credits);
         self.account_registrations
             .extend(other.account_registrations);
         self.provider_key_account_registrations
@@ -1984,6 +2007,7 @@ impl Merge for PlatformWalletChangeSet {
             && self.wallet_metadata.is_none()
             && self.identity_scan_state.is_none()
             && self.dashpay_backfill.is_none()
+            && self.incoming_credits.is_empty()
             && self.account_registrations.is_empty()
             && self.provider_key_account_registrations.is_empty()
             && self.account_address_pools.is_empty()
@@ -2017,6 +2041,28 @@ mod serde_compat_tests {
         assert!(cs.sweeps.is_empty());
         assert_eq!(cs.last_processed_height, Some(1000));
         assert_eq!(cs.synced_height, Some(900));
+    }
+
+    /// A sequence encoding names no field: one written before `incoming_credits` must still
+    /// put every value it has in the same place.
+    #[test]
+    fn should_read_a_positional_changeset_saved_before_incoming_credits() {
+        let current = serde_json::to_value(crate::changeset::PlatformWalletChangeSet::default())
+            .expect("serializable");
+        let mut fields: Vec<_> = current
+            .as_object()
+            .expect("an object, fields in their order")
+            .clone()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            fields.pop().map(|(name, _)| name).as_deref(),
+            Some("incoming_credits")
+        );
+        let saved = serde_json::Value::Array(fields.into_iter().map(|(_, value)| value).collect());
+        let read: crate::changeset::PlatformWalletChangeSet =
+            serde_json::from_value(saved).expect("a payload saved before the field");
+        assert!(read.incoming_credits.is_none());
     }
 
     #[test]

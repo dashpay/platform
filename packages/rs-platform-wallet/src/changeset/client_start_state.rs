@@ -38,13 +38,20 @@ pub struct ClientStartState {
     /// for that wallet and owner replaces it, as a private payment it stands for may still execute.
     pub retained_private_contact_scan_states:
         BTreeMap<WalletId, BTreeMap<Identifier, PrivateContactRequestsPosition>>,
+    /// Per wallet and identity, the height the incoming credit stream resumes from, as the
+    /// last [`IncomingCreditChangeSet`](crate::changeset::IncomingCreditChangeSet) stored it.
+    /// An identity without one replays the nodes' replay window, with a gap recorded before
+    /// it. Empty for a backend that does not store incoming credits, which is recorded into
+    /// not at all.
+    pub incoming_credit_resume_heights: BTreeMap<WalletId, BTreeMap<Identifier, u64>>,
 }
 
 impl ClientStartState {
     pub fn is_empty(&self) -> bool {
         let core_empty = self.platform_addresses.is_empty()
             && self.wallets.is_empty()
-            && self.retained_private_contact_scan_states.is_empty();
+            && self.retained_private_contact_scan_states.is_empty()
+            && self.incoming_credit_resume_heights.is_empty();
         #[cfg(feature = "shielded")]
         {
             core_empty && self.shielded.is_empty()

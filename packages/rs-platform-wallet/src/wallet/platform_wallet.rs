@@ -1819,6 +1819,8 @@ impl PlatformWallet {
             #[cfg(feature = "shielded")]
                 shielded: _,
             retained_private_contact_scan_states: _,
+            // The incoming credit watch is seeded at manager load and at registration.
+            incoming_credit_resume_heights: _,
         } = self.load_persisted()?;
 
         if let Some(persisted) = platform_addresses.remove(&self.wallet_id()) {

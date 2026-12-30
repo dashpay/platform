@@ -155,6 +155,9 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
         key_exchanges,
         dashpay_backfill,
         account_pool_resets,
+        // Not persisted by this backend: it answers `false` to
+        // `stores_incoming_credits`, so it is sent none.
+        incoming_credits: _,
         #[cfg(feature = "shielded")]
         shielded,
         #[cfg(not(feature = "shielded"))]

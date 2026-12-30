@@ -23,6 +23,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::query::{ValueClause, WhereClause};
 
+pub use participants::{identity_credit, IdentityCredit, IdentityCreditKind};
 pub use proto::subscribe_request;
 pub use resolved::{FilterMatch, ResolvedFilters};
 
@@ -42,6 +43,9 @@ pub const MAX_CLAUSES_PER_ACTION: usize = 16;
 /// the block after its tip, so a stream opens at most this many blocks below the height it
 /// was asked to start at, and a client refuses one that opens lower.
 pub const MAX_START_ABOVE_TIP: u64 = 1_000;
+/// How many blocks behind its tip a node replays a subscription by default; it refuses an
+/// older start with `OutOfRange`.
+pub const DEFAULT_REPLAY_BLOCKS: u64 = 50_000;
 
 /// Decode a committed transaction without its witness under the block's rules.
 /// Generation 0 of `decode_raw_state_transitions` ignores trailing legacy bytes.

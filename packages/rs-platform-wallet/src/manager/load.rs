@@ -96,6 +96,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(feature = "shielded")]
             shielded,
             retained_private_contact_scan_states,
+            // Taken by the incoming credit watch, which comes with the next part.
+            incoming_credit_resume_heights: _,
         } = start_state;
         #[cfg(feature = "shielded")]
         let bound_shielded: BTreeSet<WalletId> = shielded

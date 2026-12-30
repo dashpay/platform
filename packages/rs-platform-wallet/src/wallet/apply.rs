@@ -63,6 +63,10 @@ impl PlatformWalletInfo {
             dpns_name_states,
             identity_scan_state,
             dashpay_backfill: _,
+            // Incoming credit rows and resume heights are persistence-only: the
+            // incoming credit watch keeps its resume heights itself and is seeded
+            // from the start state at load and at registration. No replay hook.
+            incoming_credits: _,
             wallet_metadata: _,
             account_registrations: _,
             provider_key_account_registrations: _,

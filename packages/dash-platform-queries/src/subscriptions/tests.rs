@@ -2595,3 +2595,43 @@ fn should_reject_malformed_wire_identity_filters() {
         );
     }
 }
+
+#[test]
+fn should_say_how_each_matched_transition_credits_its_identity() {
+    let identity = id(7);
+    let kinds: Vec<IdentityCreditKind> = identity_credits(identity)
+        .iter()
+        .map(|(name, state_transition)| {
+            let credit = identity_credit(state_transition).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(credit.identity_id, identity, "{name}");
+            credit.kind
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            IdentityCreditKind::CreditTransfer {
+                sender: id(1),
+                amount: 1000,
+            },
+            IdentityCreditKind::TopUpFromAssetLock,
+            IdentityCreditKind::TopUpFromAddresses,
+            IdentityCreditKind::TopUpFromShieldedPool,
+        ]
+    );
+}
+
+#[test]
+fn should_give_a_transfers_amount_only_under_a_conversion_it_knows() {
+    let version = PlatformVersion::latest();
+    let credit = identity_credit(&credit_transfer(id(1), id(7))).expect("credits an identity");
+    assert_eq!(credit.credited_amount(version), Some(1000));
+    let mut unknown = version.clone();
+    unknown
+        .drive
+        .methods
+        .state_transitions
+        .convert_to_high_level_operations
+        .identity_credit_transfer_transition = 1;
+    assert_eq!(credit.credited_amount(&unknown), None);
+}

@@ -6,6 +6,7 @@ pub mod dashpay_sync;
 pub mod dpns_sync;
 mod identity_removal;
 pub mod identity_sync;
+pub mod incoming_credit_watch;
 mod load;
 pub mod pending_operations;
 #[cfg(test)]
