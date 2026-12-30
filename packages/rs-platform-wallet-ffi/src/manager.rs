@@ -1373,6 +1373,7 @@ mod tests {
     };
     use crate::pending_operation_store::test_host::TestHost;
     use crate::pending_operations::{
+        platform_wallet_manager_abandon_pending_operation,
         platform_wallet_manager_pending_operation_store_status,
         platform_wallet_manager_pending_operations, platform_wallet_pending_operations_free,
         PendingOperationStoreStatusFFI,
@@ -2894,6 +2895,39 @@ mod tests {
         assert_eq!(list_code(on_host), PlatformWalletFFIResultCode::Success);
 
         let result = unsafe { platform_wallet_manager_destroy(on_host) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
+    }
+
+    /// Giving up on an operation waits for the wallet, and a callback of the
+    /// wallet runs inside a runtime, where blocking on one panics. A host may
+    /// call it there: the wait is on a thread of its own.
+    #[test]
+    fn should_answer_a_give_up_called_inside_a_runtime() {
+        let sdk = regtest_sdk_handle(rs_sdk_ffi::dash_sdk_create_trusted);
+        let mut manager = 0;
+        assert_eq!(
+            create_with_options(sdk, None, &mut manager),
+            PlatformWalletFFIResultCode::Success
+        );
+
+        let mut result = runtime().block_on(async {
+            unsafe {
+                platform_wallet_manager_abandon_pending_operation(
+                    manager,
+                    [1u8; 32].as_ptr(),
+                    [2u8; 16].as_ptr(),
+                    true,
+                )
+            }
+        });
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorPendingOperationNotAbandoned
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        let result = unsafe { platform_wallet_manager_destroy(manager) };
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
     }

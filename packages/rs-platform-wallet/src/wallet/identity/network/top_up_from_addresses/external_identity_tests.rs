@@ -2432,6 +2432,35 @@ async fn should_refuse_a_second_top_up_while_it_is_not_known_whether_the_first_e
     assert_eq!(fixture.submissions().await, before);
 }
 
+/// The signed nonces are used up and the identity's balance cannot be read (the mock expects no
+/// such read): a second top-up is refused as in progress, not with the read's own error.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_while_the_balance_cannot_be_read() {
+    let fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::answering(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 0,
+            },
+        ))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        fixture.wallet.stored_operation(record.id).state,
+        OperationState::Dispatched
+    );
+    assert!(fixture.address_is_held());
+}
+
 /// The same reads a day after the top-up was recorded, on a look made once the recheck gap has
 /// passed: the wallet stops asking. The stored bytes can never execute now, so the record is
 /// closed, as unattributed. The top-up may have executed all the same, so the same top-up asked

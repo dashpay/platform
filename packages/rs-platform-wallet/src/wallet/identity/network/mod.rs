@@ -63,11 +63,15 @@ pub(crate) use credit_spend::{
     legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer,
     WaitedResult,
 };
+#[cfg(feature = "shielded")]
+pub(crate) use credit_spend::{SignedCreditSpend, SHIELD_FROM_IDENTITY};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
 mod identity_nonce;
+#[cfg(feature = "shielded")]
+pub(crate) use identity_nonce::signed_identity_shield;
 #[cfg(test)]
 pub(crate) use identity_nonce::{signed_credit_transfer, UNADMITTED_SETTLE_TIME};
 pub(crate) use identity_nonce::{signed_identity_nonce, signed_withdrawal};

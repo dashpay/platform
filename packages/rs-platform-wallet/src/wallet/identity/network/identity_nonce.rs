@@ -18,6 +18,10 @@ use dpp::state_transition::identity_credit_transfer_transition::accessors::Ident
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::state_transition::StateTransition;
 
 use super::*;
@@ -228,6 +232,11 @@ pub(crate) fn signed_identity_nonce(
             transfer.identity_id,
             signed_credit_transfer(record).map(|signed| (signed.identity_id(), signed.nonce())),
         ),
+        #[cfg(feature = "shielded")]
+        OperationKind::ShieldFromIdentity(shield) => (
+            shield.identity_id,
+            signed_identity_shield(record).map(|signed| (signed.identity_id(), signed.nonce())),
+        ),
         // They spend address nonces, which their gates hold while the record is open.
         OperationKind::IdentityTopUpFromAddresses(_) | OperationKind::AddressFundsTransfer(_) => {
             return None
@@ -264,6 +273,17 @@ pub(crate) fn signed_credit_transfer(
 ) -> Option<IdentityCreditTransferTransition> {
     match latest_transition(record).ok()? {
         (_, StateTransition::IdentityCreditTransfer(transfer), _) => Some(transfer),
+        _ => None,
+    }
+}
+
+/// The shield from an identity the record's latest attempt was signed as, from its stored bytes.
+#[cfg(feature = "shielded")]
+pub(crate) fn signed_identity_shield(
+    record: &PendingOperation,
+) -> Option<ShieldFromIdentityTransition> {
+    match latest_transition(record).ok()? {
+        (_, StateTransition::ShieldFromIdentity(shield), _) => Some(shield),
         _ => None,
     }
 }

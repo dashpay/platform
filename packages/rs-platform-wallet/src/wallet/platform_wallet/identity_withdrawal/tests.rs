@@ -280,7 +280,6 @@ async fn should_keep_an_unconfirmed_withdrawal_recorded_with_its_signed_bytes() 
     assert_eq!(signed.identity_id(), fixture.identity_id);
     assert_eq!(signed.nonce(), NONCE_ON_PLATFORM + 1);
     assert_eq!(signed.amount(), AMOUNT);
-    assert_eq!(signed.output_script(), Some(output_script()));
     // What a host is shown.
     let shown =
         PendingOperationInfo::of(&OperationSummary::of(&record), &ResumePolicy::DEFAULT).kind;
@@ -290,6 +289,22 @@ async fn should_keep_an_unconfirmed_withdrawal_recorded_with_its_signed_bytes() 
             identity_id: fixture.identity_id
         }
     );
+}
+
+/// A record whose nonce was used and whose document is absent closes as not executed, without
+/// reading the balance again. That is right only while a withdrawal cannot fail at a fee: Drive
+/// charges for refusing one only when it names no output script, because it then reads the
+/// identity's TRANSFER keys. A withdrawal signed without a script could pay that fee, and the
+/// wallet would show it as not executed over a balance that is too high.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_name_the_output_script_in_the_withdrawal_it_signs() {
+    let fixture = Fixture::new().await;
+
+    fixture.withdraw().await.unwrap_err();
+
+    let record = fixture.wallet.pending_operation();
+    let signed = signed_withdrawal(&record).expect("the stored bytes are the withdrawal");
+    assert_eq!(signed.output_script(), Some(output_script()));
 }
 
 /// While the first withdrawal may still execute, a second one of the same identity is
@@ -311,6 +326,33 @@ async fn should_refuse_a_second_withdrawal_while_the_first_may_still_execute() {
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(fixture.signer.asked().len(), 1);
     assert_eq!(fixture.wallet.open_operations().len(), 1);
+}
+
+/// The nonce of the first withdrawal is used and its document cannot be read (the mock expects no
+/// such read): the first may have executed, so a second one is refused by its name, not with the
+/// read's own error.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_withdrawal_while_the_document_of_the_first_cannot_be_read() {
+    let fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let first = fixture.wallet.pending_operation();
+
+    let refused = fixture
+        .withdraw_with(&ScriptedReads::answering(consumed_by(0)), Ok(None))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        &refused,
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == first.id.to_string()
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Dispatched
+    );
 }
 
 /// The nonce is used and the withdrawal's document is on Platform with the signed amount: the

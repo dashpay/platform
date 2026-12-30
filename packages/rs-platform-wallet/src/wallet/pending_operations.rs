@@ -449,7 +449,16 @@ impl PlatformWallet {
                     "a pending operation's outcome could not be read");
                 Ok(Settled::Open)
             }
-            Err(ResolveError::Handler(error)) => Err(*error),
+            Err(ResolveError::Handler(error)) => match *error {
+                error @ PlatformWalletError::PendingOperationStore(_) => Err(error),
+                // A read of the operation's effect that did not answer, after
+                // the read of its nonce did: the same as above.
+                error => {
+                    tracing::warn!(operation = %id, %error,
+                        "whether a pending operation executed could not be read");
+                    Ok(Settled::Open)
+                }
+            },
             Err(ResolveError::Store(error)) => Err(store_error(error)),
         }
     }

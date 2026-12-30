@@ -32,7 +32,7 @@ pub mod store;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod store_contract;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod view;
 
 use std::collections::{BTreeSet, HashMap};
@@ -134,12 +134,24 @@ pub(crate) struct Reservation {
     wallet_id: WalletId,
     /// Whether dropping still withdraws the record.
     withdraw_on_drop: bool,
+    /// Run once the dispatch is claimed ([`Self::on_dispatch_claimed`]).
+    on_dispatch_claimed: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Reservation {
     /// The id of the recorded operation.
     pub(crate) fn id(&self) -> OperationId {
         self.id
+    }
+
+    /// Run `tell` once, when the record is durably marked dispatched and
+    /// nothing of it is sent yet: where an operation tells the host that it
+    /// is pending. Told earlier, a stop would leave the host with a pending
+    /// entry of an operation nothing remembers. From the claim on the record
+    /// outlives a stop, and its outcome settles what the host was told.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn on_dispatch_claimed(&mut self, tell: impl FnOnce() + Send + 'static) {
+        self.on_dispatch_claimed = Some(Box::new(tell));
     }
 }
 
@@ -454,6 +466,9 @@ impl Outbox {
     /// the store is asked. A sender claims its dispatch outside this lock,
     /// so the store could otherwise accept, a moment later, what the copy
     /// read here refused, and close the operation with nobody told.
+    ///
+    /// What giving up leaves in the wallet's state is written before
+    /// ([`Self::give_up`]).
     pub(crate) fn abandon(
         &self,
         wallet_id: WalletId,
@@ -673,6 +688,7 @@ impl Outbox {
                 id,
                 wallet_id,
                 withdraw_on_drop: true,
+                on_dispatch_claimed: None,
             }),
             InsertOutcome::IntentHeld { by } => Err(ReserveError::InProgress { by }),
             InsertOutcome::GateHeld { gate, by } => Err(ReserveError::GateHeld { gate, by }),
@@ -865,6 +881,7 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
+        let on_claimed = &mut reservation.on_dispatch_claimed;
         let broadcast = broadcast_stored_tracked(
             sdk,
             &state_transition,
@@ -876,6 +893,9 @@ impl Outbox {
                 }
                 self.store.claim_dispatch(id, now())?;
                 *unclaimed = false;
+                if let Some(tell) = on_claimed.take() {
+                    tell();
+                }
                 self.reached(Stage::DispatchClaimed);
                 Ok::<(), OutboxStoreError>(())
             },

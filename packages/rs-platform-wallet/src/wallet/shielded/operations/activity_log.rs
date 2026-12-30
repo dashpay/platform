@@ -104,9 +104,9 @@ pub(in crate::wallet::shielded) fn shielded_actions(
 /// Build a spend's Pending row and save it in memory only, first, so the scan deriver already
 /// sees its cmxs and never derives a second row for the same outputs. The host gets the row
 /// from [`queue_pending_row`] only once the spend's record is durable: a note spend through
-/// [`arm_spend_record`], ShieldFromIdentity through its retry guard. A stop before that leaves
-/// no Pending row on the host, and the in-memory one is failed by the sync pass when nothing
-/// holds its notes.
+/// [`arm_spend_record`], a shield from an identity through its pending operation. A stop before
+/// that leaves no Pending row on the host, and the in-memory one is failed by the sync pass when
+/// nothing holds its notes.
 pub(super) async fn stage_pending_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -300,6 +300,10 @@ pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
     .await
 }
 
+/// Give a saved row what its operation came to, as the operation itself, the close of its record or
+/// a give-up tells it; a scan saves what it sees itself. The row only moves forward
+/// ([`ShieldedActivityStatus::may_become`]): a status it is already past leaves it as it is, which
+/// counts as recorded.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn write_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -315,7 +319,7 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
     let Some(entry) = entry else {
         return ActivityWrite::Recorded;
     };
-    let next = {
+    let (next, _saved) = {
         let mut store = store.write().await;
         // A read FAILURE is not "no row": falling back to the captured
         // entry on Err would queue exactly the stale overwrite this
@@ -338,10 +342,9 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
         // A scan knows the inclusion height but can carry the quoted fee.
         // Merge a proved correction into that row without losing scan data.
         let correction = execution.filter(|actual| base.fee != Some(actual.fee));
-        if base.status == ShieldedActivityStatus::Confirmed
-            && base.block_height.is_some()
-            && correction.is_none()
-        {
+        let seen_on_chain =
+            base.status == ShieldedActivityStatus::Confirmed && base.block_height.is_some();
+        if !base.status.may_become(status) || (seen_on_chain && correction.is_none()) {
             return ActivityWrite::Recorded;
         }
         if keep_failed && base.status == ShieldedActivityStatus::Failed {
@@ -359,7 +362,9 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
                 "live activity status flip: in-memory save_activity failed; persister still queued"
             );
         }
-        next
+        // Held until the host has the row, as in `record_charged_fee`: a scan that confirms the
+        // row next hands its own to the host after this one.
+        (next, store.downgrade())
     };
     // A Confirmed row lets its caller drop the spend's saved record, so a refused one must not
     // count: a stop would leave the host with a Pending row nothing else can resolve.
@@ -370,6 +375,8 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
     }
 }
 
+/// [`record_activity_status`] of the row `entry_id`, which there is nothing to write for when the
+/// account has no such row.
 pub(in crate::wallet::shielded) async fn record_activity_status_by_id<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -377,7 +384,7 @@ pub(in crate::wallet::shielded) async fn record_activity_status_by_id<S: Shielde
     id: SubwalletId,
     entry_id: &[u8; 32],
     status: ShieldedActivityStatus,
-) {
+) -> ActivityWrite {
     let entry = match store.read().await.get_activity_by_entry_id(id, entry_id) {
         Ok(entry) => entry,
         Err(e) => {
@@ -386,8 +393,8 @@ pub(in crate::wallet::shielded) async fn record_activity_status_by_id<S: Shielde
                 error = %e,
                 "activity status flip by id: lookup failed; skipping"
             );
-            return;
+            return ActivityWrite::NotRecorded;
         }
     };
-    record_activity_status(store, persister, wallet_id, id, &entry, status, None).await;
+    record_activity_status(store, persister, wallet_id, id, &entry, status, None).await
 }

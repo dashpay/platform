@@ -1602,6 +1602,14 @@ fn spend_result_code(
         // built or broadcast. Preserve that distinction from an unconfirmed
         // submission so hosts can wait for the original payment's sync.
         Err(e @ PlatformWalletError::ShieldedIdentityDebitPending { .. })
+        // A shield from an identity is a pending operation. An earlier one that
+        // is not resolved, or that this request found executed or closed with no
+        // outcome, and a store that cannot record the new one: nothing was
+        // signed or sent, with the codes every pending operation reports.
+        | Err(e @ PlatformWalletError::PendingOperationInProgress { .. })
+        | Err(e @ PlatformWalletError::EarlierOperationExecuted { .. })
+        | Err(e @ PlatformWalletError::EarlierOperationUnattributed { .. })
+        | Err(e @ PlatformWalletError::PendingOperationStore(..))
         // An identity shield whose proved balance cannot cover the amount and
         // fee: refused before anything was armed or broadcast, code 39 with the
         // figures in the stable JSON detail.
@@ -1799,9 +1807,9 @@ pub(crate) const SHIELDED_UNSHIELD_OPERATION: &str = "shielded unshield";
 pub(crate) const SHIELDED_WITHDRAW_OPERATION: &str = "shielded withdraw";
 pub(crate) const SHIELD_OPERATION: &str = "shielded shield";
 pub(crate) const SHIELD_TO_RECIPIENT_OPERATION: &str = "shielded shield to recipient";
-pub(crate) const SHIELD_FROM_IDENTITY_OPERATION: &str = "shielded shield from identity";
+pub(crate) const SHIELD_FROM_IDENTITY_OPERATION: &str = "shielded deposit from identity";
 pub(crate) const SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION: &str =
-    "shielded shield from identity to recipient";
+    "shielded deposit from identity to recipient";
 pub(crate) const IDENTITY_TOP_UP_FROM_POOL_OPERATION: &str = "shielded identity top up from pool";
 
 /// The result of a shielded write whose value the host is not handed, for both of its exported
@@ -3338,14 +3346,43 @@ unsafe fn shielded_shield_inner(
 /// `dash_sdk_signer_create_with_ctx` that can sign with the identity's TRANSFER
 /// key (the same handle credit transfers use). The caller retains ownership.
 ///
-/// `out_new_balance`, when non-null, receives the identity's proven
-/// post-debit balance; the wallet's managed identity is updated and persisted
-/// with it before this returns. The activity row stays pending until the
-/// shielded scan observes the note on-chain. A result proof that is not this
-/// identity's balance proof, or a failure verdict the proven identity nonce
-/// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit. A sync that does not show it
-/// yet does not prove it failed).
+/// The shield is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are kept
+/// before they are first sent, the same bytes are sent again after a restart,
+/// and the host hears through `on_pending_operation_resolved_fn` when its
+/// outcome is proved. So besides its own errors it answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier shield from this
+///   identity, whoever it paid, was sent and its outcome is not known yet.
+///   Nothing was signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier shield from this
+///   identity turns out to have executed. Nothing was signed; calling again
+///   shields again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
+///   so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier shield from this
+///   identity was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   shields.
+/// - `ErrorShieldedIdentityDebitPending` (55): a shield from this identity that
+///   an older build sent is not settled
+///   (`platform_wallet_manager_shielded_identity_debit_recovery_records`).
+///   Nothing was signed.
+/// - `ErrorShieldedSpendUnconfirmed` (18): the shield was sent, or may have
+///   been, and its outcome is not known. It is recorded and settles by itself:
+///   the host must not shield again on its own, and a second call is refused
+///   with 101 until then. A node's refusal reads the same, with the reason in
+///   `consensus_code`.
+/// - `ErrorShieldedBroadcastFailed` (16): nothing was shielded. Classed as not
+///   sent, it never left the wallet or can no longer execute; classed as maybe
+///   sent, a block holds it with an error and its fee was paid.
+///
+/// `out_new_balance`, when non-null, receives the identity's proven balance
+/// after the debit, written only on success. It can still be the one from
+/// before the debit when the shield is proved to have executed and its balance
+/// could not be read or stored yet; the wallet stores it later. The activity
+/// row stays pending until the shielded scan observes the note on-chain.
 ///
 /// A signer that reports the TRANSFER key unavailable surfaces as code 31
 /// (`ErrorSigningKeyUnavailable`), the same key-repair signal the other
@@ -3514,16 +3551,15 @@ unsafe fn shielded_shield_from_identity_body(
 /// `dash_sdk_signer_create_with_ctx` that can sign with the identity's TRANSFER
 /// key (the same handle credit transfers use). The caller retains ownership.
 ///
-/// `out_new_balance`, when non-null, receives the identity's proven
-/// post-debit balance, written only on success. A result proof that is not this
-/// identity's balance proof, or a failure verdict the proven identity nonce
-/// cannot rule out, is reported as `ErrorShieldedSpendUnconfirmed` (the
-/// transition may have executed; do not resubmit. A sync that does not show it
-/// yet does not prove it failed).
+/// The shield is a pending operation of the wallet, and answers, besides its own
+/// errors, those of [`platform_wallet_manager_shielded_shield_from_identity`]
+/// (101, 102, 103, 99, 55, 18 and 16) with the same meaning. One shield from an
+/// identity is in flight at a time, whoever it pays. `out_new_balance` is
+/// written as there.
 ///
 /// An identity whose proved balance is below `amount` plus the shielded
 /// identity-debit fee floor (`platform_wallet_shielded_estimate_fee` kind 3, two
-/// actions) is refused before anything is armed or broadcast, as
+/// actions) is refused before anything is recorded or broadcast, as
 /// `ErrorInsufficientIdentityCredits` (39, JSON detail with `required` and `available`).
 ///
 /// A signer that reports the TRANSFER key unavailable surfaces as code 31
@@ -7863,7 +7899,7 @@ mod tests {
                 required: 200,
                 available: 100,
             }),
-            "shielded shield from identity",
+            "shielded deposit from identity",
         );
         assert_eq!(
             result.code,
@@ -7881,7 +7917,7 @@ mod tests {
             Err(PlatformWalletError::IdentityBalanceUnavailable(
                 [7; 32].into(),
             )),
-            "shielded shield from identity",
+            "shielded deposit from identity",
         );
         assert_eq!(
             result.code,
@@ -8003,7 +8039,7 @@ mod tests {
             PlatformWalletError::IdentityBalanceUnavailable([7; 32].into()),
         );
         assert_eq!(
-            map_spend_result(no_balance, "shielded shield from identity").code,
+            map_spend_result(no_balance, "shielded deposit from identity").code,
             PlatformWalletFFIResultCode::ErrorIdentityBalanceUnavailable
         );
 
@@ -8263,11 +8299,11 @@ mod tests {
     /// signing key unavailable, 6 build failed before broadcast (own or invalid recipient).
     #[test]
     fn shield_from_identity_to_recipient_error_map_pins_18_31_55_6() {
-        let op = "shielded shield from identity to recipient";
+        let op = "shielded deposit from identity to recipient";
         let cases: [(PlatformWalletError, PlatformWalletFFIResultCode, i32); 4] = [
             (
                 PlatformWalletError::ShieldedSpendUnconfirmed {
-                    operation: "shield from identity",
+                    operation: "deposit from identity",
                     reason: "balance proof not confirmed".to_string(),
                     refusal: None,
                 },
@@ -8314,7 +8350,7 @@ mod tests {
                 required: 200,
                 available: 100,
             }),
-            "shielded shield from identity to recipient",
+            "shielded deposit from identity to recipient",
         );
         assert_eq!(
             result.code,
@@ -8735,7 +8771,7 @@ mod tests {
         }
         for (result, operation) in results.iter().zip([
             "shielded shield",
-            "shielded shield from identity",
+            "shielded deposit from identity",
             IDENTITY_CREATE_FROM_POOL_OPERATION,
             IDENTITY_CREATE_FROM_POOL_OPERATION,
         ]) {
@@ -8763,7 +8799,7 @@ mod tests {
     /// export's own operation label.
     #[test]
     fn shield_from_identity_to_recipient_panic_maps_to_code_18() {
-        let result = catch_spend_panic("shielded shield from identity to recipient", || {
+        let result = catch_spend_panic("shielded deposit from identity to recipient", || {
             panic!("proving worker panicked");
         });
         assert_eq!(result.code as i32, 18);
@@ -8774,13 +8810,75 @@ mod tests {
         assert!(message_of(&result).contains("do NOT retry"));
     }
 
+    /// A shield from an identity is a pending operation: what an earlier one, or the store of
+    /// their records, refuses it with keeps the code every pending operation has, as not sent.
+    #[test]
+    fn should_keep_the_codes_of_a_pending_operation_for_a_shield_from_an_identity() {
+        let operation = "00112233".to_string();
+        let cases = [
+            (
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: operation.clone(),
+                },
+                101,
+            ),
+            (
+                PlatformWalletError::EarlierOperationExecuted {
+                    operation: operation.clone(),
+                },
+                102,
+            ),
+            (
+                PlatformWalletError::PendingOperationStore("the store is closed".to_string()),
+                103,
+            ),
+            (
+                PlatformWalletError::EarlierOperationUnattributed { operation },
+                99,
+            ),
+        ];
+        for (error, code) in cases {
+            let rendered = error.to_string();
+
+            let result = map_spend_result(Err(error), "shielded deposit from identity");
+
+            assert_eq!(result.code as i32, code, "{rendered}");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{rendered}"
+            );
+        }
+    }
+
+    /// A shield a block holds with an error says that nothing was shielded and, by its class,
+    /// that it was sent: its fee was paid.
+    #[test]
+    fn should_not_class_a_shield_that_paid_its_fee_as_not_sent() {
+        let failed = PlatformWalletError::ShieldedBroadcastFailed("its fee was paid".to_string());
+
+        let result = map_spend_result(
+            Err(PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: None,
+                source: Box::new(failed),
+            }),
+            "shielded deposit from identity",
+        );
+
+        assert_eq!(result.code as i32, 16);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
     #[test]
     fn should_map_shielded_identity_debit_pending_without_claiming_submission() {
         let error = PlatformWalletError::ShieldedIdentityDebitPending {
             identity_id: [7; 32],
         };
         let rendered = error.to_string();
-        let result = map_spend_result(Err(error), "shielded shield from identity");
+        let result = map_spend_result(Err(error), "shielded deposit from identity");
 
         assert_eq!(
             result.code,
@@ -9028,7 +9126,7 @@ mod tests {
                 "{DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX}transfer key missing"
             ))),
         ));
-        let result = map_spend_result(unavailable, "shielded shield from identity");
+        let result = map_spend_result(unavailable, "shielded deposit from identity");
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
@@ -9044,7 +9142,7 @@ mod tests {
             ))),
         ));
         assert_eq!(
-            map_spend_result(foreign, "shielded shield from identity").code,
+            map_spend_result(foreign, "shielded deposit from identity").code,
             PlatformWalletFFIResultCode::ErrorWalletOperation
         );
     }
