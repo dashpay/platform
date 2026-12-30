@@ -11,16 +11,17 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
-use crate::write_evidence::{WriteStep, Written};
+use crate::write_evidence::Written;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Transfer tokens using a caller-supplied signer + key. Returns the SDK's `TransferResult` so
     /// the caller can inspect the proof-verified outcome, with what the wait for the transfer
-    /// established ([`WriteStep::TokenTransfer`]).
+    /// established (`WriteStep::TokenTransfer`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -63,18 +64,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
+        let step = builder.step();
         let waited = self
             .core
             .sdk
             .token_transfer_with_wait_result(builder, signing_key, signer)
             .await;
-        self.settle_token_write(&from_identity_id, WriteStep::TokenTransfer, waited)
+        self.settle_token_write(&from_identity_id, step, waited)
             .await
     }
 
     /// Transfer tokens using an external signer. The contract is fetched internally and the signing
     /// key is selected via the shared `token_resolve_signing_key` helper. Returns the transfer's
-    /// result with what the wait for it established ([`WriteStep::TokenTransfer`]).
+    /// result with what the wait for it established (`WriteStep::TokenTransfer`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,

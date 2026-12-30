@@ -10,7 +10,8 @@ fn payer() -> Identifier {
 }
 
 /// Every token write ends here. What its wait established reaches the caller whole, beside
-/// the result the wait returned, under the step of the write.
+/// the result the wait returned, under the step it is handed. Which step a write hands in is
+/// its builder's to say (`write_step`, with its own test).
 #[tokio::test]
 async fn should_return_the_evidence_of_a_token_writes_wait_beside_its_result() {
     let wallet = wallet_with_signing_keys().await;

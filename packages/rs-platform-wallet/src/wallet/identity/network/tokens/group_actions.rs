@@ -1,4 +1,5 @@
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use std::sync::Arc;
@@ -22,16 +23,14 @@ use dpp::state_transition::batch_transition::methods::StateTransitionCreationOpt
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::IdentityWallet;
-use crate::write_evidence::{WriteStep, Written};
+use crate::write_evidence::Written;
 
 macro_rules! group_action {
-    ($action:literal, $kind_of_action:ident, $step:ident, $direct:ident, $external:ident,
+    ($action:literal, $kind_of_action:ident, $direct:ident, $external:ident,
      $build:path, $submit:ident -> $outcome:ty $(, $input:ident / $external_input:ident: $kind:ty)?) => {
         #[doc = concat!("Token ", $action, " with a caller-supplied contract, key and signer.")]
-        #[doc = concat!(
-            "Returns its result with what the wait for it established ([`WriteStep::",
-            stringify!($step), "`])."
-        )]
+        #[doc = "Returns its result with what the wait for it established, under the step of the"]
+        #[doc = "transition its builder makes (`TokenWriteStep`)."]
         #[allow(clippy::too_many_arguments)]
         pub async fn $direct<S: Signer<IdentityPublicKey>>(
             &self,
@@ -56,16 +55,16 @@ macro_rules! group_action {
             if let Some(options) = options {
                 builder = builder.with_state_transition_creation_options(options);
             }
+            // The step is the builder's own: a pause and a resume share a builder.
+            let step = builder.step();
             let waited = self.core.sdk.$submit(builder, signing_key, signer).await;
-            self.settle_token_write(&identity_id, WriteStep::$step, waited)
+            self.settle_token_write(&identity_id, step, waited)
                 .await
         }
 
         #[doc = concat!("Token ", $action, " with an external signer. Resolves the contract and key.")]
-        #[doc = concat!(
-            "Returns its result with what the wait for it established ([`WriteStep::",
-            stringify!($step), "`])."
-        )]
+        #[doc = "Returns its result with what the wait for it established, under the step of the"]
+        #[doc = "transition its builder makes (`TokenWriteStep`)."]
         #[allow(clippy::too_many_arguments)]
         pub async fn $external<S: Signer<IdentityPublicKey>>(
             &self,
@@ -115,25 +114,25 @@ macro_rules! group_action {
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     group_action!(
-        "burn", Burn, TokenBurn, token_burn_with_signer, token_burn_with_external_signer,
+        "burn", Burn, token_burn_with_signer, token_burn_with_external_signer,
         TokenBurnTransitionBuilder::new, token_burn_with_wait_result -> BurnResult,
         amount / amount: TokenAmount
     );
     group_action!(
-        "freeze", Freeze, TokenFreeze, token_freeze_with_signer,
+        "freeze", Freeze, token_freeze_with_signer,
         token_freeze_with_external_signer,
         TokenFreezeTransitionBuilder::new, token_freeze_with_wait_result -> FreezeResult,
         target_identity_id / frozen_identity_id: Identifier
     );
     group_action!(
-        "unfreeze", Unfreeze, TokenUnfreeze, token_unfreeze_with_signer,
+        "unfreeze", Unfreeze, token_unfreeze_with_signer,
         token_unfreeze_with_external_signer,
         TokenUnfreezeTransitionBuilder::new,
         token_unfreeze_identity_with_wait_result -> UnfreezeResult,
         target_identity_id / frozen_identity_id: Identifier
     );
     group_action!(
-        "destroy frozen funds", DestroyFrozenFunds, TokenDestroyFrozenFunds,
+        "destroy frozen funds", DestroyFrozenFunds,
         token_destroy_frozen_funds_with_signer,
         token_destroy_frozen_funds_with_external_signer,
         TokenDestroyFrozenFundsTransitionBuilder::new,
@@ -141,13 +140,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         frozen_identity_id / frozen_identity_id: Identifier
     );
     group_action!(
-        "pause", EmergencyAction, TokenPause, token_pause_with_signer,
+        "pause", EmergencyAction, token_pause_with_signer,
         token_pause_with_external_signer,
         TokenEmergencyActionTransitionBuilder::pause,
         token_emergency_action_with_wait_result -> EmergencyActionResult
     );
     group_action!(
-        "resume", EmergencyAction, TokenResume, token_resume_with_signer,
+        "resume", EmergencyAction, token_resume_with_signer,
         token_resume_with_external_signer,
         TokenEmergencyActionTransitionBuilder::resume,
         token_emergency_action_with_wait_result -> EmergencyActionResult

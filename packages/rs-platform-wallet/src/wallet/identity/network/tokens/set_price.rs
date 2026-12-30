@@ -17,10 +17,11 @@ use dpp::state_transition::batch_transition::methods::StateTransitionCreationOpt
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
-use crate::write_evidence::{WriteStep, Written};
+use crate::write_evidence::Written;
 
 fn flat_price_schedule(price_per_token: Credits) -> Option<TokenPricingSchedule> {
     (price_per_token != 0).then_some(TokenPricingSchedule::SinglePrice(price_per_token))
@@ -29,7 +30,7 @@ fn flat_price_schedule(price_per_token: Credits) -> Option<TokenPricingSchedule>
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Set price with a caller-supplied signer + key. Accepts the full
     /// `TokenPricingSchedule` so callers can express tiered pricing. Returns the result with
-    /// what the wait for the price update established ([`WriteStep::TokenSetPrice`]).
+    /// what the wait for the price update established (`WriteStep::TokenSetPrice`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -73,18 +74,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
+        let step = builder.step();
         let waited = self
             .core
             .sdk
             .token_set_price_for_direct_purchase_with_wait_result(builder, signing_key, signer)
             .await;
-        self.settle_token_write(&identity_id, WriteStep::TokenSetPrice, waited)
-            .await
+        self.settle_token_write(&identity_id, step, waited).await
     }
 
     /// Set, replace or clear the pricing schedule with an external
     /// signer. Returns the result with what the wait for the price update established
-    /// ([`WriteStep::TokenSetPrice`]).
+    /// (`WriteStep::TokenSetPrice`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_schedule_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -132,7 +133,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// Set a flat price with an external signer. Returns the result with what the wait for
-    /// the price update established ([`WriteStep::TokenSetPrice`]).
+    /// the price update established (`WriteStep::TokenSetPrice`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,

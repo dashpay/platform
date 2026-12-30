@@ -379,5 +379,83 @@ pub(crate) mod test_waits {
     }
 }
 
+/// Every step, for tests that must hold all of them.
+#[cfg(test)]
+pub(crate) mod test_steps {
+    use super::WriteStep;
+
+    /// Every step, in the order the enum declares them. The match stops compiling when a
+    /// step is added, until it is listed here.
+    pub(crate) fn every_write_step() -> Vec<WriteStep> {
+        let all = vec![
+            WriteStep::IdentityCreate,
+            WriteStep::IdentityCreateFromAddresses,
+            WriteStep::IdentityTopUp,
+            WriteStep::IdentityTopUpFromAddresses,
+            WriteStep::IdentityCreditTransfer,
+            WriteStep::IdentityCreditTransferToAddresses,
+            WriteStep::IdentityCreditWithdrawal,
+            WriteStep::DocumentCreate,
+            WriteStep::DocumentReplace,
+            WriteStep::DocumentDelete,
+            WriteStep::DocumentErase,
+            WriteStep::DocumentTransfer,
+            WriteStep::DocumentSetPrice,
+            WriteStep::DocumentPurchase,
+            WriteStep::TokenClaim,
+            WriteStep::TokenMint,
+            WriteStep::TokenBurn,
+            WriteStep::TokenFreeze,
+            WriteStep::TokenUnfreeze,
+            WriteStep::TokenDestroyFrozenFunds,
+            WriteStep::TokenPause,
+            WriteStep::TokenResume,
+            WriteStep::TokenDirectPurchase,
+            WriteStep::TokenSetPrice,
+            WriteStep::TokenTransfer,
+            WriteStep::TokenConfigUpdate,
+            WriteStep::DataContractCreate,
+            WriteStep::DataContractUpdate,
+            WriteStep::ContractFeeClaim,
+            WriteStep::AppTransition,
+        ];
+        for step in &all {
+            match step {
+                WriteStep::IdentityCreate
+                | WriteStep::IdentityCreateFromAddresses
+                | WriteStep::IdentityTopUp
+                | WriteStep::IdentityTopUpFromAddresses
+                | WriteStep::IdentityCreditTransfer
+                | WriteStep::IdentityCreditTransferToAddresses
+                | WriteStep::IdentityCreditWithdrawal
+                | WriteStep::DocumentCreate
+                | WriteStep::DocumentReplace
+                | WriteStep::DocumentDelete
+                | WriteStep::DocumentErase
+                | WriteStep::DocumentTransfer
+                | WriteStep::DocumentSetPrice
+                | WriteStep::DocumentPurchase
+                | WriteStep::TokenClaim
+                | WriteStep::TokenMint
+                | WriteStep::TokenBurn
+                | WriteStep::TokenFreeze
+                | WriteStep::TokenUnfreeze
+                | WriteStep::TokenDestroyFrozenFunds
+                | WriteStep::TokenPause
+                | WriteStep::TokenResume
+                | WriteStep::TokenDirectPurchase
+                | WriteStep::TokenSetPrice
+                | WriteStep::TokenTransfer
+                | WriteStep::TokenConfigUpdate
+                | WriteStep::DataContractCreate
+                | WriteStep::DataContractUpdate
+                | WriteStep::ContractFeeClaim
+                | WriteStep::AppTransition => {}
+            }
+        }
+        all
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1,3 +1,4 @@
+use super::test_steps::every_write_step;
 use super::test_waits::{full_wait, identity_with_balance, metadata, EXECUTED_AT};
 use super::*;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
@@ -112,43 +113,52 @@ fn should_carry_the_evidence_over_to_another_value() {
     );
 }
 
-/// A step's name is what a host reads: it does not change, and no two steps share one.
+/// A step is written by its name, which a host reads: no two steps share one, and a step
+/// keeps the name it has. This holds every step there is, the identity credit writes'
+/// included: [`every_write_step`] stops compiling when a step is added.
 #[test]
-fn should_name_each_step_of_the_document_token_contract_and_app_writes() {
-    let names = [
-        (WriteStep::DocumentCreate, "document_create"),
-        (WriteStep::DocumentReplace, "document_replace"),
-        (WriteStep::DocumentDelete, "document_delete"),
-        (WriteStep::DocumentErase, "document_erase"),
-        (WriteStep::DocumentTransfer, "document_transfer"),
-        (WriteStep::DocumentSetPrice, "document_set_price"),
-        (WriteStep::DocumentPurchase, "document_purchase"),
-        (WriteStep::TokenClaim, "token_claim"),
-        (WriteStep::TokenMint, "token_mint"),
-        (WriteStep::TokenBurn, "token_burn"),
-        (WriteStep::TokenFreeze, "token_freeze"),
-        (WriteStep::TokenUnfreeze, "token_unfreeze"),
-        (
-            WriteStep::TokenDestroyFrozenFunds,
-            "token_destroy_frozen_funds",
-        ),
-        (WriteStep::TokenPause, "token_pause"),
-        (WriteStep::TokenResume, "token_resume"),
-        (WriteStep::TokenDirectPurchase, "token_direct_purchase"),
-        (WriteStep::TokenSetPrice, "token_set_price"),
-        (WriteStep::TokenTransfer, "token_transfer"),
-        (WriteStep::TokenConfigUpdate, "token_config_update"),
-        (WriteStep::DataContractCreate, "data_contract_create"),
-        (WriteStep::DataContractUpdate, "data_contract_update"),
-        (WriteStep::ContractFeeClaim, "contract_fee_claim"),
-        (WriteStep::AppTransition, "app_transition"),
-    ];
+fn should_give_each_write_step_a_name_of_its_own() {
+    let steps = every_write_step();
 
-    for (step, name) in names {
-        assert_eq!(step.name(), name);
-    }
-    let distinct: BTreeSet<_> = names.iter().map(|(_, name)| name).collect();
-    assert_eq!(distinct.len(), names.len());
+    let names: BTreeSet<_> = steps.iter().map(|step| step.name()).collect();
+
+    assert_eq!(names.len(), steps.len(), "{names:?}");
+    // What is written today, pinned: a step keeps its name.
+    assert_eq!(
+        steps.iter().map(|step| step.name()).collect::<Vec<_>>(),
+        [
+            "identity_create",
+            "identity_create_from_addresses",
+            "identity_top_up",
+            "identity_top_up_from_addresses",
+            "identity_credit_transfer",
+            "identity_credit_transfer_to_addresses",
+            "identity_credit_withdrawal",
+            "document_create",
+            "document_replace",
+            "document_delete",
+            "document_erase",
+            "document_transfer",
+            "document_set_price",
+            "document_purchase",
+            "token_claim",
+            "token_mint",
+            "token_burn",
+            "token_freeze",
+            "token_unfreeze",
+            "token_destroy_frozen_funds",
+            "token_pause",
+            "token_resume",
+            "token_direct_purchase",
+            "token_set_price",
+            "token_transfer",
+            "token_config_update",
+            "data_contract_create",
+            "data_contract_update",
+            "contract_fee_claim",
+            "app_transition",
+        ]
+    );
 }
 
 #[test]

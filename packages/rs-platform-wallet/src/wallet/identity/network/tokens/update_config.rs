@@ -21,6 +21,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
@@ -143,11 +144,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             options,
         )
         .await
-        .map(|waited| Written::waited(WriteStep::TokenConfigUpdate, waited))
+        .map(|(step, waited)| Written::waited(step, waited))
     }
 
-    /// The update of [`Self::token_update_config_with_signer`], returning what its wait
-    /// answered whole.
+    /// The update of [`Self::token_update_config_with_signer`], returning the step of its
+    /// transition and what its wait answered whole.
     #[allow(clippy::too_many_arguments)]
     async fn token_update_config_waited<S: Signer<IdentityPublicKey>>(
         &self,
@@ -162,7 +163,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<TypedWaitResult<ConfigUpdateResult>, dash_sdk::Error> {
+    ) -> Result<(WriteStep, TypedWaitResult<ConfigUpdateResult>), dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
 
         check_token_signing_key(
@@ -190,6 +191,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
+        let step = builder.step();
         let result = self
             .core
             .sdk
@@ -201,7 +203,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await;
         self.refresh_balance_after_operation(&identity_id, result.is_ok())
             .await;
-        result
+        result.map(|waited| (step, waited))
     }
 
     /// Update config with an external signer. Returns the update's result with what the wait
@@ -276,7 +278,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let signer = &SigningAttempts::new(signer);
         let (data_contract, config_change, public_note, group_info) =
             (&data_contract, &config_change, &public_note, &group_info);
-        let waited = signer
+        let (step, waited) = signer
             .sign_with_a_usable_key(
                 || {
                     self.token_resolve_signing_key(
@@ -307,17 +309,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await?;
 
         Ok(self
-            .settle_config_update(token_contract_id, minimum_version, waited)
+            .settle_config_update(token_contract_id, minimum_version, step, waited)
             .await)
     }
 
     /// What a configuration update whose wait answered `waited` did, with what that wait
-    /// established: when the update was applied, the contract at `minimum_version` or later
-    /// is fetched and registered for proof verification.
+    /// established, as `step`: when the update was applied, the contract at
+    /// `minimum_version` or later is fetched and registered for proof verification.
     async fn settle_config_update(
         &self,
         token_contract_id: Identifier,
         minimum_version: u32,
+        step: WriteStep,
         waited: TypedWaitResult<ConfigUpdateResult>,
     ) -> Written<TokenConfigUpdateOutcome> {
         let (result, wait) = split_typed_wait(waited);
@@ -333,7 +336,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         Written {
             value: outcome,
-            evidence: WriteEvidence::waited(WriteStep::TokenConfigUpdate, wait),
+            evidence: WriteEvidence::waited(step, wait),
         }
     }
 
@@ -423,6 +426,7 @@ mod tests {
             .settle_config_update(
                 Identifier::from([7; 32]),
                 3,
+                WriteStep::TokenConfigUpdate,
                 full_wait(ConfigUpdateResult::GroupActionWithDocument(1, None)),
             )
             .await;
