@@ -129,6 +129,7 @@ async fn should_find_every_used_address_of_a_restored_wallet_in_one_search() {
         }
     );
     assert!(found.is_complete());
+    assert!(!found.may_miss_credits());
     assert_eq!(asked.load(Ordering::SeqCst), 1, "the seed is read once");
     assert_eq!(platform.p2pqkh_addresses().len(), 32 + GAP);
     assert_eq!(used_addresses(&wallet), 32);
@@ -276,6 +277,7 @@ async fn should_end_as_unresolved_when_passes_keep_leaving_a_state_unknown() {
         }
     );
     assert!(!found.is_complete());
+    assert!(found.may_miss_credits());
     assert!(!follows_changes(&wallet).await);
 }
 
@@ -792,6 +794,10 @@ async fn should_derive_and_run_no_pass_on_a_network_without_the_address_type() {
         }
     );
     assert!(!dormant.is_complete());
+    assert!(
+        !dormant.may_miss_credits(),
+        "no credit can be at such an address on this network"
+    );
 
     // A wallet that holds none, as one registered on a host that did not store them yet, is
     // handed them ahead of the network.

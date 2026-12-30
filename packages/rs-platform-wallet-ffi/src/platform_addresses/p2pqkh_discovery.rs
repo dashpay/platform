@@ -85,13 +85,25 @@ pub struct P2pqkhDiscoveryFFI {
     pub passes: u32,
     /// How the search ended.
     pub end: P2pqkhDiscoveryEndFFI,
+    /// Whether the credits the wallet shows for its `P2pqkh` addresses are
+    /// all it owns there, as far as the search can say: the opposite of
+    /// `platform_wallet::P2pqkhDiscovery::may_miss_credits`. Set after a
+    /// complete search and on a network that does not have the address type
+    /// yet, where no credit can be at such an address. Unset for every other
+    /// end and when the call failed: tell the user then that the balance may
+    /// be short. Unset is zero, so a struct the call did not fill in never
+    /// reads as a balance with nothing missing.
+    pub shows_every_credit: bool,
 }
 
 impl P2pqkhDiscoveryFFI {
-    const NOT_ENDED: Self = Self {
+    /// What a call that failed leaves: no end, and a balance that may be
+    /// short, as nothing says it is not. All zero.
+    pub const NOT_ENDED: Self = Self {
         derived: 0,
         passes: 0,
         end: P2pqkhDiscoveryEndFFI::NotEnded,
+        shows_every_credit: false,
     };
 }
 
@@ -100,6 +112,7 @@ impl From<P2pqkhDiscovery> for P2pqkhDiscoveryFFI {
         Self {
             derived: discovery.derived as u64,
             passes: discovery.passes,
+            shows_every_credit: !discovery.may_miss_credits(),
             end: discovery.end.into(),
         }
     }
@@ -180,9 +193,10 @@ pub extern "C" fn platform_wallet_p2pqkh_discovery_stop_destroy(stop_handle: Han
 /// `SyncClosed`.
 ///
 /// On success `out_discovery` says what the search did and how it ended.
-/// Only `P2pqkhDiscoveryEndFFI::Complete` says that nothing is missing: for
-/// every other end, show the wallet's `P2pqkh` balance as incomplete and
-/// call again later. On a failure `out_discovery.end` is `NotEnded`. Either
+/// Only `P2pqkhDiscoveryEndFFI::Complete` says that every address was found
+/// and looked at. Whether to show the wallet's `P2pqkh` balance as possibly
+/// short is `out_discovery.shows_every_credit`, not a list of ends. On a
+/// failure `out_discovery.end` is `NotEnded` and `shows_every_credit` is unset. Either
 /// way the wallet keeps, and has handed to the store, the addresses derived
 /// and the balances found before the call returned, so the same call
 /// continues from there, and the address list
@@ -351,6 +365,7 @@ mod tests {
             derived: u64::MAX,
             passes: u32::MAX,
             end: P2pqkhDiscoveryEndFFI::Complete,
+            shows_every_credit: true,
         }
     }
 
@@ -391,31 +406,42 @@ mod tests {
         assert_eq!(P2pqkhDiscoveryEndFFI::NotEnded as u32, 0);
         let zeroed: P2pqkhDiscoveryFFI = unsafe { std::mem::zeroed() };
         assert_eq!(zeroed, P2pqkhDiscoveryFFI::NOT_ENDED);
+        // Neither reads as a balance with nothing missing.
+        assert!(!zeroed.shows_every_credit);
     }
 
     #[test]
     fn should_carry_every_end_of_a_search() {
-        for (end, carried) in [
+        for (end, carried, shows_every_credit) in [
             (
                 P2pqkhDiscoveryEnd::Complete,
                 P2pqkhDiscoveryEndFFI::Complete,
+                true,
             ),
             (
                 P2pqkhDiscoveryEnd::NetworkWithoutAddressType,
                 P2pqkhDiscoveryEndFFI::NetworkWithoutAddressType,
+                true,
             ),
             (
                 P2pqkhDiscoveryEnd::Unresolved,
                 P2pqkhDiscoveryEndFFI::Unresolved,
+                false,
             ),
             (
                 P2pqkhDiscoveryEnd::PassLimit,
                 P2pqkhDiscoveryEndFFI::PassLimit,
+                false,
             ),
-            (P2pqkhDiscoveryEnd::Stopped, P2pqkhDiscoveryEndFFI::Stopped),
+            (
+                P2pqkhDiscoveryEnd::Stopped,
+                P2pqkhDiscoveryEndFFI::Stopped,
+                false,
+            ),
             (
                 P2pqkhDiscoveryEnd::SyncClosed,
                 P2pqkhDiscoveryEndFFI::SyncClosed,
+                false,
             ),
         ] {
             let discovery = P2pqkhDiscoveryFFI::from(P2pqkhDiscovery {
@@ -429,6 +455,7 @@ mod tests {
                     derived: 40,
                     passes: 3,
                     end: carried,
+                    shows_every_credit,
                 }
             );
         }
@@ -453,6 +480,7 @@ mod tests {
                 derived: 0,
                 passes: 0,
                 end: P2pqkhDiscoveryEndFFI::NetworkWithoutAddressType,
+                shows_every_credit: true,
             }
         );
         assert_eq!(resolver.asked(), 0);
@@ -466,6 +494,7 @@ mod tests {
                 derived: P2PQKH_GAP_LIMIT as u64,
                 passes: 0,
                 end: P2pqkhDiscoveryEndFFI::NetworkWithoutAddressType,
+                shows_every_credit: true,
             }
         );
         assert_eq!(resolver.asked(), 1);
@@ -607,6 +636,7 @@ mod tests {
                 derived: 0,
                 passes: 0,
                 end: P2pqkhDiscoveryEndFFI::Stopped,
+                shows_every_credit: false,
             }
         );
         assert_eq!(resolver.asked(), 0, "a stopped search reads no seed");

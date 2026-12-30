@@ -164,6 +164,20 @@ impl P2pqkhDiscovery {
     pub fn is_complete(&self) -> bool {
         self.end == P2pqkhDiscoveryEnd::Complete
     }
+
+    /// Whether the credits the wallet shows for its `P2pqkh` addresses may be less than it
+    /// owns, because an address that holds some was not found or not looked at. For a host to
+    /// decide whether to tell its user so.
+    ///
+    /// `false` after a complete search, and on a network that does not have the address type
+    /// yet ([`P2pqkhDiscoveryEnd::NetworkWithoutAddressType`]): no credit can be at such an
+    /// address there. `true` for every other end.
+    pub fn may_miss_credits(&self) -> bool {
+        !matches!(
+            self.end,
+            P2pqkhDiscoveryEnd::Complete | P2pqkhDiscoveryEnd::NetworkWithoutAddressType
+        )
+    }
 }
 
 /// What became of a balance pass a search asked for.

@@ -34,10 +34,9 @@ use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWallet
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use platform_wallet_ffi::{
-    InputSelectionType, P2pqkhBalanceFFI, P2pqkhDiscoveryEndFFI, P2pqkhDiscoveryFFI,
-    PlatformAddressDestinationCreditFFI, WithdrawalAmountPreflightFFI, WithdrawalPreflightFFI,
-    PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT, PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE,
-    PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN,
+    InputSelectionType, P2pqkhBalanceFFI, P2pqkhDiscoveryFFI, PlatformAddressDestinationCreditFFI,
+    WithdrawalAmountPreflightFFI, WithdrawalPreflightFFI, PLATFORM_WALLET_DEFAULT_P2PQKH_ACCOUNT,
+    PLATFORM_WALLET_DEFAULT_P2PQKH_KEY_TYPE, PLATFORM_WALLET_P2PQKH_STORAGE_BYTES_LEN,
 };
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use serde::Serialize;
@@ -91,6 +90,10 @@ struct DiscoveryJson {
     derived: i64,
     /// How many balance passes the search ran.
     passes: u32,
+    /// Whether the credits the wallet shows for these addresses are all it
+    /// owns there, as far as the search can say. Rust's answer: Kotlin tells
+    /// the user the balance may be short when this is false or absent.
+    shows_every_credit: bool,
 }
 
 fn discovery_json(discovery: &P2pqkhDiscoveryFFI) -> Result<DiscoveryJson, String> {
@@ -98,6 +101,7 @@ fn discovery_json(discovery: &P2pqkhDiscoveryFFI) -> Result<DiscoveryJson, Strin
         end: discovery.end as u32,
         derived: json_long(discovery.derived, "derived")?,
         passes: discovery.passes,
+        shows_every_credit: discovery.shows_every_credit,
     })
 }
 
@@ -551,10 +555,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover
 /// balance passes until one finds no further address used, and reads the
 /// mnemonic through `resolverHandle` at most once, only when an address is
 /// missing. `stopHandle` is the stop that ends it early, or `0` for a search
-/// nothing stops. Returns `{end, derived, passes}`, `end` being the number of
-/// the search's `P2pqkhDiscoveryEndFFI`: only `1` (complete) says that
-/// nothing is missing. Blocks for the search; Kotlin calls it off the main
-/// thread.
+/// nothing stops. Returns `{end, derived, passes, showsEveryCredit}`, `end`
+/// being the number of the search's `P2pqkhDiscoveryEndFFI`: only `1`
+/// (complete) says that every address was found, and a false
+/// `showsEveryCredit` says to tell the user the balance may be short. Blocks
+/// for the search; Kotlin calls it off the main thread.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover(
     mut env: JNIEnv,
@@ -576,11 +581,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_discover
             throw_sdk_exception(env, 1, "resolverHandle must not be 0");
             return ptr::null_mut();
         }
-        let mut discovery = P2pqkhDiscoveryFFI {
-            derived: 0,
-            passes: 0,
-            end: P2pqkhDiscoveryEndFFI::NotEnded,
-        };
+        let mut discovery = P2pqkhDiscoveryFFI::NOT_ENDED;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_discover_p2pqkh_addresses(
                 manager_handle as Handle,
@@ -995,6 +996,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_prefligh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_wallet_ffi::P2pqkhDiscoveryEndFFI;
 
     #[test]
     fn should_name_the_record_fields_kotlin_reads() {
@@ -1037,12 +1039,15 @@ mod tests {
             derived: 32,
             passes: 3,
             end: P2pqkhDiscoveryEndFFI::Complete,
+            shows_every_credit: true,
         })
         .expect("fits");
         assert_eq!(
             serde_json::to_string(&complete).expect("serializable"),
-            r#"{"end":1,"derived":32,"passes":3}"#
+            r#"{"end":1,"derived":32,"passes":3,"showsEveryCredit":true}"#
         );
+        let failed = discovery_json(&P2pqkhDiscoveryFFI::NOT_ENDED).expect("fits");
+        assert!(!failed.shows_every_credit);
         for (end, number) in [
             (P2pqkhDiscoveryEndFFI::NotEnded, 0),
             (P2pqkhDiscoveryEndFFI::Complete, 1),
@@ -1056,6 +1061,7 @@ mod tests {
                 derived: 0,
                 passes: 0,
                 end,
+                shows_every_credit: false,
             })
             .expect("fits");
             assert_eq!(json.end, number);
@@ -1064,6 +1070,7 @@ mod tests {
             derived: u64::MAX,
             passes: 0,
             end: P2pqkhDiscoveryEndFFI::Complete,
+            shows_every_credit: true,
         });
         assert!(too_many.is_err());
     }
