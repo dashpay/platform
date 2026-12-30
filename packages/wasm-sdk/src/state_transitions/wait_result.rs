@@ -1,9 +1,10 @@
 //! A verified state transition wait and the errors a batch intent can report.
 
 use crate::{ResponseMetadataWasm, WasmSdkError};
+use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::platform::transition::batch::{BatchError, VerifiedTransactionReceipt};
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult,
+    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult, TypedWaitResult,
 };
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -72,6 +73,28 @@ impl TryFrom<StateTransitionWaitResult> for StateTransitionWaitResultWasm {
             receipt: wait.receipt.map(Into::into),
             execution_proved,
             state_before_block: wait.state_before_block.try_into()?,
+        })
+    }
+}
+
+impl StateTransitionWaitResultWasm {
+    /// What the wait of a typed write established, as the wait of the transition itself
+    /// gives it: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the block are the wait's own, and `result` is the write's value as the proof
+    /// result `proof_result` says it is.
+    pub(crate) fn from_typed<T>(
+        waited: TypedWaitResult<T>,
+        proof_result: impl FnOnce(T) -> StateTransitionProofResult,
+    ) -> Result<Self, WasmSdkError> {
+        let execution_proved = waited.is_execution_proved();
+        Ok(Self {
+            result: convert_proof_result(proof_result(waited.value))?,
+            guarantee: waited.guarantee.into(),
+            owner_balance: waited.owner_balance,
+            metadata: waited.metadata.into(),
+            receipt: waited.receipt.map(Into::into),
+            execution_proved,
+            state_before_block: waited.state_before_block.try_into()?,
         })
     }
 }

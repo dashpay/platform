@@ -32,19 +32,6 @@ export interface ContractFeeShareHoldingQuery {
   identityId: IdentifierLike;
 }
 
-/** What one identity holds of a contract's fee shares. */
-export interface ContractFeeShareHolding {
-  /** How many of the contract's shares the identity holds. */
-  shares: number;
-  /**
-   * The credits one share had earned when the holding was last settled, up to 128 bits. 0 for a
-   * holding that was never settled.
-   */
-  settledIndex: bigint;
-  /** The credits the holding earned up to its last settle and has not claimed. */
-  unclaimed: bigint;
-}
-
 /** `ContractFeeShareHoldingState` as a plain object, with `contractId` in base58. */
 export interface ContractFeeShareHoldingStateObject {
   contractId: string;

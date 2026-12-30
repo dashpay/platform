@@ -24,6 +24,7 @@ use dpp::data_contract::document_type::action_fees::ContractFeePotLastClaim;
 use dpp::platform_value;
 use js_sys::{BigInt, Object, Reflect};
 use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -224,7 +225,7 @@ fn last_claim(last_claim: &ContractFeePotLastClaim) -> ContractFeePotLastClaimJs
         // Setting a property of an object made here cannot fail.
         let _ = Reflect::set(&result, &key.into(), &value);
     }
-    wasm_bindgen::JsCast::unchecked_into(JsValue::from(result))
+    JsValue::from(result).unchecked_into()
 }
 
 /// `VerifiedContractFeeShareClaim` proof-result wrapper: the state the proof of a
