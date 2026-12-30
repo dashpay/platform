@@ -2,7 +2,7 @@
 //!
 //! `Bundle::create_proof` is generic, so the crate that calls it compiles the whole prover, at that
 //! crate's optimization level. In a dev or test build that makes a proof take four times the CPU
-//! time. Nothing here is generic, and the workspace's profiles always optimize this crate.
+//! time. Nothing here is generic, and the dev and test profiles optimize this crate.
 
 use orchard::builder::{BuildError, InProgress, Unauthorized, Unproven};
 use orchard::circuit::ProvingKey;
