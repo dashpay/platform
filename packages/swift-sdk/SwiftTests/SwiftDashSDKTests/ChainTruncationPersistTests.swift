@@ -1781,7 +1781,9 @@ final class ChainTruncationPersistTests: XCTestCase {
             if !present { self.store(store, wallet: walletA, 0x01, context: 2, height: 96) }
             XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
             XCTAssertEqual(try coin(store, 0x01)?.supersededByTxid, txid(0x05))
-            XCTAssertEqual(try detached(store), 0)
+            XCTAssertFalse(
+                try claims(store).contains { $0.walletId == walletA }, "the coin says it all, present \(present)"
+            )
         }
     }
 
@@ -1871,6 +1873,27 @@ final class ChainTruncationPersistTests: XCTestCase {
         XCTAssertEqual(try detached(store), 0)
     }
 
+    /// The other wallet records the loser once more and sweeps it again, with
+    /// the coin coming in before or after that. Its wallet has known the loser
+    /// all along, and its own sweep still finds the coin.
+    func testShouldKeepAClaimWhileTheOtherWalletSeesTheLoserAgain() throws {
+        for arrivesFirst in [false, true] {
+            let store = try open()
+            try seed(store) { loser($0, aHasCoin: false) }
+            sweep(store, txid(0x02), winner: txid(0x03), wallet: walletB, minedAt: above)
+            if arrivesFirst { self.store(store, wallet: walletA, 0x01, context: 2, height: 96) }
+            self.store(store, wallet: walletB, 0x02, context: 0, height: 0, spends: taken, coin: false)
+            if !arrivesFirst { self.store(store, wallet: walletA, 0x01, context: 2, height: 96) }
+            sweep(store, txid(0x02), winner: txid(0x03), wallet: walletB, minedAt: above)
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, false)
+
+            sweep(store, txid(0x02), winner: txid(0x03), wallet: walletA, minedAt: above)
+
+            XCTAssertEqual(try coin(store, 0x01)?.isSpent, true, "coin first \(arrivesFirst)")
+            XCTAssertEqual(try detached(store), 0)
+        }
+    }
+
     /// A claim without a link whose transaction is stored is an ordinary claim,
     /// and spends the coin that arrives.
     func testShouldStillCountAClaimThatLostItsLink() throws {
@@ -1884,12 +1907,17 @@ final class ChainTruncationPersistTests: XCTestCase {
             }
         }
         XCTAssertEqual(try detached(store), 1)
+        // A second spender beside it does not take its place.
+        self.store(
+            store, wallet: walletA, 0x03, context: 0, height: 0, spends: [outpoint(0x01)], coin: false
+        )
+        XCTAssertEqual(try claims(store).count, 2)
 
         self.store(store, wallet: walletA, 0x01, context: 2, height: 90)
 
         XCTAssertEqual(try coin(store, 0x01)?.isSpent, true)
         XCTAssertEqual(try coin(store, 0x01)?.spendingTransaction?.txid, txid(0x02))
-        XCTAssertEqual(try claims(store).count, 0)
+        XCTAssertEqual(try handedBack(store, walletA), [])
     }
 
     /// A fork that drops the winner gives its wallet the coin back, and changes

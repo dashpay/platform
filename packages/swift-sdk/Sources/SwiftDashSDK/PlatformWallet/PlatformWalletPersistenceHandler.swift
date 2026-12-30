@@ -385,8 +385,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Confined to `serialQueue` like all other mutable handler state.
     private var roundAdvancedFinalityBoundary = false
 
-    /// Claims whose loser has no row any more (`isDetached`), on inputs the
-    /// open round recorded a spender of. That record says more than they do,
+    /// Claims a sweep took the link off (`isDetached`), on inputs the open
+    /// round recorded a spender of. That record says more than they do,
     /// but the round's own sweep comes after it and can still need them. So
     /// `endChangeset` deletes the ones no sweep used. Cleared by
     /// `beginChangeset` and `endChangeset`. Confined to `serialQueue`.
@@ -1904,7 +1904,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// the claim. It stays until the wallet records a spender of the coin or
     /// follows a fork that hands the coin back.
     ///
-    /// Once the store has the transaction again, the claim is an ordinary one,
+    /// While the store has the transaction, the claim counts as an ordinary one,
     /// link or not. A failed read answers no: an ordinary claim can withhold a
     /// coin, and is not dropped.
     private func isDetached(_ pending: PersistentPendingInput) -> Bool {
@@ -3408,14 +3408,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// pending entries don't linger as orphans. Another wallet's rows stay:
     /// what this wallet recorded is no verdict for that one.
     ///
-    /// A detached claim waits for the end of the round (see
+    /// A claim without a link waits for the end of the round (see
     /// `roundOutdatedClaims`).
     private func removePendingInputs(for outpoint: Data, of walletId: Data) {
         // Deletes are not unregistered from `roundIndex` — the stale
         // entry answers `isDeleted == true` and every lookup filters on
         // that (see the index's doc).
         for row in pendingInputRows(outpoint: outpoint) where row.walletId == walletId {
-            if inChangeset && isDetached(row) {
+            if inChangeset && Self.isUnlinkedClaim(row) {
                 roundOutdatedClaims.append(row)
             } else {
                 backgroundContext.delete(row)
@@ -3681,7 +3681,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 adoptSpendObservation(txo: record, spender: spender, inputIndex: pending.inputIndex)
             }
             record.lastUpdated = Date()
-            for row in tombstones + claims.map(\.pending) {
+            // A claim without a link stays, although its transaction is stored
+            // again: it can be another wallet's record that brought it back,
+            // and this wallet's own sweep has nothing else to find the coin by.
+            for row in tombstones + claims.map(\.pending) where !Self.isUnlinkedClaim(row) {
                 backgroundContext.delete(row)
             }
         }
