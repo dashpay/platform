@@ -331,7 +331,9 @@ class AppContainer(private val context: Context) {
         spvOverlayJob?.cancel()
         spvOverlayJob = applicationScope.launch {
             launch {
-                manager.lastPlatformAddressSyncEvent.collect { pass ->
+                // Not the pass the flow holds already: it says nothing about a
+                // search that failed after it.
+                manager.lastPlatformAddressSyncEvent.drop(1).collect { pass ->
                     val succeeded = pass?.walletResults.orEmpty().filter { it.success }
                     p2pqkhDiscoveryCoordinator.balancePassSucceeded(
                         manager,
