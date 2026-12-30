@@ -161,14 +161,20 @@ impl PlatformWallet {
     ///
     /// One that a block holds changed the addresses it names, by what it moved and the fee when
     /// it executed and by the fee alone when it failed: they are read again, proved, and stored.
-    /// Any other outcome changes nothing the wallet tracks.
+    /// So they are for one whose outcome is not known, which may have changed them too: the user
+    /// is told to check the balance before spending again, and must not be shown the one from
+    /// before. Any other outcome changes nothing the wallet tracks.
     pub(crate) async fn apply_address_spend_outcome(
         &self,
         record: &PendingOperation,
         outcome: &OperationState,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } | OperationState::FailedPaid { height, .. } => {
+            OperationState::Landed { height, .. }
+            | OperationState::FailedPaid { height, .. }
+            | OperationState::Unattributed {
+                consumed_by_height: height,
+            } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
@@ -187,8 +193,9 @@ impl PlatformWallet {
                         AddressInfo::fetch_many_with_metadata(self.sdk(), batch, None)
                             .await
                             .map_err(handler)?;
-                    // A node behind the block that holds the spend proves the balances from
-                    // before it, and storing those would close the record over stale rows.
+                    // A node behind the block that holds the spend, or that used its nonces,
+                    // proves the balances from before it, and storing those would close the
+                    // record over stale rows.
                     if metadata.height < *height {
                         return Err(handler(dash_sdk::Error::StaleNode(
                             StaleNodeError::Height {
@@ -209,9 +216,9 @@ impl PlatformWallet {
                 // Every write answered durable itself.
                 Ok(DurablyApplied::nothing_to_store())
             }
-            OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }
-            | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
+            OperationState::CannotLand { .. } | OperationState::Abandoned => {
+                Ok(DurablyApplied::nothing_to_store())
+            }
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched

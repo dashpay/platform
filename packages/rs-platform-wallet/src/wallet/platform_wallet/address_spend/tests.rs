@@ -346,7 +346,7 @@ async fn should_report_an_earlier_transfer_that_executed_instead_of_transferring
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used_its_nonces() {
     for lookup_served in [true, false] {
-        let fixture = Fixture::new().await;
+        let mut fixture = Fixture::new().await;
         let reads = || {
             let reads = ScriptedReads::answering(consumed_by(9));
             if lookup_served {
@@ -372,6 +372,8 @@ async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used
         let earlier = fixture
             .wallet
             .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+        fixture.expect_addresses_after().await;
+        fixture.sdk.mock().set_response_height(9);
         let told = fixture
             .transfer_with(&reads(), Err(timed_out()))
             .await
@@ -385,6 +387,56 @@ async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used
         assert_eq!(fixture.signer.asked(), 1);
         assert!(fixture.wallet.open_operations().is_empty());
     }
+}
+
+/// The user is told to check the balance before transferring again, so a transfer closes with an
+/// unknown outcome only once the addresses it names are read again, from a node that has the block
+/// which used its nonces, and stored: it may have executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_store_the_balances_when_a_transfer_closes_with_an_unknown_outcome() {
+    let mut fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let sent = fixture.wallet.pending_operation();
+    let earlier = fixture
+        .wallet
+        .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    let reads = ScriptedReads::answering(consumed_by(9));
+    let unattributed = OperationState::Unattributed {
+        consumed_by_height: 9,
+    };
+    fixture.expect_addresses_after().await;
+    fixture.store.clear_stored();
+
+    fixture.sdk.mock().set_response_height(8);
+    let told = fixture
+        .transfer_with(&reads, Err(timed_out()))
+        .await
+        .unwrap_err();
+
+    assert_matches!(told, PlatformWalletError::PendingOperationInProgress { .. });
+    let open = fixture.wallet.stored_operation(earlier);
+    assert_eq!((open.state, open.applied), (unattributed, false));
+
+    fixture.sdk.mock().set_response_height(9);
+    let told = fixture
+        .transfer_with(&reads, Err(timed_out()))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        told,
+        PlatformWalletError::EarlierOperationUnattributed { .. }
+    );
+    let closed = fixture.wallet.stored_operation(earlier);
+    assert_eq!((closed.state, closed.applied), (unattributed, true));
+    assert_eq!(fixture.credits().await, FUNDS_AFTER + AMOUNT);
+    assert!(fixture
+        .store
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changes| changes.platform_addresses)
+        .any(|changes| !changes.addresses.is_empty() && !changes.p2pqkh_addresses.is_empty()));
+    assert_eq!(fixture.signer.asked(), 1);
 }
 
 /// An open transfer holds the addresses it takes from against every spend of the wallet, and its
