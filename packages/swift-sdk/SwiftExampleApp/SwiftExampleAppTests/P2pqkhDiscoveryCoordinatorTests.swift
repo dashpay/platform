@@ -120,21 +120,33 @@ final class P2pqkhDiscoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(searches.begun.count, 2)
     }
 
-    func testShouldSearchOnlyTheFailedWalletsAgainOnceSpvHasSynced() async {
+    func testShouldSearchAFailedWalletOnceMoreAfterABalancePassSucceededForIt() async {
         let (coordinator, searches) = make()
+        let failed = State.failed("no node answered")
         coordinator.searchOnce(walletIds: [first, second])
         searches.results = [.failure(Searches.Failure()), .success(complete)]
         await waitUntil("both ends") { coordinator.states[second] == .ended(complete) }
-        XCTAssertEqual(coordinator.states[first], .failed("no node answered"))
 
-        coordinator.searchFailedAgain()
-        await waitUntil("the search") { searches.begun == [first, second, first] }
-        // Synced while a search that began before still runs.
-        coordinator.searchFailedAgain()
-        searches.results = [.failure(Searches.Failure()), .failure(Searches.Failure())]
-        await waitUntil("the last failure") { searches.begun.count == 4 && searches.running == 0 }
-        await waitUntil("its state") { coordinator.states[first] == .failed("no node answered") }
-        XCTAssertEqual(searches.begun, [first, second, first, first], "one retry, not a loop")
+        coordinator.balancePassSucceeded(for: [])
+        coordinator.balancePassSucceeded(for: [second])
+        XCTAssertEqual(coordinator.states[first], failed, "no pass succeeded for it")
+
+        coordinator.balancePassSucceeded(for: [first, second])
+        XCTAssertEqual(coordinator.states[first], .searching)
+        searches.results = [.failure(Searches.Failure())]
+        await waitUntil("the retry's end") { coordinator.states[first] == failed }
+        XCTAssertEqual(searches.begun, [first, second, first])
+
+        // Every later pass, until a search is asked for.
+        coordinator.balancePassSucceeded(for: [first, second])
+        XCTAssertEqual(coordinator.states[first], failed, "one retry, not a loop")
+        coordinator.startSearch(walletId: first)
+        searches.results = [.failure(Searches.Failure())]
+        await waitUntil("its end") { searches.begun.count == 4 && coordinator.states[first] == failed }
+        coordinator.balancePassSucceeded(for: [first])
+        searches.results = [.success(complete)]
+        await waitUntil("the last end") { coordinator.states[first] == .ended(complete) }
+        XCTAssertEqual(searches.begun.count, 5)
     }
 
     func testShouldDeleteAWalletWithNoSearchRunningAndForgetIt() async {

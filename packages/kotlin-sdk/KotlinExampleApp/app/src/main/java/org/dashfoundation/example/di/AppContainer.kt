@@ -19,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
-import org.dashfoundation.dashsdk.wallet.SpvSyncState
 import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
 import org.dashfoundation.dashsdk.wallet.discoverP2pqkhAddresses
 import org.dashfoundation.example.services.runWalletSyncOperationsBestEffort
@@ -332,12 +331,13 @@ class AppContainer(private val context: Context) {
         spvOverlayJob?.cancel()
         spvOverlayJob = applicationScope.launch {
             launch {
-                manager.spvProgress
-                    .map { it.headers?.state == SpvSyncState.SYNCED && it.masternodes?.state == SpvSyncState.SYNCED }
-                    .distinctUntilChanged()
-                    .collect { servesQuorums ->
-                        if (servesQuorums) p2pqkhDiscoveryCoordinator.searchFailedAgain(manager)
-                    }
+                manager.lastPlatformAddressSyncEvent.collect { pass ->
+                    val succeeded = pass?.walletResults.orEmpty().filter { it.success }
+                    p2pqkhDiscoveryCoordinator.balancePassSucceeded(
+                        manager,
+                        succeeded.mapTo(HashSet()) { it.walletId.toHex() },
+                    )
+                }
             }
             publisher.progress.collect { p ->
                 // In Auto the SDK's quorum source follows SPV readiness

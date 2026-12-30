@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import ObjectiveC
 import SwiftDashSDK
@@ -33,8 +34,6 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         let stop: P2pqkhDiscoveryStop
         /// Stopped by a pause, so it is due again after it.
         var isPaused = false
-        /// What made it fail may be over by now, so a failure is due again.
-        var isRetriedOnFailure = false
     }
 
     private let search: Search
@@ -45,6 +44,10 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
     private var lastRun: Task<Void, Never>?
     /// Wallets to search once nothing pauses the searches.
     private var due: Set<Data> = []
+    /// Wallets whose failed search was started again by itself. Not a second
+    /// time, until a search is asked for or does not fail.
+    private var retried: Set<Data> = []
+    private var syncEvents: AnyCancellable?
     private var isInBackground = false
     private var holds = 0
 
@@ -64,6 +67,11 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
     /// Search a wallet, after the searches already started. Costs next to
     /// nothing when the last one was complete.
     func startSearch(walletId: Data) {
+        retried.remove(walletId)
+        begin(walletId)
+    }
+
+    private func begin(_ walletId: Data) {
         guard !isPaused else {
             due.insert(walletId)
             return
@@ -88,13 +96,25 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         }
     }
 
-    /// Search the wallets whose last search failed again. For when Core SPV
-    /// has synced: with SPV as the only quorum source no proof verifies
-    /// before that, so the search at launch fails.
-    func searchFailedAgain() {
-        for id in runs.keys { runs[id]?.isRetriedOnFailure = true }
-        for (walletId, state) in states {
-            if case .failed = state { startSearch(walletId: walletId) }
+    /// Search the wallets whose last search failed once more, now that a
+    /// regular balance pass succeeded for them.
+    ///
+    /// With SPV as the only quorum source no proof verifies until SPV can
+    /// serve the keys, so the search at launch fails. Whether it can is
+    /// Rust's to judge, and a pass that succeeded is Rust's answer: it
+    /// verified proofs for the wallet.
+    func balancePassSucceeded(for walletIds: [Data]) {
+        for walletId in walletIds {
+            guard case .failed = states[walletId], retried.insert(walletId).inserted else { continue }
+            begin(walletId)
+        }
+    }
+
+    /// Follow the balance passes of the manager this belongs to.
+    func follow(_ events: some Publisher<PlatformAddressSyncEvent?, Never>) {
+        syncEvents = events.sink { [weak self] event in
+            let succeeded = event?.walletResults.filter(\.success).map(\.walletId) ?? []
+            MainActor.assumeIsolated { self?.balancePassSucceeded(for: succeeded) }
         }
     }
 
@@ -102,14 +122,16 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         guard let run = runs.removeValue(forKey: id), newestRun[run.walletId] == id else { return }
         newestRun[run.walletId] = nil
         states[run.walletId] = state
-        let isDueAgain =
-            switch state {
-            case .ended(let discovery): run.isPaused && discovery.end == .stopped
-            // A pass can fail before the search sees its stop.
-            case .failed: run.isPaused || run.isRetriedOnFailure
-            case .searching: false
-            }
-        if isDueAgain {
+        let isDueAgain: Bool
+        switch state {
+        case .ended(let discovery):
+            retried.remove(run.walletId)
+            isDueAgain = discovery.end == .stopped
+        // A pass can fail before the search sees its stop.
+        case .failed: isDueAgain = true
+        case .searching: isDueAgain = false
+        }
+        if run.isPaused, isDueAgain {
             due.insert(run.walletId)
             startDueSearches()
         }
@@ -145,6 +167,7 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         states[walletId] = nil
         newestRun[walletId] = nil
         due.remove(walletId)
+        retried.remove(walletId)
     }
 
     private func stopRuns() {
@@ -158,7 +181,7 @@ final class P2pqkhDiscoveryCoordinator: ObservableObject {
         guard !isPaused else { return }
         let walletIds = due
         due = []
-        walletIds.forEach(startSearch(walletId:))
+        walletIds.forEach(begin)
     }
 }
 
@@ -234,6 +257,7 @@ extension PlatformWalletManager {
             }
             return try await self.discoverP2pqkhAddresses(walletId: walletId, stop: stop)
         }
+        fresh.follow($lastPlatformAddressSyncEvent)
         objc_setAssociatedObject(
             self, &PlatformWalletManager.p2pqkhDiscoveryCoordinatorKey, fresh,
             .OBJC_ASSOCIATION_RETAIN_NONATOMIC)

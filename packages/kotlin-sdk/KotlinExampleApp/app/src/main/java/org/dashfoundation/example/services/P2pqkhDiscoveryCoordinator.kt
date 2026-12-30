@@ -73,8 +73,11 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     /** Wallets to search once the app is on screen again. Guarded by [lock]. */
     private val due = LinkedHashSet<String>()
 
-    /** Running searches whose failure is retried once ([searchFailedAgain]). Guarded by [lock]. */
-    private val retriedOnFailure = HashSet<Job>()
+    /**
+     * Wallets whose failed search was started again by itself. Not a second
+     * time, until a search is asked for or does not fail. Guarded by [lock].
+     */
+    private val retried = HashSet<String>()
 
     /** Guarded by [lock]. */
     private var inBackground = false
@@ -95,6 +98,7 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
             adopt(manager)
             (jobs.keys - loaded).forEach { jobs.remove(it)?.cancel() }
             due.retainAll(loaded)
+            retried.retainAll(loaded)
             _searches.update { known -> known.filterKeys { it in loaded } }
             loaded.filter { it !in _searches.value }.sorted().forEach { start(manager, it) }
         }
@@ -109,20 +113,26 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         synchronized(lock) {
             adopt(manager)
             if (jobs[id]?.isActive == true || id in due) return
+            retried.remove(id)
             start(manager, id)
         }
     }
 
     /**
-     * Search the wallets whose last search failed again. For when Core SPV
-     * has synced: with SPV as the only quorum source no proof verifies before
-     * that, so the search at launch fails.
+     * Search the wallets whose last search failed once more, now that a
+     * regular balance pass of [manager] succeeded for [walletIdsHex].
+     *
+     * With SPV as the only quorum source no proof verifies until SPV can
+     * serve the keys, so the search at launch fails. Whether it can is Rust's
+     * to judge, and a pass that succeeded is Rust's answer: it verified
+     * proofs for the wallet.
      */
-    fun searchFailedAgain(manager: M) {
+    fun balancePassSucceeded(manager: M, walletIdsHex: Set<String>) {
         synchronized(lock) {
             if (this.manager !== manager) return
-            retriedOnFailure += jobs.values.filter { it.isActive }
-            _searches.value.filterValues { it is P2pqkhSearch.Failed }.keys.sorted().forEach { start(manager, it) }
+            walletIdsHex.map { it.lowercase() }.sorted()
+                .filter { _searches.value[it] is P2pqkhSearch.Failed && retried.add(it) }
+                .forEach { start(manager, it) }
         }
     }
 
@@ -156,7 +166,7 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         due.clear()
-        retriedOnFailure.clear()
+        retried.clear()
         _searches.value = emptyMap()
         manager = next
     }
@@ -189,10 +199,9 @@ class P2pqkhDiscoveryCoordinator<M : Any>(
     /** Keep [outcome] unless the wallet was searched again, removed, or its manager replaced meanwhile. */
     private fun record(id: String, job: Job, outcome: P2pqkhSearch) {
         synchronized(lock) {
-            val retry = retriedOnFailure.remove(job) && outcome is P2pqkhSearch.Failed
             if (jobs[id] !== job) return
+            if (outcome !is P2pqkhSearch.Failed) retried.remove(id)
             _searches.update { it + (id to outcome) }
-            if (retry) manager?.let { start(it, id) }
         }
     }
 }
