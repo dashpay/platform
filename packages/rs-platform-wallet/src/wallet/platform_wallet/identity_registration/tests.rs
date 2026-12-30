@@ -1022,6 +1022,45 @@ async fn should_not_name_a_slot_for_an_identity_another_installation_registered(
     assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
 }
 
+/// A damaged row, and one a later build signed, tell none of the keys. That says nothing of who
+/// registered the identity: it is this wallet's, and never reported as another installation's.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_an_unreadable_record_for_a_registration_of_another_installation() {
+    for spoil in [
+        MemoryRows::damage_attempt,
+        MemoryRows::set_unknown_protocol_version,
+    ] {
+        let fixture = Fixture::new().await;
+        let signer = fixture.signing_while_platform_registers(fixture.keys.clone());
+        fixture.register(&signer).await.unwrap();
+        let [record] = &fixture.recorded()[..] else {
+            panic!("one registration was sent");
+        };
+        spoil(&fixture.rows, record.id.0);
+        let resume = || async {
+            let signer = MismatchedStoredKeys::holding_every_key();
+            let resumed = fixture.register(&signer).await;
+            assert!(signer.asked().is_empty());
+            resumed
+        };
+
+        let held = resume().await.unwrap();
+        fixture
+            .wallet
+            .core()
+            .write_info()
+            .await
+            .unwrap()
+            .identity_manager
+            .remove_for_apply(&fixture.identity_id());
+        let not_held = resume().await.unwrap_err();
+
+        assert_eq!(held.value.identity.id(), fixture.identity_id());
+        assert_eq!(held.value.identity_index, SLOT);
+        assert_matches!(not_held, PlatformWalletError::PendingOperationStore(_));
+    }
+}
+
 /// The host provisions a slot for every try to take an invitation back, and each try but the first
 /// registers nothing at its own.
 #[tokio::test(flavor = "multi_thread")]
@@ -1658,7 +1697,12 @@ async fn should_return_the_identity_the_wait_proved_when_no_later_read_answers()
 
     let registered = fixture
         .wallet
-        .landed_registration(&create, &signed, EXECUTED_AT, Some(identity.clone()))
+        .landed_registration(
+            &create,
+            || Ok(signed.clone()),
+            EXECUTED_AT,
+            Some(identity.clone()),
+        )
         .await
         .unwrap();
 
@@ -1666,7 +1710,7 @@ async fn should_return_the_identity_the_wait_proved_when_no_later_read_answers()
     assert_eq!(registered.identity_index, SLOT);
     let unread = fixture
         .wallet
-        .landed_registration(&create, &signed, EXECUTED_AT, None)
+        .landed_registration(&create, || Ok(signed), EXECUTED_AT, None)
         .await
         .unwrap_err();
     assert_matches!(unread, PlatformWalletError::IdentityLookupFailed { .. });

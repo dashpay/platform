@@ -31,7 +31,7 @@ use dpp::ProtocolError;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::signer::ExtendedPubKeySigner;
 
-use super::identity_asset_lock::{holds_a_signed_key, signed_keys};
+use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_unreadable};
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
@@ -326,12 +326,14 @@ impl PlatformWallet {
                     .kind
                     .asset_lock_identity_create()
                     .ok_or(PlatformWalletError::AssetLockAlreadyConsumed(out_point))?;
-                let record = self.outbox().store().get(landed.id).map_err(store_error)?;
-                let signed = record
-                    .and_then(|record| signed_keys(create, &record))
-                    .unwrap_or_default();
+                let signed = || {
+                    let record = self.outbox().store().get(landed.id).map_err(store_error)?;
+                    record
+                        .and_then(|record| signed_keys(create, &record))
+                        .ok_or_else(signed_keys_unreadable)
+                };
                 return self
-                    .landed_registration(create, &signed, landed.height, None)
+                    .landed_registration(create, signed, landed.height, None)
                     .await
                     .map(Some);
             }
@@ -444,7 +446,7 @@ impl PlatformWallet {
             ) => {
                 let (proved, evidence) = proved_by_the_wait(self.sdk(), answer).await;
                 let value = self
-                    .landed_registration(&create, &signed, height, proved)
+                    .landed_registration(&create, || Ok(signed), height, proved)
                     .await?;
                 return Ok(Written { value, evidence });
             }
@@ -679,10 +681,14 @@ impl PlatformWallet {
     /// installation of this wallet, perhaps at another slot: a discovery scan finds which. Nothing
     /// shows that the slot is its own, so it is not returned, and the lock is reported as used
     /// ([`PlatformWalletError::AssetLockAlreadyConsumed`]).
+    ///
+    /// `signed` is asked only for an identity the wallet does not hold: a stored record this build
+    /// cannot read hides nothing the wallet has. Its error is returned, and never taken for an
+    /// identity of another installation.
     async fn landed_registration(
         &self,
         create: &AssetLockIdentityCreate,
-        signed: &[IdentityPublicKeyInCreation],
+        signed: impl FnOnce() -> WalletResult<Vec<IdentityPublicKeyInCreation>>,
         height: u64,
         proved: Option<Identity>,
     ) -> WalletResult<RegisteredAtSlot> {
@@ -699,6 +705,7 @@ impl PlatformWallet {
         if let Some(held) = held {
             return Ok(held);
         }
+        let signed = signed()?;
         let read = match proved {
             Some(identity) if identity.id() == identity_id => Ok(identity),
             Some(_) | None => match self
@@ -720,7 +727,7 @@ impl PlatformWallet {
         })?;
         tracing::warn!(outpoint = %create.out_point, %identity_id, slot = create.identity_index,
             "an asset lock registered an identity that the wallet does not hold");
-        if !holds_a_signed_key(&identity, signed) {
+        if !holds_a_signed_key(&identity, &signed) {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(
                 create.out_point,
             ));

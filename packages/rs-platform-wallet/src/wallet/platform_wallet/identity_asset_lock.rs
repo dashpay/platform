@@ -133,12 +133,8 @@ impl PlatformWallet {
     ) -> Result<DurablyApplied, ApplyError> {
         let registered = match outcome {
             OperationState::Landed { height, .. } => {
-                let signed = signed_keys(create, record).ok_or_else(|| {
-                    ApplyError::Handler(Box::new(PlatformWalletError::PendingOperationStore(
-                        "the keys an identity registration signed cannot be read from its record"
-                            .to_string(),
-                    )))
-                })?;
+                let signed = signed_keys(create, record)
+                    .ok_or_else(|| ApplyError::Handler(Box::new(signed_keys_unreadable())))?;
                 let (identity, block_time) = self.landed_identity(create, *height).await?;
                 Some((signed, identity, block_time))
             }
@@ -308,6 +304,15 @@ pub(super) fn signed_keys(
             None
         }
     }
+}
+
+/// The error of a registration that executed, when [`signed_keys`] reads none.
+pub(super) fn signed_keys_unreadable() -> PlatformWalletError {
+    PlatformWalletError::PendingOperationStore(
+        "the keys an identity registration signed cannot be read from its record; a scan for \
+         identities finds the one it registered"
+            .to_string(),
+    )
 }
 
 /// Whether `lock` records that every attempt of `record` that may have reached a node failed and
