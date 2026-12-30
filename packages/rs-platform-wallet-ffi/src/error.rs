@@ -4671,6 +4671,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         for error in [
@@ -4724,6 +4725,7 @@ mod tests {
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
                 receipt: None,
+                state_around_block: None,
             })
         };
         let cases = [
@@ -6077,6 +6079,7 @@ mod tests {
             message: cause.to_string(),
             cause: Some(cause),
             receipt: None,
+            state_around_block: None,
         })
     }
 

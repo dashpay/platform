@@ -16,8 +16,8 @@ struct ContactDetailView: View {
     @Environment(\.modelContext) private var modelContext
 
     /// Payment history with this contact. Refreshed on demand via
-    /// `refreshDashPayPayments` (the Rust map is read → upserted →
-    /// observed here reactively).
+    /// `refreshDashPayPayments` (Rust stores its map again, and the
+    /// rows are observed here reactively).
     @Query private var payments: [PersistentDashpayPayment]
 
     /// This pair's request rows — drives the broken-channel state
@@ -354,7 +354,7 @@ struct ContactDetailView: View {
                 // Broken payment channel. Re-enables
                 // reactively when a new request flips the flag.
                 Label(
-                    "Payment channel broken — ask the contact to send a new request",
+                    "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.caption)
@@ -609,12 +609,12 @@ struct ContactDetailView: View {
 
     // MARK: - Payment refresh
 
-    /// One FFI read + one persistence pass; the `@Query` above picks
+    /// Rust stores the history again; the `@Query` above picks
     /// the upserts up reactively.
     private func refreshPayments() {
         // Collapse overlapping triggers (`.task` on appear, `onSent`, the
         // sync falling-edge `onChange`, the manual Refresh button) into one
-        // in-flight pass — the FFI read + SwiftData upsert is idempotent, so
+        // in-flight pass — storing the history again is idempotent, so
         // a concurrent second pass is wasted work and flickers the spinner.
         guard !isRefreshingPayments else { return }
         guard let walletId = identity.wallet?.walletId else {

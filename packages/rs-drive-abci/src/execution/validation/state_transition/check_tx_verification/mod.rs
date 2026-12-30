@@ -46,10 +46,13 @@ pub(in crate::execution) struct CheckTxExecutionEvent<'a> {
 /// * identity has enough balance for fee
 /// * identity signature on tx is valid
 /// * ST structure is valid
+/// * the state, for a transition a block refuses without a fee
+///   (`validates_full_state_on_check_tx`)
 ///
 /// === CHECK TX: RECHECK ===
 /// For identity create and identity top up, make sure asset lock has not been used up
-/// For other state transitions verify that the user still has enough balance
+/// For other state transitions verify that the user still has enough balance, and validate
+/// again the state the first check validated
 ///
 pub(in crate::execution) fn state_transition_to_execution_event_for_check_tx<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,

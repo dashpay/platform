@@ -637,6 +637,7 @@ GPBObjCClassDeclaration(WaitForStateTransitionResultRequest);
 GPBObjCClassDeclaration(WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0);
 GPBObjCClassDeclaration(WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse);
+GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_StateAfterBlock);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_StateBeforeBlock);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_SuccessWithOwnerBalance);
 GPBObjCClassDeclaration(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0);
@@ -18987,6 +18988,7 @@ void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0
 @dynamic hasMetadata, metadata;
 @dynamic hasStateBeforeBlock, stateBeforeBlock;
 @dynamic hasTransactionReceipt, transactionReceipt;
+@dynamic hasStateAfterBlock, stateAfterBlock;
 
 typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_ {
   uint32_t _has_storage_[2];
@@ -18996,6 +18998,7 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
   WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
   WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
+  WaitForStateTransitionResultResponse_StateAfterBlock *stateAfterBlock;
 } WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_;
 
 // This method is threadsafe because it is initially called
@@ -19055,6 +19058,15 @@ typedef struct WaitForStateTransitionResultResponse_WaitForStateTransitionResult
         .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_TransactionReceipt,
         .hasIndex = 2,
         .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_, transactionReceipt),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "stateAfterBlock",
+        .dataTypeSpecific.clazz = GPBObjCClass(WaitForStateTransitionResultResponse_StateAfterBlock),
+        .number = WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateAfterBlock,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1__storage_, stateAfterBlock),
         .flags = GPBFieldOptional,
         .dataType = GPBDataTypeMessage,
       },
@@ -19303,6 +19315,63 @@ typedef struct WaitForStateTransitionResultResponse_StateBeforeBlock__storage_ {
                                         fields:fields
                                     fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
                                    storageSize:sizeof(WaitForStateTransitionResultResponse_StateBeforeBlock__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(WaitForStateTransitionResultResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - WaitForStateTransitionResultResponse_StateAfterBlock
+
+@implementation WaitForStateTransitionResultResponse_StateAfterBlock
+
+@dynamic hasProof, proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct WaitForStateTransitionResultResponse_StateAfterBlock__storage_ {
+  uint32_t _has_storage_[1];
+  Proof *proof;
+  ResponseMetadata *metadata;
+} WaitForStateTransitionResultResponse_StateAfterBlock__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = WaitForStateTransitionResultResponse_StateAfterBlock_FieldNumber_Proof,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_StateAfterBlock__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = WaitForStateTransitionResultResponse_StateAfterBlock_FieldNumber_Metadata,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(WaitForStateTransitionResultResponse_StateAfterBlock__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[WaitForStateTransitionResultResponse_StateAfterBlock class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(WaitForStateTransitionResultResponse_StateAfterBlock__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(WaitForStateTransitionResultResponse)];
     #if defined(DEBUG) && DEBUG

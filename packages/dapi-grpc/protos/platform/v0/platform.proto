@@ -3061,6 +3061,10 @@ message WaitForStateTransitionResultRequest {
     // `state_before_block` is a merged proof of the keys its items name, as
     // its `proof` is, of the block before. A version 1 response carries
     // `transaction_receipt` whether or not this flag is set.
+    //
+    // A refusal the signer paid for is in a block too, and a version 1
+    // response carries its pair as `state_before_block` and
+    // `state_after_block` beside the `error`.
     bool prove_state_before_block = 4;
   }
   oneof version {
@@ -3172,6 +3176,10 @@ message WaitForStateTransitionResultResponse {
     // the same keys as `proof`, each present or absent at the block before the
     // one that executed the batch: a key several items name is there once, with
     // the state it held before any of them.
+    //
+    // On a paid refusal it is present beside `state_after_block`, which then
+    // holds what `proof` and `metadata` hold on a success: the block is the
+    // one that refused the transition.
     StateBeforeBlock state_before_block = 5;
     // On committed success or paid refusal, even when prove is false.
     // Absence leaves inclusion and execution unresolved. A receipt may be
@@ -3182,12 +3190,49 @@ message WaitForStateTransitionResultResponse {
     // Beside `state_before_block` it ties the two state proofs to the
     // transition's block, by the two block id checks the V0 field describes,
     // and an answer without a receipt has no `state_before_block`.
+    //
+    // On a paid refusal it does the same for `state_before_block` and
+    // `state_after_block`.
     TransactionReceipt transaction_receipt = 6;
+    // The state of the transition's keys at the block that refused it after
+    // its signer paid: what `proof` and `metadata` are on a success, which a
+    // refusal has no place for, since `result` holds its `error`.
+    //
+    // Present only on a paid refusal (`result` is `error` and
+    // `transaction_receipt.code` is not 0) of a wait that set `prove` and
+    // `prove_state_before_block`, when the node made the two proofs and
+    // could build the receipt of that block. It always comes with
+    // `state_before_block` and `transaction_receipt`, and never beside
+    // `proof`. With `state_before_block` it shows what the block changed in
+    // those keys, the fee the refusal cost its signer included, and
+    // `transaction_receipt` ties both to the block by the two block id checks
+    // the V0 receipt describes, with this field's proof in the place of
+    // `proof`. A client that receives one of the two state fields without
+    // the other, or either without a receipt of a refusal, should refuse the
+    // answer.
+    //
+    // Both proofs are of the keys the transition names, made by the prover a
+    // success is proved with. The transition did not execute, so the keys
+    // are read as they stand, each a value or absent, and are not held to
+    // what an execution would have left.
+    //
+    // Absent on a refusal that never entered a block, on a version 0 answer,
+    // from a node before protocol version 16, and whenever the node has no
+    // pair, as `state_before_block` is on a success.
+    StateAfterBlock state_after_block = 7;
   }
   // A proof of a state transition's keys at the block before the one that
   // executed it, with that block's metadata. That the transition is in the
   // block after this one is what the response's `transaction_receipt` proves.
   message StateBeforeBlock {
+    Proof proof = 1;
+    ResponseMetadata metadata = 2;
+  }
+  // A proof of a state transition's keys at the block that holds it, with
+  // that block's metadata, for an answer whose `result` is not that proof: a
+  // refusal the signer paid for. That the transition is in this block, with
+  // its result code, is what the response's `transaction_receipt` proves.
+  message StateAfterBlock {
     Proof proof = 1;
     ResponseMetadata metadata = 2;
   }

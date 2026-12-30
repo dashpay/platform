@@ -1,5 +1,6 @@
 //! Delta-based changesets for the platform wallet.
 
+pub mod chain_fork_plan;
 #[allow(clippy::module_inception)]
 pub mod changeset;
 pub mod client_start_state;
@@ -18,6 +19,7 @@ pub mod platform_address_sync_start_state;
 pub mod provider_key_account;
 #[cfg(feature = "serde")]
 pub mod serde_adapters;
+pub mod shared_transaction;
 #[cfg(feature = "shielded")]
 pub mod shielded_changeset;
 #[cfg(not(feature = "shielded"))]
@@ -27,6 +29,10 @@ pub mod shielded_sync_start_state;
 pub mod traits;
 mod wallet_accounting;
 
+pub use chain_fork_plan::{
+    ChainForkPlan, ChainForkPlanner, ReplacedTransaction, SpenderTransaction, StoredLock,
+    StoredSpender,
+};
 pub(crate) use changeset::account_address_pool_entries;
 pub use changeset::{
     upsert_pending_contact_crypto, AccountAddressPoolEntry, AccountRegistrationEntry,
@@ -66,6 +72,7 @@ pub use platform_address_recipients::{
     PlatformAddressRecipientsEncodeError, PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE,
 };
 pub use platform_address_sync_start_state::PlatformAddressSyncStartState;
+pub use shared_transaction::{shared_row_keeps_block, SharedTransaction, StoredContext};
 #[cfg(feature = "shielded")]
 pub use shielded_changeset::ShieldedChangeSet;
 #[cfg(not(feature = "shielded"))]
