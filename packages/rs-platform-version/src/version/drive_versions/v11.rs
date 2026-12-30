@@ -8,6 +8,7 @@ use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDI
 use crate::version::drive_versions::drive_document_method_versions::{
     DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
     DriveDocumentQueryMethodVersions, DriveDocumentTimeRangeTtlMethodVersions,
+    DriveDocumentUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
@@ -77,6 +78,8 @@ use crate::version::drive_versions::{
 ///   `add_time_range_ttl_write_operations` adds a queue entry for every window a document
 ///   write creates and the prepaid removal of every tree it creates under such an index,
 ///   and `drain_due_time_range_windows` drops the expired windows the queue names.
+///   `update_document_for_contract_operations` 3 lets a changed document's indexes over windows
+///   that expire see each other's operations.
 /// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
 ///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
 ///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
@@ -241,6 +244,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 insert_time_range_ttl_windows_tree: Some(0), // the queue of windows (note 58)
                 add_time_range_ttl_write_operations: Some(0), // a write prepays the removal of the trees it creates and queues the windows it creates (note 58)
                 drain_due_time_range_windows: Some(0), // expired windows are removed after a block's state transitions (note 58)
+            },
+            update: DriveDocumentUpdateMethodVersions {
+                update_document_for_contract_operations: 3, // changed in v11: a changed document's indexes over windows that expire see each other's operations (note 58)
+                ..DRIVE_VERSION_V10.methods.document.update
             },
             ..DRIVE_VERSION_V10.methods.document
         },
