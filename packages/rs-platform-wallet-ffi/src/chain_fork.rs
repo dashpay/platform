@@ -98,8 +98,9 @@ fn stored_context(raw: u32) -> StoredContext {
 ///
 /// - `stored_context`: the raw context on the row. One this build does not
 ///   know counts as InstantSend, so it shows no block and frees no coin.
-/// - `wallet_has_part`: the row has a coin the wallet created or spent, or the
-///   wallet's own record.
+/// - `wallet_has_part`: the row holds the wallet's own record, or a coin the
+///   wallet created. A coin linked as spent is no part where another wallet's
+///   record can set that link.
 /// - the lock facts: as in [`ReplacedTransactionFFI`].
 ///
 /// Takes no wallet lock, so a persistence callback can call it.
@@ -159,7 +160,8 @@ pub struct StoredSpenderFFI {
     pub context: u32,
     /// The height on the row, 0 outside a block.
     pub block_height: u32,
-    /// The forking wallet has a part in it.
+    /// The forking wallet has a part in it, as for
+    /// [`platform_wallet_shared_transaction_context`].
     pub wallet_has_part: bool,
     /// As in [`ReplacedTransactionFFI`].
     pub has_instant_lock: bool,

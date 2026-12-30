@@ -31,7 +31,8 @@ impl StoredContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedTransaction {
     pub context: StoredContext,
-    /// The wallet has a part in it: a coin it created or spent, or the wallet's own record of it.
+    /// The store has it from the wallet itself: the wallet's own record of it, or a coin it
+    /// created there. A spend link is none, where another wallet's record can set it.
     pub has_part: bool,
     pub lock: StoredLock,
 }
