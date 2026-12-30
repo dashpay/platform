@@ -323,6 +323,18 @@ class P2pqkhDiscoveryTest {
         }
     }
 
+    /** A locked wallet must not leave a search behind that holds its seed. */
+    @Test
+    fun shouldStopOnlyTheRunningSearchesOfAWalletThatIsLocked() {
+        val running = RunningP2pqkhDiscoveries()
+        val events = mutableListOf<String>()
+        running.add("aa") { events += "stop aa" }
+        running.add("bb") { events += "stop bb" }
+        running.stopThoseOf("aa")
+        running.add("aa") { events += "stop aa after an unlock" }
+        assertEquals(listOf("stop aa"), events)
+    }
+
     /** Removing a wallet ends its search, waits for it, and leaves the other wallets' alone. */
     @Test
     fun shouldRemoveAWalletOnlyOnceItsStoppedSearchReturned() = runTest {

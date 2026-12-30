@@ -5266,7 +5266,11 @@ class PlatformWalletManager(
      * stays loaded; calls that need its mnemonic then fail as for a wallet
      * that has none, until the next [unlockWalletWithMnemonic]. A stored
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
-     * keeps signing. A call already reading the phrase finishes with it.
+     * keeps signing. A call already reading the phrase finishes with it. A
+     * search for the wallet's P2PQKH addresses ([discoverP2pqkhAddresses])
+     * keeps the seed for minutes, so this manager's are ended: each returns
+     * [P2pqkhDiscoveryEnd.STOPPED], with its copy wiped, after the balance
+     * pass under way, which this does not wait for.
      *
      * The key exchange wrapping key Rust holds for a loaded wallet is dropped
      * too, so the next key exchange read asks the Keystore for it again.
@@ -5275,6 +5279,7 @@ class PlatformWalletManager(
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        runningP2pqkhDiscoveries.stopThoseOf(walletId.toHex())
         // Fails only for a wallet Rust no longer knows, which holds no key.
         _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
