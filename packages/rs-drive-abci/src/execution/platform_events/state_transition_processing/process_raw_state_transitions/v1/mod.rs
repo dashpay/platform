@@ -168,7 +168,7 @@ impl<C: CoreRPCLike> Platform<C> {
                 };
 
                 if rollback {
-                    transaction.set_savepoint();
+                    self.drive.grove.set_savepoint(transaction)?;
                 }
                 let mints_at_savepoint = mints;
                 let result = validate()
@@ -207,9 +207,7 @@ impl<C: CoreRPCLike> Platform<C> {
                         | StateTransitionExecutionResult::UnpaidConsensusError(_) => {
                             // A removed record must leave no writes, minted credits
                             // or cached contract definitions in the proposed block.
-                            transaction
-                                .rollback_to_savepoint()
-                                .map_err(drive::grovedb::error::Error::StorageError)?;
+                            self.drive.grove.rollback_to_savepoint(transaction)?;
                             mints = mints_at_savepoint;
                             self.drive
                                 .cache

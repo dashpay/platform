@@ -222,7 +222,7 @@ where
 
     // Mainnet's vote-cleanup incident began at 32326 (platform#2309). Tenderdash#966
     // let validators continue after the resulting commit conflict with partially committed
-    // state and updated caches. Reproduce that outcome only for the expected Busy error.
+    // state and updated caches. Reproduce that outcome only for a commit conflict.
     // The upper bound must match Drive::remove_all_votes_given_by_identities: starting
     // at 32329, vote deletions stay inside the block transaction again.
     let config = &app.platform().config;
@@ -231,13 +231,7 @@ where
         && (32326..32329).contains(&block_height)
         && matches!(
             &result,
-            Err(Error::Drive(drive::error::Error::GroveDB(error)))
-                if matches!(
-                    error.as_ref(),
-                    drive::grovedb::Error::StorageError(
-                        drive::grovedb_storage::error::Error::RocksDBError(error)
-                    ) if error.kind() == rocksdb::ErrorKind::Busy
-                )
+            Err(Error::Drive(drive::error::Error::GroveDB(error))) if error.is_commit_conflict()
         );
 
     if historical_conflict {
@@ -376,6 +370,11 @@ where
                 );
             }
         }
+        // What LigninDB counts of the live database, at the pace of the checkpoints: the
+        // call reads every count the engine keeps.
+        if let Some(stats) = platform.drive.lignindb_stats() {
+            metrics::grovedb_lignindb_stats(&stats);
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -417,8 +416,11 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
-    use drive::error::{drive::DriveError, Error as StorageError};
+    use drive::error::drive::DriveError;
+    use drive::grovedb::engine::either::lignindb::checkpoint::CREATING_SUFFIX;
     use drive::grovedb::Transaction;
+    use drive::grovedb_path::SubtreePath;
+    use drive::grovedb_storage::error::{CommitError, Error as StorageError};
     use std::sync::{Arc, Mutex, RwLock};
     use tenderdash_abci::proto::abci::CommitInfo;
     use tenderdash_abci::proto::google::protobuf::Timestamp;
@@ -430,7 +432,7 @@ mod tests {
 
     /// An ABCI application whose `commit_transaction` always fails.
     ///
-    /// Injects either a real RocksDB error or an unrelated execution error to verify
+    /// Injects either a real commit conflict or another error to verify
     /// that only historical transaction conflicts are tolerated.
     struct FailingCommitApplication<'a> {
         platform: &'a Platform<MockCoreRPCLike>,
@@ -706,7 +708,7 @@ mod tests {
         let error = finalize_block(&app, request).unwrap_err();
         assert!(matches!(
             error,
-            Error::Drive(StorageError::Drive(DriveError::VersionNotActive { method, .. }))
+            Error::Drive(drive::error::Error::Drive(DriveError::VersionNotActive { method, .. }))
                 if method == "store_consensus_params_bytes"
         ));
         assert!(!votes.read().global_cache.contains_key(&next_version));
@@ -898,26 +900,48 @@ mod tests {
         config
     }
 
-    /// Produce the actual RocksDB error returned when another transaction writes the same key.
+    /// Produce the actual error a commit returns when a write outside its transaction
+    /// took a key the transaction wrote.
     fn busy_commit_error() -> Error {
         let directory = tempfile::tempdir().expect("temporary database directory");
-        let db = rocksdb::OptimisticTransactionDB::<rocksdb::SingleThreaded>::open_default(
-            directory.path(),
-        )
-        .expect("open database");
-        let transaction = db.transaction();
-        transaction
-            .put(b"key", b"pending")
+        let grove = drive::grovedb::GroveDb::open(directory.path()).expect("open database");
+        let grove_version = &PlatformVersion::latest().drive.grove_version;
+        let item = |value: &[u8]| drive::grovedb::Element::new_item(value.to_vec());
+        let transaction = grove.start_transaction();
+        grove
+            .insert(
+                SubtreePath::empty(),
+                b"key",
+                item(b"pending"),
+                None,
+                Some(&transaction),
+                grove_version,
+            )
+            .unwrap()
             .expect("transaction write");
-        db.put(b"key", b"committed").expect("independent write");
-        let error = transaction
-            .commit()
+        grove
+            .insert(
+                SubtreePath::empty(),
+                b"key",
+                item(b"committed"),
+                None,
+                None,
+                grove_version,
+            )
+            .unwrap()
+            .expect("independent write");
+        let error = grove
+            .commit_transaction(transaction)
+            .unwrap()
             .expect_err("conflicting commit must fail");
-        assert_eq!(error.kind(), rocksdb::ErrorKind::Busy);
-        drive::grovedb::Error::StorageError(drive::grovedb_storage::error::Error::RocksDBError(
-            error,
-        ))
-        .into()
+        assert!(error.is_commit_conflict(), "not a conflict: {error:?}");
+        error.into()
+    }
+
+    /// A commit error of the storage that is no conflict.
+    fn storage_commit_error(error: StorageError) -> Error {
+        assert!(!error.is_commit_conflict());
+        drive::grovedb::Error::StorageError(error).into()
     }
 
     #[test]
@@ -1009,11 +1033,22 @@ mod tests {
         )
         .expect_err("WAL path is not a directory");
         assert_eq!(error.kind(), rocksdb::ErrorKind::IOError);
-        let error = drive::grovedb::Error::StorageError(
-            drive::grovedb_storage::error::Error::RocksDBError(error),
-        )
-        .into();
+        let error = storage_commit_error(StorageError::RocksDBError(error));
         let _ = finalize_block_with_failing_commit(mainnet_evo1_config(), 32328, error);
+    }
+
+    #[test]
+    #[should_panic(expected = "commit transaction")]
+    fn finalize_block_panics_on_a_commit_that_is_not_durable_during_incident() {
+        let error = storage_commit_error(StorageError::Commit(CommitError::NotDurable));
+        let _ = finalize_block_with_failing_commit(mainnet_evo1_config(), 32327, error);
+    }
+
+    #[test]
+    #[should_panic(expected = "commit transaction")]
+    fn finalize_block_panics_on_an_unsettled_commit_during_incident() {
+        let error = storage_commit_error(StorageError::Commit(CommitError::Unsettled));
+        let _ = finalize_block_with_failing_commit(mainnet_evo1_config(), 32326, error);
     }
 
     #[test]
@@ -1480,6 +1515,91 @@ mod tests {
         finalize_real_block(&platform, &app, 3, next_interval_time, Some(second_time))
             .expect("third block after the restart");
         assert_eq!(registered_checkpoint_heights(&platform), vec![3]);
+    }
+
+    /// A start says which directories of checkpoints it did not load. One that could not
+    /// be opened is a warning. One in which no database was ever made is skipped at every
+    /// start and is no warning. A directory under the name LigninDB builds a checkpoint
+    /// under, holding what no creation puts there, stays: on LigninDB the engine's removal
+    /// refuses it, which is a warning, and RocksDB is not asked and says nothing of it.
+    #[test]
+    fn a_start_logs_each_checkpoint_directory_it_skips() {
+        let platform = checkpointing_platform();
+        let app = FullAbciApplication::new(&platform.platform);
+        let [first_time, _, _] = block_times_around_a_checkpoint_interval();
+        finalize_real_block(&platform, &app, 1, first_time, None).expect("first block");
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+
+        let checkpoints_path = platform.config.db_path.join("checkpoints");
+        let loaded = checkpoints_path.join("1");
+        let never_made = checkpoints_path.join("7");
+        let damaged = checkpoints_path.join("8");
+        std::fs::create_dir(&never_made).expect("a directory with no database");
+        std::fs::create_dir(&damaged).expect("a directory for a damaged database");
+        std::fs::write(damaged.join("CURRENT"), b"no manifest")
+            .expect("a file that names no manifest");
+        let no_creations = checkpoints_path.join(format!("9{CREATING_SUFFIX}"));
+        std::fs::create_dir(&no_creations).expect("a directory under the staging name");
+        std::fs::write(no_creations.join("note"), b"a note").expect("a file in it");
+
+        drop(app);
+        let TempPlatform {
+            platform: closed,
+            tempdir,
+        } = platform;
+        drop(closed);
+        let logs = CapturedLogs::default();
+        let platform =
+            logs.capture(|| TempPlatform::open_with_tempdir(tempdir, checkpointing_config()));
+
+        assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+        let skipped = |level: tracing::Level, directory: &std::path::Path| {
+            let directory = directory.display().to_string();
+            logs.events().iter().any(|(event_level, message)| {
+                *event_level == level && message.contains(&directory) && message.contains("skipped")
+            })
+        };
+        assert!(
+            skipped(tracing::Level::WARN, &damaged),
+            "{:?}",
+            logs.events()
+        );
+        assert!(
+            skipped(tracing::Level::INFO, &never_made),
+            "{:?}",
+            logs.events()
+        );
+        assert!(
+            !skipped(tracing::Level::WARN, &never_made),
+            "{:?}",
+            logs.events()
+        );
+        assert!(
+            !skipped(tracing::Level::WARN, &loaded) && !skipped(tracing::Level::INFO, &loaded),
+            "{:?}",
+            logs.events()
+        );
+        assert_eq!(
+            std::fs::read_dir(&never_made)
+                .expect("the entries of the directory with no database")
+                .count(),
+            0
+        );
+        let refused = logs.events().iter().any(|(level, message)| {
+            *level == tracing::Level::WARN
+                && message.contains(&no_creations.display().to_string())
+                && message.contains("returned an error")
+        });
+        assert_eq!(
+            refused,
+            platform.drive.lignindb_stats().is_some(),
+            "{:?}",
+            logs.events()
+        );
+        assert_eq!(
+            std::fs::read(no_creations.join("note")).expect("the file"),
+            b"a note"
+        );
     }
 
     fn restart(platform: TempPlatform<MockCoreRPCLike>) -> TempPlatform<MockCoreRPCLike> {

@@ -222,8 +222,8 @@ fn database_is_new(config: &PlatformConfig) -> Result<bool, Box<dyn Error>> {
     if fs::read_dir(path)?.next().is_none() {
         return Ok(true);
     }
-    // Opening GroveDB in a directory that holds no RocksDB database would make one there
-    if !path.join("CURRENT").is_file() {
+    // Opening GroveDB in a directory that holds no database would make one there
+    if !Drive::holds_a_database(path, &config.drive) {
         return Ok(false);
     }
     let (drive, platform_version) =
@@ -660,7 +660,7 @@ mod tests {
     use super::*;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use chain_answer::{ChainProposalAnswer, LoggedAnswer, TxOutcome};
-    use drive::grovedb::{Element, GroveDb};
+    use drive::grovedb::Element;
     use drive::grovedb_path::SubtreePath;
     use runner::LoadedRequest;
     use std::io::Write;
@@ -1479,12 +1479,13 @@ mod tests {
 
         // One that ended before its first block was committed leaves GroveDB's files, and
         // nothing in them
-        drop(GroveDb::open(&missing).unwrap());
-        assert!(missing.join("CURRENT").is_file());
+        let drive_config = PlatformConfig::default_testnet().drive;
+        drop(Drive::open_grovedb(&missing, &drive_config).unwrap());
+        assert!(Drive::holds_a_database(&missing, &drive_config));
         assert!(database_is_new(&missing).unwrap());
 
         // Whatever was committed is not thrown away as a new database
-        let grove = GroveDb::open(&missing).unwrap();
+        let grove = Drive::open_grovedb(&missing, &drive_config).unwrap();
         grove
             .insert(
                 SubtreePath::empty(),
@@ -1500,7 +1501,7 @@ mod tests {
         assert!(!database_is_new(&missing).unwrap());
 
         // One that cannot be opened, here because it is open already, is named
-        let open = GroveDb::open(&missing).unwrap();
+        let open = Drive::open_grovedb(&missing, &drive_config).unwrap();
         let error = database_is_new(&missing).unwrap_err().to_string();
         assert!(
             error.starts_with(&format!(
@@ -1892,7 +1893,10 @@ mod tests {
         // The file has no answer to the first thing the genesis asks
         let error = start_with("");
         assert!(error.contains("getdeploymentinfo"), "{error}");
-        assert!(db.join("CURRENT").is_file());
+        assert!(Drive::holds_a_database(
+            &db,
+            &PlatformConfig::default_testnet().drive
+        ));
 
         // The next start is not refused for the state that left. Its recorded Core has not
         // activated the fork the chain starts at and never will, so it ends and does not wait
