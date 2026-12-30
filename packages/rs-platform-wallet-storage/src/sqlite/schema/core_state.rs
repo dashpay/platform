@@ -21,7 +21,7 @@ use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob::impl_persistable_blob;
 use crate::sqlite::schema::core_pool::{self, owning_account_for_script, OwningAccount};
-use crate::sqlite::schema::{blob, core_history};
+use crate::sqlite::schema::{asset_locks, blob, core_history};
 
 // PUBLIC material only: core-chain state reaching `record_blob` /
 // `islock_blob` (transaction records + InstantLocks are public chain data).
@@ -478,6 +478,7 @@ pub fn apply_truncation(
     truncation: &ChainTruncation,
 ) -> Result<Vec<dashcore::Txid>, WalletStorageError> {
     let fork = i64::from(truncation.height);
+    let locked_funding = asset_locks::finalized_funding_txids(tx, wallet_id)?;
     let mut planner = {
         let mut replaced = tx.prepare_cached(
             "SELECT t.txid, EXISTS ( \
@@ -488,11 +489,12 @@ pub fn apply_truncation(
         let mut rows = replaced.query(params![wallet_id.as_slice(), fork])?;
         let mut replaced = Vec::new();
         while let Some(row) = rows.next()? {
+            let txid = dashcore::Txid::from_slice(&row.get::<_, Vec<u8>>(0)?)?;
             replaced.push(ReplacedTransaction {
-                txid: dashcore::Txid::from_slice(&row.get::<_, Vec<u8>>(0)?)?,
+                txid,
                 lock: StoredLock {
                     recorded: row.get(1)?,
-                    ..StoredLock::default()
+                    by_asset_lock: locked_funding.contains(&txid),
                 },
             });
         }
@@ -512,7 +514,7 @@ pub fn apply_truncation(
                 block_height: record.is_confirmed().then_some(height.unwrap_or(0)),
                 lock: StoredLock {
                     recorded: matches!(record.context, TransactionContext::InstantSend(_)),
-                    ..StoredLock::default()
+                    by_asset_lock: locked_funding.contains(&record.txid),
                 },
                 linked_coins: &[],
                 transaction: SpenderTransaction::Decoded(&record.transaction),
