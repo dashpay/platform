@@ -4,7 +4,8 @@ use crate::{ResponseMetadataWasm, WasmSdkError};
 use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::platform::transition::batch::{BatchError, VerifiedTransactionReceipt};
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionWaitResult, TypedWaitResult,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionWaitResult, TypedWaitResult,
 };
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -172,20 +173,58 @@ impl TryFrom<StateBeforeBlockVerification> for StateBeforeBlockVerificationWasm 
             StateBeforeBlockVerification::NotInResponse => StateBeforeBlockCase::NotInResponse,
             StateBeforeBlockVerification::NotReadable => StateBeforeBlockCase::NotReadable,
             StateBeforeBlockVerification::Verified(state) => {
-                // The proof stays in Rust, as the proof of the wait's own block does
-                let StateBeforeBlock {
-                    state,
-                    owner_balance,
-                    metadata,
-                    proof: _,
-                } = *state;
-                StateBeforeBlockCase::Verified(StateBeforeBlockWasm {
-                    result: convert_proof_result(state)?,
-                    owner_balance,
-                    metadata: metadata.into(),
-                })
+                StateBeforeBlockCase::Verified((*state).try_into()?)
             }
         }))
+    }
+}
+
+impl TryFrom<StateBeforeBlock> for StateBeforeBlockWasm {
+    type Error = WasmSdkError;
+
+    fn try_from(state: StateBeforeBlock) -> Result<Self, Self::Error> {
+        // The proof stays in Rust, as the proof of the wait's own block does
+        let StateBeforeBlock {
+            state,
+            owner_balance,
+            metadata,
+            proof: _,
+        } = state;
+        Ok(Self {
+            result: convert_proof_result(state)?,
+            owner_balance,
+            metadata: metadata.into(),
+        })
+    }
+}
+
+/// The verified state of a refused transition's keys around the block that refused it after
+/// its signer paid, as the SDK read it beside the refusal's receipt
+/// (`WasmSdkError.refusalStateAroundBlock`).
+#[wasm_bindgen(js_name = RefusalStateAroundBlock, getter_with_clone)]
+#[derive(Clone)]
+pub struct RefusalStateAroundBlockWasm {
+    /// What the transition's keys held at the block before the receipt's block, in the shape of
+    /// a wait's `stateBeforeBlock.verified`, with that block's `metadata`.
+    #[wasm_bindgen(readonly)]
+    pub before: StateBeforeBlockWasm,
+    /// What the same keys held at the receipt's block, the block that refused the transition, in
+    /// the same shape, with that block's `metadata`. The two sides differ by what the block
+    /// changed in those keys: the fee the refusal cost its signer and whatever the other
+    /// transitions of the block did to them. The cost of the refusal alone is the receipt's
+    /// `gasUsed`.
+    #[wasm_bindgen(readonly)]
+    pub after: StateBeforeBlockWasm,
+}
+
+impl TryFrom<RefusalStateAroundBlock> for RefusalStateAroundBlockWasm {
+    type Error = WasmSdkError;
+
+    fn try_from(state: RefusalStateAroundBlock) -> Result<Self, Self::Error> {
+        Ok(Self {
+            before: state.before.try_into()?,
+            after: state.after.try_into()?,
+        })
     }
 }
 
@@ -301,6 +340,32 @@ impl BatchRefusalWasm {
             _ => None,
         }
         .map(Into::into)
+    }
+
+    /// The verified state of the batch's keys around the block of `receipt`, when the wait's
+    /// answer carried it beside that receipt: `before` at the block before and `after` at that
+    /// block, each in the shape of a wait's `stateBeforeBlock.verified`, as
+    /// `WasmSdkError.refusalStateAroundBlock` is for any other refusal. It shows what the block
+    /// changed in those keys, the other transitions of that block included; the cost of the
+    /// batch alone is `receipt.gasUsed`. `undefined` without a receipt and when the answer
+    /// carried no pair. Converted for JavaScript when read.
+    #[wasm_bindgen(getter = stateAroundBlock)]
+    pub fn state_around_block(&self) -> Result<Option<RefusalStateAroundBlockWasm>, WasmSdkError> {
+        self.state_around_block_as_returned()
+            .cloned()
+            .map(RefusalStateAroundBlockWasm::try_from)
+            .transpose()
+    }
+
+    /// The state around the block as the SDK returned it with the refusal.
+    pub(crate) fn state_around_block_as_returned(&self) -> Option<&RefusalStateAroundBlock> {
+        match self.0.as_ref() {
+            BatchError::Refused(refusal) => refusal.state_around_block.as_deref(),
+            BatchError::MissingDetail {
+                state_around_block, ..
+            } => state_around_block.as_deref(),
+            _ => None,
+        }
     }
 
     #[wasm_bindgen(getter = provedIncludedPaid)]
@@ -560,6 +625,7 @@ mod tests {
             StateTransitionBroadcastError {
                 cause: Some(BatchDocumentEraseError::new(1).into()),
                 receipt: None,
+                state_around_block: None,
                 code: 10431,
                 message: "node hint".into(),
             }
@@ -642,12 +708,14 @@ mod tests {
                     error,
                     item_index: Some(4),
                     receipt,
+                    state_around_block: None,
                 })),
                 None => BatchError::MissingDetail {
                     code: 10,
                     message: "node hint".into(),
                     item_index: Some(4),
                     receipt,
+                    state_around_block: None,
                 },
             })
         };
@@ -685,5 +753,113 @@ mod tests {
         });
         assert_eq!(reserve.kind(), "InsufficientBalance");
         assert_eq!((reserve.required(), reserve.found()), (Some(42), Some(7)));
+    }
+
+    /// A refused batch's keys at block `height`, as one side of its pair is read.
+    fn batch_side_at(height: u64) -> StateBeforeBlock {
+        StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
+                items: vec![],
+                batch_entries: vec![],
+            }),
+            owner_balance: Some(height * 100),
+            metadata: ResponseMetadata {
+                height,
+                ..Default::default()
+            },
+            proof: Default::default(),
+        }
+    }
+
+    fn batch_pair() -> RefusalStateAroundBlock {
+        RefusalStateAroundBlock {
+            before: batch_side_at(41),
+            after: batch_side_at(42),
+        }
+    }
+
+    /// A refused batch's error keeps the state around its receipt's block, in both refusal
+    /// forms, as the SDK returned it; a refusal without one has none.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+        let with_pair = |cause: Option<_>, pair: Option<RefusalStateAroundBlock>| {
+            let state_around_block = pair.map(Box::new);
+            BatchErrorWasm::from(match cause {
+                Some(error) => BatchError::Refused(Box::new(BatchRefusal {
+                    error,
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                })),
+                None => BatchError::MissingDetail {
+                    code: 9,
+                    message: "node hint".into(),
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                },
+            })
+        };
+        for cause in [None, Some(BatchDocumentEraseError::new(1).into())] {
+            let refusal = with_pair(cause.clone(), Some(batch_pair()))
+                .refusal()
+                .unwrap();
+            assert_eq!(
+                refusal.state_around_block_as_returned(),
+                Some(&batch_pair())
+            );
+            assert_eq!(refusal.receipt().unwrap().code, 9);
+
+            let without = with_pair(cause, None).refusal().unwrap();
+            assert!(without.state_around_block_as_returned().is_none());
+            assert!(without.state_around_block().unwrap().is_none());
+        }
+        // The error JavaScript gets keeps the batch error that holds it
+        let error = WasmSdkError::from(BatchError::Refused(Box::new(BatchRefusal {
+            error: BatchDocumentEraseError::new(1).into(),
+            item_index: None,
+            receipt: Some(receipt(9)),
+            state_around_block: Some(Box::new(batch_pair())),
+        })));
+        let refusal = error.batch_error().unwrap().refusal().unwrap();
+        assert_eq!(
+            refusal.state_around_block_as_returned(),
+            Some(&batch_pair())
+        );
+    }
+
+    /// Read from JavaScript, a refused batch's pair has both sides with their blocks.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn should_hand_javascript_both_sides_of_a_refused_batchs_block() {
+        let get = |value: &JsValue, name: &str| js_sys::Reflect::get(value, &name.into()).unwrap();
+        let refused = |state_around_block| {
+            JsValue::from(WasmSdkError::from(BatchError::Refused(Box::new(
+                BatchRefusal {
+                    error: BatchDocumentEraseError::new(1).into(),
+                    item_index: None,
+                    receipt: Some(receipt(9)),
+                    state_around_block,
+                },
+            ))))
+        };
+        let refusal_of = |js: &JsValue| get(&get(js, "batchError"), "refusal");
+
+        // The nested exported properties, read as JavaScript reads them
+        let refusal = refusal_of(&refused(Some(Box::new(batch_pair()))));
+        let state = get(&refusal, "stateAroundBlock");
+        for (side, height) in [("before", 41u64), ("after", 42)] {
+            let side = get(&state, side);
+            assert_eq!(
+                get(&get(&side, "metadata"), "height"),
+                JsValue::from(height)
+            );
+            assert!(get(&side, "result").is_object());
+        }
+        assert_eq!(get(&get(&refusal, "receipt"), "code"), JsValue::from(9u32));
+
+        // A refused batch without a pair has none
+        assert!(get(&refusal_of(&refused(None)), "stateAroundBlock").is_undefined());
     }
 }

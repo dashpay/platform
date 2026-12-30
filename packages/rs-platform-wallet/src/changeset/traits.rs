@@ -393,6 +393,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// The wallet may have been removed from the manager since. The fork comes all the same, for
     /// whoever loads its rows next.
     ///
+    /// Which transactions go or stay and which coins come back is decided by
+    /// [`ChainForkPlanner`](crate::changeset::ChainForkPlanner), from what the store holds.
+    ///
     /// `Ok(Some(removed))` means the store follows the fork, and names every transaction it
     /// removed, the wallet's own list included: after a restart the wallet cannot name them.
     /// `Ok(None)` means this backend cannot follow forks and keeps the replaced blocks until a

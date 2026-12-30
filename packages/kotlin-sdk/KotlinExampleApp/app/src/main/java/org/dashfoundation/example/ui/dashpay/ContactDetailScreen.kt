@@ -78,7 +78,7 @@ import org.dashfoundation.example.util.toHex
 /**
  * One contact's detail — port of `ContactDetailView.swift`: profile header,
  * Send Dash (via [SendDashPayPaymentSheet]), Room-driven payment history
- * (refreshed through the durable `refreshDashPayPayments` path), and the
+ * (Rust stores it again for `refreshDashPayPayments`), and the
  * device-synced alias / note / hide controls backed by
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
@@ -220,7 +220,7 @@ fun ContactDetailScreen(
     // refreshPayments() no-ops until both `manager` and `walletId` are
     // non-null, and the Room identity emits null first (initialValue), so a
     // one-shot LaunchedEffect(Unit) runs the initial refresh too early, skips
-    // the durable refreshDashPayPayments load, and never retries once the
+    // the refreshDashPayPayments call, and never retries once the
     // wallet association arrives. Re-firing when they become available drives
     // the refresh at the right moment. (Keyed on `walletId != null` rather
     // than the ByteArray so an identity-row re-emit with the same wallet
@@ -412,7 +412,7 @@ fun ContactDetailScreen(
                 }
                 if (channelBroken) {
                     Text(
-                        "Payment channel broken — ask the contact to send a new request",
+                        "Payment channel broken — ask the contact to send you another request: Add Contact, Send Request, and Send again if it was sent already",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )

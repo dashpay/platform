@@ -341,8 +341,8 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         // Open a round and stage an (uncommitted) payment write.
         handler.beginChangeset(walletId: walletId)
         handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [
+            walletId: walletId,
+            entriesByOwner: [ownerId: [
                 DashPayPayment(
                     counterpartyId: counterpartyId,
                     amountDuffs: 1_000,
@@ -350,7 +350,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
                     status: .pending,
                     txid: "0011223344556677"
                 )
-            ]
+            ]]
         )
 
         // Backfill lands mid-round. It must defer: no breadcrumb written yet,

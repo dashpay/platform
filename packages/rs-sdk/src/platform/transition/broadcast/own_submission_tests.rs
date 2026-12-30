@@ -160,6 +160,7 @@ async fn should_not_know_a_transition_whose_outcome_it_never_learned() {
         metadata: None,
         state_before_block: None,
         transaction_receipt: None,
+        state_after_block: None,
     };
     answer(&sdk, &transition, Some(&settings), refused).await;
     for require in [AffectedState, ExecutionProved] {

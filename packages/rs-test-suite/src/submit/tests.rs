@@ -42,6 +42,7 @@ fn refused(code: u32, cause: Option<ConsensusError>) -> Error {
         message: "refused".into(),
         cause,
         receipt: None,
+        state_around_block: None,
     })
 }
 

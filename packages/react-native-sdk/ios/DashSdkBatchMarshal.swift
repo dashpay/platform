@@ -321,6 +321,15 @@ enum DashSdkBatchMarshal {
         }
     }
 
+    /// `RefusalStateAroundBlock` of `src/types.ts`: each side as the state
+    /// before a block crosses (`BatchStateBeforeBlock`).
+    static func refusalStateAroundBlock(_ state: RefusalStateAroundBlock) -> [String: Any] {
+        [
+            "before": stateBeforeBlock(state.before),
+            "after": stateBeforeBlock(state.after),
+        ]
+    }
+
     /// `BatchIdentityStateBeforeBlock` of `src/tokens.ts`.
     private static func identityStateBeforeBlock(_ identity: IdentityStateBeforeBlock) -> [String: Any] {
         [
