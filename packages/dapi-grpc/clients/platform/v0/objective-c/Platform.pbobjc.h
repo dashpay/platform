@@ -140,6 +140,10 @@ CF_EXTERN_C_BEGIN
 @class GetContractFeeShareHoldingRequest_GetContractFeeShareHoldingRequestV0;
 @class GetContractFeeShareHoldingResponse_ContractFeeShareHoldingState;
 @class GetContractFeeShareHoldingResponse_GetContractFeeShareHoldingResponseV0;
+@class GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0;
+@class GetContractFeeShareOffersResponse_ContractFeeShareOffer;
+@class GetContractFeeShareOffersResponse_ContractFeeShareOffers;
+@class GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0;
 @class GetContractGroupInfoRequest_GetContractGroupInfoRequestV0;
 @class GetContractGroupInfoResponse_ContractGroupInfo;
 @class GetContractGroupInfoResponse_GetContractGroupInfoResponseV0;
@@ -5543,6 +5547,160 @@ GPB_FINAL @interface GetContractFeeShareHoldersResponse_GetContractFeeShareHolde
  * Clears whatever value was set for the oneof 'result'.
  **/
 void GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0_ClearResultOneOfCase(GetContractFeeShareHoldersResponse_GetContractFeeShareHoldersResponseV0 *message);
+
+#pragma mark - GetContractFeeShareOffersRequest
+
+typedef GPB_ENUM(GetContractFeeShareOffersRequest_FieldNumber) {
+  GetContractFeeShareOffersRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareOffersRequest_Version_OneOfCase) {
+  GetContractFeeShareOffersRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareOffersRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareOffersRequest : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareOffersRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareOffersRequest_ClearVersionOneOfCase(GetContractFeeShareOffersRequest *message);
+
+#pragma mark - GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0
+
+typedef GPB_ENUM(GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber) {
+  GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_ContractId = 1,
+  GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_StartAfter = 2,
+  GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_Limit = 3,
+  GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0_FieldNumber_Prove = 4,
+};
+
+GPB_FINAL @interface GetContractFeeShareOffersRequest_GetContractFeeShareOffersRequestV0 : GPBMessage
+
+/** The 32-byte id of the data contract */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+/** Continue after this seller id; unset for the first page */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+/** At most this many offers, from 1 to the most */
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+/**
+ * elements a query returns, which is also what an
+ * unset limit asks for
+ **/
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_FieldNumber) {
+  GetContractFeeShareOffersResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_Version_OneOfCase) {
+  GetContractFeeShareOffersResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareOffersResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareOffersResponse : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareOffersResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetContractFeeShareOffersResponse_ClearVersionOneOfCase(GetContractFeeShareOffersResponse *message);
+
+#pragma mark - GetContractFeeShareOffersResponse_ContractFeeShareOffer
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber) {
+  GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_SellerId = 1,
+  GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_Shares = 2,
+  GetContractFeeShareOffersResponse_ContractFeeShareOffer_FieldNumber_PricePerShare = 3,
+};
+
+/**
+ * One identity's open offer of fee shares for sale. A seller has at most one
+ **/
+GPB_FINAL @interface GetContractFeeShareOffersResponse_ContractFeeShareOffer : GPBMessage
+
+/** The 32-byte id of the identity that offers the shares */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *sellerId;
+
+/** How many of its shares it offers */
+@property(nonatomic, readwrite) uint32_t shares;
+
+/** The credits a buyer pays for one share */
+@property(nonatomic, readwrite) uint64_t pricePerShare;
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse_ContractFeeShareOffers
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_ContractFeeShareOffers_FieldNumber) {
+  GetContractFeeShareOffersResponse_ContractFeeShareOffers_FieldNumber_OffersArray = 1,
+};
+
+GPB_FINAL @interface GetContractFeeShareOffersResponse_ContractFeeShareOffers : GPBMessage
+
+/** In seller id order, the only order the offers are stored in: there */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetContractFeeShareOffersResponse_ContractFeeShareOffer*> *offersArray;
+/** The number of items in @c offersArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger offersArray_Count;
+
+@end
+
+#pragma mark - GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber) {
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Offers = 1,
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Proof = 2,
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_Result_OneOfCase) {
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_Result_OneOfCase_Offers = 1,
+  GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_Result_OneOfCase resultOneOfCase;
+
+/** The page of offers */
+@property(nonatomic, readwrite, strong, null_resettable) GetContractFeeShareOffersResponse_ContractFeeShareOffers *offers;
+
+/** Cryptographic proof of the page, if requested */
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0_ClearResultOneOfCase(GetContractFeeShareOffersResponse_GetContractFeeShareOffersResponseV0 *message);
 
 #pragma mark - GetContractGroupsForContractRequest
 

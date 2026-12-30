@@ -10,6 +10,7 @@ use dapi_grpc::platform::v0::get_contract_document_removals_request::{
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
 use dapi_grpc::platform::v0::get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0;
 use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_offers_request::GetContractFeeShareOffersRequestV0;
 use dapi_grpc::platform::v0::get_contract_moderation_status_request::GetContractModerationStatusRequestV0;
 use dapi_grpc::platform::v0::get_private_document_entries_request::GetPrivateDocumentEntriesRequestV0;
 use dapi_grpc::platform::v0::get_token_perpetual_distribution_last_claim_request::{
@@ -18,12 +19,12 @@ use dapi_grpc::platform::v0::get_token_perpetual_distribution_last_claim_request
 use dapi_grpc::platform::v0::{
     get_contract_document_removals_request, get_contract_fee_pots_request,
     get_contract_fee_share_holders_request, get_contract_fee_share_holding_request,
-    get_contract_moderation_status_request, get_private_document_entries_request,
-    get_token_perpetual_distribution_last_claim_request, ContractModerationList,
-    GetContractDocumentRemovalsRequest, GetContractFeePotsRequest,
+    get_contract_fee_share_offers_request, get_contract_moderation_status_request,
+    get_private_document_entries_request, get_token_perpetual_distribution_last_claim_request,
+    ContractModerationList, GetContractDocumentRemovalsRequest, GetContractFeePotsRequest,
     GetContractFeeShareHoldersRequest, GetContractFeeShareHoldingRequest,
-    GetContractModerationStatusRequest, GetPrivateDocumentEntriesRequest,
-    GetTokenPerpetualDistributionLastClaimRequest,
+    GetContractFeeShareOffersRequest, GetContractModerationStatusRequest,
+    GetPrivateDocumentEntriesRequest, GetTokenPerpetualDistributionLastClaimRequest,
 };
 use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -126,6 +127,24 @@ fn should_cache_the_contract_a_query_reads_from_a_cold_cache() {
                 };
                 platform
                     .query_contract_fee_share_holders(request, &state, version)
+                    .expect("expected the query to run");
+            }),
+        ),
+        (
+            "getContractFeeShareOffers",
+            Box::new(|| {
+                let request = GetContractFeeShareOffersRequest {
+                    version: Some(get_contract_fee_share_offers_request::Version::V0(
+                        GetContractFeeShareOffersRequestV0 {
+                            contract_id: id.to_vec(),
+                            start_after: None,
+                            limit: None,
+                            prove: false,
+                        },
+                    )),
+                };
+                platform
+                    .query_contract_fee_share_offers(request, &state, version)
                     .expect("expected the query to run");
             }),
         ),

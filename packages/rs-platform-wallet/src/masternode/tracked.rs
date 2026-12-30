@@ -1,11 +1,11 @@
 //! Tracked masternodes: nodes the user follows that belong to NO wallet.
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dash_sdk::platform::Fetch;
 use dashcore::transaction::special_transaction::provider_registration::ProviderMasternodeType;
 use dashcore::transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, Network, OutPoint, Transaction};
@@ -920,9 +920,7 @@ impl TrackedMasternodes {
         display.reverse();
         let mut first_error: Option<PlatformWalletError> = None;
 
-        match Identity::fetch_with_metadata(self.sdk.as_ref(), Identifier::from(display), None)
-            .await
-        {
+        match fetch_large_identity(self.sdk.as_ref(), Identifier::from(display), None).await {
             Ok((Some(identity), metadata)) => {
                 let rule = PayoutRule::fetch(self.sdk.as_ref(), metadata.protocol_version).await;
                 snapshot
@@ -947,9 +945,14 @@ impl TrackedMasternodes {
                 .as_ref()
                 .map(|r| r.operator_public_key));
         if let Some(operator_key) = operator_key {
-            match first_operator_identity(operator_identity_ids(&display, &operator_key), |id| {
-                Identity::fetch(self.sdk.as_ref(), id)
-            })
+            match first_operator_identity(
+                operator_identity_ids(&display, &operator_key),
+                |id| async move {
+                    fetch_large_identity(self.sdk.as_ref(), id, None)
+                        .await
+                        .map(|(identity, _)| identity)
+                },
+            )
             .await
             {
                 Ok(Some(identity)) => {

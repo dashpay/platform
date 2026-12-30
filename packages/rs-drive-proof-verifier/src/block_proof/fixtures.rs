@@ -23,10 +23,12 @@ use dapi_grpc::platform::v0::ResponseMetadata;
 use dapi_grpc::platform::v0::{Proof, TenderdashBlockProof, TenderdashTransactionProof};
 use dapi_grpc::Message;
 use dpp::bls::SecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tenderdash_abci::proto::types::{CanonicalBlockId, CanonicalPartSetHeader};
 #[cfg(test)]
@@ -111,12 +113,14 @@ pub fn quorum_public_key(quorum_hash: [u8; 32]) -> [u8; 48] {
     secret_key(&quorum_hash).public_key().to_bytes()
 }
 
-/// A provider that knows the test quorum [`QUORUM_HASH`] and records the Core heights
-/// reported to it as verified.
+/// A provider that knows the test quorum [`QUORUM_HASH`], records the Core heights reported
+/// to it as verified, and keeps the contracts registered with it.
 pub struct TestQuorum {
     public_key: [u8; 48],
     /// The quorum type, quorum hash and Core height of each verified signature.
     pub verified: Mutex<Vec<(u32, [u8; 32], u32)>>,
+    /// The contracts registered with the provider, which it resolves afterwards.
+    contracts: Mutex<BTreeMap<Identifier, Arc<DataContract>>>,
 }
 
 impl TestQuorum {
@@ -125,6 +129,7 @@ impl TestQuorum {
         Self {
             public_key: quorum_public_key(QUORUM_HASH),
             verified: Mutex::new(Vec::new()),
+            contracts: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -133,6 +138,7 @@ impl TestQuorum {
         Self {
             public_key: quorum_public_key([9; 32]),
             verified: Mutex::new(Vec::new()),
+            contracts: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -146,10 +152,26 @@ impl Default for TestQuorum {
 impl ContextProvider for TestQuorum {
     fn get_data_contract(
         &self,
-        _: &Identifier,
+        id: &Identifier,
         _: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        Ok(None)
+        Ok(self
+            .contracts
+            .lock()
+            .ok()
+            .and_then(|contracts| contracts.get(id).cloned()))
+    }
+
+    /// Keeps `contract`, unless a contract of a higher version is held under its id.
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        if let Ok(mut contracts) = self.contracts.lock() {
+            let newer_is_held = contracts
+                .get(&contract.id())
+                .is_some_and(|held| held.version() > contract.version());
+            if !newer_is_held {
+                contracts.insert(contract.id(), contract);
+            }
+        }
     }
 
     fn get_token_configuration(

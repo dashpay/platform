@@ -101,6 +101,8 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V2: DriveContractMethodVersions =
             prove_contract_fee_share_holding_state: None,
             fetch_contract_fee_share_holders: None,
             prove_contract_fee_share_holders: None,
+            fetch_contract_fee_share_offers: None,
+            prove_contract_fee_share_offers: None,
             fetch_contract_fee_share_offer: None,
             set_contract_fee_share_offer: None,
             remove_contract_fee_share_offer: None,

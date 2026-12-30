@@ -143,8 +143,8 @@ pub unsafe extern "C" fn platform_wallet_resolve_dpns_name(
 /// each entry's `label` C-string) by calling
 /// [`dpns_search_results_free`].
 ///
-/// `limit` is an advisory cap; pass `0` to defer to the SDK's
-/// default. The SDK currently caps the response at 100 documents.
+/// `limit` is the most results to return; pass `0` to take the SDK's
+/// default, currently 10. A limit above 100 is refused by the query.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_search_dpns_names(
     wallet_handle: Handle,

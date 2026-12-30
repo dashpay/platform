@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use dpp::data_contract::config::fee_shares::ContractFeeShareOffer;
 use dpp::{
     contract_group::{ContractGroupMember, ContractGroupMembership, ContractGroupRegistration},
     data_contract::{
@@ -880,4 +881,80 @@ fn public_notes_are_quoted() {
     let details = transitions[0].details.as_deref().unwrap();
     assert_eq!(details.lines().count(), 1);
     assert!(!details.contains('\0'), "{details}");
+}
+
+/// A fee share item shows every field it has in the typed columns, so nothing is left for the
+/// details and the row is complete: what the user approves is what the item does.
+#[test]
+fn should_summarize_each_fee_share_item_whole() {
+    let contract_id = Identifier::from(CONTRACT);
+    let transition = batch(vec![
+        BatchedTransition::Share(ShareTransition::new_transfer(
+            contract_id,
+            1,
+            Identifier::from(RECIPIENT),
+            250_000,
+        )),
+        BatchedTransition::Share(ShareTransition::new_set_price(
+            contract_id,
+            2,
+            Some(ContractFeeShareOffer {
+                shares: 200_000,
+                price_per_share: 1_000,
+            }),
+        )),
+        BatchedTransition::Share(ShareTransition::new_set_price(contract_id, 3, None)),
+        BatchedTransition::Share(ShareTransition::new_purchase(
+            contract_id,
+            4,
+            Identifier::from(RECIPIENT),
+            50_000,
+            60_000_000,
+        )),
+    ]);
+    let summary = summarize_bytes(&transition);
+    assert_eq!(summary.owner_id, Some(Identifier::from(OWNER)));
+    assert!(summary.is_complete());
+
+    let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
+        panic!("expected a batch");
+    };
+    let [transfer, offer, withdrawal, purchase] = transitions.as_slice() else {
+        panic!("expected four rows, got {transitions:?}");
+    };
+    for row in &transitions {
+        assert_eq!(row.data_contract_id, contract_id);
+        assert_eq!(row.target, BatchedTransitionTarget::FeeShares);
+        assert_eq!(row.details, None);
+        assert!(row.is_complete());
+    }
+
+    // The shares, to whom.
+    assert_eq!(transfer.action, "Transfer");
+    assert_eq!(transfer.token_count, Some(250_000));
+    assert_eq!(transfer.recipient_id, Some(Identifier::from(RECIPIENT)));
+    assert_eq!(transfer.amount, None);
+
+    // The shares offered, and the price of one.
+    assert_eq!(offer.action, "SetPrice");
+    assert_eq!(offer.token_count, Some(200_000));
+    assert_eq!(offer.amount, Some(1_000));
+    assert_eq!(offer.recipient_id, None);
+
+    // A `setPrice` without an offer is told apart from one at no price: it withdraws.
+    assert_eq!(withdrawal.action, "WithdrawOffer");
+    assert_eq!(
+        (
+            withdrawal.token_count,
+            withdrawal.amount,
+            withdrawal.recipient_id
+        ),
+        (None, None, None)
+    );
+
+    // The shares, from whom, and the most the signer agrees to pay in all.
+    assert_eq!(purchase.action, "Purchase");
+    assert_eq!(purchase.token_count, Some(50_000));
+    assert_eq!(purchase.amount, Some(60_000_000));
+    assert_eq!(purchase.recipient_id, Some(Identifier::from(RECIPIENT)));
 }

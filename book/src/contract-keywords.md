@@ -107,6 +107,7 @@ Every key a contract can write, grouped by where it goes. **Since** is the proto
 | `moderators.maxAddedModerators` | 0 to 15, default 0 | How many members the seated leader may add after the election. | 14 | [Elected Moderation](data-model/contract-moderation.md#elected-moderation) |
 | `moderators.ownerProtected` | boolean, default `false` | Protects the contract owner from the seated team. | 14 | [Elected Moderation](data-model/contract-moderation.md#elected-moderation) |
 | `roles` | object: role name → a role | Shared roles (config version 3), each a lookup in the grammar of `ownerRefersTo` with its own `$formatVersion`, that document types' `permissions` name as `@<name>`. | 16 | [config.roles](contract-keywords/permissions.md#configroles) |
+| `feeShares` | object: `total`, `lockedUntil`, `allocations` | Divides the owner pot into up to 1,000,000 shares held by identities (config version 3). Declared once, never changed. | 16 | [feeShares](contract-keywords/contract-config.md#feeshares) · [Fee Shares](data-model/fee-shares.md) |
 
 ### Document type
 
@@ -230,7 +231,7 @@ A typed array's element (`items`) takes `type` (the `identifier` and `bytes` sho
 | `tokenCost.<action>.gasFeesPaidBy` | `0` the signer (wire name `DocumentOwner`, default), `1` contract owner, `2` prefer contract owner | Who the contract owner offers to have pay the gas. Accepted from 9, acted on from 14. | 14 | [gasFeesPaidBy](contract-keywords/token-cost.md#who-pays-the-gas-gasfeespaidby) · [Fees](fees/overview.md#gas-paid-by-the-contract-owner) |
 | `tokenCost.<action>.optional` | boolean, default `false` | A transition may skip the token and pay in credits. | 14 | [Optional costs](contract-keywords/token-cost.md#optional-costs) · [Fees](fees/overview.md#optional-token-costs) |
 | `actionFees.pricing` | `"feeMultiplier"` (default), `"fixed"` | Whether the amounts scale with the epoch's fee multiplier. | 14 | [Action Fees](contract-keywords/action-fees.md#how-it-works) |
-| `actionFees.<action>.owner` | credits | Paid into the contract owner's pot. | 14 | [The pots and the claim](contract-keywords/action-fees.md#the-pots-and-the-claim) |
+| `actionFees.<action>.owner` | credits | Paid into the contract's owner pot, which the contract owner claims, or the holders of its [fee shares](data-model/fee-shares.md). | 14 | [The pots and the claim](contract-keywords/action-fees.md#the-pots-and-the-claim) |
 | `actionFees.<action>.moderators` | credits | Paid into the moderators' pot. Needs `moderation`. | 14 | [The pots and the claim](contract-keywords/action-fees.md#the-pots-and-the-claim) · [Fee Pots](data-model/contract-moderation.md#fee-pots-and-the-claim) |
 
 ### propertyConstraints

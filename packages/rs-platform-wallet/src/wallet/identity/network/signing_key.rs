@@ -14,7 +14,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
@@ -352,6 +352,37 @@ fn automatic_credit_signing_key<'a>(
     purposes: &[Purpose],
     stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    usable_signing_key_of_purposes(
+        identity,
+        signer,
+        purposes,
+        &CREDIT_SIGNING_LEVELS,
+        &PLATFORM_SIGNING_KEY_TYPES,
+        SigningScope::NonBatch,
+        stopped,
+    )
+}
+
+/// The automatic choice among the keys of several purposes, in the order of `purposes`: the
+/// key [`usable_signing_key`] gives for the first purpose that has one the signer can sign
+/// with.
+///
+/// A key of a type in `stopped` is refused by the network while its switch is on, so it is
+/// the choice only when no key of another type can sign, of any of the purposes: a working
+/// key of a later purpose signs before a stopped key of an earlier one. Among keys that work,
+/// the earlier purpose wins.
+///
+/// `Ok(None)` when no key qualifies, and the signer's refusal when keys qualify and it holds
+/// none of them.
+pub(super) fn usable_signing_key_of_purposes<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    purposes: &[Purpose],
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+    scope: SigningScope<'_>,
+    stopped: &StoppedKeyTypes,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     let mut unavailable = None;
     let mut of_a_stopped_type = None;
     for &purpose in purposes {
@@ -359,9 +390,9 @@ fn automatic_credit_signing_key<'a>(
             identity,
             signer,
             purpose,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
+            security_levels,
+            key_types,
+            scope,
             stopped,
         ) {
             Ok(Some(key)) if stopped.contains(key.key_type()) => {

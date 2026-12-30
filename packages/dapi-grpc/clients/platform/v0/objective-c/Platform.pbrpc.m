@@ -718,6 +718,42 @@
              responseClass:[GetContractFeeShareHoldersResponse class]];
 }
 
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetContractFeeShareOffersWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getContractFeeShareOffers"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetContractFeeShareOffersResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareOffersWithMessage:(GetContractFeeShareOffersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getContractFeeShareOffers"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetContractFeeShareOffersResponse class]];
+}
+
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)
 
 - (void)getDocumentHistoryWithRequest:(GetDocumentHistoryRequest *)request handler:(void(^)(GetDocumentHistoryResponse *_Nullable response, NSError *_Nullable error))handler{

@@ -16,6 +16,7 @@ use dapi_grpc::platform::v0::get_contract_execution_request::{
 use dapi_grpc::platform::v0::get_contract_fee_pots_request::GetContractFeePotsRequestV0;
 use dapi_grpc::platform::v0::get_contract_fee_share_holders_request::GetContractFeeShareHoldersRequestV0;
 use dapi_grpc::platform::v0::get_contract_fee_share_holding_request::GetContractFeeShareHoldingRequestV0;
+use dapi_grpc::platform::v0::get_contract_fee_share_offers_request::GetContractFeeShareOffersRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_info_request::GetContractGroupInfoRequestV0;
 use dapi_grpc::platform::v0::get_contract_group_members_request::{
     get_contract_group_members_request_v0, ContractMembersQuery, DocumentTypeMembersQuery,
@@ -471,6 +472,18 @@ async fn should_answer_every_query_added_in_5_2_without_a_retryable_status_at_pr
             .await
             .map(|_| ());
         refusals.push(("contract fee share holders", prove, holders, "not active"));
+        let offers = client
+            .get_contract_fee_share_offers(wire::GetContractFeeShareOffersRequest::from(
+                GetContractFeeShareOffersRequestV0 {
+                    contract_id: contract_id.to_vec(),
+                    start_after: None,
+                    limit: None,
+                    prove,
+                },
+            ))
+            .await
+            .map(|_| ());
+        refusals.push(("contract fee share offers", prove, offers, "not active"));
     }
     server.abort();
     for (name, prove, result, reason) in refusals {

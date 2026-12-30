@@ -38,7 +38,8 @@ use dapi_grpc::platform::v0::{
     GetContractExecutionRequest, GetContractExecutionResponse, GetContractFeePotsRequest,
     GetContractFeePotsResponse, GetContractFeeShareHoldersRequest,
     GetContractFeeShareHoldersResponse, GetContractFeeShareHoldingRequest,
-    GetContractFeeShareHoldingResponse, GetContractGroupInfoRequest, GetContractGroupInfoResponse,
+    GetContractFeeShareHoldingResponse, GetContractFeeShareOffersRequest,
+    GetContractFeeShareOffersResponse, GetContractGroupInfoRequest, GetContractGroupInfoResponse,
     GetContractGroupMembersRequest, GetContractGroupMembersResponse,
     GetContractGroupsForContractRequest, GetContractGroupsForContractResponse,
     GetContractModerationActionCountsRequest, GetContractModerationActionCountsResponse,
@@ -597,6 +598,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_contract_fee_share_holders,
             "get_contract_fee_share_holders",
+        )
+        .await
+    }
+
+    async fn get_contract_fee_share_offers(
+        &self,
+        request: Request<GetContractFeeShareOffersRequest>,
+    ) -> Result<Response<GetContractFeeShareOffersResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_contract_fee_share_offers,
+            "get_contract_fee_share_offers",
         )
         .await
     }

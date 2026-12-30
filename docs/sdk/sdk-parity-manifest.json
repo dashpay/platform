@@ -97,6 +97,10 @@
     "platform_address_wallet_derive_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_wallet_manager_discover_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop_create": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+    "platform_wallet_p2pqkh_discovery_stop_destroy": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
     "platform_address_wallet_transfer_typed_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/transfer.rs",
     "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
@@ -4832,13 +4836,13 @@
           "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest, the selected notes' nullifiers) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
         },
         "kotlin": {
-          "sdk": "supported",
+          "sdk": "partial",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out) for ShieldedSpendAmount.Exact or SweepAll, shieldedPlanWithdrawal plans a withdrawal priced for its Core address's script (the generic planner assumes P2PKH) through the plan_withdrawal export as Swift's does, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures; a zero amount or withdrawal rate on a plan spend is left to Rust. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp does not plan its shielded spends, like SwiftExampleApp."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out; not the selected notes' nullifiers, which only Swift's plan carries) for ShieldedSpendAmount.Exact or SweepAll, shieldedPlanWithdrawal plans a withdrawal priced for its Core address's script (the generic planner assumes P2PKH) through the plan_withdrawal export as Swift's does, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures; a zero amount or withdrawal rate on a plan spend is left to Rust. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp does not plan its shielded spends, like SwiftExampleApp."
         }
       },
       "verification": [
@@ -6583,6 +6587,70 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/util/OwnPlatformAddressesTest.kt",
           "id": "should show the post-quantum address with the classical one retired",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests 'org.dashfoundation.example.util.OwnPlatformAddressesTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.discover_p2pqkh",
+      "title": "Find every post-quantum (P2PQKH) Platform address of a wallet in one call: derive what is missing and sync until nothing is",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_manager_discover_p2pqkh_addresses",
+        "platform_wallet_p2pqkh_discovery_stop_create",
+        "platform_wallet_p2pqkh_discovery_stop",
+        "platform_wallet_p2pqkh_discovery_stop_destroy"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets",
+        "platform_p2pqkh_addresses",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The C exports exist (platform_wallet_manager_discover_p2pqkh_addresses, platform_wallet_p2pqkh_discovery_stop_create, platform_wallet_p2pqkh_discovery_stop, platform_wallet_p2pqkh_discovery_stop_destroy) and the Swift SDK does not wrap them yet. SwiftExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesView. The wrapper and the calls at restore and at unlock are the next pull request of the series."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "rs-unified-sdk-jni exports P2pqkhNative.discover and the three P2pqkhNative.discoveryStop functions (platform_address_p2pqkh.rs) and the Kotlin SDK declares and wraps neither yet. KotlinExampleApp still finds further addresses only when the user taps Derive Missing Addresses in PostQuantumAddressesScreen. The wrapper and the calls at restore and at unlock follow the Swift pull request of the series."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/scan_model_tests/discovery.rs",
+          "id": "should_find_every_used_address_of_a_restored_wallet_in_one_search",
+          "command": "RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib scan_model_tests::discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/scan_model_tests/discovery.rs",
+          "id": "should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there",
+          "command": "RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib scan_model_tests::discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh_discovery.rs",
+          "id": "should_derive_what_the_wallet_lacks_from_the_resolved_seed_and_say_how_it_ended",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh_discovery",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/platform_address_p2pqkh.rs",
+          "id": "should_name_the_discovery_fields_kotlin_reads_and_number_its_end",
+          "command": "cargo test -p rs-unified-sdk-jni --lib platform_address_p2pqkh",
           "covers_restart": false
         }
       ]

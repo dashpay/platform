@@ -14,6 +14,7 @@ pub mod broadcast_request;
 pub mod checked_identity_create;
 pub mod contract_fee_claim;
 pub mod contract_user_moderation;
+pub mod fee_shares;
 #[cfg(feature = "shielded")]
 pub mod identity_create_from_shielded_pool;
 pub mod identity_intent;

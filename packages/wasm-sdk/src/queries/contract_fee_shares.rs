@@ -1,6 +1,7 @@
 //! The fee shares of a data contract: what one identity holds of them, with what says what that
-//! is owed (`getContractFeeShareHolding`), and who holds them, paged
-//! (`getContractFeeShareHolders`).
+//! is owed (`getContractFeeShareHolding`), who holds them, paged
+//! (`getContractFeeShareHolders`), and which of them are offered for sale, paged
+//! (`getContractFeeShareOffers`) or for one seller (`getContractFeeShareOffer`).
 
 use crate::error::WasmSdkError;
 use crate::queries::utils::deserialize_required_query_with_identifiers;
@@ -8,8 +9,9 @@ use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::contract_fee_shares::{
-    ContractFeeShareHolders, ContractFeeShareHoldersPageQuery, ContractFeeShareHolding,
-    ContractFeeShareHoldingQuery, ContractFeeShareHoldingState,
+    offer_of_seller, ContractFeeShareHolders, ContractFeeShareHoldersPageQuery,
+    ContractFeeShareHolding, ContractFeeShareHoldingQuery, ContractFeeShareHoldingState,
+    ContractFeeShareOffer, ContractFeeShareOffers, ContractFeeShareOffersPageQuery,
 };
 use dash_sdk::platform::{Fetch, FetchMany, Identifier};
 use js_sys::{Array, BigInt, Object, Reflect};
@@ -87,6 +89,49 @@ export interface ContractFeeShareHoldersPage {
   holders: ContractFeeShareHolder[];
   nextStartAfter?: string;
 }
+
+/** Query parameters for one page of the open offers of a contract's fee shares for sale. */
+export interface ContractFeeShareOffersQuery {
+  /** The contract. */
+  contractId: IdentifierLike;
+  /** Continue after this seller; omit for the first page. Use the page's `nextStartAfter`. */
+  startAfter?: IdentifierLike;
+  /**
+   * Maximum number of offers to return, 1 to 100.
+   * @default 100
+   */
+  limit?: number;
+}
+
+/** Query parameters for one seller's open offer of a contract's fee shares. */
+export interface ContractFeeShareOfferQuery {
+  /** The contract. */
+  contractId: IdentifierLike;
+  /** The identity whose offer is asked for. It need not hold shares. */
+  sellerId: IdentifierLike;
+}
+
+/** One identity's open offer of fee shares for sale. A seller has at most one. */
+export interface ContractFeeShareOpenOffer {
+  /** The identity that offers the shares, base58. */
+  sellerId: string;
+  /** How many of its shares it offers. */
+  shares: number;
+  /** The credits a buyer pays for one share. */
+  pricePerShare: bigint;
+}
+
+/**
+ * One page of the open offers of a contract's fee shares, in seller id order: the only order
+ * the offers are stored in. No page is sorted by price, so the cheapest offer is found by
+ * reading every page. `nextStartAfter` is the cursor of the next page and is absent when this
+ * page holds fewer offers than the limit, which makes it the last one. A contract that declares
+ * no fee shares, and one nobody sells shares of, have an empty page.
+ */
+export interface ContractFeeShareOffersPage {
+  offers: ContractFeeShareOpenOffer[];
+  nextStartAfter?: string;
+}
 "#;
 
 #[wasm_bindgen]
@@ -96,6 +141,12 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "ContractFeeShareHoldersQuery")]
     pub type ContractFeeShareHoldersQueryJs;
+
+    #[wasm_bindgen(typescript_type = "ContractFeeShareOffersQuery")]
+    pub type ContractFeeShareOffersQueryJs;
+
+    #[wasm_bindgen(typescript_type = "ContractFeeShareOfferQuery")]
+    pub type ContractFeeShareOfferQueryJs;
 }
 
 #[derive(Deserialize)]
@@ -154,6 +205,67 @@ fn parse_holders_query(
         page_query = page_query.with_limit(limit);
     }
     Ok(page_query)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContractFeeShareOffersQueryInput {
+    contract_id: IdentifierWasm,
+    #[serde(default)]
+    start_after: Option<IdentifierWasm>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContractFeeShareOfferQueryInput {
+    contract_id: IdentifierWasm,
+    seller_id: IdentifierWasm,
+}
+
+fn parse_offers_query(
+    query: ContractFeeShareOffersQueryJs,
+    platform_version: &PlatformVersion,
+) -> Result<ContractFeeShareOffersPageQuery, WasmSdkError> {
+    let input: ContractFeeShareOffersQueryInput = deserialize_required_query_with_identifiers(
+        query,
+        "Query object is required",
+        "contract fee share offers query",
+        &[&["contractId"], &["startAfter"]],
+        &[],
+    )?;
+    let mut page_query =
+        ContractFeeShareOffersPageQuery::new(input.contract_id.into(), platform_version);
+    if let Some(start_after) = input.start_after {
+        page_query = page_query.with_start_after(Identifier::from(start_after));
+    }
+    if let Some(limit) = input.limit {
+        let limit = u16::try_from(limit).map_err(|_| {
+            WasmSdkError::invalid_argument(format!("limit {limit} exceeds maximum of {}", u16::MAX))
+        })?;
+        page_query = page_query.with_limit(limit);
+    }
+    Ok(page_query)
+}
+
+/// The query of one seller's offer and the seller it names: the page of one the Rust SDK reads
+/// a single offer through.
+fn parse_offer_query(
+    query: ContractFeeShareOfferQueryJs,
+) -> Result<(ContractFeeShareOffersPageQuery, Identifier), WasmSdkError> {
+    let input: ContractFeeShareOfferQueryInput = deserialize_required_query_with_identifiers(
+        query,
+        "Query object is required",
+        "contract fee share offer query",
+        &[&["contractId"], &["sellerId"]],
+        &[],
+    )?;
+    let seller_id = Identifier::from(input.seller_id);
+    Ok((
+        ContractFeeShareOffersPageQuery::of_seller(input.contract_id.into(), seller_id),
+        seller_id,
+    ))
 }
 
 fn set(target: &Object, key: &str, value: JsValue) -> Result<(), WasmSdkError> {
@@ -311,6 +423,60 @@ fn holders_to_js(
     Ok(result.into())
 }
 
+fn offer_to_js(
+    seller_id: &Identifier,
+    offer: &ContractFeeShareOffer,
+) -> Result<JsValue, WasmSdkError> {
+    let result = Object::new();
+    set(
+        &result,
+        "sellerId",
+        JsValue::from_str(&IdentifierWasm::from(*seller_id).to_base58()),
+    )?;
+    set(&result, "shares", JsValue::from(offer.shares))?;
+    set(
+        &result,
+        "pricePerShare",
+        BigInt::from(offer.price_per_share).into(),
+    )?;
+    Ok(result.into())
+}
+
+/// A page of offers in the order it came in, the sellers'. Nothing is sorted here.
+fn offers_to_js(
+    page: ContractFeeShareOffers,
+    query: &ContractFeeShareOffersPageQuery,
+) -> Result<JsValue, WasmSdkError> {
+    let result = Object::new();
+    let offers = Array::new();
+    for (seller_id, offer) in &page {
+        let Some(offer) = offer else {
+            continue;
+        };
+        offers.push(&offer_to_js(seller_id, offer)?);
+    }
+    set(&result, "offers", offers.into())?;
+    // A page shorter than the limit is the last one, so it carries no cursor.
+    if let Some(start_after) = query.after(&page).and_then(|next| next.query.start_after) {
+        set(
+            &result,
+            "nextStartAfter",
+            JsValue::from_str(&IdentifierWasm::from(start_after).to_base58()),
+        )?;
+    }
+    Ok(result.into())
+}
+
+/// The offer of `seller_id` in the page read for it, undefined when the seller has none.
+fn offer_of_seller_to_js(
+    page: &ContractFeeShareOffers,
+    seller_id: &Identifier,
+) -> Result<JsValue, WasmSdkError> {
+    offer_of_seller(page, seller_id).map_or(Ok(JsValue::UNDEFINED), |offer| {
+        offer_to_js(seller_id, &offer)
+    })
+}
+
 #[wasm_bindgen]
 impl WasmSdk {
     /// What one identity holds of a contract's fee shares, with the credits in the contract's
@@ -392,6 +558,99 @@ impl WasmSdk {
                 .await?;
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
             holders_to_js(page, &query)?,
+            metadata,
+            proof,
+        ))
+    }
+
+    /// One page of the open offers of a contract's fee shares for sale (protocol version 16),
+    /// in seller id order: the offers are stored under their sellers and in no order of their
+    /// prices, so a page is not sorted by price and the cheapest offer is found by reading
+    /// every page. Pass the page's `nextStartAfter` as the next query's `startAfter`; a page
+    /// without one is the last. A contract that declares no fee shares has an empty page.
+    ///
+    /// # Example
+    /// ```javascript
+    /// let page = await sdk.getContractFeeShareOffers({ contractId, limit: 50 });
+    /// const offers = [...page.offers];
+    /// while (page.nextStartAfter) {
+    ///   page = await sdk.getContractFeeShareOffers({ contractId, limit: 50, startAfter: page.nextStartAfter });
+    ///   offers.push(...page.offers);
+    /// }
+    /// offers.sort((a, b) => (a.pricePerShare < b.pricePerShare ? -1 : 1));
+    /// ```
+    #[wasm_bindgen(
+        js_name = "getContractFeeShareOffers",
+        unchecked_return_type = "ContractFeeShareOffersPage"
+    )]
+    pub async fn get_contract_fee_share_offers(
+        &self,
+        query: ContractFeeShareOffersQueryJs,
+    ) -> Result<JsValue, WasmSdkError> {
+        let query = parse_offers_query(query, self.inner_sdk().version())?;
+        let page = ContractFeeShareOffer::fetch_many(self.as_ref(), query).await?;
+        offers_to_js(page, &query)
+    }
+
+    /// One page of the open offers of a contract's fee shares together with its proof and
+    /// metadata.
+    #[wasm_bindgen(
+        js_name = "getContractFeeShareOffersWithProofInfo",
+        unchecked_return_type = "ProofMetadataResponseTyped<ContractFeeShareOffersPage>"
+    )]
+    pub async fn get_contract_fee_share_offers_with_proof_info(
+        &self,
+        query: ContractFeeShareOffersQueryJs,
+    ) -> Result<ProofMetadataResponseWasm, WasmSdkError> {
+        let query = parse_offers_query(query, self.inner_sdk().version())?;
+        let (page, metadata, proof) =
+            ContractFeeShareOffer::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
+                .await?;
+        Ok(ProofMetadataResponseWasm::from_sdk_parts(
+            offers_to_js(page, &query)?,
+            metadata,
+            proof,
+        ))
+    }
+
+    /// The offer one identity has open of a contract's fee shares (protocol version 16), or
+    /// undefined when it has none, proved either way. The offer is what the network held when
+    /// it answered: whoever buys from it names the price it agrees to itself.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const offer = await sdk.getContractFeeShareOffer({ contractId, sellerId });
+    /// if (offer) console.log(`${offer.shares} shares at ${offer.pricePerShare} credits each`);
+    /// ```
+    #[wasm_bindgen(
+        js_name = "getContractFeeShareOffer",
+        unchecked_return_type = "ContractFeeShareOpenOffer | undefined"
+    )]
+    pub async fn get_contract_fee_share_offer(
+        &self,
+        query: ContractFeeShareOfferQueryJs,
+    ) -> Result<JsValue, WasmSdkError> {
+        let (query, seller_id) = parse_offer_query(query)?;
+        let page = ContractFeeShareOffer::fetch_many(self.as_ref(), query).await?;
+        offer_of_seller_to_js(&page, &seller_id)
+    }
+
+    /// The offer one identity has open of a contract's fee shares, or undefined, together
+    /// with the proof and metadata of the page of one it was read through.
+    #[wasm_bindgen(
+        js_name = "getContractFeeShareOfferWithProofInfo",
+        unchecked_return_type = "ProofMetadataResponseTyped<ContractFeeShareOpenOffer | undefined>"
+    )]
+    pub async fn get_contract_fee_share_offer_with_proof_info(
+        &self,
+        query: ContractFeeShareOfferQueryJs,
+    ) -> Result<ProofMetadataResponseWasm, WasmSdkError> {
+        let (query, seller_id) = parse_offer_query(query)?;
+        let (page, metadata, proof) =
+            ContractFeeShareOffer::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
+                .await?;
+        Ok(ProofMetadataResponseWasm::from_sdk_parts(
+            offer_of_seller_to_js(&page, &seller_id)?,
             metadata,
             proof,
         ))
@@ -507,6 +766,45 @@ mod wasm_tests {
             assert_bigint(get(&holder, "settledIndex"), decimal);
             assert!(get(&page, "nextStartAfter").is_undefined());
         }
+    }
+
+    /// A price up to the last value 64 bits hold is an exact bigint, and a page keeps the order
+    /// it came in, the sellers', whatever the prices are.
+    #[wasm_bindgen_test]
+    fn should_give_a_page_of_offers_in_seller_order_with_exact_prices() {
+        let id = |seed: u8| Identifier::from([seed; 32]);
+        let offer = |seed: u8| ContractFeeShareOffer {
+            shares: u32::from(seed),
+            price_per_share: u64::MAX - u64::from(seed),
+        };
+        let page =
+            ContractFeeShareOffers::from_iter([(id(3), Some(offer(3))), (id(5), Some(offer(5)))]);
+        let query =
+            ContractFeeShareOffersPageQuery::new(id(7), PlatformVersion::latest()).with_limit(2);
+        let js = offers_to_js(page.clone(), &query).unwrap();
+        let offers = get(&js, "offers").unchecked_into::<Array>();
+        assert_eq!(offers.length(), 2);
+        // The dearest offer is the first: nothing sorted the page by price.
+        let first = offers.get(0);
+        assert_eq!(
+            get(&first, "sellerId").as_string().unwrap(),
+            IdentifierWasm::from(id(3)).to_base58()
+        );
+        assert_eq!(get(&first, "shares").as_f64(), Some(3.0));
+        assert_bigint(get(&first, "pricePerShare"), "18446744073709551612");
+        assert_bigint(get(&offers.get(1), "pricePerShare"), "18446744073709551610");
+        // A full page carries the cursor of the next one, a short page none.
+        assert_eq!(
+            get(&js, "nextStartAfter").as_string().unwrap(),
+            IdentifierWasm::from(id(5)).to_base58()
+        );
+        let short = offers_to_js(page.clone(), &query.with_limit(3)).unwrap();
+        assert!(get(&short, "nextStartAfter").is_undefined());
+
+        // One seller's offer is its own, never the offer of the seller the page starts with.
+        let own = offer_of_seller_to_js(&page, &id(5)).unwrap();
+        assert_bigint(get(&own, "pricePerShare"), "18446744073709551610");
+        assert!(offer_of_seller_to_js(&page, &id(4)).unwrap().is_undefined());
     }
 
     #[wasm_bindgen_test]

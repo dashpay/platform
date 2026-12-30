@@ -1,6 +1,7 @@
 //! Claim (withdraw) Platform credits from a masternode's owner identity.
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use std::cmp::Reverse;
 use std::fmt;
 use std::time::Duration;
@@ -32,7 +33,6 @@ use dash_sdk::platform::proto::{
 };
 use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
-use dash_sdk::platform::Fetch;
 use dash_sdk::RequestSettings;
 use dpp::identity::core_script::CoreScript;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
@@ -612,7 +612,7 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     id_bytes.reverse();
     let identity_id = Identifier::from(id_bytes);
 
-    let (identity, metadata) = Identity::fetch_with_metadata(sdk, identity_id, None).await?;
+    let (identity, metadata) = fetch_large_identity(sdk, identity_id, None).await?;
     let identity = identity.ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
 
     let identity_key = match signing_key {

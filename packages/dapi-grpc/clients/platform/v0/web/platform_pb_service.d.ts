@@ -274,6 +274,15 @@ type PlatformgetContractFeeShareHolders = {
   readonly responseType: typeof platform_pb.GetContractFeeShareHoldersResponse;
 };
 
+type PlatformgetContractFeeShareOffers = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetContractFeeShareOffersRequest;
+  readonly responseType: typeof platform_pb.GetContractFeeShareOffersResponse;
+};
+
 type PlatformgetDocumentHistory = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -819,6 +828,7 @@ export class Platform {
   static readonly getContractFeePots: PlatformgetContractFeePots;
   static readonly getContractFeeShareHolding: PlatformgetContractFeeShareHolding;
   static readonly getContractFeeShareHolders: PlatformgetContractFeeShareHolders;
+  static readonly getContractFeeShareOffers: PlatformgetContractFeeShareOffers;
   static readonly getDocumentHistory: PlatformgetDocumentHistory;
   static readonly getDocuments: PlatformgetDocuments;
   static readonly getIdentityByPublicKeyHash: PlatformgetIdentityByPublicKeyHash;
@@ -1179,6 +1189,15 @@ export class PlatformClient {
   getContractFeeShareHolders(
     requestMessage: platform_pb.GetContractFeeShareHoldersRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareHoldersResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareOffers(
+    requestMessage: platform_pb.GetContractFeeShareOffersRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareOffersResponse|null) => void
+  ): UnaryResponse;
+  getContractFeeShareOffers(
+    requestMessage: platform_pb.GetContractFeeShareOffersRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetContractFeeShareOffersResponse|null) => void
   ): UnaryResponse;
   getDocumentHistory(
     requestMessage: platform_pb.GetDocumentHistoryRequest,

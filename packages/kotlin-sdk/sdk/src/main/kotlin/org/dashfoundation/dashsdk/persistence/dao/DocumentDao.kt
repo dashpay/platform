@@ -230,9 +230,9 @@ interface DocumentDao {
     )
 
     /**
-     * Keep these claims past the deletion of their spender's row, without a
-     * verdict ([PendingInputEntity.isDetached]). A tombstone among them is
-     * detached already, and stays the verdict it is. Chunked by the caller.
+     * Keep these claims past the deletion of their spender's row
+     * ([PendingInputEntity.isDetached]). A tombstone among them has no key
+     * already, and stays as it is. Chunked by the caller.
      */
     @Query("UPDATE pending_inputs SET spendingTransactionTxid = NULL WHERE id IN (:ids)")
     suspend fun detachPendingInputs(ids: List<Long>)
@@ -245,17 +245,6 @@ interface DocumentDao {
      *  flipped coins; chunked by the caller. */
     @Query("DELETE FROM pending_inputs WHERE outpoint IN (:outpoints)")
     suspend fun deletePendingInputsByOutpoints(outpoints: List<ByteArray>)
-
-    /**
-     * Delete every wallet's tombstones on [outpoints] — outputs of a
-     * transaction swept in this round, dead coins nobody may hold a claim
-     * on (holding one would wedge the parent's chainlocked reinstatement).
-     * Chunked by the caller.
-     */
-    @Query(
-        "DELETE FROM pending_inputs WHERE isSweptTombstone = 1 AND outpoint IN (:outpoints)",
-    )
-    suspend fun deleteSweptTombstonesByOutpoints(outpoints: List<ByteArray>)
 
     /**
      * Delete [walletId]'s tombstones on [outpoints] — this wallet's

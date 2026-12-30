@@ -678,6 +678,12 @@ impl Platform for PlatformServiceImpl {
     );
 
     drive_method!(
+        get_contract_fee_share_offers,
+        dapi_grpc::platform::v0::GetContractFeeShareOffersRequest,
+        dapi_grpc::platform::v0::GetContractFeeShareOffersResponse
+    );
+
+    drive_method!(
         get_contract_group_members,
         dapi_grpc::platform::v0::GetContractGroupMembersRequest,
         dapi_grpc::platform::v0::GetContractGroupMembersResponse

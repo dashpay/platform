@@ -50,23 +50,6 @@ internal interface StoreRules {
         othersSyncedHeight: Int,
     ): Boolean
 
-    /**
-     * Whether what the winner of a sweep took is gone for one wallet.
-     * [ownSweep]: that wallet made the sweep. [storedContext] and
-     * [walletHasPart] are of the winner's row, if it [hasRow]: a missing one
-     * permits nothing.
-     */
-    @Suppress("LongParameterList")
-    fun sweepWinnerSettles(
-        ownSweep: Boolean,
-        winnerIsMined: Boolean,
-        hasRow: Boolean,
-        storedContext: Int,
-        walletHasPart: Boolean,
-        hasInstantLock: Boolean,
-        fundsLockedAssetLock: Boolean,
-    ): Boolean
-
     /** Whether a claim counts for the coin's wallet when the coin arrives, by the facts of its spender. */
     fun claimCounts(
         ownClaim: Boolean,
@@ -100,18 +83,6 @@ internal object NativeStoreRules : StoreRules {
         othersSyncedHeight: Int,
     ): Boolean = StoreRulesNative.sharedTransactionKeepsBlock(
         storedContext, blockHeight, forkHeight, othersSyncedHeight,
-    )
-
-    override fun sweepWinnerSettles(
-        ownSweep: Boolean,
-        winnerIsMined: Boolean,
-        hasRow: Boolean,
-        storedContext: Int,
-        walletHasPart: Boolean,
-        hasInstantLock: Boolean,
-        fundsLockedAssetLock: Boolean,
-    ): Boolean = StoreRulesNative.sweepWinnerSettles(
-        ownSweep, winnerIsMined, hasRow, storedContext, walletHasPart, hasInstantLock, fundsLockedAssetLock,
     )
 
     override fun claimCounts(
