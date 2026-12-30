@@ -838,6 +838,10 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                         BatchedTransitionAction::BumpIdentityDataContractNonce(_) => {
                             panic!("we should not have a bump identity data contract nonce");
                         }
+                        // A fee share item, which only a scheduled transition carries: its
+                        // proof is verified by the test that schedules it
+                        // (`fee_shares_tests`), which knows the state it expects
+                        BatchedTransitionAction::ShareAction(_) => {}
                     }
                 }
                 StateTransitionAction::IdentityCreateAction(identity_create_transition) => {

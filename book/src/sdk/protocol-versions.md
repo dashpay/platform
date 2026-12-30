@@ -177,10 +177,10 @@ serves, or none of whose answers can be verified as that type, is refused withou
 
 A protocol upgrade can store and prove state in forms a build from before it cannot read: a
 new stored contract format, a new GroveDB element type, a new proof layout. [Updating Apps for
-Protocol Version 15](protocol-version-15-upgrade.md) lists what protocol version 15 changes
-this way. On a network that runs a version newer than the build knows, the SDK verifies with
-the newest rules it has. Answers those rules still read verify as before, and the others fail
-alike from every node.
+Protocol Version 15](protocol-version-15-upgrade.md) and [Updating Apps for Protocol Version
+16](protocol-version-16-upgrade.md) list what those versions change this way. On a network that
+runs a version newer than the build knows, the SDK verifies with the newest rules it has. Answers
+those rules still read verify as before, and the others fail alike from every node.
 
 The SDK records the version of every verified answer, known to the build or not
 (`ProtocolVersionInfo::newer_protocol_available`). Once a verified answer has shown the network

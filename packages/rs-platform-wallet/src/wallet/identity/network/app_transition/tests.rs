@@ -6,6 +6,7 @@ use crate::test_support::test_platform_wallet_manager;
 use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dpp::address_funds::AddressWitness;
 use dpp::consensus::basic::document::NonceOutOfBoundsError;
 use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
@@ -38,6 +39,7 @@ use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransit
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
+use dpp::util::ecdsa_p384;
 use simple_signer::signer::SimpleSigner;
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -443,7 +445,22 @@ fn temporary_key_bounds() -> (Credits, TimestampMillis) {
     )
 }
 
+/// An `ECDSA_P384` key above MEDIUM with an expiry: a temporary classical key from protocol
+/// version 16.
 fn temporary_key(total_budget: Credits, expires_at: TimestampMillis) -> IdentityPublicKey {
+    let mut key = auth(4, SecurityLevel::HIGH);
+    key.set_key_type(KeyType::ECDSA_P384);
+    key.set_data(
+        ecdsa_p384::public_key_from_private_key(&[4; 48])
+            .unwrap()
+            .into(),
+    );
+    key.with_limits(Some(total_budget), Some(expires_at))
+}
+
+/// An `ECDSA_SECP256K1` key with limits: no temporary key at any protocol version, since the
+/// network takes one without an expiry.
+fn limited_secp256k1_key(total_budget: Credits, expires_at: TimestampMillis) -> IdentityPublicKey {
     let mut key = auth(4, SecurityLevel::HIGH);
     key.set_data(hex::decode(MASTER_PUBLIC_KEY).unwrap().into());
     key.with_limits(Some(total_budget), Some(expires_at))
@@ -457,13 +474,22 @@ fn hash160_key() -> IdentityPublicKey {
 }
 
 /// The keys the wallet's identity holds: key 3 carries a budget of 1,000 and has expired at
-/// [`BLOCK_TIME`], and key 5 has no limits and is disabled.
-fn held_keys() -> [IdentityPublicKey; 4] {
+/// [`BLOCK_TIME`], key 5 has no limits and is disabled, and key 6 is key 3 as an `ECDSA_P384`
+/// key, a temporary classical key from protocol version 16.
+fn held_keys() -> [IdentityPublicKey; 5] {
+    let mut temporary = auth(6, SecurityLevel::HIGH);
+    temporary.set_key_type(KeyType::ECDSA_P384);
+    temporary.set_data(
+        ecdsa_p384::public_key_from_private_key(&[6; 48])
+            .unwrap()
+            .into(),
+    );
     [
         auth(0, SecurityLevel::MASTER),
         key(1, Purpose::TRANSFER, SecurityLevel::CRITICAL),
         auth(3, SecurityLevel::HIGH).with_limits(Some(1_000), Some(BLOCK_TIME - 1)),
         disabled(auth(5, SecurityLevel::HIGH)),
+        temporary.with_limits(Some(1_000), Some(BLOCK_TIME - 1)),
     ]
 }
 
@@ -561,7 +587,7 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
     let latest = BLOCK_TIME + longest;
     let mut held_id = temporary_key(most, latest);
     held_id.set_id(3);
-    let mut held_data = temporary_key(most, latest);
+    let mut held_data = limited_secp256k1_key(most, latest);
     held_data.set_data(auth(3, SecurityLevel::HIGH).data().clone());
 
     for (transition, reason) in [
@@ -601,10 +627,10 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
         (raises(3, None, Some(BLOCK_TIME)), "still be expired"),
         (raises(3, Some(2_000), None), "still be expired"),
         (
-            raises(3, Some(most + 1), Some(latest)),
+            raises(6, Some(most + 1), Some(latest)),
             "budget may be at most",
         ),
-        (raises(3, None, Some(latest + 1)), "expiry may be at most"),
+        (raises(6, None, Some(latest + 1)), "expiry may be at most"),
         (pays(PlatformAddress::P2pkh([1; 20])), "address"),
         (pays(PlatformAddress::P2sh([2; 20])), "address"),
     ] {
@@ -627,11 +653,17 @@ async fn should_review_what_the_network_takes_at_the_version_it_runs() {
 
     for (transition, network_version) in [
         (adds(temporary_key(most, latest)), latest_version),
-        (raises(3, Some(most), Some(latest)), latest_version),
+        // A secp256k1 key is still taken without an expiry, so neither bound holds one.
+        (
+            adds(limited_secp256k1_key(most + 1, latest + 1)),
+            latest_version,
+        ),
+        (raises(6, Some(most), Some(latest)), latest_version),
+        (raises(3, Some(most + 1), Some(latest + 1)), latest_version),
         (pays(PlatformAddress::P2pqkh([8; 32])), latest_version),
         (pays(PlatformAddress::P2pqsh([9; 32])), latest_version),
         (adds(hash160_key()), 15),
-        (adds(temporary_key(most + 1, latest + 1)), 15),
+        (adds(limited_secp256k1_key(most + 1, latest + 1)), 15),
         (raises(3, Some(most + 1), Some(latest + 1)), 15),
         (pays(PlatformAddress::P2pkh([1; 20])), 15),
         (pays(PlatformAddress::P2sh([2; 20])), 15),
@@ -935,6 +967,8 @@ fn refused_in_its_block(cause: Option<ConsensusError>) -> dash_sdk::Error {
         code: 1,
         message: "refused".to_string(),
         cause,
+        receipt: None,
+        state_around_block: None,
     }
     .into()
 }
@@ -1055,6 +1089,26 @@ async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
             );
         }
     }
+}
+
+/// A failed CheckTx is one node's word, so the app transition is looked up, never reported as
+/// not sent.
+#[tokio::test]
+async fn should_look_up_an_app_transition_after_a_failed_check_tx() {
+    use AppTransitionOutcome::{Confirmed, Pending};
+
+    let transition = credit_transfer();
+    let sdk = test_sdks::sdk_failing_check_tx(&transition, false);
+    let broadcast = transition.broadcast(&sdk, None).await;
+    assert_eq!(
+        settled(broadcast, false, Ok(true), Some(0)).await,
+        (Confirmed, 1)
+    );
+    let broadcast = transition.broadcast(&sdk, None).await;
+    assert_eq!(
+        settled(broadcast, false, Err(no_answer()), None).await,
+        (Pending, 2)
+    );
 }
 
 #[tokio::test]

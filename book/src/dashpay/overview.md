@@ -109,10 +109,12 @@ cryptography. For a DashPay integration it changes this:
 Three consequences for planning:
 
 1. **Ship a 5.2 SDK before protocol version 16 activates on the network the wallet uses.**
-   At version 16 every stored contract is rewritten in a form a 5.1 SDK does not decode, so
-   a wallet still on 5.1 can no longer resolve names or read profiles from that block. A 5.2
-   SDK is built to read a network at version 15 and at 16, so the update can ship ahead of
-   the activation. The same applied one version earlier:
+   At version 16 the stored contracts are rewritten in a form a 5.1 SDK does not decode, so
+   from that block a wallet still on 5.1 can no longer fetch a contract, and what needs one
+   first, such as reading profiles or registering a name, fails. A 5.2 SDK is built to read a
+   network at version 15 and at 16, so the update can ship ahead of the activation.
+   [Updating Apps for Protocol Version 16](../sdk/protocol-version-16-upgrade.md) lists what
+   stops working and how much time there is. The same applied one version earlier:
    see [Updating Apps for Protocol Version 15](../sdk/protocol-version-15-upgrade.md).
 2. **Paying a name at its Core address or its shielded address is the same on both
    versions.** Only the SDK version has to move.

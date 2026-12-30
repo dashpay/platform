@@ -658,8 +658,8 @@ mod tests {
 mod submission_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, batch_item_before, expect_executed, verify_receipts_of_test_quorum,
-        PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, batch_item_before, expect_executed,
+        expect_refused, verify_receipts_of_test_quorum, PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::state_transition::proof_result::{
@@ -901,5 +901,67 @@ mod submission_tests {
 
         assert_eq!(waited.value, fixture.document);
         assert_answered_wait(&waited, None);
+    }
+
+    /// A fixture whose put of its document is answered as a node that saw Platform refuse it in
+    /// its block, charging for it, answers ([`expect_refused`]).
+    async fn refused_put() -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_document_state_transition(
+            &fixture.document,
+            &fixture.sdk,
+            fixture.document_type.clone(),
+            None,
+            fixture.key.clone(),
+            None,
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the put is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_refused(&mut fixture.sdk, &prepared).await;
+        fixture
+    }
+
+    /// A put is a batch, whose paid refusal settles: both the plain put and its
+    /// `_with_wait_result` twin end with Platform's refusal, carrying the receipt of it, the
+    /// block and the fee it charged.
+    #[tokio::test]
+    async fn should_return_the_receipt_of_a_refused_put_with_platforms_refusal() {
+        for with_wait_result in [true, false] {
+            let fixture = refused_put().await;
+            let put = &fixture.document;
+            let error = if with_wait_result {
+                put.put_to_platform_and_wait_for_response_with_wait_result(
+                    &fixture.sdk,
+                    fixture.document_type.clone(),
+                    None,
+                    fixture.key.clone(),
+                    None,
+                    &fixture.signer,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                put.put_to_platform_and_wait_for_response(
+                    &fixture.sdk,
+                    fixture.document_type.clone(),
+                    None,
+                    fixture.key.clone(),
+                    None,
+                    &fixture.signer,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            }
+            .expect_err("the put is refused in its block");
+
+            assert_refused_with_receipt(&error, true);
+        }
     }
 }

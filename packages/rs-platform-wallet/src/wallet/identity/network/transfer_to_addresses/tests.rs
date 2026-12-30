@@ -140,6 +140,8 @@ fn should_keep_platform_s_verdict_of_a_refused_transfer() {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause.clone()),
+            receipt: None,
+            state_around_block: None,
         }),
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
     ];

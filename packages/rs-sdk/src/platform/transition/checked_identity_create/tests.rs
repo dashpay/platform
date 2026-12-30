@@ -33,6 +33,7 @@ fn sdk_on(network: Option<u32>) -> Sdk {
 fn identity_with_master_key(key_type: KeyType) -> Identity {
     let data = match key_type {
         KeyType::SLH_DSA_SHA2_128S => slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
+        KeyType::ECDSA_HASH160 => vec![2; 20],
         _ => vec![2; 33],
     };
     let key: IdentityPublicKey = IdentityPublicKeyV0 {
@@ -54,12 +55,13 @@ fn identity_with_master_key(key_type: KeyType) -> Identity {
     })
 }
 
-/// From protocol version 16 Platform refuses a new classical master key and charges the payer
-/// for the refusal: the check refuses it first, at the version the network proves.
+/// From protocol version 16 Platform refuses a new master key of a classical type other than
+/// ECDSA_SECP256K1 and charges the payer for the refusal: the check refuses it first, at the
+/// version the network proves. An ECDSA_SECP256K1 master key is still taken there.
 #[tokio::test]
-async fn should_refuse_a_classical_master_key_on_a_network_at_protocol_version_16() {
+async fn should_refuse_a_hash160_master_key_on_a_network_at_protocol_version_16() {
     let sdk = sdk_on(Some(16));
-    let identity = identity_with_master_key(KeyType::ECDSA_SECP256K1);
+    let identity = identity_with_master_key(KeyType::ECDSA_HASH160);
     let refused = CheckedIdentityCreate::check_now(&sdk, &identity).await;
     assert!(
         matches!(
@@ -68,6 +70,11 @@ async fn should_refuse_a_classical_master_key_on_a_network_at_protocol_version_1
         ),
         "{refused:?}"
     );
+
+    let secp256k1 = identity_with_master_key(KeyType::ECDSA_SECP256K1);
+    CheckedIdentityCreate::check_now(&sdk, &secp256k1)
+        .await
+        .expect("an ECDSA_SECP256K1 master key is still taken at 16");
 }
 
 /// The network's version decides, not the SDK's: an SDK that builds at the latest version
@@ -131,12 +138,16 @@ async fn should_check_temporary_bounds_before_creating_an_identity() {
             .unwrap();
     sdk.mock_verified_block_time(now).unwrap();
     let mut identity = identity_with_master_key(KeyType::SLH_DSA_SHA2_128S);
+    // An ECDSA_P384 key above MEDIUM may be added only with an expiry, so it is a temporary
+    // classical key. An ECDSA_SECP256K1 key may be added without one and is not.
     let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::HIGH,
-        key_type: KeyType::ECDSA_SECP256K1,
-        data: vec![2; 33].into(),
+        key_type: KeyType::ECDSA_P384,
+        data: ecdsa_p384::public_key_from_private_key(&[3; 48])
+            .unwrap()
+            .into(),
         ..Default::default()
     });
     identity.add_public_key(key.clone().with_limits(Some(10), Some(latest)));
@@ -211,6 +222,7 @@ async fn should_refuse_an_expiring_key_before_protocol_version_14() {
 
 #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
 #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "secp256k1 high")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
 #[tokio::test]
@@ -248,6 +260,7 @@ async fn should_check_expiry_on_create_even_without_temporary_bounds(
 
 #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
 #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "secp256k1 high")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
 #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
 #[tokio::test]

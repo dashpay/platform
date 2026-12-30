@@ -82,6 +82,9 @@ are data encrypted under Keystore-wrapped AES keys).
 ## Testing
 
 - JVM/Robolectric unit tests: Room DAOs, converters, error mapping.
+- `sdk/src/sharedTest`: store cases that run in both suites. The JVM answers from
+  `golden/store_rules.txt`, which `rs-unified-sdk-jni` writes from the real rules;
+  the emulator, or the JVM with `-PhostJniLibs` (see `sdk/build.gradle.kts`), asks Rust.
 - Instrumented tests (`sdk/src/androidTest`): FFI smoke test
   (`FfiSmokeTest`) is the A-M1 gate — library loads, version resolves, SDK
   handle round-trips.

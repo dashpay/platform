@@ -19,7 +19,11 @@ use super::{
 /// - `state_transition_processing.process_batch` (`Some(0)`) executes multi-item V1
 ///   batches atomically, in wire order.
 /// - `state_transition_processing.validate_fees_of_event` (2) and `execute_event` (3)
-///   check and collect the archive fee from the gas payer.
+///   check and collect the archive fee from the gas payer. Generation 2 also settles whether
+///   a gas sponsor holds the document action fees it owes before it estimates the writes that
+///   would charge them, as it does for the signer: a fee the sponsor does not hold, which may
+///   be one no pot can take, is a refusal for the sponsor's balance, or the signer's turn to
+///   pay, where it used to be an internal error out of the estimate (protocol v16 note 61).
 /// - `state_transition_processing.decode_raw_state_transitions` 2 checks contract creates and
 ///   updates against their own wire limit before decoding.
 /// - `voting.evaluate_emergency_switches`, `Some(0)` rather than `None`: once per block, before

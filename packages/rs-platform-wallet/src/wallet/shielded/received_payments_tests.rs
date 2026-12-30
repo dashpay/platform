@@ -30,6 +30,7 @@ use super::{
     ReceivedShieldedPayments, ShieldedNote, ShieldedStore, SubwalletId,
 };
 use crate::{
+    changeset::ShieldedSubwalletStartState,
     wallet::identity::{
         network::{
             master_key_lookup_test_support::{bip32_identity, expect_index_lookups},
@@ -251,6 +252,10 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
         "without the seed's proof only what a contact's address proves is listed"
     );
     assert_eq!(unproved.unspent_from_contacts, LARGE + 13 + 12);
+    assert!(
+        !unproved.is_every_contact_known,
+        "it is not listed, so nothing else tells of it"
+    );
     assert_eq!(
         unproved.movable_credits, 0,
         "whose notes they are is not proved"
@@ -259,6 +264,7 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
     receiver.prepare(&owner).await;
     let received = receiver.received().await;
     assert!(received.is_account_proved);
+    assert!(!received.is_every_contact_known);
     assert_eq!(
         paid_to(&received),
         vec![
@@ -287,6 +293,33 @@ async fn should_name_the_contact_each_payment_s_address_was_given_to() {
     assert!(received.payments[..4]
         .iter()
         .all(|payment| payment.needs_others_to_spend));
+}
+
+/// As after a restart: the payments are restored, and the earlier requests, whose addresses they
+/// were paid to, are read later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_know_every_contact_once_the_requests_were_read() {
+    let (seed, owner) = seed_and_owner().await;
+    let account = views(&seed, account_of(SLOT));
+    let earlier = account.contact_address(owner.as_bytes(), &CAROL, through_key_exchange(1));
+    let receiver =
+        Receiver::over(&[note_to(earlier, 12), note_to(account.default_address, 11)]).await;
+    receiver.scan().await;
+    let unread = receiver.received().await;
+    assert_eq!(unread.payments, vec![]);
+    assert!(!unread.is_every_contact_known);
+
+    receiver
+        .with_identity(|managed| {
+            keep_requests_through_key_exchange(managed, owner, Identifier::from(CAROL), &[1, 2]);
+        })
+        .await;
+    let read = receiver.received().await;
+    assert_eq!(
+        paid_to(&read),
+        vec![(PaidShieldedAddress::OfContact(Identifier::from(CAROL)), 12)]
+    );
+    assert!(read.is_every_contact_known, "a tip is of no contact");
 }
 
 /// A payment that holds exactly the fee leaves nothing to send, and one credit more does.
@@ -745,6 +778,62 @@ async fn should_move_an_identity_s_private_balance_to_the_ordinary_account() {
     let received = restored.received().await;
     assert_eq!(received.payments.len(), 2);
     assert!(received.payments.iter().all(|payment| payment.is_spent));
+}
+
+/// As when the app is ended after a move whose answer never came. What the host stored of the scan
+/// knows nothing of the move, and an app may have forgotten it: the saved spend alone keeps a second
+/// move from paying with the same notes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_offer_nothing_to_move_after_a_restart_while_a_move_may_have_been_sent() {
+    let (_, sender, moved) = spent_from_identity(ShieldedSpendKind::Transfer).await;
+    assert!(moved > 0, "there was something to move");
+    let id = SubwalletId::new(sender.wallet.wallet_id(), account_of(SLOT));
+    let path = sender.coordinator.db_path().to_path_buf();
+    let scanned = {
+        let store = sender.coordinator.store().read().await;
+        ShieldedSubwalletStartState {
+            notes: store.get_all_notes(id).unwrap(),
+            last_synced_index: store.last_synced_note_index(id).unwrap(),
+            has_sync_state: true,
+            ..Default::default()
+        }
+    };
+    drop(sender);
+
+    let (wallet, seed, owner, persistence) = unbound_fixture(16).await;
+    persistence.serve_subwallets(BTreeMap::from([(id, scanned)]));
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+        Arc::new(mock_testnet()),
+        Network::Testnet,
+        path,
+        store,
+    ));
+    wallet
+        .bind_shielded(&seed[..], &[0], &coordinator)
+        .await
+        .unwrap();
+    let restarted = Receiver {
+        wallet,
+        seed,
+        id: owner,
+        coordinator,
+        _persistence: persistence,
+    };
+    restarted.prepare(&owner).await;
+
+    let received = restarted.received().await;
+    assert!(received.is_established && received.is_account_proved);
+    assert_eq!(received.payments.len(), 2);
+    assert!(received.payments.iter().all(|payment| !payment.is_spent));
+    assert_eq!(received.movable_credits, 0);
+    let store = restarted.coordinator.store().read().await;
+    assert_eq!(store.spendable_balance(id).unwrap(), 0);
+    assert_eq!(
+        store.reserved_balance(id).unwrap(),
+        LARGE + LARGE / 2,
+        "what a page shows beside the balance"
+    );
 }
 
 /// The same for the two spends that leave the pool: each is built from the identity's own account,

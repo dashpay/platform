@@ -3,6 +3,7 @@ use crate::error::Error;
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::data_contract::associated_token::token_configuration::validate_token_configurations;
 use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+use dpp::data_contract::config::fee_shares::{ContractFeeShares, CONTRACT_FEE_SHARES_FEATURE_NAME};
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -19,6 +20,7 @@ use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use dpp::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION, CONTRACT_FEE_CLAIM_INITIAL_PROTOCOL_VERSION,
+    CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
     CONTRACT_USER_MODERATION_INITIAL_PROTOCOL_VERSION,
     IDENTITY_KEY_LIMITS_UPDATE_INITIAL_PROTOCOL_VERSION,
     IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
@@ -114,6 +116,26 @@ impl StateTransitionIsAllowedValidationV0 for StateTransition {
         }
         match self {
             StateTransition::Batch(st) => {
+                // A fee share item (the `share` kind of batched transition) is active only
+                // where the version tables select fee shares (`validate_fee_shares`), which is
+                // from protocol version 16. Decoding refuses such a batch first
+                // (`StateTransition::check_active_version`), on every protocol version up to
+                // 15, so no batch a network takes reaches this: it is the same answer for a
+                // batch that did not come through the decoder.
+                if !ContractFeeShares::is_active_at(platform_version)
+                    && st
+                        .transitions_iter()
+                        .any(|transition| matches!(transition, BatchedTransitionRef::Share(_)))
+                {
+                    return Ok(ConsensusValidationResult::new_with_errors(vec![
+                        StateTransitionNotActiveError::new(
+                            CONTRACT_FEE_SHARES_FEATURE_NAME,
+                            platform_version.protocol_version,
+                            CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION,
+                        )
+                        .into(),
+                    ]));
+                }
                 // Token shielded pools (the batch transitions that use them, a document token
                 // cost paid from one and the configuration items of a pool's threshold) are a
                 // protocol-version feature, not a table-versioned validator, so the gate is

@@ -367,6 +367,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             {
                 return Err(already_registered(registration_wallet_id));
             }
+            self.refuse_a_store_behind_a_fork(&registration_wallet_id)?;
             let host_backfill = self.settle_published_backfill(
                 &mut durable_cursors,
                 registration_wallet_id,

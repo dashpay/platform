@@ -431,7 +431,21 @@ fn key_type_may_be_added(key: &IdentityPublicKey, platform_version: &PlatformVer
     .expect("expected a known structure check generation")
 }
 
-/// Replaces each of `keys` that a transition may no longer add at `platform_version` with one it
+/// Whether [`make_keys_addable`] leaves `key` as it is at `platform_version`: a key a transition
+/// may add there, but for a lasting ECDSA_SECP256K1 signing key. The version still admits that
+/// one, at MASTER too, while identities move to post-quantum keys, but a wallet registers
+/// post-quantum signing keys from protocol version 16, and those are what the strategies are to
+/// exercise there. An ECDSA_SECP256K1 key for ENCRYPTION or DECRYPTION stays: no signing key can
+/// serve those purposes.
+fn is_kept_as_it_is(key: &IdentityPublicKey, platform_version: &PlatformVersion) -> bool {
+    let lasting_secp256k1_signing_key = key.key_type() == KeyType::ECDSA_SECP256K1
+        && key.expires_at().is_none()
+        && !matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION);
+    key_type_may_be_added(key, platform_version) && !lasting_secp256k1_signing_key
+}
+
+/// Replaces each of `keys` that a transition may no longer add at `platform_version`, and each
+/// lasting ECDSA_SECP256K1 signing key ([`is_kept_as_it_is`]), with one it
 /// may, of the same id, purpose, security level and bounds. A MASTER key becomes an
 /// ML_DSA_65_ECDSA_P384 key, whose private key is 80 bytes. Another key that signs becomes an
 /// ML_DSA_65_HASH256 key, the hash of an ML-DSA-65 key: 32 bytes with no proof of possession, so
@@ -450,7 +464,7 @@ pub fn make_keys_addable(
     }
     keys.into_iter()
         .map(|(key, private_key)| {
-            if key_type_may_be_added(&key, platform_version) {
+            if is_kept_as_it_is(&key, platform_version) {
                 return (key, private_key);
             }
             let key_type = if matches!(key.purpose(), Purpose::ENCRYPTION | Purpose::DECRYPTION) {
@@ -491,7 +505,7 @@ pub fn make_identity_keys_addable(
         .public_keys()
         .values()
         .cloned()
-        .partition(|key| key_type_may_be_added(key, platform_version));
+        .partition(|key| is_kept_as_it_is(key, platform_version));
     let mut public_keys: BTreeMap<KeyID, IdentityPublicKey> =
         kept.into_iter().map(|key| (key.id(), key)).collect();
     // A replaced key leaves the identity, so its private key leaves the signer too: the signer
@@ -1634,6 +1648,43 @@ mod tests {
             assert_eq!(key.purpose(), purpose);
             assert!(key_type_may_be_added(key, platform_version), "{purpose:?}");
         }
+    }
+
+    /// A lasting ECDSA_SECP256K1 signing key is replaced too, though the version still admits
+    /// it, so the strategies exercise the post-quantum keys a wallet registers. One for
+    /// ENCRYPTION is kept as it is.
+    #[test]
+    fn should_replace_a_lasting_secp256k1_signing_key_the_version_still_admits() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(16);
+        let mut secp256k1_key = |purpose, security_level| {
+            IdentityPublicKey::random_key_with_private_key_bytes(
+                3,
+                &mut rng,
+                purpose,
+                security_level,
+                KeyType::ECDSA_SECP256K1,
+                None,
+                platform_version,
+            )
+            .expect("expected an ECDSA_SECP256K1 key")
+        };
+        let signing = secp256k1_key(Purpose::AUTHENTICATION, SecurityLevel::HIGH);
+        let encryption = secp256k1_key(Purpose::ENCRYPTION, SecurityLevel::MEDIUM);
+        assert!(key_type_may_be_added(&signing.0, platform_version));
+
+        let replaced = make_keys_addable(
+            vec![signing, encryption.clone()],
+            &mut StdRng::seed_from_u64(17),
+            platform_version,
+        );
+        let [(replacement, _), kept] = replaced.as_slice() else {
+            panic!("expected two keys");
+        };
+        assert_eq!(replacement.key_type(), KeyType::ML_DSA_65_HASH256);
+        assert_eq!(replacement.id(), 3);
+        assert_eq!(replacement.security_level(), SecurityLevel::HIGH);
+        assert_eq!(kept, &encryption);
     }
 
     /// Before protocol version 16 the keys are left as they are.

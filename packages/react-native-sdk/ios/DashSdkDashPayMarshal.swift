@@ -87,6 +87,15 @@ enum DashSdkDashPayMarshal {
         return seconds
     }
 
+    /// `ContactRequestIntent`: which request of the older types the user asked for.
+    static func contactRequestIntent(_ intent: String, _ name: String) throws -> ContactRequestIntent {
+        switch intent {
+        case "first": return .first
+        case "again": return .again
+        default: throw DashSdkBridgeError("\(name) must be 'first' or 'again'")
+        }
+    }
+
     /// `KeyExchangeRequestIntent`: which request the user asked for.
     static func keyExchangeRequestIntent(_ intent: String, _ name: String) throws -> KeyExchangeRequestIntent {
         switch intent {
@@ -105,6 +114,15 @@ enum DashSdkDashPayMarshal {
         case .keyExchange: return "keyExchange"
         case .keyExchangeKeysMissing: return "keyExchangeKeysMissing"
         case .classicalKeysMissing: return "classicalKeysMissing"
+        }
+    }
+
+    /// `ContactRequestOutcome`. The request itself is the pair of ids the caller
+    /// passed.
+    static func contactRequestOutcome(_ outcome: ContactRequestOutcome) -> String {
+        switch outcome {
+        case .sent: return "sent"
+        case .alreadySent: return "alreadySent"
         }
     }
 

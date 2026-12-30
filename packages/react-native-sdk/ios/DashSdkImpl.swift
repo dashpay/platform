@@ -488,6 +488,22 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
+    @objc(receivedShieldedPayments:walletId:identityId:resolve:reject:)
+    public func receivedShieldedPayments(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let received = try await registry.entry(input.manager).manager.receivedShieldedPayments(
+                walletId: input.wallet, identityId: input.identity)
+            return DashSdkMarshal.receivedPayments(received)
+        }
+    }
+
     /// The Swift SDK's parser is static; the manager id is checked for its
     /// type and not used on iOS.
     @objc(parseShieldedTipAmount:text:resolve:reject:)
@@ -692,19 +708,21 @@ public final class DashSdkImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 sender: try given.id("senderId"),
                 recipient: try given.id("recipientId"),
+                intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
                 proof: try given.optionalBytes("autoAcceptProof"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            _ = try await wallet.sendContactRequest(
+            let outcome = try await wallet.sendContactRequest(
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
+                intent: input.intent,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
         }
     }
 
@@ -721,21 +739,23 @@ public final class DashSdkImpl: NSObject, Sendable {
                 account: try given.number("account"),
                 sender: try given.id("senderId"),
                 recipient: try given.id("recipientId"),
+                intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
                 proof: try given.optionalBytes("autoAcceptProof"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            _ = try await entry.manager.sendPrivateContactRequest(
+            let outcome = try await entry.manager.sendPrivateContactRequest(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
+                intent: input.intent,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
         }
     }
 

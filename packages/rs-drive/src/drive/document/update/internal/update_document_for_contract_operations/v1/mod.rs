@@ -12,7 +12,6 @@ use crate::drive::document::{
 };
 use crate::util::estimated_layers::EstimatedLayers;
 
-use super::expiring_indexes_see_each_other;
 use crate::drive::document::derived_index_values::set_derived_index_values;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -230,14 +229,15 @@ impl Drive {
     /// same operations as before at every protocol version, `references_follow_the_owner`
     /// being the generation's. `draw_random_document_properties` calls it to fill the
     /// `sys.random` properties of a document of any type, which keeps its owner, with
-    /// `index_trees_as_inserted`: the index trees it creates then carry storage flags only
-    /// where an insert's do (`index_trees_carry_storage_flags`). The primary storage and the
-    /// references keep the document's flags either way, as an insert's do.
+    /// `is_draw`. The index trees it creates then carry storage flags only where an insert's do
+    /// (`index_trees_carry_storage_flags`), and its indexes over windows that expire see each
+    /// other's operations, as in generation 3. The primary storage and the references keep the
+    /// document's flags either way, as an insert's do.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::drive::document) fn update_stored_document_operations_v1(
         &self,
         document_and_contract_info: DocumentAndContractInfo,
-        index_trees_as_inserted: bool,
+        is_draw: bool,
         references_follow_the_owner: bool,
         block_info: &BlockInfo,
         previous_batch_operations: &mut Option<&mut Vec<LowLevelDriveOperation>>,
@@ -330,13 +330,12 @@ impl Drive {
                 "must have document and storage flags",
             )));
         };
-        let storage_flags = if index_trees_as_inserted
-            && !document_and_contract_info.index_trees_carry_storage_flags()
-        {
-            None
-        } else {
-            document_storage_flags
-        };
+        let storage_flags =
+            if is_draw && !document_and_contract_info.index_trees_carry_storage_flags() {
+                None
+            } else {
+                document_storage_flags
+            };
         // we need to construct the path for documents on the contract
         // the path is
         //  * Document andDataContract root tree
@@ -463,7 +462,6 @@ impl Drive {
                 != document_storage_flags.and_then(|flags| flags.owner_id());
 
         let mut batch_insertion_cache: HashSet<Vec<Vec<u8>>> = HashSet::new();
-        let indexes_see_each_other = expiring_indexes_see_each_other(platform_version)?;
         // Pre-built tree of every index path in the doctype. Walking
         // this in parallel with each `index.properties` chain below
         // is how we pick the right aggregate `TreeType` at each
@@ -613,10 +611,10 @@ impl Drive {
                 // A leaving index only prunes, so its operations go straight
                 // into this replace's batch (retagged below): its prune has to
                 // see the writes every other index queued there. So do those of
-                // every index where they see each other.
+                // every index of a draw.
                 let index_operations_start = batch_operations.len();
                 let index_batch_operations: &mut Vec<LowLevelDriveOperation> =
-                    if index_is_ephemeral && !leaving && !indexes_see_each_other {
+                    if index_is_ephemeral && !leaving && !is_draw {
                         &mut ephemeral_local_operations
                     } else {
                         &mut batch_operations
@@ -647,7 +645,7 @@ impl Drive {
                     platform_version,
                 )?;
                 if index_is_ephemeral {
-                    let mut index_operations = if leaving || indexes_see_each_other {
+                    let mut index_operations = if leaving || is_draw {
                         batch_operations.drain(index_operations_start..).collect()
                     } else {
                         ephemeral_local_operations

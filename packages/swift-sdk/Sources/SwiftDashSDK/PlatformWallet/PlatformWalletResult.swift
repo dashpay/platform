@@ -644,9 +644,15 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// 76), and the wallet's read proved the public one on Platform. The
     /// wallet recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
-    /// undo. Not retryable as it is: the same call, made again, sends a
-    /// private request as well, which is the user's choice.
+    /// undo. Not retryable as it is: a call with `ContactRequestIntent.again`
+    /// sends a private request as well, which is the user's choice.
     case errorPublicContactRequestAlreadyDelivered = 131
+    /// A new identity registration or top-up was refused because earlier
+    /// asset locks of the wallet for the same purpose are unfinished. Refused
+    /// before anything was built or sent. Not retryable as it is: resume one
+    /// of the locks, or acknowledge them all and call again. The message is
+    /// JSON (`outPoints`); the typed case decodes it.
+    case errorUnfinishedAssetLocks = 132
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -890,6 +896,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedBalanceHeld
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PUBLIC_CONTACT_REQUEST_ALREADY_DELIVERED:
             self = .errorPublicContactRequestAlreadyDelivered
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS:
+            self = .errorUnfinishedAssetLocks
         default:
             self = .errorUnknown
         }
@@ -959,16 +967,53 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// Typed fields for a document permission refusal, when supplied by the node.
     public let documentActionNotPermitted: DocumentActionNotPermitted?
 
-    public init(code: UInt32, kind: Kind, documentActionNotPermitted: DocumentActionNotPermitted? = nil) {
+    /// The verified receipt of this refusal, when the SDK verified one: a
+    /// quorum-signed block at `blockHeight` holds the exact transition the
+    /// SDK sent, refused with this `code`, and `gasUsed` is the fee in
+    /// credits that block's result records for it, what Platform charged
+    /// for the refusal. Read as rs-sdk-ffi wrote it
+    /// (`DashSDKError.refusal_receipt`), never decided here. It comes only
+    /// with Platform's settled refusal of an rs-sdk-ffi call; `nil` for a
+    /// refusal the SDK proved no receipt of and for every platform-wallet
+    /// result.
+    public let receipt: VerifiedTransactionReceipt?
+
+    /// The verified state of the refused transition's keys around the block
+    /// that refused it, when the SDK verified one beside `receipt`: what
+    /// those keys held at the block before the receipt's block (`before`)
+    /// and at that block (`after`). Read as rs-sdk-ffi wrote it
+    /// (`DashSDKError.refusal_state_around_block`), never decided here. The
+    /// pair shows what the block changed in those keys, the other
+    /// transitions of that block included; the cost of the refusal alone is
+    /// `receipt.gasUsed`. `nil` when the node sent no pair, which is an
+    /// ordinary answer, and for every platform-wallet result.
+    public let stateAroundBlock: RefusalStateAroundBlock?
+
+    public init(
+        code: UInt32,
+        kind: Kind,
+        documentActionNotPermitted: DocumentActionNotPermitted? = nil,
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
+    ) {
         self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
             ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
+        self.receipt = receipt
+        self.stateAroundBlock = stateAroundBlock
     }
 
-    private init(code: UInt32, kind: Kind, detail: UnsafePointer<CChar>?) {
+    private init(
+        code: UInt32,
+        kind: Kind,
+        detail: UnsafePointer<CChar>?,
+        receipt: VerifiedTransactionReceipt? = nil,
+        stateAroundBlock: RefusalStateAroundBlock? = nil
+    ) {
         self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
-            ? DocumentActionNotPermitted(detail: detail) : nil)
+            ? DocumentActionNotPermitted(detail: detail) : nil, receipt: receipt,
+            stateAroundBlock: stateAroundBlock)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -979,13 +1024,20 @@ public struct PlatformConsensusError: Equatable, Sendable {
         self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
-    /// The rejection an rs-sdk-ffi error carries, or `nil` when it carries
-    /// none.
+    /// The rejection an rs-sdk-ffi error carries, with the receipt of it and
+    /// the state around the receipt's block when the error carries them, or
+    /// `nil` when it carries none.
     init?(ffi: DashSDKError) {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
+        self.init(
+            code: ffi.consensus_code,
+            kind: kind,
+            detail: ffi.consensus_detail,
+            receipt: VerifiedTransactionReceipt(refusalReceipt: ffi.refusal_receipt),
+            stateAroundBlock: RefusalStateAroundBlock(
+                refusalStateAroundBlock: ffi.refusal_state_around_block))
     }
 }
 
@@ -1449,9 +1501,21 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// recorded it as sent, and signed and paid for nothing: the two
     /// identities are linked on chain already, which a private request cannot
     /// undo. Say that the public request was delivered and let the user
-    /// choose whether to send a private one too; the same call, made again,
-    /// sends it.
+    /// choose whether to send a private one too, with
+    /// `ContactRequestIntent.again`.
     case publicContactRequestAlreadyDelivered(String, payment: PlatformPaymentClass? = nil)
+    /// A new identity registration or top-up was refused because the asset
+    /// locks at `outPoints` (`"<txid>:<vout>"`, the txid in display order, as
+    /// Rust sends it) were funded earlier for the same purpose and are
+    /// unfinished (code 132). Paying with a new lock beside one that may still
+    /// execute can pay twice. Nothing was built or sent. Read what takes each
+    /// lock further from `ManagedPlatformWallet.unfinishedAssetLocks()`: resume
+    /// one, or warn the user, acknowledge every one of them
+    /// (`acknowledgeUnfinishedAssetLock`, which also says when not to pay) and
+    /// call again. `payment` is `.notSent` for a registration, whose slot is
+    /// free again; a refused top-up names the lock to resume (`.lockHeld`) when
+    /// there is one. So recognise the refusal by this case, not by its class.
+    case unfinishedAssetLocks(outPoints: [String], payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -2063,6 +2127,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .contactInfoNotFullyReadable(_, let payment),
              .shieldedBalanceHeld(_, let payment),
              .publicContactRequestAlreadyDelivered(_, let payment),
+             .unfinishedAssetLocks(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2225,6 +2290,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
         case .shieldedBalanceHeld: return .errorShieldedBalanceHeld
         case .publicContactRequestAlreadyDelivered: return .errorPublicContactRequestAlreadyDelivered
+        case .unfinishedAssetLocks: return .errorUnfinishedAssetLocks
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2440,6 +2506,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             return "The keys \(keys) are not the keys this wallet derives at identity slot "
                 + "\(identityIndex), the slot asset lock \(outPoint) registers. Derive the keys "
                 + "at that slot again and resume the lock with them."
+        case .unfinishedAssetLocks(let outPoints, _):
+            return "An earlier payment of the same kind is unfinished: asset lock "
+                + outPoints.joined(separator: ", ")
+                + ". A new payment could pay twice. Nothing was sent."
         case .addressFeeAboveLimit(let feeCredits, let maxFeeCredits, _):
             return "The fee would be up to \(feeCredits) credits, above the approved "
                 + "\(maxFeeCredits) credits."
@@ -2662,6 +2732,14 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .shieldedBalanceHeld(detail, payment: payment)
         case .errorPublicContactRequestAlreadyDelivered:
             self = .publicContactRequestAlreadyDelivered(detail, payment: payment)
+        case .errorUnfinishedAssetLocks:
+            // JSON detail, decoded like code 105: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = UnfinishedAssetLocksDetail.decode(detail) {
+                self = .unfinishedAssetLocks(outPoints: d.outPoints, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -3013,6 +3091,17 @@ private struct IdentityKeysNotDerivedAtSlotDetail: Decodable {
     static func decode(_ message: String?) -> IdentityKeysNotDerivedAtSlotDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityKeysNotDerivedAtSlotDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 132 puts in the result
+/// `message`: `{"outPoints":["<txid>:<vout>",...]}`.
+private struct UnfinishedAssetLocksDetail: Decodable {
+    let outPoints: [String]
+
+    static func decode(_ message: String?) -> UnfinishedAssetLocksDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(UnfinishedAssetLocksDetail.self, from: data)
     }
 }
 

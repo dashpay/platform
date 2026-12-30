@@ -263,6 +263,8 @@ fn member_bundle(member: BatchedTransitionRef<'_>) -> Option<BundleWitnessFields
     match member {
         BatchedTransitionRef::Document(doc) => document_bundle!(doc.base(), as_ref, fields),
         BatchedTransitionRef::Token(token) => token_bundle!(token, fields),
+        // A fee share transition carries no bundle
+        BatchedTransitionRef::Share(_) => None,
     }
 }
 
@@ -293,6 +295,7 @@ pub(super) fn batch_bundles_mut(batch: &mut BatchTransition) -> Vec<BundleWitnes
             .filter_map(|member| match member {
                 BatchedTransition::Document(doc) => document_bundle_mut(doc),
                 BatchedTransition::Token(token) => token_bundle!(token, fields_mut),
+                BatchedTransition::Share(_) => None,
             })
             .collect(),
     }

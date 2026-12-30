@@ -8,7 +8,10 @@ mod binding;
 #[cfg(feature = "shielded")]
 mod funding;
 mod identity_asset_lock;
-mod identity_withdrawal;
+mod identity_credit_spend;
+mod identity_credit_transfer;
+mod identity_registration;
+pub(crate) mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
@@ -40,6 +43,7 @@ use dpp::prelude::CoreBlockHeight;
 use key_wallet::account::AccountType;
 #[cfg(feature = "shielded")]
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -149,10 +153,10 @@ use {
     crate::util::now_ms,
     crate::wallet::identity::StoredKeyExchange,
     crate::{
-        AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
-        KeyExchangeRequestIntent, KeyExchangeRequestOutcome, KeyExchangeSendOutcome,
-        KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry, PaymentStarted,
-        PrivateDocumentEntryCreated,
+        AskedContactRequest, AutoAcceptProofSource, ContactCryptoProvider, ContactRequest,
+        ContactRequestIntent, ContactRequestOutcome, EstablishedContact, KeyExchangeRequestIntent,
+        KeyExchangeRequestOutcome, KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider,
+        NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
@@ -517,6 +521,9 @@ pub struct PlatformWalletInfo {
     /// Outpoints of this wallet's coins that a ChainLocked transaction
     /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
+    /// The wallet's own records of each asset lock transaction the load replayed. The store may not
+    /// have them, and the wallet drops them with a ChainLock or a sweep.
+    pub(crate) replayed_lock_spends: BTreeMap<Txid, Vec<TransactionRecord>>,
     /// DPNS name states with sale price (username marketplace), one per
     /// wallet identity and domain document.
     pub dpns_name_states:
@@ -548,6 +555,7 @@ impl PlatformWalletInfo {
             tracked_asset_locks: BTreeMap::new(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
+            replayed_lock_spends: Default::default(),
             dpns_name_states: BTreeMap::new(),
             dashpay_backfill: Default::default(),
             rewind_barrier: Default::default(),
@@ -589,6 +597,22 @@ impl WeakPlatformWallet {
     pub(crate) fn upgrade(&self) -> Option<PlatformWallet> {
         let session = self.session.upgrade()?;
         Some(PlatformWallet { session })
+    }
+}
+
+#[cfg(test)]
+impl PlatformWallet {
+    /// This wallet with `identity` as its identity wallet: the same state, reached through other
+    /// parts.
+    pub(crate) fn with_identity_wallet(&self, identity: IdentityWallet<SpvBroadcaster>) -> Self {
+        Self {
+            session: Arc::new(WalletSession {
+                identity,
+                platform: self.session.platform.clone(),
+                #[cfg(feature = "shielded")]
+                shielded: ShieldedSession::default(),
+            }),
+        }
     }
 }
 
@@ -922,9 +946,17 @@ impl PlatformWallet {
     /// cached balance). Otherwise the proof does not prove this top-up executed: it is reported as
     /// `PlatformWalletError::Sdk` holding `dash_sdk::Error::StateTransitionResultUnconfirmed` (it
     /// may still execute, so do not submit it again), and neither the identity balance nor the
-    /// addresses are updated from it. So is a broadcast an endpoint refused once a dispatch may
-    /// have reached it, an address-nonce refusal included: such a refusal proves nothing, so the
-    /// top-up never reports [`PlatformWalletError::AddressNonceMismatch`].
+    /// addresses are updated from it. So is a broadcast an endpoint refused after an earlier
+    /// dispatch that may have been delivered: the refusal can be that dispatch's effect.
+    ///
+    /// A refusal by Platform's rules from the first node the top-up reached, with nothing
+    /// possibly delivered before it, is returned at once, without the result wait, as
+    /// `PlatformWalletError::Sdk` holding the consensus error
+    /// ([`PlatformWalletError::is_platform_refusal`]). It is that node's word and no proof: the
+    /// error is classed as possibly sent, the record described below stays open, and the same
+    /// bytes, which the wallet sends again, may still execute. So do not submit it again
+    /// either. An address-nonce refusal is no exception: the top-up never reports
+    /// [`PlatformWalletError::AddressNonceMismatch`].
     ///
     /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
     /// the split form. Other inputs use the legacy form because the signer supplies
@@ -947,8 +979,11 @@ impl PlatformWallet {
     ///   bytes never execute twice) and the second is refused with
     ///   [`PlatformWalletError::PendingOperationInProgress`]. So it is when the first one's
     ///   address nonces are used up and nothing shows yet whether by the top-up itself: the
-    ///   wallet keeps asking for up to a day before it gives the hold up. Nothing is signed for a
-    ///   refused request.
+    ///   wallet keeps asking for at least a day, and longer while its reads cannot give a final
+    ///   answer, before it gives the hold up. When it is the second top-up that ends that wait,
+    ///   it is refused once with
+    ///   [`PlatformWalletError::EarlierOperationUnattributed`], because the first may have
+    ///   executed; asked again, it goes ahead. Nothing is signed for a refused request.
     /// - Any other spend from one of the input addresses (a transfer, a withdrawal, an identity
     ///   registration, a shield) is refused with
     ///   [`PlatformWalletError::PendingOperationInProgress`] before it is signed: it would sign

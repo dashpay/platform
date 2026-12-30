@@ -24,7 +24,9 @@ enum PlatformRefusalText {
     enum ConsensusCode {
         /// A document type that takes no new documents.
         static let documentCreationNotAllowed: UInt32 = 10416
-        /// A key of a classical type that may no longer be added.
+        /// A classical key that may no longer be added: a type other than
+        /// ECDSA secp256k1 and P-384, a P-384 key at MASTER, or one above
+        /// MEDIUM without an expiry.
         static let classicalIdentityPublicKeyNotAllowed: UInt32 = 10541
         /// A temporary classical key with no total budget, or one too high.
         static let temporaryIdentityPublicKeyBudget: UInt32 = 10542
@@ -46,7 +48,7 @@ enum PlatformRefusalText {
         case identityKeysUpdate(reason: String)
         /// A new identity no longer registers the classical DashPay pair.
         case classicalDashPayKeys
-        /// A key of a classical type that may no longer be added (10541).
+        /// A classical key that may no longer be added (10541).
         case classicalKeyNotAllowed
         /// A temporary key's expiry or budget is out of bounds (10542, 40223).
         case temporaryKeyOutOfBounds
@@ -250,8 +252,9 @@ enum PlatformRefusalText {
             return "The network no longer registers the classical DashPay keys with a new identity. "
                 + "Create the identity again without them."
         case .classicalKeyNotAllowed:
-            return "The network no longer accepts a key of this type. Choose a post-quantum key type, "
-                + "or a temporary key with an expiry and a budget."
+            return "The network no longer accepts this key. Choose a post-quantum key type or an ECDSA "
+                + "secp256k1 key. An ECDSA P-384 key is taken for authentication only: at MEDIUM, or at "
+                + "HIGH or CRITICAL with an expiry and a budget."
         case .temporaryKeyOutOfBounds:
             return "The network does not accept this expiry or spending limit for a temporary key."
         case .platformAddressTypeRetired:

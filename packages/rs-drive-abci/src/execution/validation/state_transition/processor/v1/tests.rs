@@ -665,7 +665,8 @@ async fn should_process_contracts_documents_updates_and_withdrawals_alike_under_
     identity_at_revision_1.set_revision(1);
     let mut identity_at_revision_2 = sender.identity.clone();
     identity_at_revision_2.set_revision(2);
-    let (classical_key, classical_signer) = update_adding(KeyType::ECDSA_SECP256K1, &mut rng);
+    // A classical key type that may still not be added (an ECDSA_SECP256K1 key may)
+    let (classical_key, classical_signer) = update_adding(KeyType::BLS12_381, &mut rng);
     let classical_update = IdentityUpdateTransition::try_from_identity_with_signer(
         &identity_at_revision_1,
         &0,
@@ -730,7 +731,7 @@ async fn should_process_contracts_documents_updates_and_withdrawals_alike_under_
         results[2],
         StateTransitionExecutionResult::SuccessfulExecution { .. }
     );
-    // A classical key may not be added, refused without a fee
+    // A BLS12_381 key may not be added, refused without a fee
     assert_matches!(
         results[3],
         StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
@@ -925,9 +926,12 @@ async fn should_process_asset_lock_transitions_alike_under_both_generations() {
         signed_with_another_one_time_key(address_funding(560).await, 561),
         // Authorized, but with classical keys that may no longer be added: paid from the
         // asset lock
-        identity_create(570, KeyType::ECDSA_SECP256K1).await,
+        identity_create(570, KeyType::ECDSA_HASH160).await,
+        // The keys an application built for protocol version 15 registers, an ECDSA_SECP256K1
+        // master key included, are still taken
+        identity_create(580, KeyType::ECDSA_SECP256K1).await,
     ]);
-    for valid in [0, 2, 4] {
+    for valid in [0, 2, 4, 7] {
         assert_matches!(
             results[valid],
             StateTransitionExecutionResult::SuccessfulExecution { .. }

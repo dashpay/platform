@@ -89,21 +89,13 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    together with the ABCI fields that pass them on, which `tenderdash-abci` does not have
 ///    yet: until then no build takes a create with a random value (`abci/block_seed.rs`), and
 ///    the consensus parameters stay protocol version 16's.
-///
-/// 3. **Indexes that share a window**: when a document changes, its indexes over windows that
-///    expire (`timeRange` with a `ttl`) see each other's operations, as every other index does
-///    (`time_range_ttl.share_operations_between_updated_indexes` `Some(0)`, `DRIVE_VERSION_V12`,
-///    `None` in every earlier Drive version). So several over the same grid may share the trees
-///    below a window, which a change moves, creates and removes once. It covers replacements,
-///    transfers, price changes and purchases (`update_document_for_contract_operations` 2) and
-///    the draw of random values (its generation 1).
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
     dpp: DPPVersion {
         contract_versions: CONTRACT_VERSIONS_V9, // changed: random_generated_from 0 admits sys.random.uniform (note 1)
         ..PLATFORM_V16.dpp
     },
-    drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays (note 1), and the pending random requests are stored, read and deleted (note 2), and updated indexes that share a window see each other's operations (note 3)
+    drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays (note 1), and the pending random requests are stored, read and deleted (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: a block draws what the last one asked for, stores its own requests and decides the next quorum before its state transitions (note 2)
         ..PLATFORM_V16.drive_abci

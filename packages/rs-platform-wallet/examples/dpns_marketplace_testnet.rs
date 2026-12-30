@@ -48,7 +48,7 @@ use platform_wallet::wallet::identity::network::{
     derive_ecdsa_identity_auth_keypair_from_master, DpnsNameHistoryEventKind, IdentityWallet,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
-use platform_wallet::PlatformWalletManager;
+use platform_wallet::{PlatformWallet, PlatformWalletManager};
 use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
 use simple_signer::signer::SimpleSigner;
 
@@ -298,10 +298,11 @@ fn check(name: &str, ok: bool, detail: impl std::fmt::Display) {
 
 #[allow(clippy::too_many_lines)]
 async fn run_flow(
-    idw: &IdentityWallet,
+    wallet: &PlatformWallet,
     seed: &[u8; 64],
     master: &ExtendedPrivKey,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let idw = wallet.identity();
     let seller_index: u32 = std::env::var("DPNS_SELLER_INDEX")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -350,14 +351,9 @@ async fn run_flow(
             "buyer balance {} < {BUYER_MIN_CREDITS}, transferring {BUYER_TOP_UP} credits from seller",
             buyer.balance()
         );
-        idw.transfer_credits_with_external_signer(
-            &seller_id,
-            &buyer_id,
-            BUYER_TOP_UP,
-            &signer,
-            None,
-        )
-        .await?;
+        wallet
+            .transfer_identity_credits(&seller_id, &buyer_id, BUYER_TOP_UP, &signer, None)
+            .await?;
         idw.refresh_identity(&buyer_id, None).await?;
     }
 
@@ -586,7 +582,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let master = ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &*seed)?;
 
     match std::env::var("DPNS_PHASE").as_deref() {
-        Ok("run") => run_flow(idw, &seed, &master).await,
+        Ok("run") => run_flow(&wallet, &seed, &master).await,
         _ => discover(idw, &seed, &master, &sdk).await,
     }
 }

@@ -27,6 +27,11 @@ pub struct ClientWalletStartState {
     pub identity_manager: IdentityManagerStartState,
     /// Asset locks that have not yet been consumed by an identity
     /// registration / top-up, keyed by account index → outpoint.
+    ///
+    /// The load applies the spend of each lock transaction Core has not settled, from
+    /// [`TrackedAssetLock::transaction`], so a persister restores the inputs as it stored them. An
+    /// unsettled lock transaction does not belong in [`Self::unconfirmed_outgoing_txs`], which the
+    /// load also sends again.
     pub unused_asset_locks: BTreeMap<u32, BTreeMap<OutPoint, TrackedAssetLock>>,
     /// Outgoing transactions the host still has as unconfirmed, in `first_seen` order (a parent
     /// send precedes a child that spends its change).

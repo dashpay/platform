@@ -34,7 +34,8 @@ use dash_sdk::platform::transition::batch::{
     VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::broadcast::{
-    StateBeforeBlockVerification, StateTransitionWaitResult,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionWaitResult,
 };
 use dash_sdk::Error;
 use serde_json::{json, Map, Value};
@@ -468,13 +469,29 @@ fn partial_identity_to_json(identity: &PartialIdentity) -> Option<Value> {
 /// state of a shape this build has no mapping for arrives as `other`
 /// ([`OTHER_STATE_BEFORE_BLOCK_TAG`]) with its debug form.
 pub fn state_before_block_to_json(before: &StateBeforeBlockVerification) -> Value {
-    let before = match before {
-        StateBeforeBlockVerification::NotInResponse => {
-            return tagged("not_in_response", 0, json!({}))
-        }
-        StateBeforeBlockVerification::NotReadable => return tagged("not_readable", 1, json!({})),
-        StateBeforeBlockVerification::Verified(before) => before,
-    };
+    match before {
+        StateBeforeBlockVerification::NotInResponse => tagged("not_in_response", 0, json!({})),
+        StateBeforeBlockVerification::NotReadable => tagged("not_readable", 1, json!({})),
+        StateBeforeBlockVerification::Verified(before) => verified_state_to_json(before),
+    }
+}
+
+/// The state of a refused transition's keys around the block that refused it, as the object
+/// `{"before": ..., "after": ...}`: `before` at the block before the refusal's block, `after`
+/// at that block, each in one of the verified shapes of [`state_before_block_to_json`] (tag 2
+/// to 5, or `other`) with the `owner_balance` and `metadata` of its own block. The pair shows
+/// what the block changed in those keys, other transitions of the block included; the fee of
+/// the refusal alone is its receipt's `gas_used`.
+pub fn refusal_state_around_block_to_json(state: &RefusalStateAroundBlock) -> Value {
+    json!({
+        "before": verified_state_to_json(&state.before),
+        "after": verified_state_to_json(&state.after),
+    })
+}
+
+/// A verified state of a transition's keys at one block, in the verified shapes
+/// [`state_before_block_to_json`] lists.
+fn verified_state_to_json(before: &StateBeforeBlock) -> Value {
     let shape = match &before.state {
         StateTransitionProofResult::VerifiedBatchFinalState(state) => Some((
             "verified",

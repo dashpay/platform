@@ -457,6 +457,54 @@ class BatchTest {
         }
     }
 
+    /**
+     * A refused batch's typed error carries the state around its receipt's
+     * block as Rust wrote it, in both refusal forms, each side decoded as the
+     * state before a block is; a pair that does not decode, or none, leaves the
+     * refusal and its receipt as they are.
+     */
+    @Test
+    fun should_read_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+        val paid = """{"block_height":42,"code":8,"gas_used":9}"""
+        fun side(height: Int, balance: Int) = """{"type":"verified","tag":2,"items":[],"batch_entries":[],
+            "owner_balance":$balance,"metadata":{"height":$height,"core_chain_locked_height":12,"epoch":2,
+            "time_ms":98,"protocol_version":16,"chain_id":"local"}}"""
+        val pairJson = """{"before":${side(41, 10000)},"after":${side(42, 9991)}}"""
+        fun verified(height: Int, balance: Int) = StateBeforeBlockVerification.Verified(
+            BatchStateBeforeBlock(
+                emptyList(), emptyList(), balance.toULong(),
+                BatchResponseMetadata(height.toULong(), 12u, 2u, 98u, 16u, "local"),
+            ),
+        )
+        val pair = RefusalStateAroundBlock(verified(41, 10000), verified(42, 9991))
+        fun refused(state: String) = """
+            {"error":{"type":"refused","tag":1,"consensus_code":40001,"consensus_kind":"state",
+                      "message":"node hint","item_index":3,"receipt":$paid,"state_around_block":$state,
+                      "proved_included_paid":true},"intent":$pending}
+        """
+        fun missingDetail(state: String) = """
+            {"error":{"type":"missing_detail","tag":2,"code":8,"message":"node hint","item_index":null,
+                      "receipt":$paid,"state_around_block":$state,"proved_included_paid":true},
+             "intent":$pending}
+        """
+
+        val refusal = (BatchJson.failure(refused(pairJson), "native") as BatchError.Refused).refusal
+        assertEquals(pair, refusal.stateAroundBlock)
+        assertEquals(VerifiedTransactionReceipt(42u, 8u, 9), refusal.receipt)
+        val missing = BatchJson.failure(missingDetail(pairJson), "native") as BatchError.MissingDetail
+        assertEquals(pair, missing.stateAroundBlock)
+        assertEquals(VerifiedTransactionReceipt(42u, 8u, 9), missing.receipt)
+
+        for (unreadable in listOf("null", "{}", "[]", """{"before":${side(41, 1)}}""")) {
+            val refused = BatchJson.failure(refused(unreadable), "native") as BatchError.Refused
+            assertNull(unreadable, refused.refusal.stateAroundBlock)
+            assertEquals(42uL, refused.refusal.receipt?.blockHeight)
+            val missingOne = BatchJson.failure(missingDetail(unreadable), "native") as BatchError.MissingDetail
+            assertNull(unreadable, missingOne.stateAroundBlock)
+            assertEquals(42uL, missingOne.receipt?.blockHeight)
+        }
+    }
+
     @Test
     fun should_preserve_a_signed_intent_without_a_typed_error() = runTest {
         try {

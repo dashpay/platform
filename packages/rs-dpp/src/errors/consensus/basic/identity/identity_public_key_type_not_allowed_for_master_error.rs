@@ -9,10 +9,11 @@ use platform_serialization_derive::{
 use thiserror::Error;
 
 /// A key added at the MASTER security level whose key type may not be a master key. From protocol
-/// version 16 a new master key is of a type that holds even if ML-DSA is broken: a composite of
-/// ML-DSA-65 and ECDSA P-384, the hash of one, or SLH-DSA. A key of another post-quantum type (ML_DSA_65,
-/// ML_DSA_65_HASH256, ML_DSA_44) is refused with this error and may still be added below MASTER;
-/// a classical key at MASTER is refused with `ClassicalIdentityPublicKeyNotAllowedError`.
+/// version 16 a new post-quantum master key is of a type that holds even if ML-DSA is broken: a
+/// composite of ML-DSA-65 and ECDSA P-384, the hash of one, or SLH-DSA. A key of another
+/// post-quantum type (ML_DSA_65, ML_DSA_65_HASH256, ML_DSA_44) is refused with this error and may
+/// still be added below MASTER. An ECDSA_SECP256K1 master key is still taken for now; a master
+/// key of another classical type is refused with `ClassicalIdentityPublicKeyNotAllowedError`.
 #[derive(
     Error,
     Debug,

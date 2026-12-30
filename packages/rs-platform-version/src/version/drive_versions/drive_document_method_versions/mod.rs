@@ -69,11 +69,6 @@ pub struct DriveDocumentTimeRangeTtlMethodVersions {
     pub add_time_range_ttl_write_operations: OptionalFeatureVersion,
     /// `Drive::drain_due_time_range_windows`: removes expired windows, oldest first.
     pub drain_due_time_range_windows: OptionalFeatureVersion,
-    /// `Drive::update_document_for_contract_operations` 1 and 2: whether the indexes of a changed
-    /// document over windows that expire see each other's operations, so that several over the
-    /// same grid may share the trees below a window. `None` keeps the operations of each index
-    /// apart until it is done. `DRIVE_VERSION_V12` (protocol version 17) sets `Some(0)`.
-    pub share_operations_between_updated_indexes: OptionalFeatureVersion,
 }
 
 /// Drive methods of document expiry: the expirations tree under `Misc` that indexes every
