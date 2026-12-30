@@ -385,8 +385,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Confined to `serialQueue` like all other mutable handler state.
     private var roundAdvancedFinalityBoundary = false
 
-    /// Claims a sweep took the link off (`isDetached`), on inputs the open
-    /// round recorded a spender of. That record says more than they do,
+    /// Detached claims (`isDetached`) on inputs the open round recorded a
+    /// spender of. That record says more than they do,
     /// but the round's own sweep comes after it and can still need them. So
     /// `endChangeset` deletes the ones no sweep used. Cleared by
     /// `beginChangeset` and `endChangeset`. Confined to `serialQueue`.
@@ -1871,49 +1871,31 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return try backgroundContext.fetch(descriptor).filter { !$0.isDeleted }
     }
 
-    /// The live pending rows no transaction's row reaches, of one wallet or of
-    /// every wallet: the tombstones and the detached claims. They are found by
-    /// `spendingTxid` alone. Pending changes stay on, as in
-    /// `fetchSweptTombstones`.
-    private func fetchUnlinkedPendingInputs(walletId: Data?) throws -> [PersistentPendingInput] {
-        var descriptor: FetchDescriptor<PersistentPendingInput>
-        if let walletId {
-            descriptor = FetchDescriptor(
-                predicate: #Predicate { $0.walletId == walletId && $0.spendingTransaction == nil }
-            )
-        } else {
-            descriptor = FetchDescriptor(predicate: #Predicate { $0.spendingTransaction == nil })
-        }
+    /// `walletId`'s live pending rows no transaction's row reaches: its
+    /// tombstones and detached claims. They are found by `spendingTxid` alone.
+    /// Pending changes stay on, as in `fetchSweptTombstones`.
+    private func fetchUnlinkedPendingInputs(walletId: Data) throws -> [PersistentPendingInput] {
+        var descriptor = FetchDescriptor<PersistentPendingInput>(
+            predicate: #Predicate { $0.walletId == walletId && $0.spendingTransaction == nil }
+        )
         descriptor.includePendingChanges = true
-        return try backgroundContext.fetch(descriptor).filter { !$0.isDeleted }
+        return try modelFetcher.fetch(descriptor, in: backgroundContext).filter { !$0.isDeleted }
     }
 
-    /// An ordinary claim without the link every ordinary claim is written with.
-    /// Only a sweep takes the link off (see `isDetached`).
-    private static func isUnlinkedClaim(_ pending: PersistentPendingInput) -> Bool {
-        !pending.isSweptTombstone && pending.spendingTransaction == nil
-    }
-
-    /// Whether `pending` is a claim of a transaction the store no longer has,
-    /// kept for its wallet's own sweep: another wallet's sweep deleted the row
-    /// while its winner said nothing to this wallet yet. The own sweep finds it
+    /// Whether `pending` is a claim another wallet's sweep left when it deleted
+    /// the row of the transaction it names. Every claim is written with its
+    /// link, and nothing else takes it off. The own sweep of its wallet finds it
     /// by `spendingTxid` and holds or frees the coin. Until then it says nothing
-    /// about the coin, which can be there beside it.
+    /// about the coin, which can be there beside it, not even once the store has
+    /// the transaction again.
     ///
-    /// A wallet loaded again does not know the loser, and no sweep of it names
-    /// the claim. It stays until the wallet records a spender of the coin or
-    /// follows a fork that hands the coin back.
-    ///
-    /// While the store has the transaction, the claim counts as an ordinary one,
-    /// link or not. A failed read answers no: an ordinary claim can withhold a
-    /// coin, and is not dropped.
-    private func isDetached(_ pending: PersistentPendingInput) -> Bool {
-        guard Self.isUnlinkedClaim(pending) else { return false }
-        do {
-            return try fetchTransactionRow(txid: pending.spendingTxid, prefetching: []) == nil
-        } catch {
-            return false
-        }
+    /// The wallet need not have recorded the transaction, and one loaded again
+    /// may not know it any more. Then the claim stays, with no more to say.
+    /// There is at most one per coin, wallet and swept transaction, and the
+    /// wallet's next record of a spender takes the ones on its coin, as does a
+    /// fork that hands the coin back.
+    private static func isDetached(_ pending: PersistentPendingInput) -> Bool {
+        !pending.isSweptTombstone && pending.spendingTransaction == nil
     }
 
     /// Extension entry for the round's NUMERIC chainlock height — the
@@ -2068,11 +2050,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             var round = SweepRound(sweptTxids: sweptTxids)
 
-            // Every wallet's tombstones and detached claims, fetched ONCE per
+            // This wallet's tombstones and detached claims, fetched ONCE per
             // round and grouped by the `spendingTxid` each loser is looked up
             // under: the chained-sweep continuation, and what another
             // wallet's sweep left of a loser (see `applySweptTransaction`).
-            // Not wallet-scoped: a winner can settle for other wallets too.
             // Re-keyed in memory as the batches run: `applySweptTransaction`
             // hands back the rows it left, and a later batch finds them under
             // the txid they name without a second fetch.
@@ -2085,8 +2066,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // `roundIndex`).
             var unlinkedBySpender: [Data: [PersistentPendingInput]] = [:]
             do {
-                let unlinked = try fetchUnlinkedPendingInputs(walletId: nil)
-                primePendingInputIndex(outpoints: Set(unlinked.map(\.outpoint)))
+                let unlinked = try fetchUnlinkedPendingInputs(walletId: walletId)
+                try primePendingInputIndex(outpoints: Set(unlinked.map(\.outpoint)))
                 for pending in unlinked {
                     unlinkedBySpender[pending.spendingTxid, default: []].append(pending)
                 }
@@ -2133,49 +2114,40 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 let winnerMinedHeight: UInt32? =
                     batch.has_winner_mined_height ? batch.winner_mined_height : nil
 
-                if batch.txids_count > 0, let txidsPtr = batch.txids {
-                    for i in 0..<Int(batch.txids_count) {
-                        let txid = hashData(txidsPtr[i])
-                        let row: PersistentTransaction?
-                        do {
-                            row = try fetchTransactionRow(
-                                txid: txid,
-                                prefetching: [\.outputs, \.inputs, \.pendingInputs]
-                            )
-                        } catch {
-                            // Fail the round rather than report a deletion
-                            // that did not happen: Rust would clear the sweep
-                            // and the dead row would be replayed at the next
-                            // load.
-                            logSweepFailure(
+                // Any read that fails fails the round, rather than report a
+                // deletion that did not happen or miss a claim: Rust would
+                // clear the sweep and the dead row would be replayed at the
+                // next load.
+                var failing: Data?
+                do {
+                    if batch.txids_count > 0, let txidsPtr = batch.txids {
+                        for i in 0..<Int(batch.txids_count) {
+                            let txid = hashData(txidsPtr[i])
+                            failing = txid
+                            let left = try applySweptTransaction(
                                 walletId: walletId,
-                                reason: "loser_lookup_failed",
-                                txid: txid,
-                                error: error
+                                loserTxid: txid,
+                                supersededBy: supersededBy,
+                                released: released,
+                                row: fetchTransactionRow(
+                                    txid: txid,
+                                    prefetching: [\.outputs, \.inputs, \.pendingInputs]
+                                ),
+                                unlinked: unlinkedBySpender.removeValue(forKey: txid) ?? [],
+                                winnerMinedHeight: winnerMinedHeight,
+                                round: &round
                             )
-                            return false
-                        }
-                        let left = applySweptTransaction(
-                            walletId: walletId,
-                            loserTxid: txid,
-                            supersededBy: supersededBy,
-                            released: released,
-                            row: row,
-                            unlinked: unlinkedBySpender.removeValue(forKey: txid) ?? [],
-                            winnerMinedHeight: winnerMinedHeight,
-                            round: &round
-                        )
-                        for pending in left {
-                            unlinkedBySpender[pending.spendingTxid, default: []].append(pending)
+                            unlinkedBySpender[supersededBy, default: []].append(contentsOf: left)
                         }
                     }
+                    failing = nil
+                    try releaseByOutpoint(walletId: walletId, released: released, round: &round)
+                } catch {
+                    logSweepFailure(
+                        walletId: walletId, reason: "sweep_read_failed", txid: failing, error: error
+                    )
+                    return false
                 }
-
-                releaseByOutpoint(
-                    walletId: walletId,
-                    released: released,
-                    round: &round
-                )
             }
 
             // No save() — bracketed by changesetBegin/End.
@@ -2228,27 +2200,25 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// record never arrived) falls back to the relationship-reachable
     /// inputs, which is all such a row can name.
     ///
-    /// **Hold and release are per wallet.** `store()` commits once per wallet,
-    /// independently, and a `PersistentTransaction` row is shared across
-    /// wallets, so the FIRST callback that sees the sweep deletes the row for
-    /// all of them. This wallet's rows get this sweep's verdict: held for the
-    /// winner, or freed when `released` names the coin. Another wallet's rows
-    /// are held only when the winner settles for that wallet as well
-    /// (`winnerSettles`): it took the coin, and there is a lock, a chain-locked
-    /// block or a block that wallet recorded. No fork of it would undo a hold
-    /// for a block it never saw, and a coin this sweep releases was not taken.
-    /// Otherwise its coin stays as it is, and the claim on it stays a claim
-    /// that outlives the loser's row (`isDetached`), written here when the
-    /// coin was there and its wallet recorded the loser. It is all the store
-    /// then has to tell which coin the owner's own sweep is about: that one
-    /// names the loser, and the winner need not have a record in the wallet.
+    /// **A sweep changes the coins and claims of its own wallet only, and leaves
+    /// every other wallet whose coin the loser spends a claim that names the
+    /// loser.** `store()` commits once per wallet, independently, and a
+    /// `PersistentTransaction` row is shared across wallets, so the FIRST
+    /// callback that sees the sweep deletes the row for all of them. Another
+    /// wallet's own sweep names the loser and not the coin, and the winner need
+    /// not have a record in that wallet. So its claims outlive the row
+    /// (`isDetached`), and a coin that is there gets one, whether or not that
+    /// wallet recorded the loser: a load offers it the unconfirmed spenders of
+    /// its coins, whoever recorded them. Nothing else of that wallet changes,
+    /// whatever the winner is. Its own callback (earlier, later, or never) finds
+    /// no row, settles its claims by the loser's txid, and applies its releases
+    /// by outpoint through `releaseByOutpoint`.
     ///
-    /// The owner's own callback (earlier, later, or never) finds no row and
-    /// settles its claims by the loser's txid, and applies its releases by
-    /// outpoint through `releaseByOutpoint`.
+    /// One thing is not kept: the loser's outputs go for every wallet, with the
+    /// row. A wallet that still has the loser in a block a fork replaced, and
+    /// whose block wins in the end, misses them until a rescan.
     ///
-    /// Per input, not funded by a transaction this round also sweeps, and for
-    /// a wallet the winner settles for:
+    /// Per input, not funded by a transaction this round also sweeps:
     /// - TXO row present → `isSpent = true`, `supersededByTxid = winner`
     ///   (SQLite's `spent_in_txid`, mirrored: the attribution of a hold
     ///   whose winner may have no row here, what keeps `isSpent` up on the
@@ -2273,8 +2243,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// co-swept DELETE (a tombstone there would wedge the parent's
     /// chainlocked reinstatement, and assuming the parent's own pass
     /// deleted the row fails when the parent's record was lost).
-    /// The loser's own outputs are deleted for every wallet: a transaction
-    /// that never confirms funded nothing.
     ///
     /// The tombstone is written for EVERY sweep context; only the stamp
     /// differs. A BLOCK-CONTEXT sweep (`winnerMinedHeight` non-nil) stamps
@@ -2327,8 +2295,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// another wallet's callback already deleted, and the tombstones are
     /// still findable either way.
     ///
-    /// Returns the tombstones and detached claims it leaves, so the caller can
-    /// re-key its per-round map without another fetch.
+    /// Returns the tombstones it leaves this wallet, so the caller can re-key its
+    /// per-round map without another fetch.
     private func applySweptTransaction(
         walletId: Data,
         loserTxid: Data,
@@ -2338,27 +2306,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         unlinked: [PersistentPendingInput],
         winnerMinedHeight: UInt32?,
         round: inout SweepRound
-    ) -> [PersistentPendingInput] {
+    ) throws -> [PersistentPendingInput] {
         var left: [PersistentPendingInput] = []
         var settled = Set<Data>()
-        // This wallet's sweep speaks for itself. For another one the winner's
-        // block can say nothing yet, and a coin the winner did not take says
-        // nothing at all.
-        var verdicts: [Bool: [Data: Bool]] = [:]
-        func settles(for other: Data, tookCoin: Bool) -> Bool {
-            if let known = verdicts[tookCoin]?[other] { return known }
-            let verdict = winnerSettles(
-                supersededBy, row: fetchTransactionRow(txid: supersededBy),
-                mined: winnerMinedHeight != nil, tookCoin: tookCoin, for: other,
-                ownSweep: other == walletId
-            )
-            verdicts[tookCoin, default: [:]][other] = verdict
-            return verdict
-        }
 
         if let row {
-            // Read before the outputs go, which can be a wallet's only part.
-            let recorders = Self.recorders(of: row)
             for output in row.outputs {
                 backgroundContext.delete(output)
             }
@@ -2392,7 +2344,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
 
             for input in inputs where settled.insert(input.outpoint).inserted {
-                left.append(contentsOf: settleSweptInput(
+                left.append(contentsOf: try settleSweptInput(
                     outpoint: input.outpoint,
                     inputIndex: input.inputIndex,
                     walletId: walletId,
@@ -2400,8 +2352,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     supersededBy: supersededBy,
                     released: released,
                     winnerMinedHeight: winnerMinedHeight,
-                    settles: settles,
-                    recorders: recorders,
                     createTombstone: true,
                     round: &round
                 ))
@@ -2420,7 +2370,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         // every tombstone and detached claim is left.
         for pending in unlinked
         where !pending.isDeleted && settled.insert(pending.outpoint).inserted {
-            left.append(contentsOf: settleSweptInput(
+            left.append(contentsOf: try settleSweptInput(
                 outpoint: pending.outpoint,
                 inputIndex: pending.inputIndex,
                 walletId: walletId,
@@ -2428,8 +2378,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 supersededBy: supersededBy,
                 released: released,
                 winnerMinedHeight: winnerMinedHeight,
-                settles: settles,
-                recorders: [],
                 createTombstone: false,
                 round: &round
             ))
@@ -2441,9 +2389,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// `applySweptTransaction` documents. `createTombstone` is true when
     /// the outpoint comes from the loser's stored inputs (a held input with
     /// no row of this wallet's gets one), false for the chained
-    /// continuation, where the existing row is the claim. `settles` says
-    /// whether the winner settles for a wallet, given whether it took the coin,
-    /// and `recorders` are the wallets that recorded the loser.
+    /// continuation, where the existing row is the claim.
     private func settleSweptInput(
         outpoint: Data,
         inputIndex: UInt32,
@@ -2452,56 +2398,51 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         supersededBy: Data,
         released: Set<Data>,
         winnerMinedHeight: UInt32?,
-        settles: (_ wallet: Data, _ tookCoin: Bool) -> Bool,
-        recorders: Set<Data>,
         createTombstone: Bool,
         round: inout SweepRound
-    ) -> [PersistentPendingInput] {
+    ) throws -> [PersistentPendingInput] {
+        let txo = try fetchTxoRowChecked(outpoint: outpoint)
+        let pendingRows = try pendingInputRowsChecked(outpoint: outpoint)
+        let claimed = pendingRows.filter { $0.spendingTxid == loserTxid }
+        // Another wallet's claims only outlive the loser's row.
+        for pending in claimed where pending.walletId != walletId {
+            pending.spendingTransaction = nil
+        }
         if round.sweptTxids.contains(outpoint.prefix(32)) {
             // A co-swept parent's output: nobody's coin.
-            if let txo = fetchTxoRow(outpoint: outpoint) {
-                backgroundContext.delete(txo)
-            }
-            for pending in pendingInputRows(outpoint: outpoint)
-            where pending.spendingTxid == loserTxid {
+            if let txo { backgroundContext.delete(txo) }
+            for pending in claimed where pending.walletId == walletId {
                 backgroundContext.delete(pending)
             }
             return []
         }
 
-        let txo = fetchTxoRow(outpoint: outpoint)
-        let pendingRows = pendingInputRows(outpoint: outpoint)
         let releasedHere = released.contains(outpoint)
-        let vetoed = releasedHere && releaseIsVetoed(
+        // This wallet's verdict on the coin.
+        let freed = try releasedHere && !releaseIsVetoed(
             walletId: walletId,
             outpoint: outpoint,
             txo: txo,
             pendingRows: pendingRows,
             round: &round
         )
-        // This wallet's verdict on the coin. It says nothing about another
-        // wallet's rows.
-        let freedForThisWallet = releasedHere && !vetoed
-
-        var left: [PersistentPendingInput] = []
         let owner = txo.flatMap(Self.resolvedWalletId(of:))
         if let txo {
             if txo.spendingTransaction?.txid == loserTxid {
                 txo.spendingTransaction = nil
                 txo.spendingInputIndex = nil
             }
-            let owned = owner == walletId
-            if owned && freedForThisWallet {
-                txo.isSpent = false
-                txo.supersededByTxid = nil
-            } else if owned && releasedHere {
-                // Vetoed: the surviving claim that refused the release is
-                // the attribution — its link or stamp stays as it is.
-                txo.isSpent = true
-            } else if owner.map({ settles($0, !releasedHere) }) ?? !releasedHere {
-                txo.isSpent = true
-                txo.supersededByTxid = supersededBy
-            } else if let owner, recorders.contains(owner) {
+            if owner == walletId {
+                txo.isSpent = !freed
+                if freed {
+                    txo.supersededByTxid = nil
+                } else if !releasedHere {
+                    // Not where a release was vetoed: the surviving claim that
+                    // refused it is the attribution.
+                    txo.supersededByTxid = supersededBy
+                }
+            } else if let owner,
+                      !claimed.contains(where: { $0.walletId == owner && !$0.isSweptTombstone }) {
                 // Not read off the coin's link, which the winner's own record
                 // can have moved already.
                 let claim = PersistentPendingInput(
@@ -2513,55 +2454,37 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 )
                 backgroundContext.insert(claim)
                 roundIndex?.pendingInputsByOutpoint[outpoint, default: []].append(claim)
-                left.append(claim)
             }
             txo.lastUpdated = Date()
         }
 
-        var walletsHoldingTombstones = Set<Data>()
-        // Existing tombstones first: where a wallet holds both an earlier
-        // tombstone and an ordinary claim row on the coin, the tombstone —
-        // which may carry a block-context stamp a mempool re-point must
-        // keep — is the one that survives as the hold.
-        let orderedRows = pendingRows.filter(\.isSweptTombstone) + pendingRows.filter { !$0.isSweptTombstone }
-        for pending in orderedRows {
-            if pending.spendingTxid == loserTxid {
-                if pending.walletId == walletId && freedForThisWallet {
-                    backgroundContext.delete(pending)
-                    continue
-                }
-                guard settles(pending.walletId, !releasedHere) else {
-                    // The wallet's own sweep decides. An ordinary claim must
-                    // outlive the loser's row until then.
-                    pending.spendingTransaction = nil
-                    left.append(pending)
-                    continue
-                }
-                if Self.isUnlinkedClaim(pending) && pending.walletId == owner {
-                    // The coin beside it has the verdict now.
-                    backgroundContext.delete(pending)
-                    continue
-                }
-                if !walletsHoldingTombstones.insert(pending.walletId).inserted {
-                    // A second claim of the same wallet on the same coin —
-                    // one tombstone carries it.
-                    backgroundContext.delete(pending)
-                    continue
-                }
-                pending.spendingTransaction = nil
-                pending.spendingTxid = supersededBy
-                pending.isSweptTombstone = true
-                if let winnerMinedHeight {
-                    pending.winnerMinedHeight = winnerMinedHeight
-                }
-                left.append(pending)
-            } else if pending.isSweptTombstone && pending.spendingTxid == supersededBy {
-                walletsHoldingTombstones.insert(pending.walletId)
+        // The tombstone that carries this wallet's hold. An existing one first:
+        // where the wallet holds both an earlier tombstone and an ordinary claim
+        // row on the coin, the tombstone survives as the hold. It may carry a
+        // block-context stamp a mempool re-point must keep.
+        var hold = pendingRows.first {
+            $0.isSweptTombstone && $0.spendingTxid == supersededBy && $0.walletId == walletId
+        }
+        var left: [PersistentPendingInput] = []
+        let own = claimed.filter { $0.walletId == walletId }
+        for pending in own.filter(\.isSweptTombstone) + own.filter({ !$0.isSweptTombstone }) {
+            // Freed, carried by a tombstone already, or a detached claim beside
+            // its coin, which has the verdict now.
+            if freed || hold != nil || Self.isDetached(pending) && owner == walletId {
+                backgroundContext.delete(pending)
+                continue
             }
+            pending.spendingTransaction = nil
+            pending.spendingTxid = supersededBy
+            pending.isSweptTombstone = true
+            if let winnerMinedHeight {
+                pending.winnerMinedHeight = winnerMinedHeight
+            }
+            hold = pending
+            left.append(pending)
         }
 
-        if createTombstone, txo == nil, !freedForThisWallet,
-           !walletsHoldingTombstones.contains(walletId) {
+        if createTombstone, txo == nil, !freed, hold == nil {
             // Held, unfunded, and no claim row of this wallet's to carry the
             // hold: create it. `inputIndex` is the loser's vin, kept for
             // display only — the drain never copies it onto the winner.
@@ -2604,22 +2527,22 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         walletId: Data,
         released: Set<Data>,
         round: inout SweepRound
-    ) {
+    ) throws {
         for outpoint in released {
             if round.sweptTxids.contains(outpoint.prefix(32)) {
-                if let txo = fetchTxoRow(outpoint: outpoint) {
+                if let txo = try fetchTxoRowChecked(outpoint: outpoint) {
                     backgroundContext.delete(txo)
                 }
-                for pending in pendingInputRows(outpoint: outpoint)
+                for pending in try pendingInputRowsChecked(outpoint: outpoint)
                 where pending.walletId == walletId {
                     backgroundContext.delete(pending)
                 }
                 continue
             }
 
-            let txo = fetchTxoRow(outpoint: outpoint)
-            let pendingRows = pendingInputRows(outpoint: outpoint)
-            if releaseIsVetoed(
+            let txo = try fetchTxoRowChecked(outpoint: outpoint)
+            let pendingRows = try pendingInputRowsChecked(outpoint: outpoint)
+            if try releaseIsVetoed(
                 walletId: walletId,
                 outpoint: outpoint,
                 txo: txo,
@@ -2684,32 +2607,32 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         txo: PersistentTxo?,
         pendingRows: [PersistentPendingInput],
         round: inout SweepRound
-    ) -> Bool {
+    ) throws -> Bool {
         var linkClaimants: [Data] = []
         var stampClaimants: [Data] = []
         if let txo {
             if let link = txo.spendingTransaction?.txid { linkClaimants.append(link) }
             if let stamp = txo.supersededByTxid { stampClaimants.append(stamp) }
         }
-        for pending in pendingRows {
+        for pending in pendingRows where !Self.isDetached(pending) {
             if pending.isSweptTombstone {
                 stampClaimants.append(pending.spendingTxid)
             } else {
                 linkClaimants.append(pending.spendingTxid)
             }
         }
-        func survives(_ txid: Data) -> PersistentTransaction? {
+        func survives(_ txid: Data) throws -> PersistentTransaction? {
             guard !round.sweptTxids.contains(txid),
-                  let claimant = fetchTransactionRow(txid: txid),
-                  isSettled(claimant, for: walletId)
+                  let claimant = try fetchTransactionRow(txid: txid, prefetching: []),
+                  try context(of: claimant, for: walletId).settled
             else { return nil }
             return claimant
         }
-        for txid in linkClaimants where survives(txid) != nil {
+        for txid in linkClaimants where try survives(txid) != nil {
             return true
         }
         for txid in stampClaimants {
-            guard let claimant = survives(txid) else { continue }
+            guard let claimant = try survives(txid) else { continue }
             guard let inputs = decodedInputOutpoints(of: claimant, round: &round) else {
                 return true
             }
@@ -3030,23 +2953,21 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     ///
     /// A failed fetch reads as "no saved rows" — the additive hot path's
     /// contract: the claim stays in the store and drains on a later upsert.
-    /// Inside a round the empty saved set is still registered, merged with
-    /// the round's staged rows, exactly as before the checked core existed.
+    /// Inside a round the staged rows are still answered, and the key stays
+    /// unread, so that a sweep of the round reads it itself.
     private func pendingInputRows(outpoint: Data) -> [PersistentPendingInput] {
         do {
             return try pendingInputRowsChecked(outpoint: outpoint)
         } catch {
-            guard roundIndex != nil else { return [] }
-            registerPendingInputRows([], outpoint: outpoint)
-            return (roundIndex!.pendingInputsByOutpoint[outpoint] ?? []).filter { !$0.isDeleted }
+            return (roundIndex?.pendingInputsByOutpoint[outpoint] ?? []).filter { !$0.isDeleted }
         }
     }
 
     /// Throwing core of `pendingInputRows`: an empty result is a successful
     /// miss, a read that fails throws (and registers nothing). Taken through
-    /// `modelFetcher` so a test can fault it. The reconcile heal uses this
-    /// form: a missed claim there would write a coin unspent that a pending
-    /// spend already covers, and report it repaired.
+    /// `modelFetcher` so a test can fault it. The reconcile heal and the sweeps
+    /// use this form: a missed claim would write a coin unspent that a pending
+    /// spend already covers.
     private func pendingInputRowsChecked(outpoint: Data) throws -> [PersistentPendingInput] {
         guard roundIndex != nil else {
             let descriptor = FetchDescriptor<PersistentPendingInput>(
@@ -3085,10 +3006,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// a first-touch store-only fetch of the same key (see `roundIndex`).
     /// One keyed fetch per outpoint not yet touched this round. They are a
     /// small residue, and this runs only on a round that carries sweeps.
-    private func primePendingInputIndex(outpoints: Set<Data>) {
+    private func primePendingInputIndex(outpoints: Set<Data>) throws {
         guard roundIndex != nil else { return }
         for outpoint in outpoints where !roundIndex!.pendingInputsFetched.contains(outpoint) {
-            _ = pendingInputRows(outpoint: outpoint)
+            _ = try pendingInputRowsChecked(outpoint: outpoint)
         }
     }
 
@@ -3387,7 +3308,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             let own = pendingInputRows(outpoint: outpoint).filter {
                 !$0.isSweptTombstone && $0.walletId == walletId
             }
-            roundOutdatedClaims += own.filter(isDetached)
+            roundOutdatedClaims += own.filter(Self.isDetached)
             if let known = own.first(where: { $0.spendingTxid == spendingTxid }) {
                 if known.spendingTransaction == nil {
                     known.spendingTransaction = spendingTransaction
@@ -3411,14 +3332,14 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// pending entries don't linger as orphans. Another wallet's rows stay:
     /// what this wallet recorded is no verdict for that one.
     ///
-    /// A claim without a link waits for the end of the round (see
+    /// A detached claim waits for the end of the round (see
     /// `roundOutdatedClaims`).
     private func removePendingInputs(for outpoint: Data, of walletId: Data) {
         // Deletes are not unregistered from `roundIndex` — the stale
         // entry answers `isDeleted == true` and every lookup filters on
         // that (see the index's doc).
         for row in pendingInputRows(outpoint: outpoint) where row.walletId == walletId {
-            if inChangeset && Self.isUnlinkedClaim(row) {
+            if inChangeset && Self.isDetached(row) {
                 roundOutdatedClaims.append(row)
             } else {
                 backgroundContext.delete(row)
@@ -3605,38 +3526,27 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         applyPendingInputs(
             pendingInputRows(outpoint: record.outpoint),
             into: record,
-            resolvedWalletId: resolvedWalletId,
-            resolveSpender: resolvePendingSpender
+            resolvedWalletId: resolvedWalletId
         )
     }
 
     /// The drain itself, over rows the caller already read. `upsertUtxo`
-    /// reads them through the forgiving `pendingInputRows` and resolves
-    /// spenders through `resolvePendingSpender` (a failed read is a miss);
-    /// the reconcile heal reads both through their throwing forms, so a
-    /// failed read stops the step instead of writing the coin unspent and
-    /// deleting the claim that covered it. Nothing is written until every
-    /// spender this drain adopts has resolved or thrown — a throw leaves
-    /// the record as the caller built it, and the heal rolls back.
+    /// reads them through the forgiving `pendingInputRows` (a failed read is
+    /// a miss); the reconcile heal reads them through the throwing form, so a
+    /// failed read stops the step instead of writing the coin unspent.
     private func applyPendingInputs(
         _ pendingRows: [PersistentPendingInput],
         into record: PersistentTxo,
-        resolvedWalletId: Data,
-        resolveSpender: (PersistentPendingInput) throws -> PersistentTransaction?
-    ) rethrows {
+        resolvedWalletId: Data
+    ) {
         if !pendingRows.isEmpty {
-            // Resolve every ordinary row's spender before touching the
-            // record, so a throwing resolver leaves it as the caller built
-            // it. Oldest first — the order the adoption pass below walks.
-            let ordinary = pendingRows
-                .sorted(by: { $0.createdAt < $1.createdAt })
-                .filter { !$0.isSweptTombstone }
-            // Another wallet's claim or hold can stand on a block a fork took
+            // Another wallet's claim can stand on a block a fork took
             // from this one, or that this one has yet to reach. It stays that
             // wallet's: a spend this wallet sees arrives with its own record.
-            // A detached claim stays too, for its wallet's own sweep.
-            let claims = try ordinary.compactMap { pending in
-                try resolveSpender(pending).map { (pending: pending, spender: $0) }
+            // A detached claim has no spender, and waits for its wallet's own
+            // sweep. Oldest first, the order the adoption pass below walks.
+            let claims = pendingRows.sorted(by: { $0.createdAt < $1.createdAt }).compactMap { pending in
+                pending.spendingTransaction.map { (pending: pending, spender: $0) }
             }.filter {
                 claimCounts(
                     of: $0.spender, for: resolvedWalletId, own: $0.pending.walletId == resolvedWalletId
@@ -3653,19 +3563,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // already final, so `isSpent` does not gate on resolving a
             // spender the way an ordinary pending spend does;
             // `supersededByTxid` is what makes the mark durable. Rows are
-            // per (outpoint, winner, wallet): the tombstone tagged with the
-            // delivering wallet is preferred, and failing that any
-            // tombstone on the outpoint still holds, as long as its winner
-            // settles for this wallet. Only a coin the winner took gets one.
-            let tombstones = try pendingRows.filter(\.isSweptTombstone).filter {
-                winnerSettles(
-                    $0.spendingTxid, row: try resolveSpender($0), mined: $0.winnerMinedHeight != nil,
-                    tookCoin: true, for: resolvedWalletId, ownSweep: $0.walletId == resolvedWalletId
-                )
-            }
-            if let tombstone = tombstones.first(where: { $0.walletId == resolvedWalletId })
-                ?? tombstones.max(by: { $0.createdAt < $1.createdAt })
-            {
+            // per (outpoint, winner, wallet), and only this wallet's own count.
+            let tombstones = pendingRows.filter { $0.isSweptTombstone && $0.walletId == resolvedWalletId }
+            if let tombstone = tombstones.max(by: { $0.createdAt < $1.createdAt }) {
                 record.isSpent = true
                 record.supersededByTxid = tombstone.spendingTxid
             }
@@ -3681,44 +3581,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // ordinary row moments before the sweep, and that row — not
             // the tombstone — carries the link and the right vin index.
             for (pending, spender) in claims {
+                // Resolved through the relationship and not the index, so it is
+                // registered: a first-touch store fetch of this txid would
+                // refresh away any staged writes it carries (see `roundIndex`).
+                roundIndex?.transactionsByTxid[spender.txid] = spender
                 adoptSpendObservation(txo: record, spender: spender, inputIndex: pending.inputIndex)
             }
             record.lastUpdated = Date()
-            // A claim without a link stays, although its transaction is stored
-            // again: it can be another wallet's record that brought it back,
-            // and this wallet's own sweep has nothing else to find the coin by.
-            for row in tombstones + claims.map(\.pending) where !Self.isUnlinkedClaim(row) {
+            for row in tombstones + claims.map(\.pending) {
                 backgroundContext.delete(row)
             }
         }
-    }
-
-    /// Resolve a pending row's spending transaction — the relationship when
-    /// it is faulted in, otherwise a txid lookup through the round index.
-    private func resolvePendingSpender(_ pending: PersistentPendingInput) -> PersistentTransaction? {
-        if let spending = pending.spendingTransaction {
-            // Resolved through the relationship, not the index — register it
-            // so a later `fetchTransactionRow` for this txid returns this
-            // same object instead of running a first-touch store fetch that
-            // would refresh away any staged writes it carries (see
-            // `roundIndex`).
-            roundIndex?.transactionsByTxid[spending.txid] = spending
-            return spending
-        }
-        return fetchTransactionRow(txid: pending.spendingTxid)
-    }
-
-    /// Throwing form of `resolvePendingSpender`, for the reconcile heal: a
-    /// spender that cannot be read must stop the step, not read as "not
-    /// arrived yet" and let the drain delete the claim off an unspent coin.
-    private func resolvePendingSpenderChecked(
-        _ pending: PersistentPendingInput
-    ) throws -> PersistentTransaction? {
-        if let spending = pending.spendingTransaction {
-            roundIndex?.transactionsByTxid[spending.txid] = spending
-            return spending
-        }
-        return try fetchTransactionRow(txid: pending.spendingTxid, prefetching: [])
     }
 
     /// The one rule every spend-linkage writer follows — the record pass
@@ -4239,7 +4112,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 if roundAdvancedFinalityBoundary {
                     collectFinalizedSweptTombstones(walletId: walletId)
                 }
-                for claim in roundOutdatedClaims where !claim.isDeleted && Self.isUnlinkedClaim(claim) {
+                for claim in roundOutdatedClaims where !claim.isDeleted && Self.isDetached(claim) {
                     backgroundContext.delete(claim)
                 }
                 deleteResetCoreAddressRows()
@@ -10981,34 +10854,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         spentUnlessRead { try context(of: row, for: walletId).settled }
     }
 
-    /// Whether an input of a loser that `winner` beat is gone for `walletId`.
-    /// `row` is the winner's, if the store has one. `mined`: the sweep names its
-    /// block. `tookCoin`: the sweep does not list the input as released.
-    /// `ownSweep`: it is this wallet's sweep. A failed read answers yes, as in
-    /// `isSettled`.
-    private func winnerSettles(
-        _ winner: Data, row: PersistentTransaction?, mined: Bool, tookCoin: Bool, for walletId: Data,
-        ownSweep: Bool
-    ) -> Bool {
-        // What the store knows of the winner can only add to what the sweep
-        // says, so it is read only where it can turn the answer.
-        if platform_wallet_sweep_winner_settles(
-            ownSweep, mined, tookCoin, false, 0, false, false, false
-        ) { return true }
-        guard platform_wallet_sweep_winner_settles(
-            ownSweep, mined, tookCoin, true, TransactionContextType.inChainLockedBlock.rawValue,
-            true, true, true
-        ) else { return false }
-        return spentUnlessRead {
-            try platform_wallet_sweep_winner_settles(
-                ownSweep, mined, tookCoin, row != nil, row?.context ?? 0,
-                row.map { Self.hasRecord(of: $0, by: walletId) } ?? false,
-                row.map(Self.hasInstantLock) ?? false,
-                fundsFinalizedAssetLock(txid: winner)
-            )
-        }
-    }
-
     /// Whether a claim of `spender` counts for `walletId`'s coin when the coin
     /// arrives. `own`: the claim is this wallet's. A failed read answers yes, as
     /// in `isSettled`.
@@ -13595,16 +13440,7 @@ extension PlatformWalletPersistenceHandler {
                 record.isLocked = row.isLocked
                 backgroundContext.insert(record)
                 record.coreAddress = coreAddr
-                do {
-                    try applyPendingInputs(
-                        pendingRows,
-                        into: record,
-                        resolvedWalletId: walletId,
-                        resolveSpender: resolvePendingSpenderChecked
-                    )
-                } catch {
-                    return reconcileReadFailed(walletId: walletId, error: error)
-                }
+                applyPendingInputs(pendingRows, into: record, resolvedWalletId: walletId)
                 if record.isSpent {
                     // A pending-input claim or a swept tombstone already
                     // covered this outpoint, so the drain wrote the row spent

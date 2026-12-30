@@ -181,18 +181,6 @@ fn should_keep_the_rule_table_the_kotlin_tests_answer_from() {
                     "claim {own} {stored} {part} {lock} {asset_lock} {counts}"
                 )
                 .expect("writes to a string");
-                for facts in 0..8 {
-                    let (mined, took, row) = (facts & 4 != 0, facts & 2 != 0, facts & 1 != 0);
-                    let settles = platform_wallet_sweep_winner_settles(
-                        own, mined, took, row, stored, part, lock, asset_lock,
-                    );
-                    writeln!(
-                        table,
-                        "winner {own} {mined} {took} {row} {stored} {part} {lock} {asset_lock} \
-                         {settles}"
-                    )
-                    .expect("writes to a string");
-                }
             }
         }
         // The two heights against the fork's.
@@ -238,15 +226,6 @@ fn should_declare_the_rules_as_the_exports_take_them() {
     assert_eq!(
         signature("sharedTransactionKeepsBlock"),
         (types(&["Int", "Int", "Int", "Int"]), "Boolean".to_string())
-    );
-    assert_eq!(
-        signature("sweepWinnerSettles"),
-        (
-            types(&[
-                "Boolean", "Boolean", "Boolean", "Boolean", "Int", "Boolean", "Boolean", "Boolean",
-            ]),
-            "Boolean".to_string()
-        )
     );
     assert_eq!(
         signature("claimCounts"),

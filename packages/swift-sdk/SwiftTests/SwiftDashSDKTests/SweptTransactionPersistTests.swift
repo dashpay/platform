@@ -3141,10 +3141,10 @@ final class SweptTransactionPersistTests: XCTestCase {
         XCTAssertEqual(try pendingRows(container).count, 2)
     }
 
-    /// At drain time the tombstone tagged with the delivering wallet wins
-    /// over another wallet's, whatever their ages: the stamp is that
-    /// wallet's own sweep verdict on its own coin.
-    func testTheDrainPrefersTheTombstoneTaggedWithTheDeliveringWallet() throws {
+    /// At drain time only the tombstone tagged with the delivering wallet
+    /// counts, whatever the ages: the stamp is that wallet's own sweep verdict
+    /// on its own coin.
+    func testTheDrainTakesOnlyTheTombstoneTaggedWithTheDeliveringWallet() throws {
         let (handler, container) = try makeHandler()
         let walletB = Data(repeating: 0x02, count: 32)
         let winnerForA = Data(repeating: 0x5A, count: 32)
@@ -3172,7 +3172,7 @@ final class SweptTransactionPersistTests: XCTestCase {
         let coin = try XCTUnwrap(txo(container, txid: fundingTxid, vout: 0))
         XCTAssertTrue(coin.isSpent)
         XCTAssertEqual(coin.supersededByTxid, winnerForB, "the delivering wallet's own tombstone supplies the stamp")
-        XCTAssertTrue(try pendingRows(container).isEmpty, "every pending row on the outpoint is consumed by the drain")
+        XCTAssertEqual(try pendingRows(container).map(\.walletId), [walletId], "another wallet's stays with it")
     }
 
     /// A drained tombstone stamps and nothing more. Its `inputIndex` is the

@@ -62,64 +62,6 @@ impl SharedTransaction {
     }
 }
 
-/// The transaction that beat the losers of a sweep, as one wallet finds it, asked about one input
-/// of a loser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SweepWinner {
-    /// The context on its row, if the store has one.
-    pub row: Option<StoredContext>,
-    /// As in [`SharedTransaction::has_part`].
-    pub has_part: bool,
-    pub lock: StoredLock,
-    /// The sweep names a block for it. Without one it is InstantSend-locked: nothing else sweeps.
-    pub mined: bool,
-    /// It took this input. False when the sweep lists the input as released.
-    pub took_coin: bool,
-}
-
-impl SweepWinner {
-    /// Whether the input is gone for the wallet. `own_sweep`: the wallet swept the losers itself.
-    /// What that sweep releases is the store's to free.
-    ///
-    /// A sweep speaks for the wallet that made it. For any other only a fact that is true for all
-    /// counts, or a block that wallet has recorded:
-    ///
-    /// | the winner                                  | the sweeping wallet | another wallet |
-    /// |---------------------------------------------|---------------------|----------------|
-    /// | InstantSend-locked, or a lock is known      | gone                | gone           |
-    /// | in a chain-locked block                     | gone                | gone           |
-    /// | in a block the other wallet recorded too    | gone                | gone           |
-    /// | in a block it did not record                | gone                | not yet        |
-    /// | mined, with no row                          | gone                | not yet        |
-    /// | any, but it did not take this coin          | its release decides | not yet        |
-    ///
-    /// The winner is no reason to hold a coin it left. Nor is that coin free for the other wallet,
-    /// which can know another spender. Only its own round tells.
-    ///
-    /// A missing row is no permission. A winner that pays none of the wallets has none, and its
-    /// block can still be ahead of the other wallet, or be replaced before that wallet gets there.
-    /// Nor will that wallet record the winner later: once it recorded the loser, a winner that
-    /// only spends its coin is nothing to it but the reason for its own sweep. So what it needs to
-    /// understand that sweep has to stay in the store until then.
-    pub fn settles(self, own_sweep: bool) -> bool {
-        own_sweep || self.took_coin && self.is_settled_for_wallet()
-    }
-
-    fn is_settled_for_wallet(self) -> bool {
-        !self.mined
-            || self.lock.is_known()
-            || self.row.is_some_and(|context| {
-                SharedTransaction {
-                    context,
-                    has_part: self.has_part,
-                    lock: self.lock,
-                }
-                .context_for_wallet()
-                .is_settled()
-            })
-    }
-}
-
 /// Whether a row keeps its block once a fork at `fork_height` took one wallet's part out of it and
 /// others still have theirs.
 ///
@@ -186,44 +128,6 @@ mod tests {
                     "{stored:?}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn should_let_a_mined_winner_settle_only_for_a_wallet_that_knows_its_block() {
-        let unlocked = StoredLock::default();
-        let locked = StoredLock {
-            recorded: true,
-            ..unlocked
-        };
-        // The row's context, the other wallet's part in it, a lock, mined, and the other's answer.
-        for (row, has_part, lock, mined, settles) in [
-            (None, false, unlocked, false, true),
-            (None, false, unlocked, true, false),
-            (None, false, locked, true, true),
-            (Some(Mempool), false, unlocked, true, false),
-            (Some(InstantSend), false, unlocked, true, true),
-            (Some(InBlock), false, unlocked, true, false),
-            (Some(InBlock), false, locked, true, true),
-            (Some(InBlock), false, unlocked, false, true),
-            (Some(InBlock), true, unlocked, true, true),
-            (Some(InChainLockedBlock), false, unlocked, true, true),
-        ] {
-            let winner = SweepWinner {
-                row,
-                has_part,
-                lock,
-                mined,
-                took_coin: true,
-            };
-            assert_eq!(winner.settles(false), settles, "{winner:?}");
-            assert!(winner.settles(true), "{winner:?}");
-            let left_it = SweepWinner {
-                took_coin: false,
-                ..winner
-            };
-            assert!(!left_it.settles(false), "{left_it:?}");
-            assert!(left_it.settles(true), "{left_it:?}");
         }
     }
 

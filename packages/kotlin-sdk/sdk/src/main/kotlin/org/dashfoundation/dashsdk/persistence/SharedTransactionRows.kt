@@ -45,61 +45,19 @@ internal class SharedTransactionRows(
     /**
      * Whether [claim] counts for [walletId]'s coin when the coin arrives. One
      * that does not stays where it is: it is another wallet's, or it waits for
-     * this wallet's own sweep.
+     * this wallet's own sweep. A tombstone holds the coins of its own wallet.
      */
     suspend fun counts(db: DashDatabase, claim: PendingInputEntity, walletId: ByteArray): Boolean {
-        if (claim.isDetached) return false
         val own = claim.walletId.contentEquals(walletId)
-        if (claim.isSweptTombstone) {
-            // Only a coin the winner took gets a tombstone.
-            return winnerSettles(
-                db, claim.spendingTxid, claim.winnerMinedHeight != null, tookCoin = true, walletId, own,
-            )
-        }
-        val spender = factsOf(db, claim.spendingTxid, walletId)
+        if (claim.isDetached) return false
+        if (claim.isSweptTombstone) return own
+        val spender = claim.spendingTxid
         return rules.claimCounts(
-            own, spender.context, spender.recorded, spender.instantLocked, spender.fundsLockedAssetLock,
-        )
-    }
-
-    /**
-     * Whether an input of a loser that [winner] beat is gone for [walletId].
-     * [mined]: the sweep names its block. [tookCoin]: the sweep does not list
-     * the input as released. [ownSweep]: it is this wallet's sweep.
-     */
-    @Suppress("LongParameterList")
-    suspend fun winnerSettles(
-        db: DashDatabase,
-        winner: ByteArray,
-        mined: Boolean,
-        tookCoin: Boolean,
-        walletId: ByteArray,
-        ownSweep: Boolean,
-    ): Boolean {
-        val facts = factsOf(db, winner, walletId)
-        return rules.sweepWinnerSettles(
-            ownSweep, mined, tookCoin, facts.hasRow, facts.context, facts.recorded, facts.instantLocked,
-            facts.fundsLockedAssetLock,
-        )
-    }
-
-    /** What the store has of a transaction, as far as [StoreRules] ask. */
-    private class Facts(
-        val hasRow: Boolean,
-        val context: Int,
-        val recorded: Boolean,
-        val instantLocked: Boolean,
-        val fundsLockedAssetLock: Boolean,
-    )
-
-    private suspend fun factsOf(db: DashDatabase, txid: ByteArray, walletId: ByteArray): Facts {
-        val row = db.transactionDao().getByTxid(txid)
-        return Facts(
-            hasRow = row != null,
-            context = row?.context ?: 0,
-            recorded = db.chainForkDao().isRecordedBy(txid, walletId),
-            instantLocked = db.chainForkDao().isInstantLocked(txid),
-            fundsLockedAssetLock = fundsLockedAssetLock(db, txid),
+            own,
+            db.transactionDao().getByTxid(spender)?.context ?: 0,
+            db.chainForkDao().isRecordedBy(spender, walletId),
+            db.chainForkDao().isInstantLocked(spender),
+            fundsLockedAssetLock(db, spender),
         )
     }
 

@@ -18,9 +18,9 @@ use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWallet
 use platform_wallet_ffi::{
     platform_wallet_dashpay_payment_status_after_fork, platform_wallet_plan_chain_fork,
     platform_wallet_shared_transaction_claim_counts, platform_wallet_shared_transaction_context,
-    platform_wallet_shared_transaction_keeps_block, platform_wallet_sweep_winner_settles,
-    ChainForkPlanFFI, ChainForkPlannerFFI, ChainTruncationFFI, OutPointFFI, ReplacedTransactionFFI,
-    SharedTransactionContextFFI, StoredSpenderFFI,
+    platform_wallet_shared_transaction_keeps_block, ChainForkPlanFFI, ChainForkPlannerFFI,
+    ChainTruncationFFI, OutPointFFI, ReplacedTransactionFFI, SharedTransactionContextFFI,
+    StoredSpenderFFI,
 };
 use std::ffi::{c_void, CStr};
 use std::ptr;
@@ -343,36 +343,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_StoreRulesNative_shar
             block_height as u32,
             fork_height as u32,
             others_synced_height as u32,
-        )
-        .into()
-    })
-}
-
-/// `StoreRulesNative.sweepWinnerSettles`: `platform_wallet_sweep_winner_settles`.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_StoreRulesNative_sweepWinnerSettles(
-    mut env: JNIEnv,
-    _class: JClass,
-    own_sweep: jboolean,
-    winner_is_mined: jboolean,
-    took_coin: jboolean,
-    has_row: jboolean,
-    stored_context: jint,
-    wallet_has_part: jboolean,
-    has_instant_lock: jboolean,
-    funds_locked_asset_lock: jboolean,
-) -> jboolean {
-    guard(&mut env, JNI_FALSE, |_| {
-        platform_wallet_sweep_winner_settles(
-            own_sweep != JNI_FALSE,
-            winner_is_mined != JNI_FALSE,
-            took_coin != JNI_FALSE,
-            has_row != JNI_FALSE,
-            stored_context as u32,
-            wallet_has_part != JNI_FALSE,
-            has_instant_lock != JNI_FALSE,
-            funds_locked_asset_lock != JNI_FALSE,
         )
         .into()
     })

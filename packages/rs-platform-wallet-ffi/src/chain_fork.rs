@@ -10,7 +10,7 @@ use dashcore::{OutPoint, Txid};
 use platform_wallet::changeset::{
     shared_row_keeps_block, ChainForkPlan, ChainForkPlanner, ChainTruncation, PersistenceErrorKind,
     PlatformWalletPersistence, ReplacedTransaction, SharedTransaction, SpenderTransaction,
-    StoredContext, StoredLock, StoredSpender, SweepWinner,
+    StoredContext, StoredLock, StoredSpender,
 };
 
 use crate::check_ptr;
@@ -127,53 +127,11 @@ pub extern "C" fn platform_wallet_shared_transaction_context(
     .into()
 }
 
-/// Whether an input of a sweep's loser is gone for one wallet
-/// ([`SweepWinner::settles`], which has the table).
-///
-/// A host that keeps several wallets asks it for every wallet that has a coin
-/// or a claim on an input of a loser. When the answer is no, the wallet's coin
-/// gets no spent mark and no hold, and its claim stays a claim. The host keeps
-/// what that wallet knew of the loser until the wallet sweeps it itself.
-///
-/// - `own_sweep`: the wallet made this sweep.
-/// - `winner_is_mined`: the batch has a `winner_mined_height`.
-/// - `took_coin`: the batch does not list the input in `released_outpoints`.
-///   True for a stored hold, which only a coin the winner took gets.
-/// - `has_row`, `stored_context`, `wallet_has_part`: the winner's row, as for
-///   [`platform_wallet_shared_transaction_context`]. A missing one permits
-///   nothing.
-/// - the lock facts: as in [`ReplacedTransactionFFI`].
-///
-/// Takes no wallet lock, so a persistence callback can call it.
-#[no_mangle]
-pub extern "C" fn platform_wallet_sweep_winner_settles(
-    own_sweep: bool,
-    winner_is_mined: bool,
-    took_coin: bool,
-    has_row: bool,
-    stored_context: u32,
-    wallet_has_part: bool,
-    has_instant_lock: bool,
-    funds_locked_asset_lock: bool,
-) -> bool {
-    SweepWinner {
-        row: has_row.then(|| self::stored_context(stored_context)),
-        has_part: wallet_has_part,
-        lock: StoredLock {
-            recorded: has_instant_lock,
-            by_asset_lock: funds_locked_asset_lock,
-        },
-        mined: winner_is_mined,
-        took_coin,
-    }
-    .settles(own_sweep)
-}
-
 /// Whether a stored claim on a coin counts for the coin's wallet when the coin
 /// arrives ([`SharedTransaction::claim_counts`]). The facts are those of the
 /// transaction that makes the claim, as for
-/// [`platform_wallet_shared_transaction_context`]. A sweep's hold is asked for
-/// with [`platform_wallet_sweep_winner_settles`] instead.
+/// [`platform_wallet_shared_transaction_context`]. The hold of a sweep is no
+/// such claim: it counts for the wallet that made the sweep, and for no other.
 ///
 /// Takes no wallet lock, so a persistence callback can call it.
 #[no_mangle]
