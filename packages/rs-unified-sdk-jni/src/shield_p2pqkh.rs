@@ -165,7 +165,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldP2pqkhNative_sh
                 throw_sdk_exception(
                     env,
                     1,
-                    "wantWaitResult needs maxFeeCredits: the shield without a fee limit hands out no evidence",
+                    "wantWaitResult needs maxFeeCredits: the evidence form of the shield without a fee limit is not bridged",
                 );
                 return ptr::null_mut();
             }

@@ -22,8 +22,8 @@ internal object ShieldP2pqkhNative {
      * export calls `platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result`
      * and returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
      * null otherwise. Without one it calls
-     * `platform_wallet_manager_shielded_shield_with_mnemonic_resolver`, which hands out no
-     * evidence, and refuses [wantWaitResult] (code 1) before anything is signed.
+     * `platform_wallet_manager_shielded_shield_with_mnemonic_resolver`, whose evidence form waits
+     * on the bridging rule, and refuses [wantWaitResult] (code 1) before anything is signed.
      */
     external fun shield(
         managerHandle: Long,

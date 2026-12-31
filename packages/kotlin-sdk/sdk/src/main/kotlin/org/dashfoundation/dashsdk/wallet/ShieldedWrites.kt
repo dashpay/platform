@@ -17,8 +17,8 @@ import org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec
 // checked.
 
 /**
- * What a pool spend whose plan form hands out no evidence runs: Rust's own note selection,
- * asking for the evidence or not, or the [plan] the user confirmed. Only the selected spend can
+ * What a pool spend runs: Rust's own note selection, asking for the evidence or not, or the
+ * [plan] the user confirmed. Only the selected spend can
  * ask for the evidence: the plan forms' evidence functions wait on the bridging rule, so a plan
  * spend has no flag to ignore.
  */
