@@ -301,6 +301,43 @@ before claiming again. One inside a DashPay write paid from the shielded pool
 comes back as `.shieldedSpendUnconfirmed`, not retryable; never as one that
 sent nothing.
 
+### After a shielded transfer of unknown outcome, the wallet holds itself
+
+A shielded transfer that ended `.shieldedSpendUnconfirmed` holds its wallet
+until it is settled. The wallet keeps this hold itself, from the record it
+saved before sending, so an app shows it and keeps no record of its own.
+
+- **Read it** with `PlatformWalletManager.shieldedTransferHold(walletId:)`. It
+  returns a `ShieldedTransferHold`: each open transfer
+  (`UnresolvedShieldedTransfer`) with its account, history id, recipient,
+  amount, fee, start time and re-broadcast count, each `nil` where the wallet
+  cannot read it, and `unreadable`, which is true when a saved shielded spend
+  does not read back. Read it when a screen appears, after every shielded sync
+  (`lastShieldedSyncEvent`) and after every send.
+- **What is refused** while it lists a transfer or `unreadable` is true:
+  another shielded transfer, whoever it pays, and a shield to a recipient or a
+  funding from an asset lock that pays the recipient of a listed transfer.
+  Both throw `PlatformWalletError.shieldedTransferUnresolved` (code 133),
+  classed `.notSent` and not retryable: nothing was sent, and the same call is
+  refused again until the earlier transfer settles. A payment to an address of
+  the wallet itself goes through.
+- **What ends it:** a shielded sync that sees the transfer executed or proves
+  that it never can, with nothing to call. The user can also release it:
+  `releaseShieldedTransferHold(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`
+  for a listed transfer, and
+  `releaseUnreadableShieldedTransferHold(walletId:acknowledgePossibleExecution:)`
+  for a saved spend that does not read back, which no sync can settle. That
+  one releases the records that hold the wallet at that moment: a record that
+  stops reading back later holds it again. Ask the user first, after a sync:
+  a release cancels nothing, so a payment made after it can pay twice. The
+  acknowledgement has no default, and `false` is refused. Both are refused as
+  an invalid parameter while a shielded transfer or a tip from the wallet is
+  being sent.
+- **What does not end it:** a balance, a restart, or deleting the wallet. A
+  wallet deleted and added again from its phrase is still held, by a listed
+  transfer and by an unreadable record alike, so read the hold before a wallet
+  is deleted and tell the user.
+
 ## Schema changes
 
 Changing a SwiftData model needs a new schema version. Read
