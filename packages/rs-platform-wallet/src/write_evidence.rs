@@ -160,7 +160,8 @@ impl AbsentWait {
 }
 
 /// The state transitions a wallet write is made of. A step is named for what the transition
-/// does in the write, so two transitions of one kind in the same write have different names.
+/// does in the write, so two transitions of one kind in the same write usually have different
+/// names. A seed pool run is the exception, with one `shield_from_asset_lock` step per batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteStep {
     /// The identity create paid by an asset lock.
