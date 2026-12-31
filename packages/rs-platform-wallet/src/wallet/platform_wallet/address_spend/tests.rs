@@ -620,7 +620,7 @@ async fn should_start_a_transfer_only_once_the_earlier_operation_is_settled() {
             &ScriptedReads::in_block(40_000, 0),
             spend,
             &earlier.gates,
-            async {
+            async |_| {
                 assert!(fixture.wallet.open_operations().is_empty());
                 assert_matches!(
                     fixture.wallet.stored_operation(earlier.id).state,

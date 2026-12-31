@@ -5,10 +5,14 @@ use std::future::Future;
 
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
+use crate::outbox::admission::Admission;
 use crate::outbox::record::{IntentKey, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::wallet::identity::network::SpendAnswer;
 use crate::WalletResult;
+
+#[cfg(test)]
+mod overlap_tests;
 
 /// Where a spend that was handed to the network stands, when nothing proves that it failed.
 pub(super) enum SentSpend {
@@ -30,25 +34,42 @@ impl PlatformWallet {
     /// `sign` starts only then, so what it reads (nonces above all) is what the settled ones
     /// left. It does not run under the lifecycle gate, since it may await the host. Nothing
     /// reaches the network here, so every error is a refusal before dispatch.
-    pub(super) async fn sign_after_earlier_operations<T>(
+    ///
+    /// Of the calls for one request, one at a time is past the start of this and has no record
+    /// yet: `sign` is given the [`Admission`], and recording the spend is what uses it up. A call
+    /// that waited for another then meets that one's record.
+    pub(super) async fn sign_after_earlier_operations<T, Signed>(
         &self,
         source: &impl OutcomeSource,
-        intent: &IntentKey,
+        intent: IntentKey,
         gates: &[Gate],
-        sign: impl Future<Output = WalletResult<T>>,
-    ) -> WalletResult<T> {
+        sign: impl FnOnce(Admission) -> Signed,
+    ) -> WalletResult<T>
+    where
+        Signed: Future<Output = WalletResult<T>>,
+    {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
+        let admission = self
+            .outbox()
+            .admit(self.wallet_id(), intent)
+            .await
+            .map_err(|error| {
+                PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch()
+            })?;
+        // Asked after the wait, during which the wallet may have been removed.
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
         // An earlier spend of the same intent whose outcome is not known is settled first:
         // while it may still execute, a second one would be a second payment.
-        self.settle_earlier_operations_from(source, Some(intent), gates)
+        self.settle_operations_before(source, &admission, gates)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         // An error building or signing the transition keeps its diagnostic.
-        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
+        let signed = sign(admission)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         if !self.core().is_current_generation().await {
             return Err(removed());
         }

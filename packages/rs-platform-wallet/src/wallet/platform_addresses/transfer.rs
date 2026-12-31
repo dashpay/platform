@@ -16,6 +16,7 @@ use dpp::state_transition::StateTransitionType;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::AddressFundsTransfer;
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
@@ -342,15 +343,18 @@ impl PlatformAddressWallet {
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let spend = AddressSpend::Transfer(AddressFundsTransfer { account_index });
-        let sign = self.sign_transfer(
-            account_index,
-            input_selection,
-            outputs,
-            fee_strategy,
-            max_fee_credits,
-            platform_version,
-            address_signer,
-        );
+        let sign = |admission| {
+            self.sign_transfer(
+                admission,
+                account_index,
+                input_selection,
+                outputs,
+                fee_strategy,
+                max_fee_credits,
+                platform_version,
+                address_signer,
+            )
+        };
         wallet.spend_from_addresses(spend, &gates, sign).await
     }
 
@@ -364,6 +368,7 @@ impl PlatformAddressWallet {
     #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
     pub(crate) async fn sign_transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
+        admission: Admission,
         account_index: u32,
         input_selection: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
@@ -399,6 +404,7 @@ impl PlatformAddressWallet {
             }
         };
         self.sign_address_spend(
+            admission,
             AddressSpend::Transfer(AddressFundsTransfer { account_index }),
             gates_of(inputs.keys()),
             version,

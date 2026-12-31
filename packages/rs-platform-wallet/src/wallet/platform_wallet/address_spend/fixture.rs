@@ -279,6 +279,19 @@ impl Fixture {
         answer: SpendAnswer,
         once_signed: impl AsyncFnOnce(),
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.transfer_paused(source, answer, async || Ok(()), once_signed)
+            .await
+    }
+
+    /// [`Self::transfer_answered`], `before_record` running between its look at the earlier
+    /// operations and its record.
+    pub(crate) async fn transfer_paused(
+        &self,
+        source: &impl OutcomeSource,
+        answer: SpendAnswer,
+        before_record: impl AsyncFnOnce() -> WalletResult<()>,
+        once_signed: impl AsyncFnOnce(),
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         let spend = AddressSpend::Transfer(AddressFundsTransfer {
             account_index: ACCOUNT,
         });
@@ -287,15 +300,22 @@ impl Fixture {
                 source,
                 spend,
                 &[Gate::PlatformAddress(self.inputs[0])],
-                self.wallet.platform().sign_transfer(
-                    ACCOUNT,
-                    self.first_input(),
-                    self.outputs(),
-                    FEE_STRATEGY.to_vec(),
-                    None,
-                    None,
-                    &self.signer,
-                ),
+                async |admission| {
+                    before_record().await?;
+                    self.wallet
+                        .platform()
+                        .sign_transfer(
+                            admission,
+                            ACCOUNT,
+                            self.first_input(),
+                            self.outputs(),
+                            FEE_STRATEGY.to_vec(),
+                            None,
+                            None,
+                            &self.signer,
+                        )
+                        .await
+                },
                 async |signed| {
                     once_signed().await;
                     let (operation, _) =

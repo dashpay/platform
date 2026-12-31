@@ -176,14 +176,17 @@ async fn spend(
             .await
     };
     if transfer {
-        let sign = identity.sign_credit_transfer(id, &RECIPIENT, AMOUNT, signer, None);
+        let sign = |admission| {
+            identity.sign_credit_transfer(admission, id, &RECIPIENT, AMOUNT, signer, None)
+        };
         fixture
             .wallet
             .spend_identity_credits_with(reads, transfer_of(*id), sign, send)
             .await
     } else {
         let address = core_address();
-        let sign = identity.sign_withdrawal(id, AMOUNT, &address, signer, None);
+        let sign =
+            |admission| identity.sign_withdrawal(admission, id, AMOUNT, &address, signer, None);
         fixture
             .wallet
             .spend_identity_credits_with(reads, withdrawal_of(*id), sign, send)

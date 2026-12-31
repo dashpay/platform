@@ -796,6 +796,7 @@ async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() 
 async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
     let fixture = Fixture::new().await;
     let identity = fixture.wallet.identity();
+    let address = core_address();
     let reads = ScriptedReads::answering(still_possible());
 
     let error = fixture
@@ -803,13 +804,16 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
         .spend_identity_credits_with(
             &reads,
             withdrawal_of(fixture.identity_id),
-            identity.sign_withdrawal(
-                &fixture.identity_id,
-                AMOUNT,
-                &core_address(),
-                &fixture.signer,
-                None,
-            ),
+            |admission| {
+                identity.sign_withdrawal(
+                    admission,
+                    &fixture.identity_id,
+                    AMOUNT,
+                    &address,
+                    &fixture.signer,
+                    None,
+                )
+            },
             async |signed| {
                 let sent = identity
                     .send_signed_credit_spend(&fixture.wallet, signed)

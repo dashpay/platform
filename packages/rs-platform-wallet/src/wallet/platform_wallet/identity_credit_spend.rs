@@ -9,6 +9,7 @@ use dash_sdk::query_types::IdentityBalance;
 
 use super::recorded_spend::SentSpend;
 use super::*;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::OperationState;
 use crate::outbox::resolve::OutcomeSource;
@@ -28,15 +29,18 @@ impl PlatformWallet {
     /// A spend succeeds once it is proved executed, by the receipt of its result wait or by
     /// proved reads; the proof of that wait decides nothing. The evidence it hands back
     /// under [`CreditSpend::step`] is that of [`SpendAnswer::into_evidence`].
-    pub(super) async fn spend_identity_credits_with<T>(
+    pub(super) async fn spend_identity_credits_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
         spend: CreditSpend,
-        sign: impl Future<Output = WalletResult<T>>,
+        sign: impl FnOnce(Admission) -> Signed,
         send: impl AsyncFnOnce(T) -> WalletResult<SentCreditSpend>,
-    ) -> WalletResult<Written<()>> {
+    ) -> WalletResult<Written<()>>
+    where
+        Signed: Future<Output = WalletResult<T>>,
+    {
         let signed = self
-            .sign_after_earlier_operations(source, &spend.intent_key(), &[], sign)
+            .sign_after_earlier_operations(source, spend.intent_key(), &[], sign)
             .await?;
         let SentCreditSpend { operation, answer } = send(signed).await?;
 

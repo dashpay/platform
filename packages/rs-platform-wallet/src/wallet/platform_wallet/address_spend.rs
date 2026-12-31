@@ -13,6 +13,7 @@ use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use super::recorded_spend::SentSpend;
 use super::*;
 use crate::error::promote_address_nonce_error_or_sdk;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::{OperationId, OperationState, PendingOperation};
 use crate::outbox::resolve::{latest_transition, OutcomeSource};
@@ -29,12 +30,15 @@ impl PlatformWallet {
     /// with the evidence of its wait ([`SpendAnswer::into_evidence`]). A spend that other proved
     /// reads showed to have executed returns no change: its balances are in the wallet's state,
     /// or are written there later ([`Self::apply_address_spend_outcome`]).
-    pub(in crate::wallet) async fn spend_from_addresses(
+    pub(in crate::wallet) async fn spend_from_addresses<Signed>(
         &self,
         spend: AddressSpend,
         gates: &[Gate],
-        sign: impl Future<Output = WalletResult<SignedAddressSpend>>,
-    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        sign: impl FnOnce(Admission) -> Signed,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
+    where
+        Signed: Future<Output = WalletResult<SignedAddressSpend>>,
+    {
         self.spend_from_addresses_with(self.sdk(), spend, gates, sign, async |signed| {
             self.send_signed_address_spend(spend, signed).await
         })
@@ -48,16 +52,19 @@ impl PlatformWallet {
     /// settled as failed may have used the nonces read before it. Neither step runs under the
     /// lifecycle gate: `sign` may await the host, and `send` and the resolution take the gate
     /// themselves.
-    async fn spend_from_addresses_with<T>(
+    async fn spend_from_addresses_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
         spend: AddressSpend,
         gates: &[Gate],
-        sign: impl Future<Output = WalletResult<T>>,
+        sign: impl FnOnce(Admission) -> Signed,
         send: impl AsyncFnOnce(T) -> WalletResult<(OperationId, SpendAnswer)>,
-    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>>
+    where
+        Signed: Future<Output = WalletResult<T>>,
+    {
         let signed = self
-            .sign_after_earlier_operations(source, &spend.intent_key(), gates, sign)
+            .sign_after_earlier_operations(source, spend.intent_key(), gates, sign)
             .await?;
         let (operation, answer) = send(signed).await?;
 
@@ -243,7 +250,7 @@ fn addresses_of(record: &PendingOperation) -> Option<BTreeSet<PlatformAddress>> 
 }
 
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 
 #[cfg(test)]
 mod tests;

@@ -13,6 +13,7 @@ use super::transfer::p2pqkh_addresses_of_account;
 use super::wallet::NotRegistered;
 use super::{InputSelection, PlatformAddressWallet};
 use crate::error::{promote_address_nonce_error_or_sdk, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressFundsTransfer, OperationKind};
 use crate::outbox::record::{Gate, IntentKey};
@@ -116,12 +117,13 @@ impl PlatformAddressWallet {
     /// reservation withdraws the record.
     pub(super) async fn sign_address_spend(
         &self,
+        admission: Admission,
         spend: AddressSpend,
         inputs: Vec<Gate>,
         version: &'static PlatformVersion,
         sign: impl Future<Output = Result<StateTransition, ProtocolError>>,
     ) -> WalletResult<SignedAddressSpend> {
-        let reservation = self.reserve_address_spend(spend, inputs).await?;
+        let reservation = self.reserve_address_spend(admission, spend, inputs).await?;
         let raw = sign
             .await
             .map_err(dash_sdk::Error::from)
@@ -143,6 +145,7 @@ impl PlatformAddressWallet {
     /// the same id.
     async fn reserve_address_spend(
         &self,
+        admission: Admission,
         spend: AddressSpend,
         inputs: Vec<Gate>,
     ) -> WalletResult<Reservation> {
@@ -151,7 +154,7 @@ impl PlatformAddressWallet {
             let _lifecycle = self.guard_registered().await.map_err(|NotRegistered| {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
             })?;
-            outbox.reserve(self.wallet_id, spend.kind(), spend.intent_key(), inputs)?
+            outbox.reserve_admitted(admission, spend.kind(), inputs)?
         };
         outbox.reached(Stage::Reserved);
         Ok(reservation)
