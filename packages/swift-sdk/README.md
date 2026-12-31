@@ -209,8 +209,11 @@ succeeded. Its wait is a shielded payment's wait: a returned result means the
 payment was submitted and its wait came back. The proof in that wait shows the
 notes spent, which alone does not prove that this transition executed; a
 verified receipt of its success, when the node sent one, does
-(`executionProved`), and the wallet keeps the notes reserved until a shielded
-sync settles them. A private send or reply that nothing was paid for because a
+(`executionProved`). Once the wait came back, the wallet marks the payment's
+notes spent; where the confirmed activity row did not reach the host, they stay
+reserved for the next scan to settle. After a thrown `.shieldedSpendUnconfirmed`
+the notes stay reserved until a shielded sync settles them, and the write is not
+sent again. A private send or reply that nothing was paid for because a
 public request answered it carries `dashpayContactRequest` with
 `.absent(.earlierResultAdopted)` where a proved read of this call returned
 that very request, kind included, and no steps where the wallet only tracked

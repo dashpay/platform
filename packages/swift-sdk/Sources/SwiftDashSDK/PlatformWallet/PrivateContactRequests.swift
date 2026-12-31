@@ -351,8 +351,11 @@ extension PlatformWalletManager {
     /// payment affects (its notes spent), which alone does not prove that
     /// this transition executed; a verified receipt of its success, when the
     /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
-    /// which. The wallet keeps the notes reserved until a shielded sync
-    /// settles them.
+    /// which. Once the wait came back, the wallet marks the payment's notes
+    /// spent; where the confirmed activity row did not reach the host, they
+    /// stay reserved for the next scan to settle. After a thrown
+    /// `.shieldedSpendUnconfirmed` the notes stay reserved until a shielded
+    /// sync settles them, and the write is not sent again.
     public func sendPrivateContactRequestWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,
@@ -493,8 +496,11 @@ extension PlatformWalletManager {
     /// payment affects (its notes spent), which alone does not prove that
     /// this transition executed; a verified receipt of its success, when the
     /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
-    /// which. The wallet keeps the notes reserved until a shielded sync
-    /// settles them.
+    /// which. Once the wait came back, the wallet marks the payment's notes
+    /// spent; where the confirmed activity row did not reach the host, they
+    /// stay reserved for the next scan to settle. After a thrown
+    /// `.shieldedSpendUnconfirmed` the notes stay reserved until a shielded
+    /// sync settles them, and the write is not sent again.
     public func acceptPrivateContactRequestWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,
@@ -620,8 +626,12 @@ extension PlatformWalletManager {
     /// proof in that wait shows the notes spent, which alone does not prove
     /// that this transition executed; a verified receipt of its success,
     /// when the node sent one, does: the step's
-    /// ``WaitEvidence/executionProved`` says which. The wallet keeps the
-    /// notes reserved until a shielded sync settles them.
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent; where the confirmed
+    /// activity row did not reach the host, they stay reserved for the next
+    /// scan to settle. After a thrown `.shieldedSpendUnconfirmed` the notes
+    /// stay reserved until a shielded sync settles them, and the write is
+    /// not sent again.
     public func acceptContactRequestReplyingInKindWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,
