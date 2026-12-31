@@ -1,6 +1,6 @@
 /**
  * The wallet's hold after a shielded transfer of unknown outcome, as the Shielded
- * screen shows it (TEST_PLAN SH-05): when it is read, what it turns off, how the
+ * pool, Fund from Core and Manager and wallets show it (TEST_PLAN SH-05, CORE-17): when it is read, what it turns off, how the
  * user releases it, and how the wallet's refusal reads (code 133).
  *
  * @format
@@ -94,11 +94,14 @@ test('should say what the wallet can read of a transfer, and that it cannot read
   expect(known).toContain('Started 2026-01-01T00:00:00.000Z.');
   expect(known).toContain('Fee 0.0015 DASH.');
   expect(known).toContain('for the same recipient.');
+  // The wallet's number is not one of sendings, so it is not shown
+  expect(known).toContain('A shielded sync has sent it again.');
+  expect(heldText({ ...transfer, rebroadcasts: 57 })).toBe(known);
   const unknown = heldText(unread);
   expect(unknown).toContain(
     'an amount the wallet cannot read to a recipient the wallet cannot read',
   );
-  expect(unknown).not.toMatch(/Started|Fee|Sent again|null/);
+  expect(unknown).not.toMatch(/Started|Fee|sent it again|null/);
   expect(unknown).toContain('for anyone but itself.');
 });
 
@@ -281,6 +284,81 @@ test('should keep the last answer when a read fails, and drop one that ends afte
   expect(isOff('shieldedTransfer-button')).toBe(false);
   await act(async () => endOlder());
   expect(isOff('shieldedTransfer-button')).toBe(false);
+});
+
+test('should show the hold on Fund from Core with every funding still on, and release it there', async () => {
+  nativeModule.shieldedTransferHold.mockResolvedValue(heldBy(transfer));
+  await open('shieldedFund');
+  expect(text('shieldedFund.held-0')).toContain(RECIPIENT);
+  for (const call of [
+    'shieldedFundFromAssetLock',
+    'shieldedFundFromAssetLockWithWaitResult',
+    'shieldedFundFromWalletDrain',
+    'shieldedFundFromWalletDrainWithWaitResult',
+  ]) {
+    expect(isOff(`${call}-button`)).toBe(false);
+  }
+  nativeModule.shieldedTransferHold.mockResolvedValue(NOT_HELD);
+  await press('shieldedFund.held-0.release-button');
+  await press('shieldedFund.held-0.release.confirm');
+  expect(nativeCalls().releaseShieldedTransferHold).toHaveLength(1);
+  expect(isShown('shieldedFund.held-0')).toBe(false);
+});
+
+test.each([
+  'shieldedFundFromAssetLock',
+  'shieldedFundFromAssetLockWithWaitResult',
+  'shieldedFundFromWalletDrain',
+  'shieldedFundFromWalletDrainWithWaitResult',
+])('should read the hold after %s', async call => {
+  await open('shieldedFund');
+  nativeModule[call].mockRejectedValue(refusal(133, 'notSent'));
+  nativeModule.shieldedTransferHold.mockResolvedValue(heldBy(transfer));
+  await press(`${call}-button`);
+  expect(nativeCalls()[call]).toHaveLength(1);
+  expect(reads()).toBe(2);
+  expect(isShown('shieldedFund.held-0')).toBe(true);
+});
+
+test('should show what is not settled before a wallet is deleted, and delete it all the same', async () => {
+  nativeModule.shieldedTransferHold.mockResolvedValue({
+    ...heldBy(transfer),
+    unreadable: true,
+  });
+  nativeModule.deleteWallet.mockResolvedValue(null);
+  await open('wallet');
+  expect(text('deleteWallet.held-0')).toContain(`1 DASH to ${RECIPIENT}`);
+  expect(isShown('deleteWallet.unreadable')).toBe(true);
+  expect(isOff('deleteWallet-button')).toBe(false);
+  await press('deleteWallet-button');
+  expect(nativeCalls().deleteWallet).toStrictEqual([['m', W]]);
+  expect(nativeCalls().releaseShieldedTransferHold).toBeUndefined();
+});
+
+test('should delete a wallet whose hold could not be read', async () => {
+  nativeModule.shieldedTransferHold.mockRejectedValue(new Error('closed'));
+  await open('wallet');
+  expect(text('deleteWallet.notRead')).toContain('closed');
+  await press('deleteWallet-button');
+  expect(nativeCalls().deleteWallet).toHaveLength(1);
+});
+
+test('should read the hold once the wallet is loaded or added again, also under the id that stood there', async () => {
+  nativeModule.shieldedTransferHold.mockRejectedValueOnce(
+    new Error('not loaded'),
+  );
+  await open('wallet');
+  expect(isShown('deleteWallet.notRead')).toBe(true);
+  nativeModule.shieldedTransferHold.mockResolvedValue(heldBy(transfer));
+  nativeModule.loadWallets.mockResolvedValue([W]);
+  await press('loadWallets-button');
+  expect(isShown('deleteWallet.notRead')).toBe(false);
+  expect(isShown('deleteWallet.held-0')).toBe(true);
+
+  nativeModule.shieldedTransferHold.mockResolvedValue(NOT_HELD);
+  nativeModule.createWallet.mockResolvedValue(W);
+  await press('createWallet-button');
+  expect(isShown('deleteWallet.held-0')).toBe(false);
 });
 
 test('should fill the raw release from a transfer the wallet lists, and pass the acknowledgement on as chosen', async () => {

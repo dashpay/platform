@@ -1470,9 +1470,11 @@ saved before sending, so an app shows it and keeps no record of its own.
   `shieldedActivity`), `recipient`, `amount`, `fee`, `startedAtMs` and
   `rebroadcasts`, and `unreadable`, which is `true` when a saved shielded spend
   does not read back. `recipient`, `amount`, `fee` and `startedAtMs` are `null`
-  on both platforms where the wallet cannot read them. Read it when a screen
-  opens, after every shielded sync (the `shieldedSyncCompleted` event) and
-  after every send.
+  on both platforms where the wallet cannot read them. `rebroadcasts` is `0`
+  until a shielded sync claimed the first re-broadcast, and it is not a number
+  of sendings: a sync after a long absence sends once and moves it past every
+  sending it missed. Read the hold when a screen opens, after every shielded
+  sync (the `shieldedSyncCompleted` event) and after every send.
 - **What is refused** while `transfers` is not empty or `unreadable` is `true`:
   another shielded transfer, whoever it pays, and a payment into the pool for
   the recipient of a listed transfer (for anyone, when that recipient is `null`

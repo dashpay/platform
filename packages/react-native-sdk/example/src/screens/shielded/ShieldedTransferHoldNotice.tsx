@@ -44,9 +44,8 @@ export function heldText(transfer: UnresolvedShieldedTransfer): string {
     } to ${recipient ?? 'a recipient the wallet cannot read'}.`,
     ...(startedAtMs === null ? [] : [`Started ${msTime(startedAtMs)}.`]),
     ...(fee === null ? [] : [`Fee ${creditsToDash(fee)}.`]),
-    ...(rebroadcasts === 0
-      ? []
-      : [`Sent again by a shielded sync: ${rebroadcasts}.`]),
+    // Not a number of sendings, so none is shown
+    ...(rebroadcasts === 0 ? [] : ['A shielded sync has sent it again.']),
     'It is being sent, or it may have gone through and the wallet has no proof of that yet. A shielded sync settles it, and it then leaves this list by itself. Until then this wallet sends no other shielded transfer, and no payment into the pool for',
     recipient === null ? 'anyone but itself.' : 'the same recipient.',
   ].join(' ');

@@ -191,7 +191,11 @@ export interface UnresolvedShieldedTransfer {
   fee: Credits | null;
   /** When the wallet recorded it, in milliseconds since the epoch. */
   startedAtMs: UInt64String | null;
-  /** How many times a shielded sync claimed a re-broadcast of it. */
+  /**
+   * How far the re-broadcasts of it have come: 0 until a shielded sync claimed
+   * the first one. Not a number of sendings: a sync after a long absence sends
+   * once and moves this past every sending it missed.
+   */
   rebroadcasts: number;
 }
 
