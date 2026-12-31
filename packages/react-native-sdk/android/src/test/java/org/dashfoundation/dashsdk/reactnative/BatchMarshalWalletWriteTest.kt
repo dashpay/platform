@@ -119,6 +119,24 @@ class BatchMarshalWalletWriteTest {
         height = 46u,
     )
 
+    /**
+     * One batch of a seed pool run in block [height]: a shield from an asset lock, with its
+     * receipt when [withReceipt], and no state before the block in the response.
+     */
+    private fun seedBatch(height: ULong, withReceipt: Boolean) = StepEvidence(
+        WriteStep.ShieldFromAssetLock,
+        StepWait.Waited(
+            WaitEvidence(
+                guarantee = ProofGuarantee.AffectedState,
+                executionProved = withReceipt,
+                ownerBalance = null,
+                metadata = metadata(height),
+                receipt = if (withReceipt) VerifiedTransactionReceipt(height, 0u, 2100) else null,
+                stateBeforeBlock = StateBeforeBlockVerification.NotInResponse,
+            ),
+        ),
+    )
+
     private fun available(vararg steps: StepEvidence) =
         WalletWriteEvidenceResult.Available(WalletWriteEvidence(steps.toList()))
 
@@ -200,6 +218,35 @@ class BatchMarshalWalletWriteTest {
                 WriteStep.named("identity_create_from_shielded_pool"),
                 StepWait.Absent(AbsentWait.ProvedByLaterRead),
             ),
+        ),
+        // A seed pool run of three batches: three steps of one name, in the order they were sent.
+        "seedBatches" to available(seedBatch(50u, true), seedBatch(51u, true), seedBatch(52u, false)),
+        // A token pool write whose wait came back with the affected state only: no receipt, not proved executed.
+        "tokenPoolTransferWithoutReceipt" to available(
+            StepEvidence(
+                WriteStep.TokenShieldedTransferWithShieldedFee,
+                StepWait.Waited(
+                    WaitEvidence(
+                        guarantee = ProofGuarantee.AffectedState,
+                        executionProved = false,
+                        ownerBalance = null,
+                        metadata = metadata(47u),
+                        receipt = null,
+                        stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(
+                            listOf(
+                                StateEntry(StateKey.TokenPoolNullifier(id(0x0a), "2b".repeat(32)), EntryState.Absent),
+                                StateEntry(StateKey.CreditPoolNullifier("2c".repeat(32)), EntryState.Absent),
+                            ),
+                            null,
+                            metadata(46u),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        // A drain refused as spending a consumed lock, whose lock a proved read then showed consumed.
+        "drainLockProvedLater" to available(
+            StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
         ),
         // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),

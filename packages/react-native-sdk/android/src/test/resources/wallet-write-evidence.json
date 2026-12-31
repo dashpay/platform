@@ -14,7 +14,13 @@
     "sent. shieldedUnshielded is a spend from the shielded pool, with the spent note's nullifier and",
     "the credited address as they were at the block before; identityCreatedFromPoolProvedLater is",
     "an identity create from the pool whose wait returned nothing and whose identity proved reads",
-    "found later, which does not show which transition created it. noSteps is what an erase",
+    "found later, which does not show which transition created it. seedBatches is a seed pool run",
+    "of three batches: three shield_from_asset_lock steps, in the order they were sent, the last one",
+    "without a receipt; the one write whose steps share a name. tokenPoolTransferWithoutReceipt is a",
+    "token pool write whose wait came back with the affected state only (executionProved false, no",
+    "receipt), with the spent token note and fee note nullifiers absent at the block before.",
+    "drainLockProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
+    "and whose lock a proved read then showed consumed. noSteps is what an erase",
     "that submitted nothing gives, valid evidence and never notWritten",
     "or unreadable.",
     "BatchMarshalWalletWriteTest builds the same host values in Kotlin and checks js;",
@@ -704,6 +710,183 @@
         "steps": [
           {
             "step": "identity_create_from_shielded_pool",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "seedBatches",
+      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":50,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000050,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":50,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null},{\"step\":\"shield_from_asset_lock\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":51,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000051,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":51,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null},{\"step\":\"shield_from_asset_lock\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":false,\"owner_balance\":null,\"metadata\":{\"height\":52,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000052,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "shield_from_asset_lock",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "50",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000050",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "50",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          },
+          {
+            "step": "shield_from_asset_lock",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "51",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000051",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "51",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          },
+          {
+            "step": "shield_from_asset_lock",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": false,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "52",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000052",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "tokenPoolTransferWithoutReceipt",
+      "evidenceJson": "{\"steps\":[{\"step\":\"token_shielded_transfer_with_shielded_fee\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":false,\"owner_balance\":null,\"metadata\":{\"height\":47,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000047,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"token_pool_nullifier\",\"tag\":6,\"token_id\":\"gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5\",\"nullifier\":\"2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b\"},\"state\":{\"type\":\"absent\",\"tag\":1}},{\"key\":{\"type\":\"credit_pool_nullifier\",\"tag\":13,\"nullifier\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\"},\"state\":{\"type\":\"absent\",\"tag\":1}}],\"owner_balance\":null,\"metadata\":{\"height\":46,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000046,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "token_shielded_transfer_with_shielded_fee",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": false,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "47",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000047",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "tokenPoolNullifier",
+                        "tokenId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                        "nullifier": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    },
+                    {
+                      "key": {
+                        "type": "creditPoolNullifier",
+                        "nullifier": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    }
+                  ],
+                  "ownerBalance": null,
+                  "metadata": {
+                    "height": "46",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000046",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "drainLockProvedLater",
+      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "shield_from_asset_lock",
             "wait": {
               "kind": "absent",
               "reason": {

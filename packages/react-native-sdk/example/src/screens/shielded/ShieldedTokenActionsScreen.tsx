@@ -16,10 +16,14 @@
 import React from 'react';
 import {
   shieldedTokenMintToPoolFromIdentity,
+  shieldedTokenMintToPoolFromIdentityWithWaitResult,
   shieldedTokenPurchaseAvailability,
   shieldedTokenPurchaseFromPool,
+  shieldedTokenPurchaseFromPoolWithWaitResult,
   shieldedTokenPurchaseToPoolFromIdentity,
+  shieldedTokenPurchaseToPoolFromIdentityWithWaitResult,
   shieldedTokenShieldFromIdentity,
+  shieldedTokenShieldFromIdentityWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { ShieldedTokenMintToPoolFromIdentityArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -96,6 +100,20 @@ export function ShieldedTokenActionsScreen() {
       >
         <FieldSet call="shieldedTokenPurchaseFromPool" specs={PURCHASE} values={purchase} set={setPurchase} />
       </Action>
+      <Action
+        call="shieldedTokenPurchaseFromPoolWithWaitResult"
+        note="The same purchase with the fields above, returning the evidence of its wait (one step, token_purchase_from_shielded_pool, as it came). Resolving means submitted, not executed: executionProved says whether a receipt showed it, and a shielded sync settles it. A maybeSent rejection keeps its credit notes reserved: never buy again. Press one of the two."
+        run={() =>
+          shieldedTokenPurchaseFromPoolWithWaitResult(managerId, {
+            walletId,
+            account: requiredNumberArg(purchase.account),
+            contractId: purchase.contractId,
+            tokenPosition: requiredNumberArg(purchase.tokenPosition),
+            tokenCount: purchase.tokenCount,
+            totalAgreedPrice: purchase.totalAgreedPrice,
+          })
+        }
+      />
 
       <Section
         title="Into the pool from an identity"
@@ -117,6 +135,20 @@ export function ShieldedTokenActionsScreen() {
       >
         <FieldSet call="shieldedTokenShieldFromIdentity" specs={SHIELD} values={shield} set={setShield} />
       </Action>
+      <Action
+        call="shieldedTokenShieldFromIdentityWithWaitResult"
+        note="The same shield with the fields above, returning the identity's token balance as value beside the evidence of its wait (one step, token_shield, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        run={() =>
+          shieldedTokenShieldFromIdentityWithWaitResult(managerId, {
+            walletId,
+            shieldedAccount: requiredNumberArg(shield.shieldedAccount),
+            identityId,
+            contractId: shield.contractId,
+            tokenPosition: requiredNumberArg(shield.tokenPosition),
+            amount: shield.amount,
+          })
+        }
+      />
       <Action
         call="shieldedTokenPurchaseToPoolFromIdentity"
         note="Uses managerId, walletId and identityId. The identity pays the price."
@@ -140,6 +172,21 @@ export function ShieldedTokenActionsScreen() {
         />
       </Action>
       <Action
+        call="shieldedTokenPurchaseToPoolFromIdentityWithWaitResult"
+        note="The same purchase with the fields above, returning the evidence of its wait (one step, token_direct_purchase_to_pool, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        run={() =>
+          shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(managerId, {
+            walletId,
+            shieldedAccount: requiredNumberArg(toPool.shieldedAccount),
+            identityId,
+            contractId: toPool.contractId,
+            tokenPosition: requiredNumberArg(toPool.tokenPosition),
+            tokenCount: toPool.tokenCount,
+            totalAgreedPrice: toPool.totalAgreedPrice,
+          })
+        }
+      />
+      <Action
         call="shieldedTokenMintToPoolFromIdentity"
         note="Uses managerId, walletId and identityId. The identity must be allowed to mint into the pool by itself."
         run={() =>
@@ -159,6 +206,24 @@ export function ShieldedTokenActionsScreen() {
       >
         <FieldSet call="shieldedTokenMintToPoolFromIdentity" specs={MINT} values={mint} set={setMint} />
       </Action>
+      <Action
+        call="shieldedTokenMintToPoolFromIdentityWithWaitResult"
+        note="The same mint with the fields above, returning the evidence of its wait (one step, token_mint_to_pool, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        run={() =>
+          shieldedTokenMintToPoolFromIdentityWithWaitResult(
+            managerId,
+            withoutOmitted<ShieldedTokenMintToPoolFromIdentityArgs>({
+              walletId,
+              shieldedAccount: requiredNumberArg(mint.shieldedAccount),
+              identityId,
+              contractId: mint.contractId,
+              tokenPosition: requiredNumberArg(mint.tokenPosition),
+              amount: mint.amount,
+              publicNote: optionalText(mint.publicNote),
+            }),
+          )
+        }
+      />
     </>
   );
 }

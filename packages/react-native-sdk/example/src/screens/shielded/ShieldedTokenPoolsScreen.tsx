@@ -13,14 +13,19 @@
 import React, { useState } from 'react';
 import {
   shieldedTokenBurnFromPoolFromIdentity,
+  shieldedTokenBurnFromPoolFromIdentityWithWaitResult,
   shieldedTokenPoolBalances,
   shieldedTokenPoolUnwatch,
   shieldedTokenPoolWatch,
   shieldedTokenSpendPreview,
   shieldedTokenTransfer,
+  shieldedTokenTransferWithWaitResult,
   shieldedTokenTransferFromIdentity,
+  shieldedTokenTransferFromIdentityWithWaitResult,
   shieldedTokenUnshield,
+  shieldedTokenUnshieldWithWaitResult,
   shieldedTokenUnshieldFromIdentity,
+  shieldedTokenUnshieldFromIdentityWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ShieldedTokenPoolBalance,
@@ -161,6 +166,13 @@ export function ShieldedTokenPoolsScreen() {
         />
       </Action>
       <Action
+        call="shieldedTokenTransferWithWaitResult"
+        note="The same transfer with the fields above, returning the evidence of its wait (one step, token_shielded_transfer_with_shielded_fee, as it came). Resolving means submitted, not executed: executionProved says whether a receipt showed it, and a shielded sync settles it. A maybeSent rejection keeps its token and fee notes reserved: never send it again. Press one of the two."
+        run={() =>
+          shieldedTokenTransferWithWaitResult(managerId, { ...spendArgs(transfer), recipient: transfer.recipient })
+        }
+      />
+      <Action
         call="shieldedTokenUnshield"
         note="Uses managerId and walletId. The tokens go to the identity's token balance."
         run={() =>
@@ -177,6 +189,16 @@ export function ShieldedTokenPoolsScreen() {
           set={setUnshield}
         />
       </Action>
+      <Action
+        call="shieldedTokenUnshieldWithWaitResult"
+        note="The same unshield with the fields above, returning the evidence of its wait (one step, token_unshield_with_shielded_fee, as it came). Resolving means submitted, not executed: executionProved says whether a receipt showed it. A maybeSent rejection keeps its token and fee notes reserved: never send it again. Press one of the two."
+        run={() =>
+          shieldedTokenUnshieldWithWaitResult(managerId, {
+            ...spendArgs(unshield),
+            recipientIdentityId: unshield.recipientIdentityId,
+          })
+        }
+      />
 
       <Section
         title="Fee paid by an identity"
@@ -201,6 +223,17 @@ export function ShieldedTokenPoolsScreen() {
         />
       </Action>
       <Action
+        call="shieldedTokenTransferFromIdentityWithWaitResult"
+        note="The same transfer with the fields above, returning the evidence of its wait (one step, token_shielded_transfer, as it came). Resolving means submitted, not executed. A maybeSent rejection keeps its token notes reserved: never send it again. Press one of the two."
+        run={() =>
+          shieldedTokenTransferFromIdentityWithWaitResult(managerId, {
+            ...spendArgs(transferId),
+            identityId,
+            recipient: transferId.recipient,
+          })
+        }
+      />
+      <Action
         call="shieldedTokenUnshieldFromIdentity"
         note="Uses managerId, walletId and identityId."
         run={() =>
@@ -219,6 +252,17 @@ export function ShieldedTokenPoolsScreen() {
         />
       </Action>
       <Action
+        call="shieldedTokenUnshieldFromIdentityWithWaitResult"
+        note="The same unshield with the fields above, returning the evidence of its wait (one step, token_unshield, as it came). Resolving means submitted, not executed. A maybeSent rejection keeps its token notes reserved: never send it again. Press one of the two."
+        run={() =>
+          shieldedTokenUnshieldFromIdentityWithWaitResult(managerId, {
+            ...spendArgs(unshieldId),
+            identityId,
+            recipientIdentityId: unshieldId.recipientIdentityId,
+          })
+        }
+      />
+      <Action
         call="shieldedTokenBurnFromPoolFromIdentity"
         note="Uses managerId, walletId and identityId. Burns tokens from the wallet's notes in the pool."
         run={() =>
@@ -232,6 +276,13 @@ export function ShieldedTokenPoolsScreen() {
           set={setBurnId}
         />
       </Action>
+      <Action
+        call="shieldedTokenBurnFromPoolFromIdentityWithWaitResult"
+        note="The same burn with the fields above, returning the evidence of its wait (one step, token_burn_from_pool, as it came). Resolving means submitted, not executed. A maybeSent rejection keeps its token notes reserved: never send it again. Press one of the two."
+        run={() =>
+          shieldedTokenBurnFromPoolFromIdentityWithWaitResult(managerId, { ...spendArgs(burnId), identityId })
+        }
+      />
     </>
   );
 }
