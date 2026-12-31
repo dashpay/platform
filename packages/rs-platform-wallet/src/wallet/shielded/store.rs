@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
 use std::fmt;
 
+use dpp::serialization::PlatformDeserializableTrusted;
+use dpp::state_transition::StateTransition;
+
 use super::balance::ShieldedBalanceSource;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -128,6 +131,19 @@ pub struct PendingRedrive {
     /// What the spend was priced and built for, checked again before any recovery
     /// broadcast of [`Self::st_bytes`]: see [`SpendContext`].
     pub spend_context: Option<SpendContext>,
+}
+
+impl PendingRedrive {
+    /// Whether this is the record of a shielded transfer that is still open: its saved bytes
+    /// decode as one, and it lists the notes it spends. The one kind of record a wallet removal
+    /// keeps ([`ShieldedStore::purge_wallet`]).
+    pub(crate) fn is_open_shielded_transfer(&self) -> bool {
+        !self.nullifiers.is_empty()
+            && matches!(
+                StateTransition::deserialize_from_bytes_trusted(&self.st_bytes),
+                Ok(StateTransition::ShieldedTransfer(_))
+            )
+    }
 }
 
 /// The protocol context a note-consuming spend was selected, confirmed and built in, saved with its
@@ -961,11 +977,19 @@ pub trait ShieldedStore: Send + Sync + 'static {
         index: u64,
     ) -> Result<(), Self::Error>;
 
-    /// Drop ALL in-memory per-subwallet state (decrypted notes, spent marks,
-    /// `last_synced_note_index`, nullifier checkpoints, pending reservations) for every subwallet
-    /// belonging to `wallet_id`. The shared commitment tree is left untouched — it's a chain-wide
-    /// structure, not per-wallet. Used when a wallet is removed, so a
-    /// later re-bind syncs from index 0 rather than resuming behind the stale watermark.
+    /// Drop the per-subwallet state (decrypted notes, spent marks, `last_synced_note_index`,
+    /// nullifier checkpoints, pending reservations, saved spends) of every subwallet belonging to
+    /// `wallet_id`, except the record of a shielded transfer that is still open
+    /// ([`PendingRedrive::is_open_shielded_transfer`]), which stays with the reservations of
+    /// the notes it spends. The shared commitment tree is left untouched — it's a chain-wide
+    /// structure, not per-wallet. Used when a wallet is removed, so a later re-bind syncs from
+    /// index 0 rather than resuming behind the stale watermark.
+    ///
+    /// Removing a wallet does not cancel a transfer that may have been sent, so its record
+    /// outlives the removal: a wallet added again under the same id is held by it
+    /// (`transfer_hold`), finds the notes it spends reserved once a scan restores them, and
+    /// settles it as any other. The file store also drops such a record once its anchor is proven
+    /// pruned while its wallet is away (`NetworkShieldedCoordinator::sync`).
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error>;
 
     /// Drop the account-scoped state and nullifier-backed redrives for exactly
@@ -1252,6 +1276,34 @@ impl SubwalletState {
 
     pub(super) fn arm_redrive(&mut self, redrive: PendingRedrive) {
         self.redrives.insert(redrive.activity_id, redrive);
+    }
+
+    /// What a wallet removal keeps of this account ([`ShieldedStore::purge_wallet`]): the
+    /// records of its shielded transfers that are still open, each with the reservations of the
+    /// notes it spends, and nothing else. `None` when it has none.
+    ///
+    /// A transfer whose record carries no anchor height (one an older build saved) goes with
+    /// the wallet, as every record did before: while the wallet is away only its anchor's
+    /// pruning ends a kept record, and without the height that is never proven.
+    pub(super) fn kept_through_removal(&self) -> Option<Self> {
+        let mut kept = Self::default();
+        for record in self
+            .redrives
+            .values()
+            .filter(|record| record.is_open_shielded_transfer() && record.anchor_height.is_some())
+        {
+            for nullifier in &record.nullifiers {
+                kept.mark_pending(nullifier);
+                kept.set_pending_spend(
+                    nullifier,
+                    record.anchor,
+                    record.activity_id,
+                    record.anchor_height,
+                );
+            }
+            kept.arm_redrive(record.clone());
+        }
+        (!kept.redrives.is_empty()).then_some(kept)
     }
 
     pub(super) fn pending_redrives(&self) -> Vec<PendingRedrive> {
@@ -1880,7 +1932,14 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
+        let kept: Vec<(SubwalletId, SubwalletState)> = self
+            .subwallets
+            .iter()
+            .filter(|(id, _)| id.wallet_id == wallet_id)
+            .filter_map(|(id, state)| Some((*id, state.kept_through_removal()?)))
+            .collect();
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
+        self.subwallets.extend(kept);
         self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         Ok(())

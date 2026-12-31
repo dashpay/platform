@@ -6,6 +6,10 @@ use crate::test_support::{
     prelude::*, NoopTestEventHandler as NoopEventHandler, UnreachableProver,
 };
 use crate::PaymentDelivery;
+use std::collections::HashSet;
+
+use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
+use tokio_util::sync::CancellationToken;
 
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::unshield_transition::{v0::UnshieldTransitionV0, UnshieldTransition};
@@ -17,7 +21,7 @@ use super::super::{
     activity::{
         ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
     },
-    store::{PendingRedrive, ShieldedStore, SubwalletId},
+    store::{InMemoryShieldedStore, PendingRedrive, ShieldedStore, SubwalletId},
     tip_payment_tests::{
         arm_spend, input_note, keys_of, output_to, record_of, store_at, transfer_paying,
         transfer_record,
@@ -103,8 +107,13 @@ fn should_hold_a_wallet_while_a_transfer_record_is_on_file_and_free_it_when_the_
     let restored = transfer_hold(&store, WALLET, Some(&keys)).unwrap();
     assert_eq!(restored.transfers.len(), 1);
     assert_eq!(restored.transfers[0].recipient, Some(paid));
-    assert_eq!(restored.transfers[0].amount, None);
-    assert_eq!(restored.transfers[0].started_at_ms, None);
+    // With no row, the record says what it can: the amount its saved transition pays, and
+    // when it was first saved.
+    assert_eq!(restored.transfers[0].amount, Some(1_000));
+    assert_eq!(restored.transfers[0].fee, None);
+    assert!(restored.transfers[0]
+        .started_at_ms
+        .is_some_and(|started| started > 1_700_000_000_000));
     assert!(restored.is_held());
 
     // One of its notes seen spent settles the transfer either way, and the hold ends. The host
@@ -546,4 +555,332 @@ fn should_serialize_the_transfer_fixture_as_a_shielded_transfer() {
     let transition = StateTransition::deserialize_from_bytes_trusted(&record.st_bytes).unwrap();
     assert_matches!(transition, StateTransition::ShieldedTransfer(_));
     assert_eq!(transition.serialize_to_bytes().unwrap(), record.st_bytes);
+}
+
+const ANCHOR: [u8; 32] = [0xA1; 32];
+
+/// A transfer as one is saved now: with the height its anchor was recorded at.
+fn anchored_transfer(payer: &AccountViewingKeys, paid: PaymentAddress) -> PendingRedrive {
+    PendingRedrive {
+        anchor: ANCHOR,
+        anchor_height: Some(10),
+        ..transfer_paying(payer, paid)
+    }
+}
+
+fn unshield_record(payer: &AccountViewingKeys) -> PendingRedrive {
+    let actions = vec![output_to(
+        payer.default_address,
+        Some(payer.outgoing_viewing_key.clone()),
+    )];
+    let unshield = StateTransition::Unshield(UnshieldTransition::V0(UnshieldTransitionV0 {
+        output_address: PlatformAddress::P2pkh([1; 20]),
+        actions: actions.clone(),
+        unshielding_amount: 1,
+        anchor: [0; 32],
+        proof: Vec::new(),
+        binding_signature: [0; 64],
+    }));
+    PendingRedrive {
+        anchor_height: Some(10),
+        ..record_of(1, unshield, &actions)
+    }
+}
+
+#[test]
+fn should_keep_an_open_transfer_and_its_reservation_through_its_wallets_removal() {
+    let (mut store, path) = store_at("hold_through_removal");
+    let id = SubwalletId::new(WALLET, 0);
+    let other_wallet = SubwalletId::new([9; 32], 0);
+    let payer = keys_of(1, 0);
+    let keys = BTreeMap::from([(0, payer.clone())]);
+    let paid = keys_of(2, 0).default_address;
+    let transfer = anchored_transfer(&payer, paid);
+    let spent = transfer.nullifiers[0];
+    store
+        .save_activity(id, &history_row(&transfer, raw(paid)))
+        .unwrap();
+    arm_spend(&mut store, id, transfer.clone());
+    arm_spend(&mut store, id, unshield_record(&payer));
+    arm_spend(&mut store, other_wallet, anchored_transfer(&payer, paid));
+    assert!(store.transfers_of_removed_wallets().unwrap().is_empty());
+
+    store.purge_wallet(WALLET).unwrap();
+
+    // Only the transfer stays: the other spend, the notes and the history row are gone.
+    let records = store.pending_redrives_for_wallet(WALLET).unwrap();
+    assert_eq!(records, vec![(id, transfer.clone())]);
+    assert!(store.get_all_notes(id).unwrap().is_empty());
+    assert_eq!(
+        store
+            .get_activity_by_entry_id(id, &transfer.activity_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.transfers_of_removed_wallets().unwrap(),
+        BTreeSet::from([(id, transfer.activity_id)])
+    );
+    // The other wallet keeps everything, unmarked.
+    assert_eq!(
+        store
+            .pending_redrives_for_wallet(other_wallet.wallet_id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The wallet is still held, and the record alone says whom it pays, how much and since when.
+    let hold = transfer_hold(&store, WALLET, Some(&keys)).unwrap();
+    assert_eq!(hold.transfers.len(), 1);
+    let kept = &hold.transfers[0];
+    assert_eq!(kept.recipient, Some(raw(paid)));
+    assert_eq!(kept.amount, Some(1_000));
+    assert_eq!(kept.fee, None);
+    assert!(kept
+        .started_at_ms
+        .is_some_and(|started| started > 1_600_000_000_000));
+
+    // So is the same wallet in a new process.
+    let started = kept.started_at_ms;
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    let hold = transfer_hold(&store, WALLET, Some(&keys)).unwrap();
+    assert_eq!(hold.transfers.len(), 1);
+    assert_eq!(hold.transfers[0].started_at_ms, started);
+    assert_eq!(
+        store.transfers_of_removed_wallets().unwrap(),
+        BTreeSet::from([(id, transfer.activity_id)])
+    );
+
+    // The wallet added again finds the note the transfer spends reserved, once a scan
+    // restores it, and its spend then settles the record.
+    store.save_note(id, &input_note(spent)).unwrap();
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    assert!(store.mark_spent(id, &spent).unwrap());
+    assert!(!transfer_hold(&store, WALLET, Some(&keys))
+        .unwrap()
+        .is_held());
+    assert!(store.transfers_of_removed_wallets().unwrap().is_empty());
+}
+
+#[test]
+fn should_let_a_transfer_saved_without_its_anchor_height_go_with_its_wallet() {
+    // Nothing could prove such a record expired while its wallet is away.
+    let (mut store, _) = store_at("hold_heightless_removal");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    arm_spend(
+        &mut store,
+        id,
+        transfer_paying(&payer, keys_of(2, 0).default_address),
+    );
+
+    store.purge_wallet(WALLET).unwrap();
+
+    assert!(store
+        .pending_redrives_for_wallet(WALLET)
+        .unwrap()
+        .is_empty());
+    assert!(!transfer_hold(&store, WALLET, None).unwrap().is_held());
+}
+
+#[test]
+fn should_keep_an_open_transfer_through_a_removal_in_the_memory_store() {
+    let mut store = InMemoryShieldedStore::default();
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let transfer = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    let spent = transfer.nullifiers[0];
+    store.save_note(id, &input_note(spent)).unwrap();
+    store.mark_pending(id, &spent).unwrap();
+    store.arm_redrive(id, transfer.clone()).unwrap();
+    store.arm_redrive(id, unshield_record(&payer)).unwrap();
+
+    store.purge_wallet(WALLET).unwrap();
+
+    assert_eq!(
+        store.pending_redrives_for_wallet(WALLET).unwrap(),
+        vec![(id, transfer)]
+    );
+    assert!(store.get_all_notes(id).unwrap().is_empty());
+    store.save_note(id, &input_note(spent)).unwrap();
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_drop_a_removed_wallets_transfer_only_once_its_anchor_is_proven_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let transfer = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    {
+        let mut store = coordinator.store().write().await;
+        arm_spend(&mut store, id, transfer.clone());
+    }
+    // A record of a wallet that was never removed is none of this pass's.
+    assert!(coordinator
+        .transfers_of_wallets_away(&[])
+        .await
+        .unwrap()
+        .is_empty());
+
+    coordinator.unregister_wallet(WALLET).await;
+
+    let away = coordinator.transfers_of_wallets_away(&[]).await.unwrap();
+    assert_eq!(away, vec![(id, transfer.clone())]);
+    // An account bound again is settled by the pass's own release, which knows what it scanned.
+    assert!(coordinator
+        .transfers_of_wallets_away(&[(id, payer.clone())])
+        .await
+        .unwrap()
+        .is_empty());
+
+    let held = async || {
+        transfer_hold(&*coordinator.store().read().await, WALLET, None)
+            .unwrap()
+            .is_held()
+    };
+    // Its anchor is still recorded: it may yet execute.
+    coordinator
+        .drop_transfers_pruned_by(away.clone(), &HashSet::from([ANCHOR]), 20)
+        .await;
+    assert!(held().await);
+    // A set proved below the height the anchor was read at says nothing about it.
+    coordinator
+        .drop_transfers_pruned_by(away.clone(), &HashSet::new(), 9)
+        .await;
+    assert!(held().await);
+    // A set proved at or above that height without the anchor: pruned, and it never comes back.
+    coordinator
+        .drop_transfers_pruned_by(away, &HashSet::new(), 20)
+        .await;
+    assert!(!held().await);
+    let store = coordinator.store().read().await;
+    assert!(store.transfers_of_removed_wallets().unwrap().is_empty());
+    assert!(store.stale_pending_spends(id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_hold_a_wallet_added_again_and_bind_it_without_the_account_of_the_kept_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(mock_testnet()),
+        Arc::new(CapturingPersistence::default()),
+        Arc::new(NoopEventHandler),
+    ));
+    let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
+    let wallet_id = wallet.wallet_id();
+    wallet
+        .bind_shielded(&SEED, &[0, 1], &coordinator)
+        .await
+        .unwrap();
+    // The transfer is paid from account 1, as a move of an identity's private balance is paid
+    // from the identity's account.
+    let payer = wallet.shielded().keys.read().await.as_ref().unwrap()[&1].clone();
+    let paid = keys_of(2, 0).default_address;
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            SubwalletId::new(wallet_id, 1),
+            anchored_transfer(&payer, paid),
+        )
+        .unwrap();
+    drop(wallet);
+
+    // The removal detaches the wallet from the coordinator its manager configured; this one
+    // is the test's own, so it is told as the manager tells its own.
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    coordinator.unregister_wallet(wallet_id).await;
+    let again = manager.seeded_wallet(Network::Testnet, &SEED).await;
+    assert_eq!(again.wallet_id(), wallet_id);
+
+    // Before any bind the wallet reads as held, with what the history row would have said
+    // unknown: the host deleted its rows with the wallet.
+    let hold = again.shielded_transfer_hold(&coordinator).await.unwrap();
+    assert_eq!(hold.transfers.len(), 1);
+    assert_eq!(hold.transfers[0].account_index, 1);
+    assert_eq!(hold.transfers[0].recipient, None);
+
+    // A first bind that does not know account 1 yet is not refused for it.
+    again
+        .bind_shielded(&SEED, &[0], &coordinator)
+        .await
+        .unwrap();
+    assert_held(
+        transfer_to(&again, &coordinator, &raw(paid)).await,
+        "the wallet added again",
+    );
+    // With no keys of the paying account, whom it pays is not known: anyone is held.
+    assert_held(
+        again
+            .ensure_no_unresolved_transfer_to(&coordinator, &raw(keys_of(3, 0).default_address))
+            .await,
+        "a payment into the pool for anyone",
+    );
+
+    // Once the account is bound again, the record says whom it pays and how much.
+    again
+        .bind_shielded(&SEED, &[0, 1], &coordinator)
+        .await
+        .unwrap();
+    let hold = again.shielded_transfer_hold(&coordinator).await.unwrap();
+    assert_eq!(hold.transfers[0].recipient, Some(raw(paid)));
+    assert_eq!(hold.transfers[0].amount, Some(1_000));
+    again
+        .ensure_no_unresolved_transfer_to(&coordinator, &raw(keys_of(3, 0).default_address))
+        .await
+        .unwrap();
+}
+
+/// A coordinator with no wallet registered, on a network whose recorded anchor set, proved at
+/// height 20, is `recorded`.
+async fn coordinator_on_a_network_recording(
+    dir: &std::path::Path,
+    recorded: Vec<[u8; 32]>,
+) -> NetworkShieldedCoordinator {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(recorded)))
+        .await
+        .unwrap();
+    sdk.mock().set_response_height_of::<ShieldedAnchors>(20);
+    let db_path = dir.join("tree.sqlite");
+    let store = fixtures::open_store(&db_path);
+    NetworkShieldedCoordinator::new(Arc::new(sdk), Network::Testnet, db_path, store)
+}
+
+#[tokio::test]
+async fn should_drop_a_removed_wallets_expired_transfer_in_a_pass_with_no_wallet_registered() {
+    for (recorded, dropped) in [(vec![ANCHOR], false), (Vec::new(), true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_on_a_network_recording(dir.path(), recorded).await;
+        let id = SubwalletId::new(WALLET, 0);
+        {
+            let mut store = coordinator.store().write().await;
+            arm_spend(
+                &mut store,
+                id,
+                anchored_transfer(&keys_of(1, 0), keys_of(2, 0).default_address),
+            );
+            store.purge_wallet(WALLET).unwrap();
+        }
+
+        coordinator.sync(true, &CancellationToken::new()).await;
+
+        let store = coordinator.store().read().await;
+        assert_eq!(
+            !transfer_hold(&store, WALLET, None).unwrap().is_held(),
+            dropped,
+            "a pruned anchor: {dropped}"
+        );
+        assert_eq!(
+            store.transfers_of_removed_wallets().unwrap().is_empty(),
+            dropped
+        );
+    }
 }

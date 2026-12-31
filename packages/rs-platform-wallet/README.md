@@ -185,6 +185,15 @@ The contracts are on the types they bind. These rules span more than one type:
   from the saved records and has no state of its own, so a restart restores it;
   a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no
   copy. Shielded tips keep their own rule, by recipient.
+- **Removing a wallet keeps its open shielded transfers.** A removal does not
+  cancel a transfer that may have been sent, so its record stays in the shielded
+  store under the wallet's id, with the reservations of the notes it spends;
+  every other shielded record of the wallet goes. A wallet added again under
+  that id is held by it. Its first bind is not refused for the paying account,
+  which it may not know yet; once that account is bound, a sync settles the
+  transfer as any other. While the account is not registered, a sync pass,
+  which runs with no wallet registered too, drops the record once its anchor
+  is proven pruned: the transfer can then never execute.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

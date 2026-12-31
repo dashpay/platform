@@ -36,11 +36,13 @@ use super::balance::{
     ShieldedBalanceSource, ShieldedLocalBalanceSnapshot, ShieldedLocalBalanceState,
 };
 use super::dispatch::ShieldedDispatch;
-use super::file_store::{raise_balance_change, BalanceChangeSignal, FileBackedShieldedStore};
+use super::file_store::{
+    raise_balance_change, BalanceChangeSignal, FileBackedShieldedStore, FileShieldedStoreError,
+};
 use super::keys::AccountViewingKeys;
 use super::store::{
-    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, PrivatePaymentRecord, ShieldedStore,
-    StalePendingSpend, SubwalletId,
+    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, PendingRedrive, PrivatePaymentRecord,
+    ShieldedStore, StalePendingSpend, SubwalletId,
 };
 
 use super::sync::{EpochWatch, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
@@ -693,6 +695,13 @@ impl NetworkShieldedCoordinator {
             let guards = store
                 .pending_redrives_for_wallet(wallet_id)
                 .map_err(PlatformWalletError::shielded_store)?;
+            // A shielded transfer that outlived its wallet's removal does not ask a first bind
+            // for its account: the wallet added again does not know yet which accounts it had
+            // (an identity's account is bound once the identity is found again). The transfer
+            // holds the wallet meanwhile, and is settled once its account is bound or its anchor
+            // is pruned. Read only for a record that would be refused, and a read that fails
+            // exempts none.
+            let mut of_removed_wallet = None;
             for (id, redrive) in guards {
                 if redrive.identity_user_abandoned {
                     continue;
@@ -707,7 +716,14 @@ impl NetworkShieldedCoordinator {
                                 .to_owned(),
                         });
                     }
-                    if registered_count == 0 && !account_views.contains_key(&id.account_index) {
+                    if registered_count == 0
+                        && !account_views.contains_key(&id.account_index)
+                        && !of_removed_wallet
+                            .get_or_insert_with(|| {
+                                store.transfers_of_removed_wallets().unwrap_or_default()
+                            })
+                            .contains(&(id, redrive.activity_id))
+                    {
                         return Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
                             account_index: id.account_index,
                             reason: "an unresolved shielded spend was paid from it; bind the \
@@ -1565,6 +1581,15 @@ impl NetworkShieldedCoordinator {
         let mut epoch = self.store_epoch.watch();
         let mut subwallets = self.subwallet_snapshot().await;
 
+        // Before the pass looks at its accounts: it runs with none registered too.
+        if cancel
+            .run_until_cancelled(self.drop_expired_transfers_of_removed_wallets(&subwallets))
+            .await
+            .is_none()
+        {
+            return self.cut_short_pass_summary("cancelled");
+        }
+
         let mut summary = ShieldedSyncPassSummary::default();
         if subwallets.is_empty() {
             summary.sync_unix_seconds = Self::now_unix();
@@ -2033,6 +2058,118 @@ impl NetworkShieldedCoordinator {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0)
+    }
+
+    /// Drop the shielded transfer records that outlived their wallet's removal
+    /// ([`ShieldedStore::purge_wallet`]) and whose account is not registered, once their anchor
+    /// is proven pruned: such a transfer can never execute any more, and nothing here scans for
+    /// it, so nothing else would ever settle its record. Whether it executed before that is not
+    /// asked: the wallet's own scan shows it when the wallet is added again.
+    ///
+    /// Reads Platform's recorded anchor set only when there is such a record. A read that fails
+    /// leaves them for the next pass. A record of a registered account is left to the pass's own
+    /// release ([`Self::release_stranded_spends`]), which also knows what the scan covered.
+    async fn drop_expired_transfers_of_removed_wallets(
+        &self,
+        registered: &[(SubwalletId, AccountViewingKeys)],
+    ) {
+        let away = match self.transfers_of_wallets_away(registered).await {
+            Ok(away) if away.is_empty() => return,
+            Ok(away) => away,
+            Err(e) => {
+                tracing::warn!(error = %e, "the transfers of removed wallets were not read");
+                return;
+            }
+        };
+        use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
+        use dash_sdk::query_types::ShieldedAnchors;
+        match ShieldedAnchors::fetch_current_with_metadata(&self.sdk).await {
+            Ok((ShieldedAnchors(anchors), metadata)) => {
+                let recorded: HashSet<[u8; 32]> = anchors.into_iter().collect();
+                self.drop_transfers_pruned_by(away, &recorded, metadata.height)
+                    .await;
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "the recorded anchor set was not read; the transfers of removed wallets stay \
+                 this pass"
+            ),
+        }
+    }
+
+    /// The records that outlived their wallet's removal and whose account is not among
+    /// `registered`, each with the nullifiers, anchor and anchor height it was saved with.
+    pub(crate) async fn transfers_of_wallets_away(
+        &self,
+        registered: &[(SubwalletId, AccountViewingKeys)],
+    ) -> Result<Vec<(SubwalletId, PendingRedrive)>, FileShieldedStoreError> {
+        let store = self.store.read().await;
+        let mut away = Vec::new();
+        for (id, activity_id) in store.transfers_of_removed_wallets()? {
+            if registered.iter().any(|(bound, _)| *bound == id) {
+                continue;
+            }
+            away.extend(
+                store
+                    .pending_redrives(id)?
+                    .into_iter()
+                    .filter(|record| record.activity_id == activity_id)
+                    .map(|record| (id, record)),
+            );
+        }
+        Ok(away)
+    }
+
+    /// Drop each of `away` whose anchor was in Platform's recorded set at a known height at or
+    /// below `height`, the proved height of `recorded`, and is in it no more: a pruned root never
+    /// re-enters the set. One whose anchor height is not known, or read above `height`, stays.
+    /// The reservations of its notes go with it.
+    pub(crate) async fn drop_transfers_pruned_by(
+        &self,
+        away: Vec<(SubwalletId, PendingRedrive)>,
+        recorded: &HashSet<[u8; 32]>,
+        height: u64,
+    ) {
+        let mut store = self.store.write().await;
+        for (id, record) in away {
+            let pruned = record.anchor_height.is_some_and(|read| read <= height)
+                && !recorded.contains(&record.anchor);
+            if !pruned {
+                continue;
+            }
+            // Only the record read above: one saved since under the same notes is another spend.
+            let still_same = store.pending_redrives(id).is_ok_and(|current| {
+                current.iter().any(|now| {
+                    now.activity_id == record.activity_id && now.st_bytes == record.st_bytes
+                })
+            });
+            if !still_same {
+                continue;
+            }
+            // The reservations go first, each dropping the record with it; then the record by
+            // its own id, for one that held no reservation any more.
+            let dropped = record
+                .nullifiers
+                .iter()
+                .try_for_each(|nullifier| store.clear_pending(id, nullifier).map(drop))
+                .and_then(|()| store.clear_unexecuted_redrive(id, &record.activity_id));
+            if let Err(e) = dropped {
+                tracing::warn!(
+                    wallet_id = %hex::encode(id.wallet_id),
+                    account = id.account_index,
+                    error = %e,
+                    "a removed wallet's expired transfer was not dropped; the next pass retries"
+                );
+                continue;
+            }
+            tracing::info!(
+                wallet_id = %hex::encode(id.wallet_id),
+                account = id.account_index,
+                activity_id = %hex::encode(record.activity_id),
+                "dropped a removed wallet's shielded transfer: its anchor was pruned, so it can \
+                 never execute any more"
+            );
+        }
     }
 
     async fn prefetch_stranded_release(

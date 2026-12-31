@@ -78,6 +78,8 @@ pub fn visible_output_cmxs(
 pub(super) struct VisibleOutput {
     pub(super) cmx: [u8; 32],
     pub(super) sent_to: Option<PaymentAddress>,
+    /// The credits the output carries.
+    pub(super) value: u64,
 }
 
 pub(super) fn visible_outputs(
@@ -96,6 +98,7 @@ pub(super) fn visible_outputs(
             outputs.push(VisibleOutput {
                 cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
                 sent_to: None,
+                value: note.value().inner(),
             });
             continue;
         }
@@ -105,6 +108,7 @@ pub(super) fn visible_outputs(
             outputs.push(VisibleOutput {
                 cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
                 sent_to: Some(recipient),
+                value: note.value().inner(),
             });
         }
     }

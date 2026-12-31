@@ -3148,7 +3148,9 @@ class PlatformWalletManager(
      * ([DashSdkError.PlatformWallet.ShieldedTransferUnresolved]). An entry
      * leaves the list when a shielded sync sees its transfer executed or
      * proves that it can never execute. Read it again after a shielded sync
-     * and after every send, and keep no record of it.
+     * and after every send, and keep no record of it. Removing the wallet
+     * does not end the hold: a wallet added again under the same id is held
+     * by the same transfer, so read this before a wallet is deleted.
      * ← Swift `PlatformWalletManager.shieldedTransferHold`.
      */
     suspend fun shieldedTransferHold(walletId: ByteArray): ShieldedTransferHold = teardownGate.op {

@@ -18,6 +18,23 @@
 //! restart restores it with the records, and it ends when its record does. A host reads it with
 //! [`PlatformWallet::shielded_transfer_hold`] and keeps no copy.
 //!
+//! # A wallet that is removed
+//!
+//! Removing a wallet does not cancel a transfer that may have been sent, so the record of an open
+//! transfer outlives the removal ([`ShieldedStore::purge_wallet`]), with the reservations of the
+//! notes it spends. A wallet added again under the same id is held by it:
+//!
+//! - its first bind is not refused for the paying account, which it may not know yet. Until that
+//!   account is bound nothing reads whom the transfer pays, so it counts as paying anyone;
+//! - once the account is bound, the record says whom it pays and how much, a scan finds its notes
+//!   reserved, and a shielded sync settles it as any other, sending it again while its anchor
+//!   is recorded.
+//!
+//! While the paying account is not registered, a sync pass drops the record once its anchor is
+//! proven pruned (`NetworkShieldedCoordinator::sync`): the transfer can then never execute, and
+//! the wallet's own scan shows whether it had. That pass runs with no wallet registered too.
+//! The host's history row goes with the wallet, so the record keeps when it was first saved.
+//!
 //! A saved spend that does not read back (a damaged row, or one whose context this build does not
 //! read) holds the wallet too: what it pays is not known, so it is counted as paying anyone.
 //!
@@ -54,12 +71,15 @@ pub struct UnresolvedShieldedTransfer {
     /// account's viewing keys, or from its history row. `None` when neither gives it: the
     /// transfer is then counted as paying anyone.
     pub recipient: Option<[u8; 43]>,
-    /// The amount it pays, in credits, from its history row. `None` when the row is not on file.
+    /// The amount it pays, in credits, from its history row, or read back from the saved
+    /// transition as [`Self::recipient`] is. `None` when neither gives it.
     pub amount: Option<u64>,
-    /// Its fee, in credits, from its history row.
+    /// Its fee, in credits, from its history row. `None` when the row is not on file, as after
+    /// its wallet was removed and added again.
     pub fee: Option<u64>,
-    /// When the wallet recorded it, in milliseconds since the epoch, from its history row.
-    /// `None` when the row is not on file or carries no time.
+    /// When the wallet recorded it, in milliseconds since the epoch: the time of its history
+    /// row, or, with no row on file, when its record was first saved. `None` when neither
+    /// gives it (a record an older build saved, with its row gone).
     pub started_at_ms: Option<u64>,
     /// How many times a shielded sync claimed a re-broadcast of it
     /// ([`PendingRedrive::attempts`]).
@@ -129,15 +149,16 @@ impl Drop for TransferInFlightClaim {
     }
 }
 
-/// The address `record`'s transfer pays, as the paying account `views` reads it back from the
-/// saved transition: the one address among its outputs that the account's outgoing viewing key
-/// recovers. `None` when the outputs the account can read are not the ones the record was saved
-/// with, or when they name no such address or more than one.
-fn saved_recipient(
+/// The address `record`'s transfer pays and the credits it pays there, as the paying account
+/// `views` reads them back from the saved transition: the one address among its outputs that
+/// the account's outgoing viewing key recovers, and the sum of the outputs to it. `None` when
+/// the outputs the account can read are not the ones the record was saved with, or when they
+/// name no such address or more than one.
+fn saved_payment(
     record: &PendingRedrive,
     transition: &StateTransition,
     views: &AccountViewingKeys,
-) -> Option<[u8; 43]> {
+) -> Option<([u8; 43], u64)> {
     let outputs = visible_outputs(shielded_actions(transition), views);
     let cmxs: Vec<[u8; 32]> = outputs.iter().map(|output| output.cmx).collect();
     if compute_activity_id(&cmxs) != record.activity_id {
@@ -145,10 +166,15 @@ fn saved_recipient(
     }
     let mut paid = outputs
         .into_iter()
-        .filter_map(|output| output.sent_to)
-        .map(|address| address.to_raw_address_bytes());
-    let recipient = paid.next()?;
-    paid.all(|other| other == recipient).then_some(recipient)
+        .filter_map(|output| Some((output.sent_to?.to_raw_address_bytes(), output.value)));
+    let (recipient, mut amount) = paid.next()?;
+    for (other, value) in paid {
+        if other != recipient {
+            return None;
+        }
+        amount = amount.checked_add(value)?;
+    }
+    Some((recipient, amount))
 }
 
 /// The hold on `wallet_id`'s shielded transfers, read from the records `store` has on file.
@@ -202,28 +228,34 @@ fn unresolved_transfer(
     keys: Option<&BTreeMap<u32, AccountViewingKeys>>,
 ) -> UnresolvedShieldedTransfer {
     // A row that does not read leaves the details unknown; the transfer holds all the same.
+    // After a wallet removal the host has no row left, so the record itself has to say what it
+    // can: whom it pays and how much, from its saved transition, and when it was saved.
     let row = store
         .get_activity_by_entry_id(id, &record.activity_id)
         .ok()
         .flatten();
-    let recipient = keys
+    let saved = keys
         .and_then(|keys| keys.get(&id.account_index))
-        .and_then(|views| saved_recipient(record, transition, views))
-        .or_else(|| {
-            row.as_ref()
-                .and_then(|row| row.counterparty.as_deref())
-                .and_then(|counterparty| <[u8; 43]>::try_from(counterparty).ok())
-        });
+        .and_then(|views| saved_payment(record, transition, views));
+    let recipient = saved.map(|(recipient, _)| recipient).or_else(|| {
+        row.as_ref()
+            .and_then(|row| row.counterparty.as_deref())
+            .and_then(|counterparty| <[u8; 43]>::try_from(counterparty).ok())
+    });
     UnresolvedShieldedTransfer {
         account_index: id.account_index,
         activity_id: record.activity_id,
         recipient,
-        amount: row.as_ref().map(|row| row.amount),
+        amount: row
+            .as_ref()
+            .map(|row| row.amount)
+            .or(saved.map(|(_, amount)| amount)),
         fee: row.as_ref().and_then(|row| row.fee),
         started_at_ms: row
             .as_ref()
             .map(|row| row.created_at_ms)
-            .filter(|created| *created != 0),
+            .filter(|created| *created != 0)
+            .or_else(|| store.redrive_started_at_ms(id, &record.activity_id)),
         rebroadcasts: record.attempts,
     }
 }

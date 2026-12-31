@@ -6555,6 +6555,12 @@ unsafe fn platform_wallet_manager_shielded_seed_pool_notes_inner(
 /// the same `activity_id`, then says which. Read the list again after a
 /// shielded sync and after every send.
 ///
+/// Removing the wallet does not end the hold: the transfer's record stays, and
+/// a wallet added again under the same id is held by it. Read this before a
+/// wallet is deleted, to tell the user. After such a removal the host's
+/// history row is gone, so an entry's fee is absent, and its recipient and
+/// amount are absent until the paying account is bound again.
+///
 /// On success the caller owns `out_transfers` and must free it exactly once
 /// with `platform_wallet_shielded_transfer_hold_free`, passing the returned
 /// count. An empty list and every error set the outputs to null, zero and
