@@ -47,6 +47,23 @@ const record = {
   status: 'retrying',
 };
 
+/** What holds a wallet: a transfer the wallet reads in full, one it reads nothing more of, and one it cannot read. */
+const hold = {
+  transfers: [
+    {
+      account: 0,
+      activityId: ACTIVITY,
+      recipient: ADDR,
+      amount: '18446744073709551615',
+      fee: '150000000',
+      startedAtMs: '1700000000000',
+      rebroadcasts: 2,
+    },
+    { account: 1, activityId: ACTIVITY, recipient: null, amount: null, fee: null, startedAtMs: null, rebroadcasts: 0 },
+  ],
+  unreadable: true,
+};
+
 const lock = {
   outPoint: `${TXID}:0`,
   status: 3,
@@ -188,6 +205,24 @@ export const cases: ForwardCase[] = [
   (() => {
     const args = { walletId: W, account: 0, activityId: ACTIVITY, acknowledgePossibleExecution: true };
     return forward('abandonShieldedIdentityDebit', [M, args], 'abandonShieldedIdentityDebit', [M, args], undefined);
+  })(),
+
+  // The wallet's hold after a shielded transfer of unknown outcome
+  forward('shieldedTransferHold', [M, W], 'shieldedTransferHold', [M, W], hold),
+  (() => {
+    const args = { walletId: W, account: 0, activityId: ACTIVITY, acknowledgePossibleExecution: true };
+    return forward('releaseShieldedTransferHold', [M, args], 'releaseShieldedTransferHold', [M, args], undefined);
+  })(),
+  (() => {
+    // Passed on as given: Rust refuses `false`.
+    const args = { walletId: W, acknowledgePossibleExecution: false };
+    return forward(
+      'releaseUnreadableShieldedTransferHold',
+      [M, args],
+      'releaseUnreadableShieldedTransferHold',
+      [M, args],
+      undefined,
+    );
   })(),
 
   // Funding the pool from Core

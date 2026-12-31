@@ -159,6 +159,32 @@ RCT_EXPORT_MODULE(DashSdkShielded)
   [_impl abandonShieldedIdentityDebit:managerId args:args resolve:resolve reject:reject];
 }
 
+// MARK: - The wallet's hold after a shielded transfer of unknown outcome
+
+- (void)shieldedTransferHold:(NSString *)managerId
+    walletId:(NSString *)walletId
+    resolve:(RCTPromiseResolveBlock)resolve
+    reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedTransferHold:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)releaseShieldedTransferHold:(NSString *)managerId
+    args:(NSDictionary *)args
+    resolve:(RCTPromiseResolveBlock)resolve
+    reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl releaseShieldedTransferHold:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)releaseUnreadableShieldedTransferHold:(NSString *)managerId
+    args:(NSDictionary *)args
+    resolve:(RCTPromiseResolveBlock)resolve
+    reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl releaseUnreadableShieldedTransferHold:managerId args:args resolve:resolve reject:reject];
+}
+
 // MARK: - Funding the pool from Core
 
 - (void)shieldedFundFromAssetLock:(NSString *)managerId

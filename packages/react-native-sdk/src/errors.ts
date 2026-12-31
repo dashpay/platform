@@ -72,6 +72,15 @@ export const KEY_EXCHANGE_ERROR_CODES = {
  */
 export const SHIELDED_BALANCE_HELD_ERROR_CODE = 130;
 
+/**
+ * The wallet code of a shielded transfer, or a payment into the pool, refused because an earlier
+ * shielded transfer from the wallet is not settled: it is being sent, or it may have been sent.
+ * Nothing was sent by the refused call (`delivery` `notSent`), and the same call is refused again
+ * until the earlier transfer is settled or released. `shieldedTransferHold` lists what holds the
+ * wallet.
+ */
+export const SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE = 133;
+
 /** One of {@link KEY_EXCHANGE_ERROR_CODES}. */
 export type KeyExchangeErrorCode = (typeof KEY_EXCHANGE_ERROR_CODES)[keyof typeof KEY_EXCHANGE_ERROR_CODES];
 

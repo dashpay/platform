@@ -250,6 +250,37 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
             null
         }
 
+    // ── The wallet's hold after a shielded transfer of unknown outcome ─
+
+    /** `PlatformWalletManager.shieldedTransferHold(walletId)`. */
+    override fun shieldedTransferHold(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            val wallet = walletIdBytes(walletId)
+            map(ShieldedMarshal.transferHold(manager(managerId).shieldedTransferHold(wallet)))
+        }
+
+    /** `PlatformWalletManager.releaseShieldedTransferHold(walletId, accountIndex, activityId, acknowledgePossibleExecution)`. */
+    override fun releaseShieldedTransferHold(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val given = argsOf(args)
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val account = given.uint("account")
+            val activityId = given.hex("activityId", ByteLength.IDENTITY_ID)
+            val acknowledged = given.bool("acknowledgePossibleExecution")
+            manager(managerId).releaseShieldedTransferHold(walletId, account, activityId, acknowledged)
+            null
+        }
+
+    /** `PlatformWalletManager.releaseUnreadableShieldedTransferHold(walletId, acknowledgePossibleExecution)`. */
+    override fun releaseUnreadableShieldedTransferHold(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val given = argsOf(args)
+            val walletId = given.hex("walletId", ByteLength.WALLET_ID)
+            val acknowledged = given.bool("acknowledgePossibleExecution")
+            manager(managerId).releaseUnreadableShieldedTransferHold(walletId, acknowledged)
+            null
+        }
+
     // ── Funding the pool from Core ─────────────────────────────────────
 
     /**
