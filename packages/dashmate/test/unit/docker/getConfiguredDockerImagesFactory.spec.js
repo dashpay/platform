@@ -12,9 +12,11 @@ describe('getConfiguredDockerImagesFactory', () => {
   let otherConfig;
   let getImages;
   let dynamicComposePath;
+  let pins;
 
   beforeEach(() => {
     homeDir = HomeDir.createTemp();
+    pins = {};
     config = getBaseConfigFactory()();
     otherConfig = getBaseConfigFactory()();
     otherConfig.set('platform.drive.abci.docker.image', 'dashpay/drive:other');
@@ -25,6 +27,7 @@ describe('getConfiguredDockerImagesFactory', () => {
     getImages = getConfiguredDockerImagesFactory(
       configFile,
       generateEnvsFactory(configFile, homeDir, getConfigProfilesFactory()),
+      { imageState: (selected) => ({ pins: selected === config ? pins : {} }) },
     );
     fs.mkdirSync(homeDir.joinPath('base'));
     dynamicComposePath = homeDir.joinPath('base', 'dynamic-compose.yml');
@@ -38,7 +41,7 @@ describe('getConfiguredDockerImagesFactory', () => {
     const references = getImages();
 
     expect(references.has('dashpay/drive:other')).to.be.true();
-    expect(references.has('dashpay/insight-api:latest')).to.be.true();
+    expect(references.has(config.get('core.insight.docker.image'))).to.be.true();
     expect(references.has('redis:alpine')).to.be.true();
     expect(references.has('drive:local')).to.be.true();
     expect(references.has('rs-dapi:local')).to.be.true();
@@ -55,6 +58,34 @@ describe('getConfiguredDockerImagesFactory', () => {
 
     expect(references.has('dashpay/drive:custom')).to.be.true();
     expect(references.has(config.get('core.docker.image'))).to.be.true();
+  });
+
+  it('should use the pinned image of a prepared service instead of the tag it came from', () => {
+    otherConfig.set('core.docker.image', 'dashpay/dashd:other');
+    pins.core = {
+      configured: config.get('core.docker.image'),
+      displayRef: 'dashpay/dashd:24.0.1@sha256:new',
+      pullRef: 'dashpay/dashd@sha256:new',
+    };
+
+    const references = getImages();
+
+    expect(references.has('dashpay/dashd@sha256:new')).to.be.true();
+    expect(references.has(config.get('core.docker.image'))).to.be.false();
+  });
+
+  it('should also keep an image configured after the last one was pinned', () => {
+    pins.core = {
+      configured: config.get('core.docker.image'),
+      displayRef: 'dashpay/dashd:24.0.1@sha256:new',
+      pullRef: 'dashpay/dashd@sha256:new',
+    };
+    config.set('core.docker.image', 'dashpay/dashd:changed');
+
+    const references = getImages();
+
+    expect(references.has('dashpay/dashd@sha256:new')).to.be.true();
+    expect(references.has('dashpay/dashd:changed')).to.be.true();
   });
 
   it('should fail closed on unsupported interpolation rather than lose a protected image', () => {

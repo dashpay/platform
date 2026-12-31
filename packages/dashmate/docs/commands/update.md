@@ -19,6 +19,7 @@ dashmate update [OPTIONS]
 | `-v, --verbose` | Use verbose output | Off |
 | `--non-interactive` | Disable package, restart, and certificate prompts | Off |
 | `--skip-certificate-check` | Run and report the certificate check with enforcement disabled | Off |
+| `--skip-image-cleanup` | Keep Docker images older than the previous version of each service | Off |
 
 ## Description
 
@@ -41,6 +42,16 @@ Use `--apply` after a manual apt or npm package upgrade, including 5.1 → 5.2. 
 A failed image pull or certificate files the gateway cannot load prevent the restart. Certificate expiry and trust failures are reported and make the command exit 1 even if the restart succeeds. Apply still requires the gateway to be able to load its files when certificate enforcement is skipped. If the config changes during the DKG wait, apply leaves the node running and asks you to run it again. A DKG wait has no upper bound. Use tmux or screen and avoid `timeout`. See [Updating Dashmate](../update.md) for the package upgrade, cron and local network procedures.
 
 With `--format=json`, ordinary updates print an array of image updates. When `--apply` or `--upgrade` reaches the apply step with `--format=json`, the command prints an object with `ok`, `dashmate`, `images` and `node`. The `images` array has the same format. The `node` object gives the config name, a message when applicable, and one of `restarted`, `up-to-date`, `not-running`, `skipped` or `failed`. The command exits 0 when all requested steps complete and 1 on failure.
+
+### Old Docker images
+
+A successful update removes old Dash images and keeps two versions of each service: the current one and the previous one, so the node can go back to it without a download. With `--apply` or `--upgrade` the cleanup runs after the restart. The first run also removes images left by earlier updates.
+
+An image is current if a configuration in this Dashmate home uses it, or if any container on the host does, running or stopped. The previous version is the one the node ran before, which Dashmate finds as the image built before the running one. An image that was pulled and replaced before the node started it is removed. After an update without a restart, the node still runs the old version, so the version before that one stays as well until a later update. Images newer than the current one also stay.
+
+Only images from the Docker Hub repositories Dashmate ships or has shipped are considered: `dashpay/dashd`, `dashpay/drive`, `dashpay/rs-dapi`, `dashpay/dapi`, `dashpay/tenderdash`, `dashpay/dashmate-helper`, `dashpay/envoy`, `dashpay/quorum-list-server`, `dashpay/insight` and `dashpay/insight-api`. Third-party images, local builds and images that also carry another name are left alone. Containers, volumes, networks and the build cache are never touched, and no removal is forced.
+
+Nothing is removed if an image pull, the certificate check or the restart fails. A problem during the cleanup is reported on stderr and does not fail the update. Use `--skip-image-cleanup` to keep all images. Automatic updates clean up in the same way.
 
 ## Examples
 

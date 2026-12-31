@@ -1,198 +1,266 @@
-const MAX_IMAGE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+import withAbort from '../util/withAbort.js';
+import inspectDockerImage from './inspectDockerImage.js';
 
-// Current and historical first-party repositories shipped by dashmate. In
-// particular, dapi must remain here after its replacement by rs-dapi: the first
-// cleanup needs to reclaim years of old images, without a prior inventory.
-const IMAGE_REPOSITORIES = new Set([
-  'dashpay/dashd',
-  'dashpay/drive',
-  'dashpay/dapi',
-  'dashpay/rs-dapi',
-  'dashpay/tenderdash',
-  'dashpay/dashmate-helper',
-  'dashpay/envoy',
-  'dashpay/quorum-list-server',
-  'dashpay/insight',
-  'dashpay/insight-api',
+// Docker Hub repositories dashmate ships or has shipped, by the service they
+// run. A retired repository stays here under the service that replaced it, so
+// its images count as older versions of that service.
+const SERVICES = new Map([
+  ['dashpay/dashd', 'core'],
+  ['dashpay/drive', 'drive'],
+  ['dashpay/dapi', 'dapi'],
+  ['dashpay/rs-dapi', 'dapi'],
+  ['dashpay/tenderdash', 'tenderdash'],
+  ['dashpay/dashmate-helper', 'helper'],
+  ['dashpay/envoy', 'gateway'],
+  ['dashpay/quorum-list-server', 'quorum-list'],
+  ['dashpay/insight', 'insight'],
+  ['dashpay/insight-api', 'insight-api'],
 ]);
 
-// Labels used by the Platform Dockerfile since before mainnet launch. These
-// identify old dangling images even when both tags and repository digests have
-// disappeared. Do not use the generic maintainer label alone (e.g. test-suite).
-const IMAGE_DESCRIPTIONS = new Set([
-  'Drive ABCI Rust',
-  'DAPI Node.JS',
-  'Dashmate Helper Node.JS',
-  'Dash Platform API (DAPI) - Rust Implementation',
+// Labels of the Platform Dockerfile. They identify an image that has lost both
+// its tag and its repository digest. The maintainer alone is not enough: the
+// test images carry it too.
+const SERVICES_BY_DESCRIPTION = new Map([
+  ['Drive ABCI Rust', 'drive'],
+  ['DAPI Node.JS', 'dapi'],
+  ['Dash Platform API (DAPI) - Rust Implementation', 'dapi'],
+  ['Dashmate Helper Node.JS', 'helper'],
 ]);
 
 /**
+ * The service an image belongs to, or null when it is not only dashmate's.
+ *
  * @param {Object} image
- * @returns {boolean}
+ * @param {string[]} [image.RepoTags]
+ * @param {string[]} [image.RepoDigests]
+ * @param {Object} [labels]
+ * @return {string|null}
  */
-function isDashmateImage(image) {
-  const references = [...(image.RepoTags ?? []), ...(image.RepoDigests ?? [])]
+function getImageService({ RepoTags, RepoDigests }, labels) {
+  const references = [...(RepoTags ?? []), ...(RepoDigests ?? [])]
     .filter((reference) => !reference.startsWith('<none>'));
-  if (references.length > 0) {
-    // An unrelated alias on the same ID protects the entire image. Never
-    // interpret an arbitrary registry's dashpay namespace as Docker Hub.
-    return references.every((reference) => {
-      const repository = reference.replace(/^(?:docker\.io|index\.docker\.io)\//, '')
-        .split('@')[0].replace(/:[^/]+$/, '');
-      return IMAGE_REPOSITORIES.has(repository);
-    });
+
+  if (references.length === 0) {
+    return labels?.maintainer === 'Dash Developers <dev@dash.org>'
+      ? SERVICES_BY_DESCRIPTION.get(labels.description) ?? null
+      : null;
   }
-  const labels = image.Config?.Labels ?? {};
-  return labels.maintainer === 'Dash Developers <dev@dash.org>'
-    && IMAGE_DESCRIPTIONS.has(labels.description);
+
+  // One unrelated alias on the same image protects all of it. The dashpay
+  // namespace of another registry is not Docker Hub's.
+  const services = new Set(references.map((reference) => SERVICES.get(
+    reference.replace(/^(?:docker\.io|index\.docker\.io)\//, '')
+      .split('@')[0].replace(/:[^/]+$/, ''),
+  ) ?? null));
+
+  return services.size === 1 ? [...services][0] : null;
 }
 
 /**
- * Used under UpdateCommand's configuration lock. Discover historical images
- * directly from Docker; no inventory or previous dashmate update is required.
+ * Pick the images of one service that neither the current version nor a quick
+ * return to the previous one needs.
+ *
+ * The previous version is the one that ran, not the last one pulled: an image
+ * that was replaced before the node ever started it is of no use. Versions are
+ * ordered by build date, since images are pulled by digest and most have no tag
+ * to compare. An image newer than every current one is left alone: it is what a
+ * rolled back node goes forward to.
+ *
+ * @param {{id: string, created: number}[]} images
+ * @param {Object} ids
+ * @param {Set<string>} ids.configuredIds
+ * @param {Set<string>} ids.usedIds - images containers use now
+ * @param {Set<string>} ids.usedBeforeIds - images containers used before the update
+ * @return {string[]} oldest first
+ */
+function findSupersededImages(images, { configuredIds, usedIds, usedBeforeIds }) {
+  const sorted = [...images].sort((a, b) => a.created - b.created);
+  const used = sorted.filter(({ id }) => usedIds.has(id));
+  const current = sorted.filter(({ id }) => usedIds.has(id) || configuredIds.has(id));
+
+  // Nothing of this service is configured or used here, so the newest image is
+  // the one a return would need.
+  if (current.length === 0) {
+    return sorted.slice(0, -1)
+      .filter(({ id }) => !usedBeforeIds.has(id))
+      .map(({ id }) => id);
+  }
+
+  // What this update's restart replaced is known, and is kept below. For the
+  // rest it is the image before the running one: every update removes the
+  // images that were pulled and never started, so none of them is in between.
+  const isReplaced = sorted.some(({ id }) => usedBeforeIds.has(id) && !usedIds.has(id));
+  const previousIds = new Set((used.length > 0 ? used : current)
+    .filter(({ id }) => !isReplaced || usedBeforeIds.has(id))
+    .map(({ created }) => sorted.findLast((image) => image.created < created)?.id));
+
+  const keptIds = new Set([...current.map(({ id }) => id), ...usedBeforeIds, ...previousIds]);
+  const newest = current.at(-1).created;
+
+  return sorted
+    .filter(({ id, created }) => created < newest && !keptIds.has(id))
+    .map(({ id }) => id);
+}
+
+/**
+ * Removes the Dash images an update leaves behind, keeping the previous version
+ * of each service so the node can go back to it without a download.
+ *
+ * Images are found in Docker itself, so the first run also reclaims the ones
+ * that piled up before this existed.
  */
 export default class DockerImageCleanup {
   /**
    * @param {Docker} docker
-   * @param {getServiceList} getServiceList
-   * @param {generateEnvs} generateEnvs
    * @param {getConfiguredDockerImages} getConfiguredDockerImages
    */
-  constructor(docker, getServiceList, generateEnvs, getConfiguredDockerImages) {
+  constructor(docker, getConfiguredDockerImages) {
     this.docker = docker;
-    this.getServiceList = getServiceList;
-    this.generateEnvs = generateEnvs;
     this.getConfiguredDockerImages = getConfiguredDockerImages;
   }
 
   /**
-   * @param {string} reference
-   * @returns {Promise<Object|null>}
+   * @param {Set<string>} references
+   * @param {AbortSignal} [signal]
+   * @return {Promise<Set<string>>} IDs of the references Docker has
    */
-  async inspect(reference) {
+  async #getImageIds(references, signal) {
+    const ids = new Set();
+
+    for (const reference of references) {
+      const image = await this.#inspect(reference, signal);
+      if (image) {
+        ids.add(image.Id);
+      }
+    }
+
+    return ids;
+  }
+
+  /**
+   * @param {string} reference
+   * @param {AbortSignal} [signal]
+   * @return {Promise<Object|null>}
+   */
+  async #inspect(reference, signal) {
     try {
-      return await this.docker.getImage(reference).inspect();
-    } catch (error) {
-      if (error.statusCode === 404) {
+      return await inspectDockerImage(this.docker, reference, { signal });
+    } catch (e) {
+      if (e.statusCode === 404) {
         return null;
       }
-      throw error;
+
+      throw e;
     }
   }
 
   /**
-   * Retain the immediate rollback IDs before mutable tags move.
-   *
-   * @param {Config} config
-   * @returns {Promise<Object>}
+   * @param {AbortSignal} [signal]
+   * @return {Promise<string>}
    */
-  async prepare(config) {
-    const { ID: daemonId } = await this.docker.info();
-    if (!daemonId) {
+  async #getDaemonId(signal) {
+    const { ID: id } = await withAbort(signal, () => this.docker.info({ abortSignal: signal }));
+    if (!id) {
       throw new Error('Cannot identify the Docker daemon');
     }
-    const rollbackIds = new Set();
-    const references = new Set(this.getServiceList(config).map(({ image }) => image));
-    for (const reference of references) {
-      const image = await this.inspect(reference);
-      if (image) {
-        rollbackIds.add(image.Id);
-      }
-    }
 
-    const project = this.generateEnvs(config).COMPOSE_PROJECT_NAME;
-    const containers = await this.docker.listContainers({ all: true });
-    for (const container of containers) {
-      if (container.Labels?.['com.docker.compose.project'] === project
-        && container.Labels?.['org.dashmate.service.title']) {
-        rollbackIds.add(container.ImageID);
-      }
-    }
-    return { daemonId, rollbackIds, references };
+    return id;
   }
 
   /**
-   * Cleanup only after every pull and the command's certificate gate succeeded.
-   * Docker creation time is build age, NOT time since last pull/use.
-   *
-   * @param {Object} snapshot
-   * @returns {Promise<{deleted: string[], skipped: string[]}>}
+   * @param {AbortSignal} [signal]
+   * @return {Promise<Set<string>>} IDs of the images any container uses,
+   *  stopped and unrelated ones included
    */
-  async cleanup({ daemonId, rollbackIds, references }) {
-    const { ID: currentDaemonId } = await this.docker.info();
-    if (currentDaemonId !== daemonId) {
+  async #getUsedImageIds(signal) {
+    const containers = await withAbort(signal, () => (
+      this.docker.listContainers({ all: true, abortSignal: signal })
+    ));
+
+    // The containerd image store reports the platform's own image separately
+    return new Set(containers
+      .flatMap(({ ImageID: id, ImageManifestDescriptor: manifest }) => [id, manifest?.digest])
+      .filter(Boolean));
+  }
+
+  /**
+   * Note what runs before the update. A restart replaces these containers, and
+   * their images are what the node would go back to.
+   *
+   * @param {Object} [options]
+   * @param {AbortSignal} [options.signal]
+   * @return {Promise<{daemonId: string, usedIds: Set<string>}>}
+   */
+  async prepare({ signal } = {}) {
+    return {
+      daemonId: await this.#getDaemonId(signal),
+      usedIds: await this.#getUsedImageIds(signal),
+    };
+  }
+
+  /**
+   * Call only after the update succeeded.
+   *
+   * @param {{daemonId: string, usedIds: Set<string>}} snapshot - from prepare
+   * @param {Object} [options]
+   * @param {AbortSignal} [options.signal]
+   * @return {Promise<{deleted: string[], skipped: string[]}>}
+   */
+  async cleanup({ daemonId, usedIds: usedBeforeIds }, { signal } = {}) {
+    if (await this.#getDaemonId(signal) !== daemonId) {
       throw new Error('Docker daemon changed during the update');
     }
-    const protectedIds = new Set(rollbackIds);
-    for (const reference of references) {
-      const image = await this.inspect(reference);
-      if (!image) {
-        throw new Error('An updated Docker image is no longer available');
+
+    // Everything to keep is known before anything is removed. A reference that
+    // Docker does not have needs no protection; any other error ends the run.
+    const references = this.getConfiguredDockerImages();
+    const configuredIds = await this.#getImageIds(references, signal);
+    const usedIds = await this.#getUsedImageIds(signal);
+
+    const imagesByService = new Map();
+    const images = await withAbort(signal, () => this.docker.listImages({ abortSignal: signal }));
+    for (const image of images) {
+      const service = getImageService(image, image.Labels);
+      if (service && Number.isFinite(image.Created)) {
+        const serviceImages = imagesByService.get(service) ?? [];
+        serviceImages.push({ id: image.Id, created: image.Created });
+        imagesByService.set(service, serviceImages);
       }
-      protectedIds.add(image.Id);
     }
 
-    // Resolve every config, including disabled profiles and overrides, before
-    // deleting anything. A missing local image has no ID to protect; other
-    // Docker/parse errors abort cleanup instead of weakening protection.
-    const configuredReferences = new Set([...references, ...this.getConfiguredDockerImages()]);
-    for (const reference of configuredReferences) {
-      const image = await this.inspect(reference);
-      if (image) {
-        protectedIds.add(image.Id);
-      }
-    }
+    const deleted = [];
+    const skipped = [];
 
-    const cutoff = Date.now() - MAX_IMAGE_AGE_MS;
-    const result = { deleted: [], skipped: [] };
-    // Snapshot all containers once, including stopped and non-dashmate ones.
-    // Non-force removal below protects containers created after this snapshot.
-    const containers = await this.docker.listContainers({ all: true });
-    const containerImageIds = new Set(containers.map((container) => container.ImageID));
-    const images = await this.docker.listImages({ all: true });
-    for (const { Id: id } of images) {
-      if (protectedIds.has(id)) {
-        continue;
-      }
-      // Re-inspect: tags/labels may have changed since the image listing.
-      const image = await this.inspect(id);
-      if (!image || !isDashmateImage(image)) {
-        continue;
-      }
-      const created = Date.parse(image.Created);
-      if (!Number.isFinite(created) || created >= cutoff) {
-        continue;
-      }
+    for (const [service, serviceImages] of imagesByService) {
+      const superseded = findSupersededImages(serviceImages, {
+        configuredIds, usedIds, usedBeforeIds,
+      });
 
-      if (containerImageIds.has(id)) {
-        result.skipped.push(id);
-        continue;
-      }
-
-      // Another Docker client can move configured tags during listing or an
-      // earlier deletion. Refresh their IDs just before removing this candidate,
-      // retaining both the original and newly referenced images for this run.
-      for (const reference of configuredReferences) {
-        const configuredImage = await this.inspect(reference);
-        if (configuredImage) {
-          protectedIds.add(configuredImage.Id);
+      for (const id of superseded) {
+        // Another Docker client can move a tag while this runs, so look again
+        // at the image and at what is configured just before removing it.
+        const image = await this.#inspect(id, signal);
+        if (!image || getImageService(image, image.Config?.Labels) !== service
+          || (await this.#getImageIds(references, signal)).has(id)) {
+          continue;
         }
-      }
-      if (protectedIds.has(id)) {
-        continue;
-      }
 
-      try {
-        await this.docker.getImage(id).remove({ force: false, noprune: true });
-        result.deleted.push(id);
-      } catch (error) {
-        if (error.statusCode === 409) {
-          result.skipped.push(id);
-        } else if (error.statusCode !== 404) {
-          throw error;
+        try {
+          // Without force Docker refuses an image that a container uses, one
+          // created since the listing included.
+          await withAbort(signal, () => this.docker.getImage(id)
+            .remove({ force: false, noprune: true, abortSignal: signal }));
+          deleted.push(id);
+        } catch (e) {
+          if (e.statusCode === 409) {
+            skipped.push(id);
+          } else if (e.statusCode !== 404) {
+            throw e;
+          }
         }
       }
     }
-    return result;
+
+    return { deleted, skipped };
   }
 }

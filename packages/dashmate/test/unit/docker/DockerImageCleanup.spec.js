@@ -1,311 +1,304 @@
 import DockerImageCleanup from '../../../src/docker/DockerImageCleanup.js';
 
 describe('DockerImageCleanup', () => {
-  const now = Date.parse('2026-11-11T12:00:00Z');
-  const day = 24 * 60 * 60 * 1000;
+  const maintainer = 'Dash Developers <dev@dash.org>';
   let docker;
   let images;
   let containers;
   let removed;
+  let configured;
   let cleanup;
-  let configuredReferences;
 
-  function addImage(id, overrides = {}) {
-    const image = {
-      Id: id,
-      Created: new Date(now - 730 * day).toISOString(),
-      RepoTags: [`dashpay/drive:${id}`],
-      RepoDigests: [],
-      ...overrides,
-    };
-    images.set(id, image);
-    image.RepoTags.forEach((reference) => images.set(reference, image));
-    image.RepoDigests.forEach((reference) => images.set(reference, image));
-    return image;
+  /**
+   * @param {string} id
+   * @param {number} created - build time; a later image is a newer version
+   * @param {Object} [overrides]
+   * @param {string[]} [overrides.tags]
+   * @param {string[]} [overrides.digests]
+   * @param {Object} [overrides.labels]
+   */
+  function addImage(id, created, { tags = [`dashpay/drive:${id}`], digests = [], labels = {} } = {}) {
+    images.push({
+      Id: id, Created: created, RepoTags: tags, RepoDigests: digests, Labels: labels,
+    });
+  }
+
+  function findImage(reference) {
+    return images.find(({ Id, RepoTags, RepoDigests }) => (
+      [Id, ...RepoTags, ...RepoDigests].includes(reference)));
+  }
+
+  async function run(duringUpdate = () => {}) {
+    const snapshot = await cleanup.prepare();
+    duringUpdate();
+    return cleanup.cleanup(snapshot);
   }
 
   beforeEach(function beforeEach() {
-    this.sinon.stub(Date, 'now').returns(now);
-    images = new Map();
+    images = [];
     containers = [];
     removed = [];
-    configuredReferences = new Set();
+    configured = new Set(['dashpay/drive:current']);
     docker = {
       info: this.sinon.stub().resolves({ ID: 'daemon' }),
       listContainers: this.sinon.stub().callsFake(async () => containers),
-      listImages: this.sinon.stub().callsFake(async () => [...new Set(images.values())]),
+      listImages: this.sinon.stub().callsFake(async () => [...images]),
       getImage: this.sinon.stub().callsFake((reference) => ({
         inspect: async () => {
-          if (!images.has(reference)) {
+          const image = findImage(reference);
+          if (!image) {
             throw Object.assign(new Error('not found'), { statusCode: 404 });
           }
-          return images.get(reference);
+          return { ...image, Config: { Labels: image.Labels } };
         },
-        remove: async (options) => {
-          expect(options).to.deep.equal({ force: false, noprune: true });
+        remove: async ({ force, noprune }) => {
+          expect({ force, noprune }).to.deep.equal({ force: false, noprune: true });
           removed.push(reference);
+          images = images.filter(({ Id }) => Id !== reference);
         },
       })),
     };
-    cleanup = new DockerImageCleanup(
-      docker,
-      () => [{ image: 'dashpay/drive:current' }],
-      () => ({ COMPOSE_PROJECT_NAME: 'dashmate_node' }),
-      () => configuredReferences,
-    );
-    addImage('current', { RepoTags: ['dashpay/drive:current'] });
+    cleanup = new DockerImageCleanup(docker, () => configured);
   });
 
-  it('should reclaim two years of tagged historical images on the first update', async () => {
-    addImage('drive-2024');
-    addImage('legacy-dapi', { RepoTags: ['dashpay/dapi:0.25'] });
-    addImage('helper', { RepoTags: ['dashpay/dashmate-helper:1.0.0'] });
-    addImage('core', { RepoTags: ['dashpay/dashd:20'] });
+  it('should keep the current and the previous version and remove older ones', async () => {
+    addImage('oldest', 10);
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
 
-    const snapshot = await cleanup.prepare({});
-    docker.listContainers.resetHistory();
-    const result = await cleanup.cleanup(snapshot);
-
-    expect(result.deleted).to.deep.equal(['drive-2024', 'legacy-dapi', 'helper', 'core']);
-    expect(removed).to.deep.equal(result.deleted);
-    expect(docker.listImages).to.have.been.calledOnceWithExactly({ all: true });
-    expect(docker.listContainers).to.have.been.calledOnceWithExactly({ all: true });
+    expect(await run()).to.deep.equal({ deleted: ['oldest', 'old'], skipped: [] });
+    expect(removed).to.deep.equal(['oldest', 'old']);
   });
 
-  it('should recognize historical digest-only images and canonical Docker Hub references', async () => {
-    addImage('digest', { RepoTags: [], RepoDigests: ['dashpay/drive@sha256:old'] });
-    addImage('hub', { RepoTags: ['docker.io/dashpay/tenderdash:0.11'] });
-    addImage('index', { RepoTags: ['index.docker.io/dashpay/envoy:old'] });
+  it('should still keep the previous version when the same update runs again', async () => {
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
 
-    await cleanup.cleanup(await cleanup.prepare({}));
+    await run();
+    await run();
 
-    expect(removed).to.deep.equal(['digest', 'hub', 'index']);
+    expect(images.map(({ Id }) => Id)).to.deep.equal(['previous', 'current']);
   });
 
-  it('should recognize fully dangling historical images by specific build labels', async () => {
-    for (const description of ['Drive ABCI Rust', 'DAPI Node.JS', 'Dashmate Helper Node.JS',
-      'Dash Platform API (DAPI) - Rust Implementation']) {
-      addImage(description, {
-        RepoTags: ['<none>:<none>'],
-        RepoDigests: ['<none>@<none>'],
-        Config: { Labels: { maintainer: 'Dash Developers <dev@dash.org>', description } },
-      });
-    }
+  it('should keep one previous version of every service', async () => {
+    configured.add('dashpay/dashd:current');
+    addImage('current', 40);
+    addImage('previous', 30);
+    addImage('old', 20);
+    addImage('core', 9, { tags: ['dashpay/dashd:current'] });
+    addImage('core-previous', 8, { tags: ['dashpay/dashd:23'] });
+    addImage('core-old', 7, { tags: ['dashpay/dashd:22'] });
 
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.have.length(4);
+    expect((await run()).deleted).to.have.members(['old', 'core-old']);
   });
 
-  it('should leave unrelated repositories, aliases, registries and ambiguous dangling images alone', async () => {
-    for (const reference of ['redis:old', 'dashpay/drive-extra:old', 'example.com/dashpay/drive:old',
-      'example.com:5000/dashpay/drive:old', 'drive:local']) {
-      addImage(reference, { RepoTags: [reference] });
-    }
-    addImage('aliased', { RepoTags: ['dashpay/drive:old', 'operator/backup:old'] });
-    addImage('foreign-digest', { RepoDigests: ['example.com/dashpay/drive@sha256:old'] });
-    addImage('unknown', { RepoTags: [], Config: { Labels: {} } });
-    addImage('test-suite', {
-      RepoTags: [],
-      Config: { Labels: { maintainer: 'Dash Developers <dev@dash.org>', description: 'Dash Platform test suite' } },
-    });
-    addImage('wrong-maintainer', {
-      RepoTags: [],
-      Config: { Labels: { maintainer: 'someone else', description: 'Drive ABCI Rust' } },
-    });
+  it('should keep the version before the running one until the node restarts', async () => {
+    addImage('oldest', 10);
+    addImage('before-running', 20);
+    addImage('running', 30);
+    addImage('current', 40);
+    containers = [{ ImageID: 'running' }];
 
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal([]);
+    expect((await run()).deleted).to.deep.equal(['oldest']);
+    expect((await run(() => { containers = [{ ImageID: 'current' }]; })).deleted)
+      .to.deep.equal(['before-running']);
   });
 
-  it('should delete only images strictly older than fourteen days', async () => {
-    addImage('old', { Created: new Date(now - 14 * day - 1).toISOString() });
-    addImage('boundary', { Created: new Date(now - 14 * day).toISOString() });
-    addImage('recent', { Created: new Date(now - day).toISOString() });
-    addImage('invalid', { Created: 'unknown' });
+  it('should keep the version that ran, not one that was pulled and never started', async () => {
+    addImage('before-running', 10);
+    addImage('running', 20);
+    addImage('never-started', 30);
+    addImage('current', 40);
+    containers = [{ ImageID: 'running' }];
 
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal(['old']);
+    // Updated without a restart, then restarted by hand
+    expect((await run()).deleted).to.deep.equal(['never-started']);
+    containers = [{ ImageID: 'current' }];
+    expect((await run()).deleted).to.deep.equal(['before-running']);
+    expect(images.map(({ Id }) => Id)).to.deep.equal(['running', 'current']);
   });
 
-  it('should retain old-built newly pulled images and the previous mutable-tag image', async () => {
-    const snapshot = await cleanup.prepare({});
-    images.get('current').RepoTags = [];
-    addImage('new-current', { RepoTags: ['dashpay/drive:current'] });
+  it('should keep the version its own restart replaced, in this and later updates', async () => {
+    addImage('before-running', 10);
+    addImage('running', 20);
+    addImage('never-started', 30);
+    addImage('current', 40);
+    containers = [{ ImageID: 'running' }];
 
-    await cleanup.cleanup(snapshot);
+    const { deleted } = await run(() => { containers = [{ ImageID: 'current' }]; });
+    expect(deleted).to.deep.equal(['before-running', 'never-started']);
 
-    expect(removed).to.deep.equal([]);
+    expect((await run()).deleted).to.deep.equal([]);
+    expect(images.map(({ Id }) => Id)).to.deep.equal(['running', 'current']);
   });
 
-  it('should retain images configured for other or disabled services without containers', async () => {
-    addImage('other', { RepoTags: ['dashpay/drive:other'] });
-    configuredReferences.add('dashpay/drive:other');
-    configuredReferences.add('not-present:latest');
+  it('should keep the previous version of another node on the same host', async () => {
+    addImage('oldest', 5);
+    addImage('other-previous', 10);
+    addImage('other-running', 20);
+    addImage('running', 30);
+    addImage('current', 40);
+    containers = [{ ImageID: 'other-running' }, { ImageID: 'running' }];
 
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal([]);
-  });
-
-  it('should retain an image when a configured tag moves during candidate listing', async () => {
-    const reference = 'dashpay/drive:other';
-    const previous = addImage('previous', { RepoTags: [reference] });
-    const next = addImage('next');
-    addImage('unused');
-    configuredReferences.add(reference);
-    docker.listImages.callsFake(async () => {
-      previous.RepoTags = [];
-      next.RepoTags.push(reference);
-      images.set(reference, next);
-      return [...new Set(images.values())];
+    const { deleted } = await run(() => {
+      containers = [{ ImageID: 'other-running' }, { ImageID: 'current' }];
     });
 
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal(['unused']);
+    expect(deleted).to.deep.equal(['oldest']);
   });
 
-  it('should refresh configured image IDs again after an earlier candidate is removed', async () => {
-    const reference = 'dashpay/drive:other';
-    const previous = addImage('previous', { RepoTags: [reference] });
-    const first = addImage('first');
-    const next = addImage('next');
-    configuredReferences.add(reference);
-    docker.getImage.withArgs('first').returns({
-      inspect: async () => first,
-      remove: async (options) => {
-        expect(options).to.deep.equal({ force: false, noprune: true });
-        removed.push(first.Id);
-        previous.RepoTags = [];
-        next.RepoTags.push(reference);
-        images.set(reference, next);
-      },
-    });
-
-    await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal(['first']);
-  });
-
-  it('should retain all running and stopped container images, including unrelated containers', async () => {
-    addImage('running');
-    addImage('stopped');
+  it('should keep images of stopped and unrelated containers on either image store', async () => {
+    addImage('classic', 10);
+    addImage('containerd', 11);
+    addImage('previous', 30);
+    addImage('current', 40);
     containers = [
-      { ImageID: 'running', State: 'running', Labels: {} },
-      { ImageID: 'stopped', State: 'exited', Labels: {} },
+      { ImageID: 'current' },
+      { ImageID: 'classic', State: 'exited' },
+      { ImageID: 'index', ImageManifestDescriptor: { digest: 'containerd' } },
     ];
 
-    const result = await cleanup.cleanup(await cleanup.prepare({}));
-
-    expect(removed).to.deep.equal([]);
-    expect(result.skipped).to.deep.equal(['running', 'stopped']);
-    expect(docker.listContainers).to.have.always.been.calledWithExactly({ all: true });
+    expect((await run()).deleted).to.deep.equal([]);
+    expect(docker.listContainers).to.have.been.calledWithMatch({ all: true });
   });
 
-  it('should retain the previous node images even if its containers disappear during the update', async () => {
-    addImage('old-node');
-    containers = [{
-      ImageID: 'old-node',
-      Labels: { 'com.docker.compose.project': 'dashmate_node', 'org.dashmate.service.title': 'Drive' },
-    }];
-    const snapshot = await cleanup.prepare({});
-    containers = [];
+  it('should keep a newer image after the node went back to an older version', async () => {
+    addImage('old', 10);
+    addImage('previous', 20);
+    addImage('current', 30);
+    addImage('newer', 40);
 
-    await cleanup.cleanup(snapshot);
-
-    expect(removed).to.deep.equal([]);
+    expect((await run()).deleted).to.deep.equal(['old']);
   });
 
-  it('should skip images that become referenced after preparing the update', async () => {
-    addImage('new-container');
-    const snapshot = await cleanup.prepare({});
-    containers.push({ ImageID: 'new-container' });
+  it('should count a retired repository as older versions of its replacement', async () => {
+    configured = new Set(['dashpay/rs-dapi:5']);
+    addImage('dapi-1', 10, { tags: ['dashpay/dapi:1'] });
+    addImage('dapi-2', 20, { tags: ['dashpay/dapi:2'] });
+    addImage('rs-dapi', 30, { tags: ['dashpay/rs-dapi:5'] });
 
-    await cleanup.cleanup(snapshot);
-
-    expect(removed).to.deep.equal([]);
+    expect((await run()).deleted).to.deep.equal(['dapi-1']);
   });
 
-  it('should let Docker protect a container created after the container snapshot', async function it() {
-    const image = addImage('new-container');
-    const remove = this.sinon.stub()
-      .rejects(Object.assign(new Error('image is in use'), { statusCode: 409 }));
+  it('should keep only the newest image of a service that is neither configured nor used', async () => {
+    addImage('insight-1', 10, { tags: ['dashpay/insight:1'] });
+    addImage('insight-2', 20, { tags: ['dashpay/insight:2'] });
+
+    expect((await run()).deleted).to.deep.equal(['insight-1']);
+  });
+
+  it('should recognize images by tag, digest, Docker Hub name and build label', async () => {
+    addImage('tag', 1);
+    addImage('digest', 2, { tags: [], digests: ['dashpay/drive@sha256:old'] });
+    addImage('hub', 3, { tags: ['docker.io/dashpay/drive:old'] });
+    addImage('index', 4, { tags: ['index.docker.io/dashpay/drive:older'] });
+    addImage('label', 5, {
+      tags: ['<none>:<none>'],
+      digests: ['<none>@<none>'],
+      labels: { maintainer, description: 'Drive ABCI Rust' },
+    });
+    addImage('previous', 30);
+    addImage('current', 40);
+
+    expect((await run()).deleted).to.deep.equal(['tag', 'digest', 'hub', 'index', 'label']);
+  });
+
+  it('should leave images that are not only dashmate\'s alone', async () => {
+    ['redis:old', 'dashpay/drive-extra:old', 'example.com/dashpay/drive:old',
+      'example.com:5000/dashpay/drive:old', 'drive:local'].forEach((tag, index) => (
+      addImage(tag, index, { tags: [tag] })));
+    addImage('aliased', 10, { tags: ['dashpay/drive:old', 'operator/backup:old'] });
+    addImage('foreign-digest', 11, { digests: ['example.com/dashpay/drive@sha256:old'] });
+    addImage('unknown', 12, { tags: [] });
+    addImage('test-suite', 13, {
+      tags: [], labels: { maintainer, description: 'Dash Platform end-to-end test runner' },
+    });
+    addImage('wrong-maintainer', 14, {
+      tags: [], labels: { maintainer: 'someone else', description: 'Drive ABCI Rust' },
+    });
+    addImage('previous', 30);
+    addImage('current', 40);
+
+    expect((await run()).deleted).to.deep.equal([]);
+  });
+
+  it('should keep an image that gets configured or renamed while the cleanup runs', async () => {
+    addImage('configured', 10);
+    addImage('renamed', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
     docker.listImages.callsFake(async () => {
-      containers.push({ ImageID: image.Id });
-      return [image];
+      const listed = images.map((image) => ({ ...image }));
+      findImage('current').RepoTags = [];
+      findImage('configured').RepoTags = ['dashpay/drive:current'];
+      findImage('renamed').RepoTags = ['operator/backup:1'];
+      return listed;
     });
-    docker.getImage.withArgs(image.Id).returns({
-      inspect: async () => image,
-      remove,
-    });
-    const snapshot = await cleanup.prepare({});
-    docker.listContainers.resetHistory();
 
-    const result = await cleanup.cleanup(snapshot);
-
-    expect(result.deleted).to.deep.equal([]);
-    expect(result.skipped).to.deep.equal([image.Id]);
-    expect(docker.listContainers).to.have.been.calledOnceWithExactly({ all: true });
-    expect(remove).to.have.been.calledOnceWithExactly({ force: false, noprune: true });
+    expect((await run()).deleted).to.deep.equal([]);
   });
 
-  it('should re-inspect aliases after listing images', async () => {
-    const image = addImage('retagged');
-    docker.listImages.callsFake(async () => {
-      image.RepoTags.push('operator/backup:old');
-      return [{ Id: image.Id }];
-    });
+  it('should report images Docker refuses to remove and go on', async () => {
+    addImage('conflict', 10);
+    addImage('gone', 15);
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
+    const { getImage } = docker;
+    const failures = { conflict: 409, gone: 404 };
+    docker.getImage = (reference) => (failures[reference] ? {
+      ...getImage(reference),
+      remove: async () => {
+        throw Object.assign(new Error('refused'), { statusCode: failures[reference] });
+      },
+    } : getImage(reference));
 
-    await cleanup.cleanup(await cleanup.prepare({}));
+    expect(await run()).to.deep.equal({ deleted: ['old'], skipped: ['conflict'] });
+  });
+
+  it('should remove nothing when what to keep cannot be read', async () => {
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
+
+    const snapshot = await cleanup.prepare();
+    cleanup.getConfiguredDockerImages = () => { throw new Error('bad config'); };
+    await expect(cleanup.cleanup(snapshot)).to.be.rejectedWith('bad config');
+
+    cleanup.getConfiguredDockerImages = () => configured;
+    docker.getImage = () => ({
+      inspect: async () => { throw Object.assign(new Error('daemon error'), { statusCode: 500 }); },
+    });
+    await expect(cleanup.cleanup(snapshot)).to.be.rejectedWith('daemon error');
 
     expect(removed).to.deep.equal([]);
   });
 
-  [404, 409].forEach((statusCode) => {
-    it(`should tolerate concurrent image removal/conflict (${statusCode})`, async function it() {
-      addImage('raced');
-      docker.getImage.withArgs('raced').returns({
-        inspect: async () => images.get('raced'),
-        remove: this.sinon.stub().rejects(Object.assign(new Error('race'), { statusCode })),
-      });
-      addImage('another');
+  it('should remove nothing on a different or unidentified Docker daemon', async () => {
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
 
-      const result = await cleanup.cleanup(await cleanup.prepare({}));
-
-      expect(result.deleted).to.deep.equal(['another']);
-      expect(result.skipped).to.deep.equal(statusCode === 409 ? ['raced'] : []);
-    });
-  });
-
-  it('should abort without deletion when the daemon changes', async () => {
-    addImage('old');
-    const snapshot = await cleanup.prepare({});
-    docker.info.resolves({ ID: 'different-daemon' });
-
+    const snapshot = await cleanup.prepare();
+    docker.info.resolves({ ID: 'other' });
     await expect(cleanup.cleanup(snapshot)).to.be.rejectedWith('Docker daemon changed');
+    docker.info.resolves({});
+    await expect(cleanup.prepare()).to.be.rejectedWith('Cannot identify the Docker daemon');
+
     expect(removed).to.deep.equal([]);
   });
 
-  it('should abort without deletion when protection references cannot be resolved', async function it() {
-    addImage('old');
-    configuredReferences.add('denied:latest');
-    docker.getImage.withArgs('denied:latest').returns({
-      inspect: this.sinon.stub().rejects(new Error('permission denied')),
-    });
+  it('should stop when it is aborted', async () => {
+    addImage('old', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
 
-    await expect(cleanup.cleanup(await cleanup.prepare({}))).to.be.rejectedWith('permission denied');
-    expect(removed).to.deep.equal([]);
-  });
+    const snapshot = await cleanup.prepare();
+    await expect(cleanup.cleanup(snapshot, { signal: AbortSignal.abort(new Error('cancelled')) }))
+      .to.be.rejectedWith('cancelled');
 
-  it('should abort without deletion if a successfully pulled image disappeared', async () => {
-    addImage('old');
-    const snapshot = await cleanup.prepare({});
-    images.delete('dashpay/drive:current');
-
-    await expect(cleanup.cleanup(snapshot)).to.be.rejectedWith('no longer available');
     expect(removed).to.deep.equal([]);
   });
 });

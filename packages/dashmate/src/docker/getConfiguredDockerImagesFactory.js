@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import { PACKAGE_ROOT_DIR } from '../constants.js';
+import { imageEnvs, serviceKey } from '../update/images/services.js';
 
 /**
  * Collect protection references, not cleanup candidates. Include disabled
@@ -9,9 +10,10 @@ import { PACKAGE_ROOT_DIR } from '../constants.js';
  *
  * @param {ConfigFile} configFile
  * @param {generateEnvs} generateEnvs
+ * @param {DockerCompose} dockerCompose
  * @returns {getConfiguredDockerImages}
  */
-export default function getConfiguredDockerImagesFactory(configFile, generateEnvs) {
+export default function getConfiguredDockerImagesFactory(configFile, generateEnvs, dockerCompose) {
   /**
    * @typedef {function} getConfiguredDockerImages
    * @returns {Set<string>}
@@ -23,7 +25,21 @@ export default function getConfiguredDockerImagesFactory(configFile, generateEnv
       .map((name) => path.join(PACKAGE_ROOT_DIR, name));
 
     for (const config of configFile.getAllConfigs()) {
-      const envs = generateEnvs(config);
+      // A prepared service runs its pinned image. The tag it was resolved from
+      // is not updated with it and can still name a much older image.
+      const { pins } = dockerCompose.imageState(config);
+      const configuredEnvs = generateEnvs(config);
+      const envs = generateEnvs(config, pins);
+      Object.entries(pins).forEach(([service, pin]) => {
+        references.add(pin.pullRef);
+
+        // The setting changed after the image was prepared
+        const configured = configuredEnvs[imageEnvs[serviceKey(service, config)]];
+        if (configured && configured !== pin.configured) {
+          references.add(configured);
+        }
+      });
+
       Object.entries(envs).forEach(([key, value]) => {
         if (key.endsWith('_DOCKER_IMAGE') && value) {
           references.add(value);

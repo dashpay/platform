@@ -49,6 +49,7 @@ import {
 
 const APPLY_COMMAND = 'dashmate update --apply';
 const AUTO_UPDATE_PULL_TIMEOUT_MS = 30 * 60000;
+const AUTO_UPDATE_CLEANUP_TIMEOUT_MS = 5 * 60000;
 
 /**
  * @param {string|undefined} configName
@@ -125,6 +126,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
       description: 'display output format',
       default: OUTPUT_FORMATS.PLAIN,
       options: Object.values(OUTPUT_FORMATS),
+    }),
+    'skip-image-cleanup': Flags.boolean({
+      description: 'keep Docker images older than the previous version of each service',
+      default: false,
     }),
     'skip-certificate-check': Flags.boolean({
       description: 'skip certificate enforcement. The check still runs and reports.'
@@ -415,7 +420,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
     if (flags.format) {
       argv.push('--format', flags.format);
     }
-    for (const name of ['verbose', 'non-interactive', 'skip-certificate-check']) {
+    for (const name of ['verbose', 'non-interactive', 'skip-certificate-check', 'skip-image-cleanup']) {
       if (flags[name]) {
         argv.push(`--${name}`);
       }
@@ -629,8 +634,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       docker,
       updateNode,
       checkGatewayCertificate,
-      // The task captures the config file when it is resolved.
+      // These capture the config file when they are resolved.
       gatewayCertificateTask: this.container.resolve('gatewayCertificateTask'),
+      dockerImageCleanup: this.container.resolve('dockerImageCleanup'),
       dockerCompose,
       renewalRecordRepository,
       assertPlatformCanStart,
@@ -810,9 +816,44 @@ export default class UpdateCommand extends ConfigBaseCommand {
       + ` Core runs, so it is not serving the new certificate. ${start}\n\n`);
   }
 
+  /**
+   * Remove the images older than the previous version of each service.
+   *
+   * Only for an update that fully succeeded: after a failed one the images on
+   * the host may be all the node has. The update is done by then, so nothing
+   * here fails it, and an automatic one does not wait for Docker for long.
+   *
+   * @param {DockerImageCleanup} dockerImageCleanup
+   * @param {Object} [snapshot] - absent when the cleanup is off or not possible
+   * @param {Object} flags
+   * @return {Promise<void>}
+   */
+  async cleanUpImages(dockerImageCleanup, snapshot, flags) {
+    if (!snapshot) {
+      return;
+    }
+
+    const signal = flags['auto-update']
+      ? AbortSignal.any([
+        AbortSignal.timeout(AUTO_UPDATE_CLEANUP_TIMEOUT_MS),
+        this.autoUpdateCancellation?.signal,
+      ].filter(Boolean))
+      : undefined;
+
+    try {
+      const { deleted, skipped } = await dockerImageCleanup.cleanup(snapshot, { signal });
+      if (deleted.length > 0 || skipped.length > 0) {
+        process.stderr.write(`Docker image cleanup: removed ${deleted.length} old image(s),`
+          + ` skipped ${skipped.length} in-use or conflicting image(s).\n`);
+      }
+    } catch (error) {
+      process.stderr.write(`Docker image cleanup warning: ${error.message}\n`);
+    }
+  }
+
   async updateNodeSoftware(config, {
-    flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerCompose,
-    renewalRecordRepository, assertPlatformCanStart, getConfigProfiles, interactive,
+    flags, docker, updateNode, checkGatewayCertificate, gatewayCertificateTask, dockerImageCleanup,
+    dockerCompose, renewalRecordRepository, assertPlatformCanStart, getConfigProfiles, interactive,
   }) {
     const { format, verbose: isVerbose } = flags;
     if (flags['auto-update']) {
@@ -897,6 +938,15 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // settles: the event loop simply drains and the process exits 0 with
     // nothing done. Failing closed here turns that silence into an exit code.
     process.exitCode = 1;
+
+    let imageCleanupSnapshot;
+    if (!flags['skip-image-cleanup']) {
+      try {
+        imageCleanupSnapshot = await dockerImageCleanup.prepare({ signal: this.preStopBudget?.signal });
+      } catch (error) {
+        process.stderr.write(`Docker image cleanup skipped: ${error.message}\n`);
+      }
+    }
 
     // Both handlers are attached the moment the pull is created, so the minutes
     // the certificate task may spend at a prompt are not a window in which an
@@ -1135,6 +1185,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
         : unresolved !== undefined;
       const packageFailed = this.packageOutcome === 'unknown' || this.packageOutcome === 'failed';
       process.exitCode = certificateFailed || packageFailed ? 1 : 0;
+      if (process.exitCode === 0) {
+        await this.cleanUpImages(dockerImageCleanup, imageCleanupSnapshot, flags);
+      }
 
       return;
     }
@@ -1166,5 +1219,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
     // than thrown, so the exit code is the only thing that tells a caller apart
     // an update that fetched everything from one that fetched some of it.
     process.exitCode = this.pullResult?.failed > 0 ? 1 : 0;
+    if (process.exitCode === 0) {
+      await this.cleanUpImages(dockerImageCleanup, imageCleanupSnapshot, flags);
+    }
   }
 }
