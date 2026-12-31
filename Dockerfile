@@ -14,6 +14,7 @@
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
+# - CARGO_PROFILE_DEV_DEBUG - debug information level of `dev` builds; empty keeps the default of the profile
 # - NODE_ENV - node.js environment name to use to build the library
 # - ALPINE_VERSION - use different version of Alpine base image; requires also rust:apline...
 #   image to be available
@@ -382,6 +383,11 @@ RUN --mount=type=secret,id=AWS \
     --disable-telemetry \
     --no-track \
     --no-confirm
+
+ARG CARGO_PROFILE_DEV_DEBUG
+RUN if [ -n "${CARGO_PROFILE_DEV_DEBUG}" ]; then \
+    echo "export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG}" >> /root/env; \
+    fi
 
 #
 # Rust build planner to speed up builds
@@ -785,8 +791,8 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     yarn install --inline-builds && \
     cp -R /platform/.yarn/unplugged /tmp/ && \
     export SKIP_GRPC_PROTO_BUILD=1 && \
-    # Build JS Dash SDK and dependencies
-    yarn run ultra -r --filter '+dash' --build && \
+    # Build the packages dashmate depends on
+    yarn run ultra -r --filter '+@dashevo/wallet-lib' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
     # Remove target directory to save space
     rm -rf target
