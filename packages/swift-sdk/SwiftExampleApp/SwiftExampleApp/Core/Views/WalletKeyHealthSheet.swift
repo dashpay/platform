@@ -27,9 +27,17 @@ struct WalletKeyHealth: Identifiable {
         /// Stored pubkey matches the wallet's derivation AND the
         /// Keychain entry holds matching private bytes.
         case healthy
+        /// Stored pubkey matches the wallet's derivation, this wallet claimed
+        /// the slot, and no private key is stored on this device for the key:
+        /// a key restored from the recovery phrase, or one whose stored copy
+        /// was forgotten. Usable, as the wallet derives it when it needs it.
+        /// Storing a copy is offered, not needed.
+        case derived
         /// Stored pubkey matches the derivation but the Keychain
-        /// entry is missing or holds different bytes — a re-derive
-        /// will repair it.
+        /// entry holds different bytes, or the only stored copy is not at
+        /// this wallet's own account (an old-format entry), or none is
+        /// stored and the row lacks the derivation breadcrumb the signer
+        /// needs. A re-derive will repair it.
         case needsRederive(reason: String)
         /// The wallet derives another key of the key's type at
         /// `(identityIndex, keyId)`, this wallet claimed that slot (the row
@@ -76,6 +84,7 @@ struct WalletKeyHealth: Identifiable {
     var iconName: String {
         switch status {
         case .healthy: return "checkmark.circle.fill"
+        case .derived: return "checkmark.circle"
         case .needsRederive: return "exclamationmark.triangle.fill"
         case .slotMismatch: return "xmark.circle"
         case .storedKeyRefused: return "xmark.circle.fill"
@@ -87,7 +96,7 @@ struct WalletKeyHealth: Identifiable {
 
     var iconColor: Color {
         switch status {
-        case .healthy: return .green
+        case .healthy, .derived: return .green
         case .needsRederive: return .orange
         case .slotMismatch: return .orange
         case .storedKeyRefused: return .red
@@ -100,6 +109,8 @@ struct WalletKeyHealth: Identifiable {
     var statusLabel: String {
         switch status {
         case .healthy: return "Healthy"
+        case .derived:
+            return "Available from the recovery phrase: no copy is stored on this device, and none is needed"
         case .needsRederive(let reason): return "Needs re-derive — \(reason)"
         case .slotMismatch(let reason): return "Not this wallet's key: \(reason)"
         case .storedKeyRefused(let reason, _): return "Stored private key is wrong: \(reason)"
@@ -108,6 +119,14 @@ struct WalletKeyHealth: Identifiable {
         case .notSupported(let reason): return "Not verified: \(reason)"
         }
     }
+
+    var needsRederive: Bool {
+        if case .needsRederive = status { true } else { false }
+    }
+
+    /// Whether the key works without a stored copy, so storing one is a
+    /// choice.
+    var isDerived: Bool { status == .derived }
 
     var isExternal: Bool {
         if case .external = status { true } else { false }
@@ -141,8 +160,9 @@ struct WalletKeyHealth: Identifiable {
     }
 }
 
-/// Per-identity rollup. It drives one action only, re-deriving the keys the
+/// Per-identity rollup. It drives one repair only, re-deriving the keys the
 /// wallet can restore: a key in `needsRederive` makes the identity need it.
+/// A `derived` key needs no repair; storing a copy of it is an option.
 /// No key status makes the whole identity a deletion candidate: a slot
 /// mismatch or a refused stored copy is a diagnosis of that one key (shown in
 /// its row, with the deletion of that key's stored copy where it applies),
@@ -158,10 +178,7 @@ struct WalletIdentityKeyHealthReport: Identifiable {
     enum Severity { case healthy, needsRederive }
 
     var severity: Severity {
-        if keys.contains(where: { if case .needsRederive = $0.status { true } else { false } }) {
-            return .needsRederive
-        }
-        return .healthy
+        keys.contains(where: \.needsRederive) ? .needsRederive : .healthy
     }
 }
 
@@ -266,6 +283,41 @@ enum WalletKeyHealthChecker {
         }
     }
 
+    /// The status of a key the wallet derives at its slot, with nothing at
+    /// this wallet's own Keychain account for it, from what the signer finds
+    /// stored for the key, whichever wallet id it is filed under
+    /// (`KeychainSigner.storedPrivateKeyMatch` without a wallet).
+    ///
+    /// - `absent`: no copy at all. In a claimed slot the key is usable from
+    ///   the recovery phrase: the row's breadcrumb is what the signer derives
+    ///   with, and what Identity Keys calls "Available". Without the
+    ///   breadcrumb the signer needs a stored copy, so a re-derive is offered.
+    /// - `unreadable`: not checked; nothing is offered.
+    /// - anything else: a copy is stored, but not where this wallet keeps its
+    ///   own, such as an old-format entry. A re-derive moves it.
+    static func statusForDerivedKeyWithoutOwnCopy(
+        storedCopy: KeychainSigner.StoredPrivateKeyMatch,
+        walletClaimedSlot: Bool
+    ) -> WalletKeyHealth.Status {
+        switch storedCopy {
+        case .absent where walletClaimedSlot:
+            return .derived
+        case .absent:
+            return .needsRederive(
+                reason: "No private key is stored for it, and its row does not record where the wallet derives it"
+            )
+        case .unreadable:
+            return .unverified(
+                reason: "The Keychain could not be read (the device may be locked), so whether a private "
+                    + "key is stored for it is unknown"
+            )
+        case .matches, .doesNotMatch, .cannotCheck, .ownerUnconfirmed:
+            return .needsRederive(
+                reason: "No new-format Keychain entry (legacy-only entries don't count)"
+            )
+        }
+    }
+
     /// What the check reads of one key row, copied off the SwiftData row on
     /// the main actor so the derivation and the match check can run off it.
     /// Its `id` (identity and key id) joins the check's outcome back to the
@@ -305,10 +357,11 @@ enum WalletKeyHealthChecker {
     }
 
     /// The calls the check makes: the wallet's typed, checked derive at a
-    /// slot; Rust's verdict on the private key stored for a key; and the
-    /// Keychain bytes at an account, keeping a read the Keychain refused
-    /// apart from a missing item. Each is synchronous and safe off the main
-    /// actor. `production(wallet:walletId:network:signer:)` wires the real
+    /// slot; Rust's verdict on the private key stored for a key, by this
+    /// wallet and by any; and the Keychain bytes at an account, keeping a
+    /// read the Keychain refused apart from a missing item. Each is
+    /// synchronous and safe off the main actor.
+    /// `production(wallet:walletId:network:signer:keychain:)` wires the real
     /// ones; tests inject their own.
     struct Probes: Sendable {
         let deriveAtSlot: @Sendable (
@@ -318,6 +371,12 @@ enum WalletKeyHealthChecker {
             _ expectedPublicKeyData: Data
         ) throws -> ManagedPlatformWallet.DerivedIdentityKey
         let storedPrivateKeyMatch: @Sendable (
+            _ key: KeySnapshot,
+            _ keyType: KeyType
+        ) -> KeychainSigner.StoredPrivateKeyMatch
+        /// The same verdict without the binding to this wallet: a copy of the
+        /// key filed under another wallet id counts as stored too.
+        let storedPrivateKeyMatchInAnyWallet: @Sendable (
             _ key: KeySnapshot,
             _ keyType: KeyType
         ) -> KeychainSigner.StoredPrivateKeyMatch
@@ -333,9 +392,9 @@ enum WalletKeyHealthChecker {
             wallet: ManagedPlatformWallet,
             walletId: Data,
             network: Network,
-            signer: KeychainSigner
+            signer: KeychainSigner,
+            keychain: SwiftDashSDK.KeychainManager = .shared
         ) -> Probes {
-            let keychain = KeychainManager.shared
             return Probes(
                 deriveAtSlot: { identityIndex, keyId, keyType, expected in
                     try wallet.deriveIdentityAuthKeyAtSlot(
@@ -353,6 +412,14 @@ enum WalletKeyHealthChecker {
                         publicKey: key.publicKeyData,
                         keyType: keyType.rawValue,
                         walletId: walletId
+                    )
+                },
+                storedPrivateKeyMatchInAnyWallet: { key, keyType in
+                    signer.storedPrivateKeyMatch(
+                        identityId: key.identityId,
+                        keyId: key.keyId,
+                        publicKey: key.publicKeyData,
+                        keyType: keyType.rawValue
                     )
                 },
                 keychainBytes: { account in
@@ -458,8 +525,11 @@ enum WalletKeyHealthChecker {
         // We intentionally DON'T fall back to the metadata-scan lookup
         // (`retrieveIdentityPrivateKey(publicKeyHex:)`) here: that path also
         // finds legacy (non-namespaced) entries, which would mask migration
-        // debt. Reporting legacy-only keys as "needsRederive" surfaces them in
-        // the sheet so the user can migrate them explicitly.
+        // debt. With nothing at the expected account, the signer says whether
+        // the key has a stored copy elsewhere: reporting legacy-only keys as
+        // "needsRederive" surfaces them in the sheet so the user can migrate
+        // them explicitly, while a key with no copy at all has nothing to
+        // migrate.
         let expectedAccount = namespacedKeychainAccount(
             walletIdHex: walletIdHex,
             derivationPath: derived.derivationPath
@@ -473,8 +543,9 @@ enum WalletKeyHealthChecker {
                     reason: "Keychain bytes at \(expectedAccount.suffix(40)) don't match the derived private key"
                 )
         case .success(nil):
-            status = .needsRederive(
-                reason: "No new-format Keychain entry (legacy-only entries don't count)"
+            status = statusForDerivedKeyWithoutOwnCopy(
+                storedCopy: probes.storedPrivateKeyMatchInAnyWallet(key, keyType),
+                walletClaimedSlot: key.walletClaimedSlot
             )
         case .failure(let error):
             // A Keychain that could not be read (a locked device) is not a
@@ -573,13 +644,12 @@ enum WalletKeyHealthChecker {
     /// *which* key is stuck (not just "Re-derived 0 keys").
     struct RederiveOutcome {
         let success: Int
-        /// `(keyId, reason)` for each `.needsRederive` key the loop
-        /// touched but did not fix.
+        /// `(keyId, reason)` for each key the loop touched but did not fix.
         let failures: [(UInt32, String)]
     }
 
-    /// Repairs every key in `report` whose status is `.needsRederive`, one
-    /// at a time, with the SDK's repair
+    /// Derives and stores each of `keys`, keys of `report`, one at a time,
+    /// with the SDK's repair
     /// (`PlatformWalletManager.repairIdentityKey`): Rust derives the key
     /// again from the wallet's recovery phrase at the slot its rows record
     /// and refuses one that is not the stored key; the SDK stores the
@@ -593,14 +663,14 @@ enum WalletKeyHealthChecker {
     /// keys.
     @MainActor
     static func rederive(
-        report: WalletIdentityKeyHealthReport,
+        _ keys: [WalletKeyHealth],
+        of report: WalletIdentityKeyHealthReport,
         walletId: Data,
         walletManager: PlatformWalletManager
     ) async -> RederiveOutcome {
         var fixed = 0
         var failures: [(UInt32, String)] = []
-        for key in report.keys {
-            guard case .needsRederive = key.status else { continue }
+        for key in keys {
             do {
                 _ = try await walletManager.repairIdentityKey(
                     walletId: walletId,
@@ -637,10 +707,10 @@ extension WalletKeyHealthChecker.KeySnapshot {
 // MARK: - View
 
 /// Modal sheet that runs the health check on appear and renders the
-/// per-identity / per-key result, with its repair actions: re-deriving the
-/// keys the wallet restores, and deleting one key's stored private key where
-/// Rust refused it in a slot this wallet claimed. It never offers to delete
-/// an identity.
+/// per-identity / per-key result, with its actions: re-deriving the keys the
+/// wallet restores, storing a copy of the keys that work without one, and
+/// deleting one key's stored private key where Rust refused it in a slot this
+/// wallet claimed. It never offers to delete an identity.
 struct WalletKeyHealthSheet: View {
     let wallet: ManagedPlatformWallet
     let walletId: Data
@@ -693,21 +763,10 @@ struct WalletKeyHealthSheet: View {
                         identitySection(report)
                     }
                 }
-                if let actionMessage {
-                    Section {
-                        Text(actionMessage)
-                            .font(.caption)
-                            .foregroundColor(.green)
-                    }
-                }
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundColor(.red)
-                    }
-                }
             }
+            // Outside the form's scroll: the list is long, and an outcome at
+            // its end is out of view after the tap.
+            .safeAreaInset(edge: .bottom) { outcomeBanner }
             .navigationTitle("Verify Identity Keys")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -740,6 +799,27 @@ struct WalletKeyHealthSheet: View {
                     )
                 }
             }
+        }
+    }
+
+    /// How the last action ended, on screen wherever the list is scrolled.
+    /// Text too long for the banner scrolls in it.
+    @ViewBuilder
+    private var outcomeBanner: some View {
+        if let text = errorMessage ?? actionMessage {
+            let label = Text(text)
+                .font(.callout)
+                .foregroundColor(errorMessage == nil ? .green : .red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("walletKeyHealth.outcome")
+            ViewThatFits(in: .vertical) {
+                label
+                ScrollView { label }
+            }
+            .frame(maxHeight: 160)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding()
+            .background(.regularMaterial)
         }
     }
 
@@ -834,17 +914,27 @@ struct WalletKeyHealthSheet: View {
 
     @ViewBuilder
     private func actionRow(for report: WalletIdentityKeyHealthReport) -> some View {
-        switch report.severity {
-        case .healthy:
-            EmptyView()
-        case .needsRederive:
+        let needed = report.keys.filter(\.needsRederive)
+        if !needed.isEmpty {
             Button {
-                rederive(report)
+                rederive(needed, of: report)
             } label: {
                 Label("Re-derive missing keys", systemImage: "arrow.triangle.2.circlepath")
                     .foregroundColor(.blue)
             }
             .disabled(isRunning || isRederiving)
+            .accessibilityIdentifier("walletKeyHealth.rederive")
+        }
+        let withoutCopy = report.keys.filter(\.isDerived)
+        if !withoutCopy.isEmpty {
+            Button {
+                rederive(withoutCopy, of: report)
+            } label: {
+                Label("Store copies on this device (optional)", systemImage: "square.and.arrow.down")
+                    .foregroundColor(.blue)
+            }
+            .disabled(isRunning || isRederiving)
+            .accessibilityIdentifier("walletKeyHealth.storeCopies")
         }
     }
 
@@ -909,17 +999,18 @@ struct WalletKeyHealthSheet: View {
         isRunning = false
     }
 
-    /// Repairs the identity's keys that need it through the SDK
+    /// Derives and stores `keys` of the identity through the SDK
     /// (`WalletKeyHealthChecker.rederive`), then re-runs the check so the
     /// report shows the new state (formerly orange rows turn green), and
     /// shows the outcome after it: the check clears the messages when it
     /// starts. Nothing starts while a scan or another pass runs.
-    private func rederive(_ report: WalletIdentityKeyHealthReport) {
+    private func rederive(_ keys: [WalletKeyHealth], of report: WalletIdentityKeyHealthReport) {
         guard !isRunning, !isRederiving else { return }
         isRederiving = true
         Task { @MainActor in
             let outcome = await WalletKeyHealthChecker.rederive(
-                report: report,
+                keys,
+                of: report,
                 walletId: walletId,
                 walletManager: walletManager
             )

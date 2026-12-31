@@ -244,14 +244,17 @@ var body: some View {
                     isPresented: $showRescanDialog,
                     titleVisibility: .visible
                 ) {
-                    Button("Last 1,000 blocks") { armRescan(lastBlocks: 1_000) }
-                    Button("Last 10,000 blocks") { armRescan(lastBlocks: 10_000) }
+                    // Left out rather than disabled while no height is known:
+                    // the message says why.
+                    if let height = rescanReferenceHeight {
+                        Button("Last 1,000 blocks") { armRescan(lastBlocks: 1_000, before: height) }
+                        Button("Last 10,000 blocks") { armRescan(lastBlocks: 10_000, before: height) }
+                    }
                     Button("Everything (from height 0)") { armRescan(fromHeight: 0) }
                     Button("Custom height…") { showCustomHeightAlert = true }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Rewind the filter scan to re-download and re-match "
-                        + "compact filters for every wallet on this network.")
+                    Text(rescanDialogMessage)
                 }
                 .alert("Rescan From Height", isPresented: $showCustomHeightAlert) {
                     TextField("Block height", text: $customHeightText)
@@ -855,20 +858,32 @@ var body: some View {
 
     // MARK: - Rescan
 
-    /// Height the "last N blocks" rescan choices count back from:
-    /// filter-scan tip, falling back to filter-headers then headers
-    /// when the earlier stages haven't produced a height yet.
-    private var rescanReferenceTip: UInt32 {
-        let filters = walletManager.spvProgress.filters?.currentHeight ?? 0
-        if filters > 0 { return filters }
-        let filterHeaders = walletManager.spvProgress.filterHeaders?.currentHeight ?? 0
-        if filterHeaders > 0 { return filterHeaders }
-        return walletManager.spvProgress.headers?.currentHeight ?? 0
+    /// Height the "last N blocks" rescan choices count back from, or `nil`
+    /// while none is known. A paused client reports no progress; the wallets'
+    /// stored heights then say how far the filters were scanned.
+    private var rescanReferenceHeight: UInt32? {
+        let progress = walletManager.spvProgress
+        let network = platformState.currentNetwork.rawValue
+        return RescanReferenceHeight.known(
+            filters: progress.filters?.currentHeight,
+            storedSyncedHeights: allWallets.filter { $0.networkRaw == network }.map(\.syncedHeight),
+            filterHeaders: progress.filterHeaders?.currentHeight,
+            headers: progress.headers?.currentHeight
+        )
     }
 
-    private func armRescan(lastBlocks: UInt32) {
-        let tip = rescanReferenceTip
-        armRescan(fromHeight: tip > lastBlocks ? tip - lastBlocks : 0)
+    private var rescanDialogMessage: String {
+        let action = "Rewind the filter scan to re-download and re-match "
+            + "compact filters for every wallet on this network."
+        guard let height = rescanReferenceHeight else {
+            return action + " Rescanning only the last blocks is not offered: no block has "
+                + "been synced yet, so there is no height to count back from."
+        }
+        return action + " The last blocks are counted back from height \(height.formatted())."
+    }
+
+    private func armRescan(lastBlocks: UInt32, before height: UInt32) {
+        armRescan(fromHeight: RescanReferenceHeight.start(ofLast: lastBlocks, before: height))
     }
 
     /// The custom-height field parsed as a block height, or `nil` when

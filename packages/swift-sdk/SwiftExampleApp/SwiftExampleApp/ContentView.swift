@@ -162,6 +162,11 @@ struct ContentView: View {
             .onChange(of: persistentWallets.count) { _, _ in
                 checkForOrphanMnemonic()
             }
+            // The app moved onto a rebuilt SDK, for example to a devnet whose
+            // address was missing when a recovery failed: offer it again.
+            .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
+                checkForOrphanMnemonic()
+            }
             .alert(recoverAlertTitle, isPresented: $showRecoverAlert) {
                 Button("Authorize") {
                     showRecoverSheet = true
@@ -327,7 +332,7 @@ struct ContentView: View {
         // errors returned from `recoverWallet`) accumulate here so the
         // user sees every problem at the end rather than the last one
         // overwriting earlier messages.
-        var perWalletFailures: [String] = []
+        var perWalletFailures: [WalletRecoveryFailure] = []
 
         if !shared.isEmpty {
             let reason = shared.count == 1
@@ -394,17 +399,14 @@ struct ContentView: View {
             case .failed(let detail):
                 let entryFailure = "\(entry.displayName): \(detail)"
                 SDKLogger.error("Recovery: auth failed — \(entryFailure)")
-                perWalletFailures.append(entryFailure)
+                perWalletFailures.append(WalletRecoveryFailure(entryFailure))
                 continue
             }
         }
         if !perWalletFailures.isEmpty {
             // One combined prompt at the end, joining every wallet's
             // failure into one message so none get lost.
-            let prefix = perWalletFailures.count == 1
-                ? "Recovery failed: "
-                : "Recovery failed for \(perWalletFailures.count) wallets:\n"
-            let combined = prefix + perWalletFailures.joined(separator: "\n")
+            let combined = WalletRecoveryFailure.message(for: perWalletFailures)
             SDKLogger.error("Recovery: aggregated failures — \(combined)")
             recoveryError = combined
         }
@@ -416,7 +418,11 @@ struct ContentView: View {
         // alert with the trimmed set.
         orphanEntries.removeAll { recovered.contains($0.walletId) }
         orphanCheckDone = false
-        if !orphanEntries.isEmpty {
+        // Without the devnet's address the recovery would only fail again, and
+        // the alert would stand in the way of Settings: it comes back once the
+        // app is on the devnet, or at the next launch.
+        let needsDevnetAddress = perWalletFailures.contains(where: \.needsDevnetAddress)
+        if !orphanEntries.isEmpty && !needsDevnetAddress {
             // Small defer so the sheet dismiss has time to settle
             // before the alert pops back up.
             Task { @MainActor in
@@ -451,12 +457,12 @@ struct ContentView: View {
 
     /// Read the keychain mnemonic + metadata for `entry`, then
     /// re-create the wallet. Returns `nil` on success or the
-    /// failure message on failure. The caller aggregates failures
+    /// failure on failure. The caller aggregates failures
     /// across multiple recoveries — relying on `recoveryError`
     /// (a single `String?`) loses every error but the last when a
     /// multi-wallet recovery has more than one failure.
     @MainActor
-    private func recoverWallet(entry: OrphanWalletEntry) async -> String? {
+    private func recoverWallet(entry: OrphanWalletEntry) async -> WalletRecoveryFailure? {
         let storage = WalletStorage()
         let mnemonic: String
         do {
@@ -465,7 +471,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\": failed to read stored mnemonic — "
                 + error.localizedDescription
             SDKLogger.error("Recovery: \(message)")
-            return message
+            return WalletRecoveryFailure(message)
         }
 
         // Re-fetch metadata at recovery time rather than relying on
@@ -504,10 +510,14 @@ struct ContentView: View {
         do {
             recoveryManager = try await walletManagerStore.backgroundManager(for: restoredNetwork)
         } catch {
-            let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
-                + "failed to prepare wallet manager — \(error.localizedDescription)"
-            SDKLogger.error("Recovery: \(message) (raw: \(error))")
-            return message
+            let failure = WalletRecoveryFailure(
+                walletName: entry.displayName,
+                network: restoredNetwork,
+                devnetQuorumURL: UserDefaults.standard.string(forKey: "platformQuorumURL"),
+                error: error
+            )
+            SDKLogger.error("Recovery: \(failure.text) (raw: \(error))")
+            return failure
         }
 
         do {
@@ -575,7 +585,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
                 + error.localizedDescription
             SDKLogger.error("Recovery: createWallet failed — \(message) (raw: \(error))")
-            return message
+            return WalletRecoveryFailure(message)
         }
     }
 
