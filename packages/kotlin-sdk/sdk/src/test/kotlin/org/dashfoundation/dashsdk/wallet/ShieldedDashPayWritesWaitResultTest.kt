@@ -70,6 +70,9 @@ class ShieldedDashPayWritesWaitResultTest {
         /** What a payment throws, after it was called. */
         var refusal: DashSDKException? = null
 
+        /** Whether the library has shielded support. */
+        var shielded: Boolean = true
+
         private fun <T> answer(call: String, out: Array<String?>?, value: T): T {
             block()
             calls += call
@@ -128,6 +131,8 @@ class ShieldedDashPayWritesWaitResultTest {
         override fun destroySecretStore(handle: Long) {
             calls += "release store $handle"
         }
+
+        override fun hasShielded(): Boolean = shielded
 
         /** The plain forms passed no slot, the twins one of one element, in turn. */
         fun assertSlotsPlainThenAsked(writes: Int) {
@@ -335,6 +340,62 @@ class ShieldedDashPayWritesWaitResultTest {
                 native.calls.count { it.startsWith("release store") },
             )
         }
+    }
+
+    /**
+     * On a library without shielded support each write is refused with
+     * [DashSdkError.InvalidState] before anything else: no argument check, no handle read, no
+     * secret store opened, no native call, and [onPaying][keyExchangeContactRequestSend] is not
+     * called. The JNI exports these writes call are not in such a library.
+     */
+    @Test
+    fun `a library without shielded support is refused before anything is called`() {
+        val native = FakeShieldedDashPayWrites(WalletWriteEvidenceFixtures.WAITED).apply { shielded = false }
+        var handlesRead = 0
+        val handle = { handlesRead++; RESOLVER }
+        var paid = false
+        val writes: List<Pair<String, () -> Any>> = listOf(
+            "a private contact request cannot be paid for" to {
+                privateContactRequestSend(
+                    7, handle, handle, walletId, sender, recipient, ContactRequestIntent.FIRST, null, null, -1,
+                    ShieldedAddressChoice.GIVE, arrayOfNulls(1), native,
+                )
+            },
+            "a private contact request cannot be paid for" to {
+                privateContactRequestAccept(
+                    7, handle, handle, walletId, ContactRequestRef(INCOMING), 0, ShieldedAddressChoice.GIVE, null, native,
+                )
+            },
+            "a contact request through a key exchange cannot be paid for" to {
+                keyExchangeContactRequestSend(
+                    7, handle, storage, walletId, sender, recipient, KeyExchangeRequestIntent.FIRST, null, 0,
+                    { paid = true }, null, native,
+                )
+            },
+            "a contact request through a key exchange cannot be paid for" to {
+                keyExchangeContactRequestSendFromCode(
+                    7, handle, storage, walletId, sender, recipient, "dash:?du=alice", 0, { paid = true }, null, native,
+                )
+            },
+            "a contact request through a key exchange cannot be paid for" to {
+                keyExchangeContactRequestAccept(
+                    7, handle, storage, walletId, ContactRequestRef(INCOMING), 0, { paid = true }, arrayOfNulls(1), native,
+                )
+            },
+            "a private document entry cannot be created" to {
+                privateDocumentEntryCreate(
+                    7, handle, walletId, 0, ByteArray(31), "note", sender, recipient, 1,
+                    PrivateDocumentSenderAuth.ANONYMOUS, "{}", null, native,
+                )
+            },
+        )
+        for ((cannot, write) in writes) {
+            val failure = assertThrows(cannot, DashSdkError.InvalidState::class.java) { write() }
+            assertEquals("This build has no shielded support: $cannot", failure.message)
+        }
+        assertEquals(0, handlesRead)
+        assertEquals(false, paid)
+        assertEquals(emptyList<String>(), native.calls)
     }
 
     /** An argument the body refuses is refused before a handle is read or anything is called. */

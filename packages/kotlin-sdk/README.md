@@ -379,12 +379,18 @@ wait, never that nothing was sent. A private document entry that returns always
 paid and waited, so its steps are never empty. None of these writes reports
 `ProvedByLaterRead`.
 
-The wait of such a payment proves the notes it spent, which alone does not
-prove that its transition executed; a verified receipt of its success, when the
-node sent one, does (`WaitEvidence.executionProved`). So a returned result of
-these writes means the payment was submitted and its wait came back. Once that
-wait returns, the wallet marks the payment's notes spent; where the confirmed
-activity row did not reach the host, the notes stay reserved for the next scan.
+Where this call paid, which its evidence shows as a step under the write's own
+name holding a wait, the wait proves the notes the payment spent; that alone
+does not prove that its transition executed, and a verified receipt of its
+success, when the node sent one, does (`WaitEvidence.executionProved`). So such
+a result means the payment was submitted and its wait came back. Some calls
+return with nothing paid by this call (above): a private send, a private accept
+or an accept through a key exchange that adopted a public request, and any of
+the sends and accepts where the wallet tracked the request already. After a
+successful wait the wallet marks the payment's notes spent, but they stay
+reserved until a later shielded sync settles them in two cases: the confirmed
+activity row did not reach the host, or the local spent-state update failed (the
+wallet logs it).
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
@@ -434,10 +440,16 @@ through) before writing again. The profile write reports one as
 `WalletOperation` (`MAYBE_SENT`, not retryable): sync profiles before writing it
 again. The DashPay writes paid from the shielded pool report a panic as
 `ShieldedSpendUnconfirmed` (`MAYBE_SENT`, not retryable), the error they give a
-payment that may be on chain: do not send the write again before a shielded sync
-has reconciled it, and not seeing it after a sync does not prove it failed. For
-that error thrown without a panic, the wallet keeps the payment's notes reserved
-until a shielded sync settles it.
+payment that may be on chain. Do not start another write for it: not seeing it
+after a shielded sync does not prove it failed. The wallet saved the transition
+before broadcasting it and may broadcast the same saved bytes again during a
+later shielded sync while the spend is still eligible, so the write can still
+land later; that is not a second payment. For that error thrown without a panic,
+the wallet keeps the payment's notes reserved until a shielded sync settles it.
+These writes, and the shielded writes declared in `PlatformWalletManager`
+itself (the spends, the shields, the token pool writes paid from the credit pool
+and the writes that hold an asset lock), refuse a native library built without
+shielded support with `DashSdkError.InvalidState` before anything else runs.
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and

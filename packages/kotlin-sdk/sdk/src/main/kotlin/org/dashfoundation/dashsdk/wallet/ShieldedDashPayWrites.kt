@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.DashpayNative
@@ -69,6 +70,9 @@ internal interface ShieldedDashPayWritesNative {
     /** [KeyExchangesNative.destroySecretStore]. */
     fun destroySecretStore(handle: Long)
 
+    /** [Sdk.hasShielded]: whether the native library has these writes' exports at all. */
+    fun hasShielded(): Boolean
+
     /** [DashpayNative]'s, [KeyExchangesNative]'s and [PrivateDocumentCreateNative]'s exports. */
     object Jni : ShieldedDashPayWritesNative {
         override fun sendPrivateContactRequest(
@@ -124,13 +128,15 @@ internal interface ShieldedDashPayWritesNative {
         override fun createSecretStore(keys: WalletStorageWrappingKeys): Long = KeyExchangesNative.createSecretStore(keys)
 
         override fun destroySecretStore(handle: Long) = KeyExchangesNative.destroySecretStore(handle)
+
+        override fun hasShielded(): Boolean = Sdk.hasShielded()
     }
 }
 
 /**
  * The body of `PlatformWalletManager.sendPrivateContactRequest` and its twin: the request the
- * contact has, read as soon as the call returns. [resolverHandle] and [signerHandle] are read after
- * the argument check.
+ * contact has, read as soon as the call returns. A library without shielded support is refused
+ * first; [resolverHandle] and [signerHandle] are read after the argument check.
  */
 @Suppress("LongParameterList")
 internal fun privateContactRequestSend(
@@ -148,6 +154,7 @@ internal fun privateContactRequestSend(
     waitResultOut: Array<String?>?,
     native: ShieldedDashPayWritesNative,
 ): ContactRequestResult {
+    requireShieldedLibrary(PRIVATE_CONTACT_REQUEST_NEEDS_SHIELDED, native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     val sent = mapNativeErrors {
         native.sendPrivateContactRequest(
@@ -160,8 +167,8 @@ internal fun privateContactRequestSend(
 
 /**
  * The body of `PlatformWalletManager.acceptPrivateContactRequest` and its twin: the established
- * contact, read as soon as the call returns. [resolverHandle] and [signerHandle] are read after the
- * argument check.
+ * contact, read as soon as the call returns. A library without shielded support is refused first;
+ * [resolverHandle] and [signerHandle] are read after the argument check.
  */
 @Suppress("LongParameterList")
 internal fun privateContactRequestAccept(
@@ -175,6 +182,7 @@ internal fun privateContactRequestAccept(
     waitResultOut: Array<String?>?,
     native: ShieldedDashPayWritesNative,
 ): AcceptedContactRequest {
+    requireShieldedLibrary(PRIVATE_CONTACT_REQUEST_NEEDS_SHIELDED, native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     val accepted = mapNativeErrors {
         native.acceptPrivateContactRequest(
@@ -186,9 +194,9 @@ internal fun privateContactRequestAccept(
 }
 
 /**
- * The body of `PlatformWalletManager.createPrivateDocumentEntry` and its twin, after its check for
- * a shielded build: the created entry, read as soon as the call returns. [resolverHandle] is read
- * after the argument checks.
+ * The body of `PlatformWalletManager.createPrivateDocumentEntry` and its twin: the created entry,
+ * read as soon as the call returns. A library without shielded support is refused first;
+ * [resolverHandle] is read after the argument checks.
  */
 @Suppress("LongParameterList")
 internal fun privateDocumentEntryCreate(
@@ -206,6 +214,7 @@ internal fun privateDocumentEntryCreate(
     waitResultOut: Array<String?>?,
     native: ShieldedDashPayWritesNative,
 ): PrivateDocumentEntryCreated {
+    requireShieldedLibrary("a private document entry cannot be created", native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     for ((name, id) in listOf(
         "walletId" to walletId,
@@ -226,3 +235,6 @@ internal fun privateDocumentEntryCreate(
         PrivateDocumentEntryCreated.fromBytes(created)
     }
 }
+
+/** What a private contact request write cannot do on a library without shielded support. */
+private const val PRIVATE_CONTACT_REQUEST_NEEDS_SHIELDED = "a private contact request cannot be paid for"

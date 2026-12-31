@@ -109,6 +109,11 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * the shielded pool is the exception, with one `shield_from_asset_lock` step per batch (below). A
  * name this SDK version does not know is [Other], kept as it was written.
  *
+ * Steps are added with each wallet version, and each SDK version names the ones it knows, so a new
+ * SDK version can add objects to this interface. Match a step with an `else` branch: [Other] covers
+ * a name this SDK version does not know, not the named steps a later SDK version adds, so a `when`
+ * that lists every step stops compiling when one is added.
+ *
  * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
  * the document writes, the token writes, the data contract writes, the contract fee claim, the
  * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the

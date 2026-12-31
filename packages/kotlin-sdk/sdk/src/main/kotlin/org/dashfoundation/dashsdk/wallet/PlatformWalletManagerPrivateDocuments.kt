@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.wallet
 
-import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.batch.WalletWriteResult
 import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
@@ -177,7 +176,6 @@ suspend fun PlatformWalletManager.createPrivateDocumentEntry(
     auth: PrivateDocumentSenderAuth,
     propertiesJson: String,
 ): PrivateDocumentEntryCreated = teardownGate.opReturningCompletedResult {
-    requirePrivateDocumentShieldedBuild()
     privateDocumentEntryCreate(
         managerHandle, { mnemonicResolverHandle }, walletId, account, contractId, documentTypeName, senderIdentityId,
         recipientIdentityId, recipientKeyId, auth, propertiesJson, null, ShieldedDashPayWritesNative.Jni,
@@ -195,17 +193,21 @@ suspend fun PlatformWalletManager.createPrivateDocumentEntry(
  * its step holds what the wait for that payment established. A create that returns always paid and
  * waited, so its steps are never empty.
  *
- * The wait proves the notes the payment spent, which alone does not prove that this transition
- * executed and the entry was appended. A verified receipt of its success, when the node sent one,
- * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+ * A create that returns paid, under that step with its wait. The wait proves the notes the payment
+ * spent; that alone does not prove that this transition executed and the entry was appended. A
+ * verified receipt of its success, when the node sent one, does:
+ * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
  * says which. So a returned result means the payment was submitted and its wait came back.
  *
  * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read its
  * payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before creating
  * again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the entry may already be in
- * the store and its notes stay reserved until a shielded sync settles the payment. A panic in the
- * native call comes back as that error too (maybe sent, not retryable): do not create the entry
- * again before a shielded sync has reconciled the payment.
+ * the store, and a panic in the native call comes back as that error too (maybe sent, not
+ * retryable). Do not start another create for it: not seeing it after a shielded sync does not
+ * prove it failed. The wallet saved the transition before broadcasting it and may broadcast the same
+ * saved bytes again during a later shielded sync while the spend is still eligible, so the entry can
+ * still land later; that is not a second payment. Its notes stay reserved until a shielded sync
+ * settles the payment.
  */
 @Suppress("LongParameterList")
 suspend fun PlatformWalletManager.createPrivateDocumentEntryWithWaitResult(
@@ -219,19 +221,11 @@ suspend fun PlatformWalletManager.createPrivateDocumentEntryWithWaitResult(
     auth: PrivateDocumentSenderAuth,
     propertiesJson: String,
 ): WalletWriteResult<PrivateDocumentEntryCreated> = teardownGate.opReturningCompletedResult {
-    requirePrivateDocumentShieldedBuild()
     sendWithWaitResult { out ->
         privateDocumentEntryCreate(
             managerHandle, { mnemonicResolverHandle }, walletId, account, contractId, documentTypeName,
             senderIdentityId, recipientIdentityId, recipientKeyId, auth, propertiesJson, out,
             ShieldedDashPayWritesNative.Jni,
         )
-    }
-}
-
-/** Refuses a create on a library without shielded support, before anything is called. */
-private fun requirePrivateDocumentShieldedBuild() {
-    if (!Sdk.hasShielded()) {
-        throw DashSdkError.InvalidState("This build has no shielded support: a private document entry cannot be created")
     }
 }

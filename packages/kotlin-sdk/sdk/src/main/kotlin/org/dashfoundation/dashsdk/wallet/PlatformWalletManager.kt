@@ -2738,6 +2738,7 @@ class PlatformWalletManager(
         surplusOutput: ByteArray? = null,
         onAssetLockBuilt: ((ManagedPlatformWallet.AssetLockBuiltOutPoint) -> Unit)? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         sendShieldedFundFromAssetLock(
             managerHandle, { mnemonicResolverHandle }, walletId, recipientRaw43, amountDuffs, fundingAccountIndex,
             surplusOutput, onAssetLockBuilt, false, ShieldedAssetLockWritesNative.Jni,
@@ -2768,6 +2769,7 @@ class PlatformWalletManager(
         surplusOutput: ByteArray? = null,
         onAssetLockBuilt: ((ManagedPlatformWallet.AssetLockBuiltOutPoint) -> Unit)? = null,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         walletWriteEvidenceResult(
             sendShieldedFundFromAssetLock(
                 managerHandle, { mnemonicResolverHandle }, walletId, recipientRaw43, amountDuffs,
@@ -2810,6 +2812,7 @@ class PlatformWalletManager(
         recipientRaw43: ByteArray,
         coinJoinAccountIndex: Int = 0,
     ): Unit = teardownGate.op {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         require(coinJoinAccountIndex >= 0) {
             "coinJoinAccountIndex must be non-negative, got $coinJoinAccountIndex"
         }
@@ -2844,6 +2847,7 @@ class PlatformWalletManager(
         shieldedAccount: Int = 0,
         paymentAccount: Int = 0,
     ): Unit = teardownGate.op {
+        requireShieldedLibrary("a shield cannot be made")
         require(amount > 0) { "amount must be positive, got $amount" }
         require(shieldedAccount >= 0) {
             "shieldedAccount must be non-negative, got $shieldedAccount"
@@ -2922,6 +2926,7 @@ class PlatformWalletManager(
         paymentAccount: Int = 0,
         memo: String? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield cannot be made")
         // Sign check only, before the native unsigned cast; zero is Rust's call.
         require(amount >= 0) { "amount must be non-negative, got $amount" }
         require(shieldedAccount >= 0) {
@@ -3003,6 +3008,7 @@ class PlatformWalletManager(
         amount: Long,
         shieldedAccount: Int = 0,
     ): Long = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
         sendShieldFromIdentity(
             managerHandle, { signerHandle }, walletId, identityId, amount, shieldedAccount, null,
             ShieldedWritesNative.Jni,
@@ -3030,6 +3036,7 @@ class PlatformWalletManager(
         amount: Long,
         shieldedAccount: Int = 0,
     ): WalletWriteResult<Long> = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
         sendWithWaitResult { out ->
             sendShieldFromIdentity(
                 managerHandle, { signerHandle }, walletId, identityId, amount, shieldedAccount, out,
@@ -3107,6 +3114,7 @@ class PlatformWalletManager(
         shieldedAccount: Int = 0,
         memo: String? = null,
     ): Long = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
@@ -3204,6 +3212,7 @@ class PlatformWalletManager(
         fallbackAddress: ByteArray,
         account: Int = 0,
     ): ByteArray = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity cannot be created from the shielded pool")
         sendShieldedIdentityCreateFromPool(
             managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, identityIndex, keys,
             denomination, fallbackAddress, account, null, ShieldedWritesNative.Jni,
@@ -3246,6 +3255,7 @@ class PlatformWalletManager(
         fallbackAddress: ByteArray,
         account: Int = 0,
     ): WalletWriteResult<ByteArray> = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity cannot be created from the shielded pool")
         sendWithWaitResult { out ->
             sendShieldedIdentityCreateFromPool(
                 managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, identityIndex, keys,
@@ -3271,6 +3281,7 @@ class PlatformWalletManager(
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         sendShieldedResumeFundFromAssetLock(
             managerHandle, { mnemonicResolverHandle }, walletId, outPointTxid, outPointVout, recipientRaw43,
             surplusOutput, false, ShieldedAssetLockWritesNative.Jni,
@@ -3314,6 +3325,7 @@ class PlatformWalletManager(
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray? = null,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         walletWriteEvidenceResult(
             sendShieldedResumeFundFromAssetLock(
                 managerHandle, { mnemonicResolverHandle }, walletId, outPointTxid, outPointVout, recipientRaw43,
@@ -3347,6 +3359,7 @@ class PlatformWalletManager(
         fundingAccountIndex: Int = 0,
         onProgress: ((batchIndex: Long, batchesTotalEstimate: Long, poolNotesNow: Long, target: Long) -> Unit)? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         sendSeedShieldedPoolNotes(
             managerHandle, { mnemonicResolverHandle }, walletId, targetTotalNotes, account, fundingAccountIndex,
             onProgress, false, ShieldedAssetLockWritesNative.Jni,
@@ -3382,6 +3395,7 @@ class PlatformWalletManager(
         fundingAccountIndex: Int = 0,
         onProgress: ((batchIndex: Long, batchesTotalEstimate: Long, poolNotesNow: Long, target: Long) -> Unit)? = null,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         walletWriteEvidenceResult(
             sendSeedShieldedPoolNotes(
                 managerHandle, { mnemonicResolverHandle }, walletId, targetTotalNotes, account, fundingAccountIndex,
@@ -3608,6 +3622,7 @@ class PlatformWalletManager(
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded tip cannot be paid for")
         sendShieldedTipPayment(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient, amount,
             memo, contactIdentityId, PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
@@ -3638,6 +3653,7 @@ class PlatformWalletManager(
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded tip cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedTipPayment(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient,
@@ -3673,6 +3689,7 @@ class PlatformWalletManager(
         contactIdentityId: ByteArray? = null,
         plan: ShieldedSpendPlan,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded tip cannot be paid for")
         sendShieldedTipPayment(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient, amount,
             memo, contactIdentityId, PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
@@ -3919,6 +3936,7 @@ class PlatformWalletManager(
         account: Int = 0,
         memo: String? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
         sendShieldedTransfer(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo, null,
             false, ShieldedWritesNative.Jni,
@@ -3946,6 +3964,7 @@ class PlatformWalletManager(
         account: Int = 0,
         memo: String? = null,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedTransfer(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo,
@@ -3975,6 +3994,7 @@ class PlatformWalletManager(
         memo: String? = null,
         plan: ShieldedSpendPlan,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
         sendShieldedTransfer(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo, plan,
             false, ShieldedWritesNative.Jni,
@@ -4003,6 +4023,7 @@ class PlatformWalletManager(
         memo: String? = null,
         plan: ShieldedSpendPlan,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedTransfer(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo,
@@ -4029,6 +4050,7 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an unshield cannot be paid for")
         sendShieldedUnshield(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
             PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
@@ -4055,6 +4077,7 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an unshield cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedUnshield(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
@@ -4083,6 +4106,7 @@ class PlatformWalletManager(
         account: Int = 0,
         plan: ShieldedSpendPlan,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an unshield cannot be paid for")
         sendShieldedUnshield(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
             PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
@@ -4112,6 +4136,7 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
         sendShieldedIdentityTopUpFromPool(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
             PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
@@ -4138,6 +4163,7 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedIdentityTopUpFromPool(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
@@ -4167,6 +4193,7 @@ class PlatformWalletManager(
         account: Int = 0,
         plan: ShieldedSpendPlan,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
         sendShieldedIdentityTopUpFromPool(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
             PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
@@ -4226,6 +4253,7 @@ class PlatformWalletManager(
         totalAgreedPrice: ULong,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         sendShieldedTokenPurchaseFromPool(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, tokenCount,
             totalAgreedPrice, account, false, ShieldedTokenPoolWritesNative.Jni,
@@ -4263,6 +4291,7 @@ class PlatformWalletManager(
         totalAgreedPrice: ULong,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         walletWriteEvidenceResult(
             sendShieldedTokenPurchaseFromPool(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, tokenCount,
@@ -4402,6 +4431,7 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         sendShieldedTokenTransfer(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, recipientRaw43,
             amount, account, false, ShieldedTokenPoolWritesNative.Jni,
@@ -4441,6 +4471,7 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         walletWriteEvidenceResult(
             sendShieldedTokenTransfer(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
@@ -4470,6 +4501,7 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         sendShieldedTokenUnshield(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
             recipientIdentityId, amount, account, false, ShieldedTokenPoolWritesNative.Jni,
@@ -4509,6 +4541,7 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
         walletWriteEvidenceResult(
             sendShieldedTokenUnshield(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
@@ -4632,18 +4665,24 @@ class PlatformWalletManager(
      * has no steps. Empty steps say that this call holds no result of a wait, and no more: never
      * that nothing was sent, and not that any call waited for the request.
      *
-     * The wait proves the notes the payment spent, which alone does not prove that this
-     * transition executed. A verified receipt of its success, when the node sent one, does:
-     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
-     * says which. So a returned result means the payment was submitted and its wait came back.
+     * Where this call paid, which a step under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]
+     * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+     * that this transition executed. A verified receipt of its success, when the node sent one,
+     * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So such a result means the payment was submitted and its wait came back. A result with nothing
+     * paid by this call, an adopted public request or one the wallet tracked (above), says nothing
+     * of a payment of this call.
      *
      * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
      * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
      * sending again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the payment may be
-     * on chain: its notes stay reserved until a shielded sync settles it. A panic in the native call
-     * comes back as that error too (maybe sent, not retryable): do not send the request again before
-     * a shielded sync has reconciled the payment, and not seeing it after a sync does not prove it
-     * failed.
+     * on chain, and a panic in the native call comes back as that error too (maybe sent, not
+     * retryable). Do not start another send for it: not seeing it after a shielded sync does not
+     * prove it failed. The wallet saved the transition before broadcasting it and may broadcast the
+     * same saved bytes again during a later shielded sync while the spend is still eligible, so the
+     * request can still land later; that is not a second payment. Its notes stay reserved until a
+     * shielded sync settles it.
      */
     suspend fun sendPrivateContactRequestWithWaitResult(
         walletId: ByteArray,
@@ -4710,17 +4749,23 @@ class PlatformWalletManager(
      * tracked. Empty steps say that this call holds no result of a wait, never that no reply was
      * sent.
      *
-     * The wait proves the notes the payment spent, which alone does not prove that this
-     * transition executed. A verified receipt of its success, when the node sent one, does:
-     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
-     * says which. So a returned result means the payment was submitted and its wait came back.
+     * Where this call paid, which a step under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]
+     * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+     * that this transition executed. A verified receipt of its success, when the node sent one,
+     * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So such a result means the payment was submitted and its wait came back. A result with nothing
+     * paid by this call, a reply sent before (above), says nothing of a payment of this call.
      *
      * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
      * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
      * accepting again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the reply's
-     * payment may be on chain: its notes stay reserved until a shielded sync settles it. A panic in
-     * the native call comes back as that error too (maybe sent, not retryable): do not accept the
-     * request again before a shielded sync has reconciled the payment.
+     * payment may be on chain, and a panic in the native call comes back as that error too (maybe
+     * sent, not retryable). Do not start another accept for it: not seeing it after a shielded sync
+     * does not prove it failed. The wallet saved the transition before broadcasting it and may
+     * broadcast the same saved bytes again during a later shielded sync while the spend is still
+     * eligible, so the reply can still land later; that is not a second payment. Its notes stay
+     * reserved until a shielded sync settles it.
      */
     suspend fun acceptPrivateContactRequestWithWaitResult(
         walletId: ByteArray,
@@ -4861,6 +4906,7 @@ class PlatformWalletManager(
         coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
         sendShieldedWithdraw(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
             account, PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
@@ -4888,6 +4934,7 @@ class PlatformWalletManager(
         coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
     ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
         walletWriteEvidenceResult(
             sendShieldedWithdraw(
                 managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
@@ -4924,6 +4971,7 @@ class PlatformWalletManager(
         account: Int = 0,
         plan: ShieldedSpendPlan,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
         sendShieldedWithdraw(
             managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
             account, PoolSpend.Planned(plan), ShieldedWritesNative.Jni,

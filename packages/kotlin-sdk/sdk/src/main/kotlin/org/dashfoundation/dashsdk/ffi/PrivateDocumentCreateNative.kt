@@ -5,7 +5,7 @@ package org.dashfoundation.dashsdk.ffi
  * mirrors `rs-unified-sdk-jni/src/private_document_create.rs`, which bridges
  * `platform_wallet_manager_private_document_recipient_keys` (and its free function),
  * `platform_wallet_manager_private_document_create_fee` and
- * `platform_wallet_manager_create_private_document_entry`.
+ * `platform_wallet_manager_create_private_document_entry_with_wait_result`.
  *
  * Internal: the public API is the `PlatformWalletManager` extensions in
  * `PlatformWalletManagerPrivateDocuments.kt`. Errors throw [DashSDKException]: an argument the
