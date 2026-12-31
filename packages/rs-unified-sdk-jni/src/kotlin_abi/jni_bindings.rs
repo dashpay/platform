@@ -10,15 +10,21 @@
 //! holds the declarations of today to the exports of today, both ways: the name, the number of
 //! arguments, the JNI type of each and of the return.
 //!
-//! The declarations of `sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/` are bound to the
-//! exports of every library the SDK ships, and those of the `ffi/` directories of `androidTest`
-//! and `sharedTest` to the exports only the instrumented tests' library has (behind the
-//! `test-hooks` feature or `debug_assertions`). They are read by [`super::parse`], in its one
-//! form, and must declare the package `org.dashfoundation.dashsdk.ffi`. An `external fun`
-//! anywhere else in `sdk/src` fails the test: nothing would hold it to an export.
+//! Each export is placed in each of the libraries of [`BUILDS`] by its `cfg`s and those of the
+//! modules that hold it: the one `build_android.sh` ships (with the default `shielded` feature),
+//! the one it ships with `--no-shielded`, and the one the instrumented tests load
+//! (`--profile dev --test-hooks`). A declaration of `sdk/src/main/kotlin/org/dashfoundation/
+//! dashsdk/ffi/` must be exported by all three, unless `jni_shielded_only.txt` lists it as
+//! shielded-only by design, when the library without shielded support must not export it and the
+//! other two must. A declaration of the `ffi/` directories of `androidTest` and `sharedTest` must
+//! be exported by the tests' library alone (behind `test-hooks` or `debug_assertions`). The
+//! declarations are read by [`super::parse`], in its one form, and must declare the package
+//! `org.dashfoundation.dashsdk.ffi`. An `external fun` anywhere else in `sdk/src` fails the test:
+//! nothing would hold it to an export.
 //!
 //! The exports are read from this crate's sources, and the reader fails closed. It reads the
-//! files `lib.rs` reaches through `mod name;`, and every file under `src/` must be one of them.
+//! files `lib.rs` reaches through `mod name;`, and every file under `src/` must be one of them;
+//! the `cfg`s of a `mod` declaration and the leading `#![cfg(...)]` of the file both hold for it.
 //! An export is a top-level `pub extern "system" fn Java_...` or `pub unsafe extern "system" fn
 //! Java_...` with `#[no_mangle]`, `#[allow(...)]` and `#[cfg(...)]` attributes only, taking
 //! `JNIEnv`, the receiver, then the arguments, each as a `jni::sys` type or a `jni::objects`
@@ -38,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use super::{aliases_in, mask_comments, parse, split_top_level, MODIFIERS};
+use super::{aliases_in, blank, mask_comments, parse, split_top_level, MODIFIERS};
 
 /// The Kotlin SDK's sources, every source set.
 const SDK_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../kotlin-sdk/sdk/src");
@@ -49,56 +55,78 @@ const CRATE_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 /// The package of every declaration, and so of the class names JNI binds.
 const PACKAGE: &str = "org.dashfoundation.dashsdk.ffi";
 
-/// The directories under `SDK_SOURCES` whose files declare entry points, and which library has
-/// their exports.
-const BOUND: &[(&str, Library)] = &[
+/// The `Class.name` of each declaration of `main` that only a library with shielded support
+/// exports, one a line, `#` lines comments.
+const SHIELDED_ONLY: &str = include_str!("jni_shielded_only.txt");
+
+/// The directories under `SDK_SOURCES` whose files declare entry points, and the source set
+/// each is.
+const BOUND: &[(&str, SourceSet)] = &[
     (
         "main/kotlin/org/dashfoundation/dashsdk/ffi",
-        Library::Shipped,
+        SourceSet::Main,
     ),
     (
         "androidTest/kotlin/org/dashfoundation/dashsdk/ffi",
-        Library::Tests,
+        SourceSet::Tests,
     ),
     (
         "sharedTest/kotlin/org/dashfoundation/dashsdk/ffi",
-        Library::Tests,
+        SourceSet::Tests,
     ),
 ];
 
-/// Which native library has an export, and so which sources declare it.
+/// The Kotlin source set a declaration is in, and so which libraries must export it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Library {
-    /// Every library the SDK ships; declared in `main`.
-    Shipped,
-    /// Only the library the instrumented tests load; declared in `androidTest` or `sharedTest`.
+enum SourceSet {
+    /// `main`: every library the SDK ships, and the tests' library.
+    Main,
+    /// `androidTest` or `sharedTest`: the tests' library only.
     Tests,
 }
 
-impl Library {
-    fn describe(self) -> &'static str {
-        match self {
-            Library::Shipped => "every library the SDK ships",
-            Library::Tests => {
-                "only the library of the instrumented tests (`test-hooks` or `debug_assertions`)"
-            }
-        }
-    }
+/// One library the exports are compiled into: what it is, its features, and whether it has
+/// debug assertions.
+struct Build {
+    name: &'static str,
+    features: &'static [&'static str],
+    debug_assertions: bool,
 }
 
-/// One build of the library: its features, whether it has debug assertions, and the library it
-/// is. An export is in [`Library::Shipped`] when a shipped build has it, and in
-/// [`Library::Tests`] when only a test build does.
-const BUILDS: &[(&[&str], bool, Library)] = &[
-    (&["shielded"], false, Library::Shipped),
-    (&[], false, Library::Shipped),
-    (&["shielded"], true, Library::Tests),
-    (&[], true, Library::Tests),
-    (&["shielded", "test-hooks"], true, Library::Tests),
-    (&["test-hooks"], true, Library::Tests),
-    (&["shielded", "test-hooks"], false, Library::Tests),
-    (&["test-hooks"], false, Library::Tests),
+/// The libraries the exports are held to, by the index [`Availability`] keeps.
+const BUILDS: [Build; 3] = [
+    Build {
+        name: "the library the SDK ships (`build_android.sh`)",
+        features: &["shielded"],
+        debug_assertions: false,
+    },
+    Build {
+        name: "the library without shielded support (`build_android.sh --no-shielded`)",
+        features: &[],
+        debug_assertions: false,
+    },
+    Build {
+        name: "the instrumented tests' library (`build_android.sh --profile dev --test-hooks`)",
+        features: &["shielded", "test-hooks"],
+        debug_assertions: true,
+    },
 ];
+
+/// The index in [`BUILDS`] of the library without shielded support.
+const TRANSPARENT: usize = 1;
+
+/// Which of [`BUILDS`] export something, by index.
+type Availability = [bool; BUILDS.len()];
+
+/// The libraries that must export a declaration of `set`, listed or not in
+/// `jni_shielded_only.txt`.
+fn required(set: SourceSet, shielded_only: bool) -> Availability {
+    match (set, shielded_only) {
+        (SourceSet::Main, false) => [true, true, true],
+        (SourceSet::Main, true) => [true, false, true],
+        (SourceSet::Tests, _) => [false, false, true],
+    }
+}
 
 /// A JNI type, as a Kotlin type crosses the boundary and as a Rust export declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,13 +292,6 @@ struct Token<'a> {
 /// ABI can still be read off the source; a raw string and a character literal go whole, and a
 /// lifetime stays.
 fn mask_rust(source: &str) -> Result<String, String> {
-    fn blank(code: &mut [u8], from: usize, to: usize) {
-        for byte in &mut code[from..to] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
-    }
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let bytes = source.as_bytes();
     let mut code = bytes.to_vec();
@@ -574,22 +595,21 @@ fn holds(cfg: &Cfg, features: &[&str], debug_assertions: bool) -> Result<bool, S
     }
 }
 
-/// The library an item under all of `cfgs` is in, or why it is in none.
-fn library_of(cfgs: &[Cfg]) -> Result<Library, String> {
+/// Which of [`BUILDS`] have an item under all of `cfgs`, or why this test cannot say, or why
+/// it is in none of them.
+fn availability_of(cfgs: &[Cfg]) -> Result<Availability, String> {
     let all = Cfg::All(cfgs.to_vec());
-    let mut found = None;
-    for (features, debug_assertions, library) in BUILDS {
-        if holds(&all, features, *debug_assertions)? {
-            found = match (found, library) {
-                (Some(Library::Shipped), _) | (_, Library::Shipped) => Some(Library::Shipped),
-                _ => Some(Library::Tests),
-            };
-        }
+    let mut found = [false; BUILDS.len()];
+    for (build, present) in BUILDS.iter().zip(&mut found) {
+        *present = holds(&all, build.features, build.debug_assertions)?;
     }
-    found.ok_or_else(|| {
-        "its `cfg` leaves it out of every library, shipped or tested: JNI never binds it"
-            .to_string()
-    })
+    if !found.contains(&true) {
+        return Err(
+            "its `cfg` leaves it out of every library, shipped or tested: JNI never binds it"
+                .to_string(),
+        );
+    }
+    Ok(found)
 }
 
 /// What a function written as an export declares: the JNI types of its arguments after the
@@ -742,11 +762,11 @@ fn attribute_refused(contents: &[Token]) -> String {
 }
 
 /// One export read from this crate: the JNI types of its arguments and return, each with its
-/// text, the library that has it, and where it is.
+/// text, the libraries that have it, and where it is.
 struct Export {
     params: Vec<(Jni, String)>,
     returns: (Jni, String),
-    library: Library,
+    builds: Availability,
     place: String,
 }
 
@@ -792,10 +812,16 @@ fn modules(files: &BTreeMap<&str, File>) -> (Vec<(String, Vec<Cfg>)>, Vec<String
     let mut reached = Vec::new();
     let mut refused = Vec::new();
     let mut pending = vec![("lib.rs".to_string(), Vec::new())];
-    while let Some((path, cfgs)) = pending.pop() {
+    while let Some((path, inherited)) = pending.pop() {
         let Some(file) = files.get(path.as_str()) else {
             continue;
         };
+        let mut cfgs = inherited;
+        refused.extend(
+            inner_cfgs(file, &mut cfgs)
+                .into_iter()
+                .map(|reason| format!("{}: {reason}", file.path)),
+        );
         // The directory of the files of its `mod name;` declarations.
         let children = if path == "lib.rs" {
             String::new()
@@ -867,6 +893,45 @@ fn modules(files: &BTreeMap<&str, File>) -> (Vec<(String, Vec<Cfg>)>, Vec<String
         }
     }
     (reached, refused)
+}
+
+/// Add the `cfg`s of the inner attributes that open `file` (`#![cfg(...)]`) to `cfgs`, and say
+/// why any other inner attribute there is refused: only a lint or `doc` attribute leaves what
+/// the file compiles as it is.
+fn inner_cfgs(file: &File, cfgs: &mut Vec<Cfg>) -> Vec<String> {
+    let mut refused = Vec::new();
+    let mut at = 0;
+    while file.text(at) == "#" && file.text(at + 1) == "!" && file.text(at + 2) == "[" {
+        let Some(close) = closing(&file.tokens, at + 2) else {
+            refused.push("an inner attribute never closes".to_string());
+            break;
+        };
+        let contents = &file.tokens[at + 3..close];
+        match contents {
+            [name, open, inner @ .., _]
+                if name.text == "cfg"
+                    && open.text == "("
+                    && closing(contents, 1) == Some(contents.len() - 1) =>
+            {
+                match parse_cfg(inner) {
+                    Ok(cfg) => cfgs.push(cfg),
+                    Err(reason) => refused.push(reason),
+                }
+            }
+            [name, ..]
+                if matches!(
+                    name.text,
+                    "allow" | "expect" | "warn" | "deny" | "forbid" | "doc"
+                ) => {}
+            _ => refused.push(format!(
+                "`#![{}]` opens it: this test follows only `#![cfg(...)]`, lint and `doc` \
+                 attributes, as another could change what the file compiles",
+                joined(contents)
+            )),
+        }
+        at = close + 1;
+    }
+    refused
 }
 
 /// The export macros `file` defines, by name, and a failure for each it cannot read. The index
@@ -1059,13 +1124,13 @@ fn exports(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Export>, Vec
                 };
                 read.insert(signature.marker);
                 let cfgs = [module_cfgs.clone(), signature.cfgs].concat();
-                match library_of(&cfgs) {
-                    Ok(library) => add(
+                match availability_of(&cfgs) {
+                    Ok(builds) => add(
                         next,
                         Export {
                             params: signature.params,
                             returns: signature.returns,
-                            library,
+                            builds,
                             place,
                         },
                         &mut refused,
@@ -1115,13 +1180,13 @@ fn exports(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Export>, Vec
                             let cfgs =
                                 [module_cfgs.clone(), invocation_cfgs.clone(), signature.cfgs]
                                     .concat();
-                            match library_of(&cfgs) {
-                                Ok(library) => add(
+                            match availability_of(&cfgs) {
+                                Ok(builds) => add(
                                     &symbol,
                                     Export {
                                         params: signature.params,
                                         returns: signature.returns,
-                                        library,
+                                        builds,
                                         place: format!("{place} (`fn` at line {line})"),
                                     },
                                     &mut refused,
@@ -1257,12 +1322,12 @@ fn mangle(name: &str) -> String {
     out
 }
 
-/// One `external fun`: its `Class.name`, its file, the library that must export it, and the
-/// Kotlin types of its arguments and return as [`parse`] writes them.
+/// One `external fun`: its `Class.name`, its file, its source set, and the Kotlin types of its
+/// arguments and return as [`parse`] writes them.
 struct Binding {
     key: String,
     file: String,
-    library: Library,
+    set: SourceSet,
     params: Vec<String>,
     returns: String,
 }
@@ -1283,10 +1348,10 @@ fn bindings(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Binding>, V
     let mut refused = Vec::new();
     for (path, source) in sources {
         let (directory, file_name) = path.rsplit_once('/').unwrap_or(("", path));
-        let Some(library) = BOUND
+        let Some(set) = BOUND
             .iter()
             .find(|(bound, _)| *bound == directory)
-            .map(|(_, library)| *library)
+            .map(|(_, set)| *set)
         else {
             match mask_comments(source) {
                 Some(code) => refused.extend(external_funs(&code).into_iter().map(|line| {
@@ -1301,12 +1366,15 @@ fn bindings(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Binding>, V
             }
             continue;
         };
-        let declared_package = mask_comments(source).and_then(|code| {
-            code.lines()
-                .map(str::trim)
-                .find_map(|line| line.strip_prefix("package "))
-                .map(|name| name.trim().to_string())
-        });
+        let Some(code) = mask_comments(source) else {
+            refused.push(format!("{path}: a comment or a literal never ends"));
+            continue;
+        };
+        let declared_package = code
+            .lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix("package "))
+            .map(|name| name.trim().to_string());
         if declared_package.as_deref() != Some(PACKAGE) {
             refused.push(format!(
                 "{path}: it declares the package {declared_package:?}, not `{PACKAGE}`: JNI \
@@ -1316,7 +1384,7 @@ fn bindings(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Binding>, V
         }
         let declarations = parse(
             source,
-            if library == Library::Shipped {
+            if set == SourceSet::Main {
                 &shipped_aliases
             } else {
                 &test_aliases
@@ -1343,7 +1411,7 @@ fn bindings(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Binding>, V
             let binding = Binding {
                 key: key.clone(),
                 file: file_name.to_string(),
-                library,
+                set,
                 params: split_top_level(params)
                     .into_iter()
                     .map(str::trim)
@@ -1366,45 +1434,113 @@ fn bindings(sources: &BTreeMap<String, String>) -> (BTreeMap<String, Binding>, V
     (found, refused)
 }
 
-/// The lines of Kotlin `code` (comments and literals masked) where the word `external` is
-/// followed by the word `fun`: on its line, or on the next line when `external` ends its own
-/// line with nothing before it but annotations and modifiers (a variable named `external` at
-/// the end of a line is not one).
+/// The lines of Kotlin `code` (comments and literals masked) where the word `external` is a
+/// modifier of a `fun`: followed, past any other modifiers and annotations, by the word `fun`.
+/// Past a line break it is one only when nothing but modifiers and annotations precede it on its
+/// own line, so a variable named `external` that ends a line is not one.
 fn external_funs(code: &str) -> Vec<usize> {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let is_fun = |text: &str| text.starts_with("fun") && !text["fun".len()..].starts_with(word);
     let mut lines = Vec::new();
     let mut from = 0;
     while let Some(found) = code[from..].find("external") {
         let at = from + found;
         from = at + "external".len();
-        if code[..at].chars().last().is_some_and(word) {
+        if code[..at].chars().last().is_some_and(word)
+            || !code[from..].starts_with(char::is_whitespace)
+        {
             continue;
         }
-        let rest = &code[from..];
-        let on_line = rest.trim_start_matches([' ', '\t']);
-        let hit = if let Some(next) = on_line.strip_prefix('\n') {
-            let line_start = code[..at].rfind('\n').map_or(0, |index| index + 1);
-            code[line_start..at]
-                .split_whitespace()
-                .all(|before| before.starts_with('@') || MODIFIERS.contains(&before))
-                && is_fun(next.trim_start())
-        } else {
-            on_line.len() < rest.len() && is_fun(on_line)
+        let line_start = code[..at].rfind('\n').map_or(0, |index| index + 1);
+        let in_modifiers = code[line_start..at]
+            .split_whitespace()
+            .all(|before| before.starts_with('@') || MODIFIERS.contains(&before));
+        let mut rest = &code[from..];
+        let mut crossed = false;
+        let declares_fun = loop {
+            let next = rest.trim_start();
+            crossed |= rest[..rest.len() - next.len()].contains('\n');
+            rest = next;
+            let name = &rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())];
+            if name == "fun" {
+                break true;
+            }
+            if !name.is_empty() && MODIFIERS.contains(&name) {
+                rest = &rest[name.len()..];
+                if !rest.starts_with(char::is_whitespace) {
+                    break false;
+                }
+                continue;
+            }
+            let Some(annotation) = rest.strip_prefix('@') else {
+                break false;
+            };
+            let length = annotation
+                .find(|c: char| !(word(c) || c == '.' || c == ':'))
+                .unwrap_or(annotation.len());
+            if length == 0 {
+                break false;
+            }
+            rest = &annotation[length..];
+            if rest.starts_with('(') {
+                // Its arguments, to the parenthesis that closes them; their literals are masked.
+                let mut depth = 0usize;
+                let mut end = None;
+                for (index, c) in rest.char_indices() {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(index + 1);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(end) = end else {
+                    break false;
+                };
+                rest = &rest[end..];
+            }
         };
-        if hit {
+        if declares_fun && (!crossed || in_modifiers) {
             lines.push(code[..at].matches('\n').count() + 1);
         }
     }
     lines
 }
 
+/// The names `text` lists, one a line, `#` lines comments.
+fn listed(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
 /// What keeps the declarations and the exports from binding one to one, a sentence each.
 fn mismatches(
     declared: &BTreeMap<String, Binding>,
     exported: &BTreeMap<String, Export>,
+    shielded_only: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut found = Vec::new();
+    let main: BTreeSet<&str> = declared
+        .values()
+        .filter(|binding| binding.set == SourceSet::Main)
+        .map(|binding| binding.key.as_str())
+        .collect();
+    for key in shielded_only {
+        if !main.contains(key.as_str()) {
+            found.push(format!(
+                "{key} is in jni_shielded_only.txt, but no `external fun` of {} declares it: \
+                 remove its line.",
+                BOUND[0].0
+            ));
+        }
+    }
     for (symbol, binding) in declared {
         let key = &binding.key;
         let Some(export) = exported.get(symbol) else {
@@ -1415,15 +1551,36 @@ fn mismatches(
             ));
             continue;
         };
-        if binding.library != export.library {
-            found.push(format!(
-                "{key} ({}) is declared for {}, but `{symbol}` at {} is in {}: move the \
-                 declaration, or change the export's `cfg`.",
-                binding.file,
-                binding.library.describe(),
-                export.place,
-                export.library.describe()
-            ));
+        let listed = binding.set == SourceSet::Main && shielded_only.contains(key);
+        let required = required(binding.set, listed);
+        for (index, build) in BUILDS.iter().enumerate() {
+            let fix = match (required[index], export.builds[index]) {
+                (true, false) if index == TRANSPARENT => format!(
+                    "add `{key}` to jni_shielded_only.txt if it is shielded-only by design, or \
+                     change the export's `cfg`"
+                ),
+                (true, false) => "change the export's `cfg`".to_string(),
+                (false, true) if listed => {
+                    "but jni_shielded_only.txt lists it as shielded-only: remove its line"
+                        .to_string()
+                }
+                (false, true) => "but only the test sources declare it: gate the export with \
+                                  `test-hooks`, or declare it in main"
+                    .to_string(),
+                _ => continue,
+            };
+            found.push(if required[index] {
+                format!(
+                    "{key} ({}): {} has no `{symbol}` ({}), so a call there throws \
+                     UnsatisfiedLinkError: {fix}.",
+                    binding.file, build.name, export.place
+                )
+            } else {
+                format!(
+                    "{key} ({}): {} exports `{symbol}` ({}), {fix}.",
+                    binding.file, build.name, export.place
+                )
+            });
         }
         if binding.params.len() != export.params.len() {
             found.push(format!(
@@ -1476,9 +1633,14 @@ fn mismatches(
     }
     for (symbol, export) in exported {
         if !declared.contains_key(symbol) {
+            let set = if export.builds[0] || export.builds[TRANSPARENT] {
+                SourceSet::Main
+            } else {
+                SourceSet::Tests
+            };
             let directories = BOUND
                 .iter()
-                .filter(|(_, library)| *library == export.library)
+                .filter(|(_, bound)| *bound == set)
                 .map(|(directory, _)| *directory)
                 .collect::<Vec<_>>()
                 .join(" or ");
@@ -1533,7 +1695,7 @@ fn should_bind_every_external_fun_to_an_export_of_the_same_types() {
         "what this test cannot hold a binding to (see kotlin_abi/jni_bindings.rs):\n{}",
         refused.join("\n")
     );
-    let mismatches = mismatches(&declared, &exported);
+    let mismatches = mismatches(&declared, &exported, &listed(SHIELDED_ONLY));
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
@@ -1597,11 +1759,11 @@ fn should_bind_a_declaration_to_its_export_both_ways() {
         &native("    external fun read(handle: Long): Long\n"),
     )]);
     let read = export("#[no_mangle]", "read", "    handle: jlong,\n", "jlong");
-    assert!(mismatches(&declared, &rust(&read)).is_empty());
+    assert!(mismatches(&declared, &rust(&read), &BTreeSet::new()).is_empty());
 
     // A declaration with no export, and an export with no declaration.
     let misnamed = export("#[no_mangle]", "reed", "    handle: jlong,\n", "jlong");
-    let found = mismatches(&declared, &rust(&misnamed));
+    let found = mismatches(&declared, &rust(&misnamed), &BTreeSet::new());
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].starts_with(
         "Native.read (Native.kt) has no export `Java_org_dashfoundation_dashsdk_ffi_Native_read`"
@@ -1646,7 +1808,11 @@ fn should_tell_an_argument_count_type_or_return_that_differs() {
             "returns `Long?`, which JNI takes as `JObject` or `jobject`, but",
         ),
     ] {
-        let found = mismatches(&kotlin(&[(MAIN_NATIVE, &native(declaration))]), &read);
+        let found = mismatches(
+            &kotlin(&[(MAIN_NATIVE, &native(declaration))]),
+            &read,
+            &BTreeSet::new(),
+        );
         assert_eq!(found.len(), 1, "{declaration}: {found:?}");
         assert!(found[0].contains(expected), "{declaration}: {}", found[0]);
     }
@@ -1655,6 +1821,7 @@ fn should_tell_an_argument_count_type_or_return_that_differs() {
     let found = mismatches(
         &kotlin(&[(MAIN_NATIVE, &native("    external fun name(): String\n"))]),
         &name,
+        &BTreeSet::new(),
     );
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains(
@@ -1696,10 +1863,12 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_Native_all<'lo
 }
 "#,
     );
-    assert!(mismatches(&declared, &all).is_empty());
+    // Shielded only, as listed: in the shipped and the tests' library, not in the other.
+    let shielded_only = BTreeSet::from(["Native.all".to_string()]);
+    assert!(mismatches(&declared, &all, &shielded_only).is_empty());
     assert_eq!(
-        all.values().next().map(|found| found.library),
-        Some(Library::Shipped)
+        all.values().next().map(|found| found.builds),
+        Some([true, false, true])
     );
 }
 
@@ -1828,37 +1997,42 @@ fn should_read_only_what_exports_a_symbol() {
 /// feature of the shipped library is shipped, `test-hooks` and `debug_assertions` are the tests'.
 #[test]
 fn should_place_an_export_in_the_library_its_cfg_builds() {
-    for (attributes, library) in [
-        ("#[no_mangle]", Library::Shipped),
+    // The library the SDK ships, the one without shielded support, the tests' one.
+    for (attributes, builds) in [
+        ("#[no_mangle]", [true, true, true]),
         (
             "#[cfg(feature = \"shielded\")]\n#[no_mangle]",
-            Library::Shipped,
+            [true, false, true],
+        ),
+        (
+            "#[cfg(not(feature = \"shielded\"))]\n#[no_mangle]",
+            [false, true, false],
         ),
         (
             "#[cfg(not(feature = \"test-hooks\"))]\n#[no_mangle]",
-            Library::Shipped,
+            [true, true, false],
         ),
         (
             "#[cfg(feature = \"test-hooks\")]\n#[no_mangle]",
-            Library::Tests,
+            [false, false, true],
         ),
-        ("#[cfg(debug_assertions)]\n#[no_mangle]", Library::Tests),
+        (
+            "#[cfg(debug_assertions)]\n#[no_mangle]",
+            [false, false, true],
+        ),
         (
             "#[cfg(all(feature = \"test-hooks\", feature = \"shielded\"))]\n#[no_mangle]",
-            Library::Tests,
+            [false, false, true],
         ),
         (
             "#[cfg(any(debug_assertions, feature = \"test-hooks\"))]\n#[no_mangle]",
-            Library::Tests,
+            [false, false, true],
         ),
     ] {
         let found = rust(&export(attributes, "read", "", ""));
         assert_eq!(
-            found
-                .values()
-                .map(|found| found.library)
-                .collect::<Vec<_>>(),
-            vec![library],
+            found.values().map(|found| found.builds).collect::<Vec<_>>(),
+            vec![builds],
             "{attributes}"
         );
     }
@@ -1872,47 +2046,162 @@ fn should_place_an_export_in_the_library_its_cfg_builds() {
         ("shipped/mod.rs", "mod leaf;\n"),
         ("shipped/leaf.rs", &export("#[no_mangle]", "leaf", "", "")),
     ]);
-    let libraries: Vec<_> = nested
+    let builds: Vec<_> = nested
         .iter()
         .map(|(symbol, found)| {
             (
                 symbol.rsplit('_').next(),
-                found.library,
+                found.builds,
                 found.place.as_str(),
             )
         })
         .collect();
     assert_eq!(
-        libraries,
+        builds,
         vec![
-            (Some("hook"), Library::Tests, "hooks/inner.rs:2"),
-            (Some("leaf"), Library::Shipped, "shipped/leaf.rs:2"),
+            (Some("hook"), [false, false, true], "hooks/inner.rs:2"),
+            (Some("leaf"), [true, true, true], "shipped/leaf.rs:2"),
         ]
     );
+}
 
-    // A declaration of `main` bound to an export of the tests' library, and one of
-    // `androidTest` bound to a shipped export.
-    let test_export = rust(&export(
-        "#[cfg(feature = \"test-hooks\")]\n#[no_mangle]",
-        "read",
-        "",
-        "",
-    ));
+/// A declaration of `main` must be in every library, but for those `jni_shielded_only.txt` lists,
+/// which the library without shielded support must not export; one of the test sources only in
+/// the tests' library. An export missing from either shipped library fails unless so listed.
+#[test]
+fn should_hold_each_library_to_its_exports_and_the_shielded_only_list() {
+    let declared = kotlin(&[(MAIN_NATIVE, &native("    external fun read()\n"))]);
+    let none = BTreeSet::new();
+    let listed_read = BTreeSet::from(["Native.read".to_string()]);
+    let gated = |cfg: &str| {
+        rust(&export(
+            &format!("#[cfg({cfg})]\n#[no_mangle]"),
+            "read",
+            "",
+            "",
+        ))
+    };
+    let shipped = "the library the SDK ships (`build_android.sh`) has no";
+    let transparent = "the library without shielded support (`build_android.sh --no-shielded`)";
+    let tests = "the instrumented tests' library (`build_android.sh --profile dev --test-hooks`)";
+    for (export, shielded_only, expected) in [
+        // Missing from the library the SDK ships and from the tests', listed or not.
+        (
+            gated("not(feature = \"shielded\")"),
+            &none,
+            vec![shipped, tests],
+        ),
+        (
+            gated("not(feature = \"shielded\")"),
+            &listed_read,
+            vec![shipped, "lists it as shielded-only: remove its line", tests],
+        ),
+        // Missing from the library without shielded support: shielded only, if listed.
+        (
+            gated("feature = \"shielded\""),
+            &none,
+            vec!["add `Native.read` to jni_shielded_only.txt if it is shielded-only by design"],
+        ),
+        (gated("feature = \"shielded\""), &listed_read, vec![]),
+        // Listed, but every library has it.
+        (
+            rust(&export("#[no_mangle]", "read", "", "")),
+            &listed_read,
+            vec!["lists it as shielded-only: remove its line"],
+        ),
+        // A shipped declaration the shipped libraries lack.
+        (
+            gated("feature = \"test-hooks\""),
+            &none,
+            vec![shipped, transparent],
+        ),
+    ] {
+        let found = mismatches(&declared, &export, shielded_only);
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (found, expected) in found.iter().zip(&expected) {
+            assert!(found.contains(expected), "`{expected}` not in {found}");
+        }
+    }
+
+    // A test declaration a shipped library exports, and a listed name that is no declaration of
+    // `main`.
+    let hook = kotlin(&[(
+        "androidTest/kotlin/org/dashfoundation/dashsdk/ffi/Native.kt",
+        &native("    external fun read()\n"),
+    )]);
     let found = mismatches(
-        &kotlin(&[(MAIN_NATIVE, &native("    external fun read()\n"))]),
-        &test_export,
-    );
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("is declared for every library the SDK ships, but"));
-    let found = mismatches(
-        &kotlin(&[(
-            "androidTest/kotlin/org/dashfoundation/dashsdk/ffi/Native.kt",
-            &native("    external fun read()\n"),
-        )]),
+        &hook,
         &rust(&export("#[no_mangle]", "read", "", "")),
+        &listed_read,
     );
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("is declared for only the library of the instrumented tests"));
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found[0].starts_with(
+        "Native.read is in jni_shielded_only.txt, but no `external fun` of main/kotlin"
+    ));
+    assert!(found[1].contains("only the test sources declare it"));
+    assert!(found[2].contains("only the test sources declare it"));
+    assert!(mismatches(&hook, &gated("feature = \"test-hooks\""), &none).is_empty());
+
+    assert_eq!(
+        listed("# a comment\n\nNative.a\n  Native.b  \n"),
+        BTreeSet::from(["Native.a".to_string(), "Native.b".to_string()])
+    );
+}
+
+/// The `#![cfg(...)]` that opens a file holds for its exports and for the modules it declares,
+/// with the `cfg`s of the `mod` declarations above it; any inner attribute but a lint or `doc`
+/// one is refused.
+#[test]
+fn should_read_the_cfg_that_opens_a_file() {
+    let found = rust_files(&[
+        ("lib.rs", "#![allow(clippy::missing_safety_doc)]\n\nmod gated;\nmod hooks;\n"),
+        (
+            "gated.rs",
+            &format!(
+                "//! Shielded only.\n#![allow(clippy::missing_safety_doc)]\n#![cfg(feature = \"shielded\")]\n\nmod child;\n{}",
+                export("#[no_mangle]", "gated", "", "")
+            ),
+        ),
+        ("gated/child.rs", &export("#[no_mangle]", "child", "", "")),
+        (
+            "hooks.rs",
+            &format!(
+                "#![cfg(feature = \"test-hooks\")]\n{}",
+                export("#[no_mangle]", "hook", "", "")
+            ),
+        ),
+    ]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|(symbol, found)| (symbol.rsplit('_').next(), found.builds))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some("child"), [true, false, true]),
+            (Some("gated"), [true, false, true]),
+            (Some("hook"), [false, false, true]),
+        ]
+    );
+    for (inner, expected) in [
+        (
+            "#![cfg_attr(feature = \"shielded\", allow(dead_code))]",
+            "lib.rs: `#![cfg_attr(feature=\"shielded\",allow(dead_code))]` opens it",
+        ),
+        (
+            "#![cfg(target_os = \"android\")]",
+            "`cfg(target_os = \"android\")` is not a condition this test places",
+        ),
+        ("#![no_std]", "lib.rs: `#![no_std]` opens it"),
+    ] {
+        let refused = refusals(&format!(
+            "{inner}\n{}",
+            export("#[no_mangle]", "read", "", "")
+        ));
+        assert!(
+            refused.iter().any(|reason| reason.contains(expected)),
+            "{inner}: expected `{expected}` among {refused:?}"
+        );
+    }
 }
 
 /// Every file under `src` is read from `lib.rs` through `mod name;`, and nothing else.
@@ -1976,7 +2265,15 @@ macro_rules! start_stop {
         ),
     )]);
     assert_eq!(found.len(), 2);
-    assert!(mismatches(&declared, &found).is_empty());
+    // The invocation's `cfg` holds for both: shielded only.
+    assert!(found
+        .values()
+        .all(|found| found.builds == [true, false, true]));
+    let shielded_only = BTreeSet::from([
+        "Native.syncIsRunning".to_string(),
+        "Native.syncStart".to_string(),
+    ]);
+    assert!(mismatches(&declared, &found, &shielded_only).is_empty());
     assert_eq!(
         found["Java_org_dashfoundation_dashsdk_ffi_Native_syncIsRunning"].place,
         "lib.rs:21 (`fn` at line 10)"
@@ -1986,7 +2283,7 @@ macro_rules! start_stop {
         MAIN_NATIVE,
         &native("    external fun syncStart(handle: Long)\n    external fun syncIsRunning(handle: Long): Int\n"),
     )]);
-    assert_eq!(mismatches(&differs, &found).len(), 1);
+    assert_eq!(mismatches(&differs, &found, &shielded_only).len(), 1);
 
     for (source, expected) in [
         (
@@ -2058,24 +2355,16 @@ fn should_escape_a_name_as_jni_does() {
         Binding {
             key: "Native.read_all".to_string(),
             file: "Native.kt".to_string(),
-            library: Library::Shipped,
+            set: SourceSet::Main,
             params: Vec::new(),
             returns: "Unit".to_string(),
         },
     )]);
-    assert!(mismatches(
-        &declared,
-        &rust(&export("#[no_mangle]", "read_1all", "", ""))
-    )
-    .is_empty());
-    assert_eq!(
-        mismatches(
-            &declared,
-            &rust(&export("#[no_mangle]", "read_all", "", ""))
-        )
-        .len(),
-        2
-    );
+    let none = BTreeSet::new();
+    let escaped = rust(&export("#[no_mangle]", "read_1all", "", ""));
+    assert!(mismatches(&declared, &escaped, &none).is_empty());
+    let unescaped = rust(&export("#[no_mangle]", "read_all", "", ""));
+    assert_eq!(mismatches(&declared, &unescaped, &none).len(), 2);
 }
 
 /// Only the `ffi` directories of `main`, `androidTest` and `sharedTest` declare entry points, in
@@ -2090,15 +2379,15 @@ fn should_hold_only_the_ffi_directories_to_exports() {
         ),
         (
             "main/kotlin/org/dashfoundation/dashsdk/wallet/Wallet.kt",
-            "package org.dashfoundation.dashsdk.wallet\n\n// An external fun in a comment.\nclass Wallet(val external: Boolean) {\n    val text = \"external fun ${\"in\"} a template\"\n    fun `calls the external fun`() = external\n    fun each(all: List<Boolean>) { for (external in all) println(external) }\n}\n",
+            "package org.dashfoundation.dashsdk.wallet\n\n// An external fun in a comment.\nclass Wallet(val external: Boolean) {\n    val text = \"external fun ${\"in\"} a template\"\n    fun `calls the external fun`() = external\n    fun each(all: List<Boolean>) { for (external in all) println(external) }\n    val flag = external\n    private fun later() = flag\n    fun external() = 1\n}\n",
         ),
     ]);
     assert_eq!(
         found
             .values()
-            .map(|binding| (binding.key.as_str(), binding.library))
+            .map(|binding| (binding.key.as_str(), binding.set))
             .collect::<Vec<_>>(),
-        vec![("Native.hook", Library::Tests)]
+        vec![("Native.hook", SourceSet::Tests)]
     );
     for (path, source, expected) in [
         (
@@ -2106,6 +2395,21 @@ fn should_hold_only_the_ffi_directories_to_exports() {
             "package org.dashfoundation.dashsdk.wallet\n\nobject Wallet {\n    @JvmStatic\n    external\n    fun read(): Long\n}\n",
             "main/kotlin/org/dashfoundation/dashsdk/wallet/Wallet.kt:5: an `external fun` outside \
              the `ffi` directories",
+        ),
+        (
+            "main/kotlin/org/dashfoundation/dashsdk/wallet/Wallet.kt",
+            "package org.dashfoundation.dashsdk.wallet\n\nobject Wallet {\n    external private fun read(): Long\n}\n",
+            "Wallet.kt:4: an `external fun` outside the `ffi` directories",
+        ),
+        (
+            "main/kotlin/org/dashfoundation/dashsdk/wallet/Wallet.kt",
+            "package org.dashfoundation.dashsdk.wallet\n\nobject Wallet {\n    external @JvmStatic internal fun read(): Long\n}\n",
+            "Wallet.kt:4: an `external fun` outside the `ffi` directories",
+        ),
+        (
+            "main/kotlin/org/dashfoundation/dashsdk/wallet/Wallet.kt",
+            "package org.dashfoundation.dashsdk.wallet\n\nobject Wallet {\n    @JvmStatic\n    external @Suppress(\"Name\")\n    override fun read(): Long\n}\n",
+            "Wallet.kt:5: an `external fun` outside the `ffi` directories",
         ),
         (
             "main/kotlin/org/dashfoundation/dashsdk/ffi/inner/Inner.kt",
@@ -2134,6 +2438,16 @@ fn should_hold_only_the_ffi_directories_to_exports() {
             "{path}: expected `{expected}` among {refused:?}"
         );
     }
+
+    // A literal that never ends in a bound file is reported as such, not as another package.
+    let (_, refused) = bindings(&sources(&[(
+        MAIN_NATIVE,
+        "package org.dashfoundation.dashsdk.ffi\n\nobject Native {\n    val text = \"open\n}\n",
+    )]));
+    assert_eq!(
+        refused,
+        vec![format!("{MAIN_NATIVE}: a comment or a literal never ends")]
+    );
 }
 
 /// Comments and literals are masked, a string's quotes kept, and a lifetime kept.

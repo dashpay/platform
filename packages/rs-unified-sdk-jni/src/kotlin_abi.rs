@@ -19,9 +19,9 @@
 //! `[visibility] external fun name(param: Type, ...)[: Type]`, preceded by nothing but
 //! `@Suppress` and `@Deprecated` annotations, with every type an unqualified name, `Name?`, or
 //! `Name<Type, ...>`. Refused: a qualified type, an unsigned type (they are not used at the
-//! native boundary), a type the SDK declares as a `typealias` or a value class (its descriptor is
-//! another type's), any other annotation or modifier, a default value, and any other block it
-//! could sit in. Comments are read as spaces, inside a declaration too; the return type is read
+//! native boundary), a type the SDK declares as a `typealias` or a value class or imports under
+//! another name (`import kotlin.Long as Handle`), as its descriptor is another type's, any other
+//! annotation or modifier, a default value, and any other block it could sit in. Comments are read as spaces, inside a declaration too; the return type is read
 //! after the closing parenthesis, on that line or a later one.
 //!
 //! Nullability changes the JVM descriptor of a primitive and of `Unit` (`J` for `Long`,
@@ -45,7 +45,7 @@ const KOTLIN_FFI_DIR: &str = concat!(
 );
 
 /// All of the SDK's Kotlin sources, read for the names it declares as a `typealias` or a value
-/// class.
+/// class, or imports under another name.
 const KOTLIN_MAIN_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin"
@@ -261,7 +261,8 @@ fn descriptor_type(kotlin: &str) -> Result<String, String> {
 
 /// A Kotlin type as its JVM descriptor sees it, or why this reader refuses it: a primitive or
 /// `Unit` keeps its nullability, every other type loses it (inside its type arguments too, which
-/// are boxed either way). A name in `aliases` (a `typealias` or a value class of the SDK) is
+/// are boxed either way). A name in `aliases` (a `typealias`, a value class or an import alias of
+/// the SDK) is
 /// refused, as its descriptor is another type's.
 fn descriptor_type_in(kotlin: &str, aliases: &BTreeSet<String>) -> Result<String, String> {
     let kotlin = kotlin.trim();
@@ -302,7 +303,8 @@ fn descriptor_type_in(kotlin: &str, aliases: &BTreeSet<String>) -> Result<String
     }
     if aliases.contains(name) {
         return Err(format!(
-            "`{kotlin}` names a `typealias` or a value class of the SDK, whose descriptor is              another type's: write the type it stands for"
+            "`{kotlin}` names a `typealias`, a value class or an import alias of the SDK, whose \
+             descriptor is another type's: write the type it stands for"
         ));
     }
     match arguments {
@@ -598,12 +600,23 @@ fn parse(source: &str, aliases: &BTreeSet<String>) -> Declarations {
     declarations
 }
 
-/// The names `source` declares as a `typealias` or a value (or inline) class, outside comments.
+/// The names `source` declares as a `typealias` or a value (or inline) class, or imports under
+/// another name (`import kotlin.Long as Handle`), outside comments. An import alias holds only in
+/// its own file, but any of them is refused everywhere: it is rare, and a type the reader takes
+/// at its word would otherwise cross as another type.
 fn aliases_in(source: &str) -> Vec<String> {
     let Some(code) = mask_comments(source) else {
         return Vec::new();
     };
-    let mut names = Vec::new();
+    let mut names: Vec<String> = code
+        .lines()
+        .filter_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                ["import", _, "as", alias] => Some(alias.trim_end_matches(';').to_string()),
+                _ => None,
+            },
+        )
+        .collect();
     for keyword in ["typealias ", "value class ", "inline class "] {
         let mut from = 0;
         while let Some(found) = code[from..].find(keyword) {
@@ -919,17 +932,24 @@ fn should_read_comments_in_an_argument_list_and_refuse_the_rest() {
 /// type it stands for, which can change under the same name.
 #[test]
 fn should_refuse_a_type_the_sdk_aliases() {
-    let aliases: BTreeSet<String> =
-        aliases_in("typealias Handle = Long\n@JvmInline value class Credits(val raw: Long)\n")
-            .into_iter()
-            .collect();
+    let aliases: BTreeSet<String> = aliases_in(
+        "import kotlin.Long as Pointer\nimport kotlin.String\n\ntypealias Handle = Long\n@JvmInline value class Credits(val raw: Long)\n// import kotlin.Int as Hidden\n",
+    )
+    .into_iter()
+    .collect();
     assert_eq!(
         aliases,
-        BTreeSet::from(["Handle".to_string(), "Credits".to_string()])
+        BTreeSet::from([
+            "Pointer".to_string(),
+            "Handle".to_string(),
+            "Credits".to_string()
+        ])
     );
     for declaration in [
         "object Native {\n    external fun read(a: Handle)\n}\n",
         "object Native {\n    external fun read(): Credits?\n}\n",
+        "object Native {\n    external fun read(a: Array<Pointer>): Long\n}\n",
+        "object Native {\n    external fun read(): Pointer\n}\n",
     ] {
         let declarations = parse(declaration, &aliases);
         assert!(declarations.entries.is_empty(), "{declaration}");
