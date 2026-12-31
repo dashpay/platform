@@ -111,17 +111,18 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * the document writes, the token writes, the data contract writes, the contract fee claim, the
  * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
  * proposal writes, contract moderation, the masternode vote and withdrawals, the fee share
- * writes, and the Platform address writes (transfers, withdrawals and fundings from an asset
- * lock). A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
- * [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is read in
- * full beside it.
+ * writes, the Platform address writes (transfers, withdrawals and fundings from an asset lock),
+ * and the shielded spends and shields. A step of a write this SDK has no form for yet, or one a
+ * later wallet adds, reads as [Other]. [Other] is an ordinary result, not an error: the step's
+ * wait or reason is read in full beside it.
  *
  * Several writes share a step name: the DPNS marketplace and the proposal writes are document
- * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the
- * six moderation writes all name `contract_user_moderation`, and a masternode withdrawal names
- * `identity_credit_withdrawal`. A write made of more than one step (a DPNS registration) lists
- * them in the order they were sent; look a step up by name ([WalletWriteEvidence.waitEvidenceFor]),
- * never by position, because a step may be absent or missing.
+ * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the six
+ * moderation writes all name `contract_user_moderation`, a masternode withdrawal names
+ * `identity_credit_withdrawal`, and a shielded tip names `shielded_transfer`. A write made of more
+ * than one step (a DPNS registration) lists them in the order they were sent; look a step up by
+ * name ([WalletWriteEvidence.waitEvidenceFor]), never by position, because a step may be absent or
+ * missing.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */
@@ -362,6 +363,41 @@ sealed interface WriteStep {
         override val name: String get() = "address_funding_from_asset_lock"
     }
 
+    /** The shield of credits from Platform addresses into the shielded pool. */
+    data object Shield : WriteStep {
+        override val name: String get() = "shield"
+    }
+
+    /** The shield of credits from an identity's balance into the shielded pool. */
+    data object ShieldFromIdentity : WriteStep {
+        override val name: String get() = "shield_from_identity"
+    }
+
+    /** The shielded transfer from the pool to a shielded address, a tip included. */
+    data object ShieldedTransfer : WriteStep {
+        override val name: String get() = "shielded_transfer"
+    }
+
+    /** The unshield of credits from the pool to a Platform address. */
+    data object Unshield : WriteStep {
+        override val name: String get() = "unshield"
+    }
+
+    /** The withdrawal of credits from the pool to a Core address. */
+    data object ShieldedWithdrawal : WriteStep {
+        override val name: String get() = "shielded_withdrawal"
+    }
+
+    /** The create of an identity funded from the shielded pool. */
+    data object IdentityCreateFromShieldedPool : WriteStep {
+        override val name: String get() = "identity_create_from_shielded_pool"
+    }
+
+    /** The top-up of an identity from the shielded pool. */
+    data object IdentityTopUpFromShieldedPool : WriteStep {
+        override val name: String get() = "identity_top_up_from_shielded_pool"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -413,6 +449,13 @@ sealed interface WriteStep {
             AddressFundsTransfer,
             AddressCreditWithdrawal,
             AddressFundingFromAssetLock,
+            Shield,
+            ShieldFromIdentity,
+            ShieldedTransfer,
+            Unshield,
+            ShieldedWithdrawal,
+            IdentityCreateFromShieldedPool,
+            IdentityTopUpFromShieldedPool,
         ).associateBy { it.name }
 
         /** The names of the steps this version knows. */
