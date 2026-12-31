@@ -67,11 +67,13 @@ use dpp::state_transition::contract_user_moderation_transition::methods::Contrac
 use dpp::state_transition::contract_user_moderation_transition::{
     ContractUserModerationAction, ContractUserModerationTransition,
 };
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -1107,8 +1109,9 @@ where
 
     let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
     let signer = &signer;
-    let state_transition = sdk
-        .sign_with_identity_contract_nonce(
+    let action = &action;
+    let sign = || {
+        sdk.sign_with_identity_contract_nonce(
             identity.id(),
             contract_id,
             settings,
@@ -1118,7 +1121,7 @@ where
                         identity,
                         &signing_key_id,
                         contract_id,
-                        action,
+                        action.clone(),
                         identity_contract_nonce,
                         user_fee_increase.unwrap_or_default(),
                         signer,
@@ -1130,10 +1133,9 @@ where
                 Ok(state_transition)
             },
         )
-        .await?;
+    };
 
-    state_transition
-        .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+    sdk.sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
         .await
 }
 

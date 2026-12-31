@@ -4,14 +4,16 @@
 //! settings after initial deployment.
 
 use crate::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 
 /// Result types returned from token configuration update operations.
 ///
@@ -103,14 +105,20 @@ impl Sdk {
 
         let put_settings = config_update_transition_builder.settings;
 
-        let state_transition = config_update_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        state_transition
-            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(self, put_settings)
-            .await?
-            .try_map(ConfigUpdateResult::try_from)
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::ExecutionProved,
+            put_settings,
+            || {
+                config_update_transition_builder.clone().sign(
+                    self,
+                    signing_key,
+                    signer,
+                    platform_version,
+                )
+            },
+        )
+        .await?
+        .try_map(ConfigUpdateResult::try_from)
     }
 }
 

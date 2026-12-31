@@ -1,5 +1,5 @@
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -14,7 +14,9 @@ use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -318,22 +320,25 @@ impl Sdk {
         let platform_version = self.version();
 
         let put_settings = create_document_transition_builder.settings;
-        let state_transition = create_document_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        // Low-level debug logging via tracing
-        trace!("document_create: state transition created and signed");
-        trace!(hex = %hex::encode(state_transition.serialize_to_bytes()?), "document_create: transition bytes");
-        trace!(transition = ?state_transition, "document_create: transition details");
 
         // The verifier tags the outcome with the guarantee the proof gives this write
         // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
         // as tagged
-        state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                self,
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
                 put_settings,
+                || async {
+                    let state_transition = create_document_transition_builder
+                        .sign(self, signing_key, signer, platform_version)
+                        .await?;
+
+                    // Low-level debug logging via tracing
+                    trace!("document_create: state transition created and signed");
+                    trace!(hex = %hex::encode(state_transition.serialize_to_bytes()?), "document_create: transition bytes");
+                    trace!(transition = ?state_transition, "document_create: transition details");
+                    Ok(state_transition)
+                },
             )
             .await?
             .try_map(|proof_result| match proof_result {
