@@ -67,8 +67,10 @@ impl PlatformWallet {
                 identity_id: *from_id,
                 recipient_id: *to_id,
             }),
-            self.identity()
-                .sign_credit_transfer(from_id, to_id, amount, signer, settings),
+            |admission| {
+                self.identity()
+                    .sign_credit_transfer(admission, from_id, to_id, amount, signer, settings)
+            },
             async |signed| self.identity().send_signed_credit_spend(self, signed).await,
         )
         .await

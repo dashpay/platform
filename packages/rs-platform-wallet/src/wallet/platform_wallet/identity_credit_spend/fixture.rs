@@ -177,17 +177,21 @@ impl Fixture {
         answer: SpendAnswer,
     ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
+        let address = core_address();
         self.wallet
             .spend_identity_credits_with(
                 reads,
                 withdrawal_of(self.identity_id),
-                identity.sign_withdrawal(
-                    &self.identity_id,
-                    AMOUNT,
-                    &core_address(),
-                    &self.signer,
-                    None,
-                ),
+                |admission| {
+                    identity.sign_withdrawal(
+                        admission,
+                        &self.identity_id,
+                        AMOUNT,
+                        &address,
+                        &self.signer,
+                        None,
+                    )
+                },
                 async |signed| {
                     let sent = identity
                         .send_signed_credit_spend(&self.wallet, signed)
@@ -247,18 +251,35 @@ impl Fixture {
         reads: &ScriptedReads,
         answer: SpendAnswer,
     ) -> WalletResult<Written<()>> {
+        self.transfer_paused(reads, answer, async || Ok(())).await
+    }
+
+    /// The credit transfer with its real steps, `before_record` running between its look at the
+    /// earlier operations and its record.
+    pub(crate) async fn transfer_paused(
+        &self,
+        reads: &ScriptedReads,
+        answer: SpendAnswer,
+        before_record: impl AsyncFnOnce() -> WalletResult<()>,
+    ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(
                 reads,
                 transfer_of(self.identity_id),
-                identity.sign_credit_transfer(
-                    &self.identity_id,
-                    &RECIPIENT,
-                    AMOUNT,
-                    &self.signer,
-                    None,
-                ),
+                async |admission| {
+                    before_record().await?;
+                    identity
+                        .sign_credit_transfer(
+                            admission,
+                            &self.identity_id,
+                            &RECIPIENT,
+                            AMOUNT,
+                            &self.signer,
+                            None,
+                        )
+                        .await
+                },
                 async |signed| {
                     let sent = identity
                         .send_signed_credit_spend(&self.wallet, signed)

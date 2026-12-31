@@ -20,6 +20,7 @@
 //! that keeps them in memory. The types a store reads and writes are public
 //! for that; the engine itself is not.
 
+pub(crate) mod admission;
 pub mod conformance;
 pub(crate) mod crash_point;
 pub mod kind;
@@ -51,6 +52,7 @@ use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use tokio::sync::Mutex as AsyncMutex;
 
+use self::admission::Turns;
 use self::crash_point::Stage;
 use self::kind::{DurablyApplied, OperationKind};
 use self::policy::ResumePolicy;
@@ -358,6 +360,9 @@ pub(crate) struct Outbox {
     /// One lock per operation being resolved: an outcome is applied by one
     /// resolver at a time.
     resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
+    /// One turn per request that is being prepared: one call for it at a time
+    /// looks at the earlier operations and records its own ([`Self::admit`]).
+    turns: Turns,
     /// Held while a record is read and then changed on what was read, so
     /// of two callers that close the same operation one finds it closed and
     /// tells nobody, and of two that find its bytes due one sends them.
@@ -383,6 +388,7 @@ impl Outbox {
             #[cfg(test)]
             stage_hook: Mutex::new(None),
             resolving: Mutex::new(HashMap::new()),
+            turns: Turns::default(),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
             nonce_offered: Mutex::default(),

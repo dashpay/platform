@@ -4,6 +4,7 @@ use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 mod account_address_registration;
 mod account_address_top_up;
+mod address_spend;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
@@ -17,6 +18,7 @@ pub(crate) mod identity_withdrawal;
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
+mod recorded_spend;
 #[cfg(feature = "shielded")]
 use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
@@ -35,9 +37,7 @@ mod spending;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
-#[cfg(feature = "shielded")]
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -588,13 +588,11 @@ pub struct PlatformWallet {
 }
 
 /// A wallet reached from a part of its own session, which must not keep the session alive.
-#[cfg(feature = "shielded")]
 #[derive(Clone, Default)]
 pub(crate) struct WeakPlatformWallet {
     session: Weak<WalletSession>,
 }
 
-#[cfg(feature = "shielded")]
 impl WeakPlatformWallet {
     pub(crate) fn upgrade(&self) -> Option<PlatformWallet> {
         let session = self.session.upgrade()?;
@@ -608,9 +606,11 @@ impl PlatformWallet {
     /// parts.
     pub(crate) fn with_identity_wallet(&self, identity: IdentityWallet<SpvBroadcaster>) -> Self {
         Self {
-            session: Arc::new(WalletSession {
+            session: Arc::new_cyclic(|session| WalletSession {
                 identity,
-                platform: self.session.platform.clone(),
+                platform: self.session.platform.clone().owned_by(WeakPlatformWallet {
+                    session: Weak::clone(session),
+                }),
                 #[cfg(feature = "shielded")]
                 shielded: ShieldedSession::default(),
             }),
@@ -1590,33 +1590,31 @@ impl PlatformWallet {
                 .with_mined_height_locator(locator)
                 .with_durable_cursors(Arc::clone(&durable_cursors)),
         );
-        let platform = PlatformAddressWallet::for_locks(Arc::clone(&asset_locks));
         #[cfg(feature = "shielded")]
         let shielded = ShieldedSession {
             configured_batch_store,
             ..Default::default()
         };
-        #[cfg(feature = "shielded")]
-        let session = Arc::new_cyclic(|session| WalletSession {
-            identity: IdentityWallet::new(
-                asset_locks,
-                sync_fault,
-                durable_cursors,
-                super::shielded::ContactShieldedAddresses::new(
-                    Arc::clone(&shielded.keys),
-                    Arc::clone(&shielded.binds),
-                    WeakPlatformWallet {
-                        session: Weak::clone(session),
-                    },
+        let session = Arc::new_cyclic(|session| {
+            let owner = WeakPlatformWallet {
+                session: Weak::clone(session),
+            };
+            WalletSession {
+                platform: PlatformAddressWallet::for_locks(Arc::clone(&asset_locks), owner.clone()),
+                identity: IdentityWallet::new(
+                    asset_locks,
+                    sync_fault,
+                    durable_cursors,
+                    #[cfg(feature = "shielded")]
+                    super::shielded::ContactShieldedAddresses::new(
+                        Arc::clone(&shielded.keys),
+                        Arc::clone(&shielded.binds),
+                        owner,
+                    ),
                 ),
-            ),
-            platform,
-            shielded,
-        });
-        #[cfg(not(feature = "shielded"))]
-        let session = Arc::new(WalletSession {
-            identity: IdentityWallet::new(asset_locks, sync_fault, durable_cursors),
-            platform,
+                #[cfg(feature = "shielded")]
+                shielded,
+            }
         });
         Self { session }
     }

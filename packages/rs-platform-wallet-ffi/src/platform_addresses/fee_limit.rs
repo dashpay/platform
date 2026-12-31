@@ -40,7 +40,8 @@ use std::ptr;
 /// named P2PQKH input the wallet does not hold is refused with
 /// `ErrorInvalidParameter`, as its fee cannot be worked out.
 ///
-/// Everything else, the handles and `out_changeset` included, is as on
+/// Everything else, the handles, `out_changeset` and the refusals for an
+/// earlier operation included, is as on
 /// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 ///
 /// # Safety
