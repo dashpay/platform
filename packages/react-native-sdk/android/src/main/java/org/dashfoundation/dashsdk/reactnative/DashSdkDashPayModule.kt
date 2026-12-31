@@ -149,18 +149,20 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         DashPayMarshal.contactCodeKind(Dashpay.contactCodeKind(Marshal.present(code, "code")))
     }
 
-    /** `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle)`. */
+    /** `dashpay.sendContactRequestFromQr(senderIdentityId, uri, intent, signerHandle, mnemonicResolverHandle, shieldedAddress)`. */
     override fun sendContactRequestFromQr(
         managerId: String?,
         walletId: String?,
         senderIdentityId: String?,
         uri: String?,
         intent: String?,
+        shieldedAddress: String?,
         promise: Promise,
     ) = calls.run(promise) {
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val link = Marshal.present(uri, "uri")
         val asked = DashPayMarshal.contactRequestIntent(Marshal.present(intent, "intent"), "intent")
+        val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val entry = entry(managerId)
         val sent = entry.wallet(walletIdBytes(walletId)).dashpay.sendContactRequestFromQr(
             senderIdentityId = sender,
@@ -168,8 +170,11 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             intent = asked,
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            shieldedAddress = choice,
         )
-        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+        takingPaidResult(sent, ::logFailure) {
+            map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+        }
     }
 
     // ── Contacts and requests ──────────────────────────────────────────
@@ -401,7 +406,7 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
 
     /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
-     * `PlatformWalletManager.acceptPrivateContactRequest(walletId, request, account)`.
+     * `PlatformWalletManager.acceptPrivateContactRequest(walletId, request, account, shieldedAddress)`.
      * No such request in local state is a `bridge` rejection, as for
      * `acceptContactRequest`.
      */
@@ -411,11 +416,13 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         ourIdentityId: String?,
         senderIdentityId: String?,
         account: Double?,
+        shieldedAddress: String?,
         promise: Promise,
     ) = calls.run(promise) {
         val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val accountNumber = Marshal.count(account, "account")
+        val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val request = wallet.dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
@@ -423,14 +430,16 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 "sync contact requests first",
         )
         request.use {
-            entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber).close()
+            val accepted = entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber, choice)
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
-     * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle)`, which
+     * `dashpay.acceptContactRequest(request, signerHandle, coreSignerHandle, shieldedAddress)`, which
      * replies publicly or not at all. No such request in local state is a `bridge`
      * rejection, as for `acceptContactRequest`.
      */
@@ -439,10 +448,12 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         walletId: String?,
         ourIdentityId: String?,
         senderIdentityId: String?,
+        shieldedAddress: String?,
         promise: Promise,
     ) = calls.run(promise) {
         val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
+        val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val entry = entry(managerId)
         val dashpay = entry.wallet(walletIdBytes(walletId)).dashpay
         val request = dashpay.incomingContactRequest(ours, sender) ?: throw BridgeException(
@@ -450,13 +461,16 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
                 "sync contact requests first",
         )
         request.use {
-            dashpay.acceptContactRequest(
+            val accepted = dashpay.acceptContactRequest(
                 it,
                 signerHandle = entry.manager.signerHandle,
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
-            ).close()
+                shieldedAddress = choice,
+            )
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /** `dashpay.privateContactReadiness(ourIdentityId)`. */

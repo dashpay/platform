@@ -21,9 +21,39 @@ import type {
   TokenSetPriceTiersArgs,
   TokenTransferArgs,
   TokenUpdateConfigArgs,
+  WalletWriteEvidenceResult,
 } from '../../src/tokens';
 
 /** A token id, a group action id and an identity other than `I`. */
+
+/** The evidence of a write's one wait, as both native modules give it, under the write's step. */
+const written = (step: string): WalletWriteEvidenceResult => ({
+  kind: 'available',
+  steps: [
+    {
+      step,
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: '5000',
+          metadata: {
+            height: '44',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000044',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+});
+
 const T = 'ee'.repeat(32);
 const A = 'ab'.repeat(32);
 const R = 'cd'.repeat(32);
@@ -438,6 +468,80 @@ export const cases: ForwardCase[] = [
     minimumVersion: 3,
     reason: 'no fetch at the confirmation height',
   }),
+
+  // Token actions with the evidence of their wait
+  forward('tokenTransferWithWaitResult', [M, W, transfer], 'tokenTransferWithWaitResult', [M, W, transfer], {
+    value: balances,
+    evidence: written('token_transfer'),
+  }),
+  forward('tokenMintWithWaitResult', [M, W, mint], 'tokenMintWithWaitResult', [M, W, mint], {
+    value: {},
+    evidence: written('token_mint'),
+  }),
+  forward('tokenBurnWithWaitResult', [M, W, burn], 'tokenBurnWithWaitResult', [M, W, burn], {
+    value: null,
+    evidence: written('token_burn'),
+  }, 'Android with no balances'),
+  forward('tokenFreezeWithWaitResult', [M, W, frozen], 'tokenFreezeWithWaitResult', [M, W, frozen], written('token_freeze')),
+  forward(
+    'tokenUnfreezeWithWaitResult',
+    [M, W, frozen],
+    'tokenUnfreezeWithWaitResult',
+    [M, W, frozen],
+    written('token_unfreeze'),
+  ),
+  forward(
+    'tokenDestroyFrozenFundsWithWaitResult',
+    [M, W, frozen],
+    'tokenDestroyFrozenFundsWithWaitResult',
+    [M, W, frozen],
+    written('token_destroy_frozen_funds'),
+  ),
+  forward('tokenPauseWithWaitResult', [M, W, emergency], 'tokenPauseWithWaitResult', [M, W, emergency], written('token_pause')),
+  forward(
+    'tokenResumeWithWaitResult',
+    [M, W, emergency],
+    'tokenResumeWithWaitResult',
+    [M, W, emergency],
+    written('token_resume'),
+  ),
+  forward('tokenClaimWithWaitResult', [M, W, claim], 'tokenClaimWithWaitResult', [M, W, claim], written('token_claim')),
+  forward(
+    'tokenSetPriceWithWaitResult',
+    [M, W, setPrice],
+    'tokenSetPriceWithWaitResult',
+    [M, W, setPrice],
+    written('token_set_price'),
+  ),
+  forward(
+    'tokenSetPriceTiersWithWaitResult',
+    [M, W, tiers],
+    'tokenSetPriceTiersWithWaitResult',
+    [M, W, tiers],
+    written('token_set_price'),
+  ),
+  forward(
+    'tokenPurchaseWithWaitResult',
+    [M, W, purchase],
+    'tokenPurchaseWithWaitResult',
+    [M, W, purchase],
+    written('token_direct_purchase'),
+  ),
+  forward(
+    'tokenUpdateConfigWithWaitResult',
+    [M, W, maxSupply],
+    'tokenUpdateConfigWithWaitResult',
+    [M, W, { ...maxSupply, change: withNulls(maxSupply.change, 'maxSupply') }],
+    { value: applied, evidence: written('token_config_update') },
+    'null removes the max supply, named for iOS as by the plain form',
+  ),
+  forward(
+    'tokenCoSignConfigUpdateWithWaitResult',
+    [M, W, coSign],
+    'tokenCoSignConfigUpdateWithWaitResult',
+    [M, W, coSign],
+    { value: pending, evidence: written('token_config_update') },
+  ),
   forward(
     'persistProvenTokenBalances',
     [M, { contractId: C, tokenPosition: 0, tokenRowId: storedToken.rowId, balances }],

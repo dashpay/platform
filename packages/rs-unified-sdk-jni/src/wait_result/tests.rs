@@ -276,6 +276,54 @@ const APP_TRANSITION_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/AppTransitionNative.kt"
 ));
+const WALLET_MANAGER_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletManagerNative.kt"
+));
+const P2PQKH_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/P2pqkhNative.kt"
+));
+const PLATFORM_ADDRESS_AMOUNTS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/PlatformAddressAmountsNative.kt"
+));
+const CONTRACT_FEE_SHARES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ContractFeeSharesNative.kt"
+));
+const DECISION_PROPOSALS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DecisionProposalsNative.kt"
+));
+const MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MultipleChoiceProposalsNative.kt"
+));
+const DPNS_MARKETPLACE_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DpnsMarketplaceNative.kt"
+));
+const DPNS_GIVE_UP_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/DpnsGiveUpNative.kt"
+));
+const MASTERNODE_VOTE_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MasternodeVoteNative.kt"
+));
+const MASTERNODES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/MasternodesNative.kt"
+));
+const TRACKED_MASTERNODES_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TrackedMasternodesNative.kt"
+));
+const IDENTITY_KEY_LIMITS_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/IdentityKeyLimitsNative.kt"
+));
 
 /// The token writes: those that return nothing take the flag and return the evidence, the
 /// others keep their value and take the evidence's slot last.
@@ -728,6 +776,661 @@ fn should_leave_the_document_and_app_writes_that_wait_on_the_bridging_rule_as_th
             APP_TRANSITION_NATIVE_KT,
             "submit",
             types(&["Long", "ByteArray", "Boolean"]),
+            "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The part 3a writes: key updates, DPNS, the marketplace, proposals, moderation,
+/// masternode writes and fee shares. The two that return nothing take the flag and return
+/// the evidence; the others keep their value and take the evidence's slot last.
+#[test]
+fn should_declare_the_key_dpns_proposal_moderation_masternode_and_fee_share_writes_as_the_exports_take_them(
+) {
+    for (kotlin, name, parameters, returns) in [
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "userModerate",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "Boolean",
+                "Long",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentDelete",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentRestore",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentChangeFields",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "documentProposeSettledDeletion",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_MODERATION_NATIVE_KT,
+            "teamActionApprove",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "transfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "offer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "withdrawOffer",
+            types(&["Long", "ByteArray", "ByteArray", "Long", "Array<String?>?"]),
+            "String",
+        ),
+        (
+            CONTRACT_FEE_SHARES_NATIVE_KT,
+            "purchase",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DECISION_PROPOSALS_NATIVE_KT,
+            "create",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "String",
+                "String?",
+                "Int",
+                "Int",
+                "Long",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DECISION_PROPOSALS_NATIVE_KT,
+            "edit",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String?",
+                "String?",
+                "String?",
+                "Boolean",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "create",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray?",
+                "ByteArray?",
+                "String?",
+                "String?",
+                "Boolean",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "edit",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String?",
+                "ByteArray?",
+                "ByteArray?",
+                "String?",
+                "Boolean",
+                "String?",
+                "Boolean",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MULTIPLE_CHOICE_PROPOSALS_NATIVE_KT,
+            "enterChoice",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "String?",
+                "Long",
+                "ByteArray",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "setPrice",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "delist",
+            types(&["Long", "ByteArray", "String", "Long", "Array<String?>?"]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "transfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_MARKETPLACE_NATIVE_KT,
+            "purchase",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            DPNS_GIVE_UP_NATIVE_KT,
+            "giveUp",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            MASTERNODE_VOTE_NATIVE_KT,
+            "castContestedResourceVote",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "String",
+                "String",
+                "String",
+                "String",
+                "Int",
+                "String?",
+                "Boolean",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            MASTERNODES_NATIVE_KT,
+            "withdraw",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Boolean",
+                "String?",
+                "Boolean",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            TRACKED_MASTERNODES_NATIVE_KT,
+            "withdraw",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "String?",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            IDENTITY_NATIVE_KT,
+            "registerDpnsName",
+            types(&[
+                "Long",
+                "ByteArray",
+                "String",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "String",
+        ),
+        (
+            IDENTITY_KEY_LIMITS_NATIVE_KT,
+            "updateKeyLimitsAsReviewed",
+            types(&["Long", "ByteArray", "Int", "LongArray", "Long", "Boolean"]),
+            "String?",
+        ),
+        (
+            TRANSACTIONS_NATIVE_KT,
+            "updateIdentity",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "IntArray",
+                "Long",
+                "IntArray",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The direct key limits update has no SwiftExampleApp caller (the app calls only the
+/// reviewed form), so its evidence form waits on the bridging rule: no flag, no slot.
+#[test]
+fn should_leave_the_direct_key_limits_update_as_it_was() {
+    assert_eq!(
+        kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "updateIdentityKeyLimits"),
+        (
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Boolean",
+                "Long",
+                "Boolean",
+                "Long",
+                "Long"
+            ]),
+            "Unit".to_string()
+        ),
+    );
+}
+
+/// The Platform address writes whose evidence form SwiftExampleApp reaches: the fundings and
+/// resume to typed destinations of this wallet, the resume to recorded recipients, the refund of
+/// an unpayable external funding and the withdrawal within a fee limit. Each keeps its changeset
+/// and takes the evidence's slot last.
+#[test]
+fn should_declare_the_platform_address_writes_as_the_exports_take_them() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockTyped",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockTyped",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockToRecordedRecipients",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletRefundUnpayableExternalFunding",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdrawWithinFeeLimit",
+            types(&[
+                "Long",
+                "Int",
+                "String",
+                "Int",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The Platform address writes whose evidence form no SwiftExampleApp caller reaches keep their
+/// declarations, no slot, and their JNI exports call the plain C form.
+#[test]
+fn should_leave_the_platform_address_writes_that_wait_on_the_bridging_rule_as_they_were() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressTransfer",
+            types(&["Long", "Int", "ByteArray", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressTransferTyped",
+            types(&["Long", "Int", "ByteArray", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressWithdraw",
+            types(&["Long", "Int", "String", "Int", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletPlatformAddressWithdrawExplicit",
+            types(&["Long", "Int", "ByteArray", "String", "Int", "Long"]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLock",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLock",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockExternal",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "AssetLockBuiltBridge?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockExternal",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletFundFromAssetLockExternalTyped",
+            types(&[
+                "Long",
+                "Long",
+                "Boolean",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "AssetLockBuiltBridge?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            WALLET_MANAGER_NATIVE_KT,
+            "walletResumeFundFromAssetLockExternalTyped",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+            ]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "transfer",
+            types(&["Long", "Int", "ByteArray?", "ByteArray", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdraw",
+            types(&["Long", "Int", "ByteArray?", "String", "Int", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            P2PQKH_NATIVE_KT,
+            "withdrawAmount",
+            types(&["Long", "Int", "Long", "String", "Int", "Long", "Long"]),
+            "ByteArray",
+        ),
+        (
+            PLATFORM_ADDRESS_AMOUNTS_NATIVE_KT,
+            "withdrawAmount",
+            types(&["Long", "Int", "Long", "String", "Int", "Long"]),
             "ByteArray",
         ),
     ] {

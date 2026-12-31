@@ -447,6 +447,7 @@ RCT_EXPORT_MODULE(DashSdk)
                ourIdentityId:(NSString *)ourIdentityId
             senderIdentityId:(NSString *)senderIdentityId
                      account:(NSNumber *)account
+             shieldedAddress:(NSString *)shieldedAddress
                      resolve:(RCTPromiseResolveBlock)resolve
                       reject:(RCTPromiseRejectBlock)reject
 {
@@ -455,6 +456,7 @@ RCT_EXPORT_MODULE(DashSdk)
                 ourIdentityId:ourIdentityId
              senderIdentityId:senderIdentityId
                       account:account
+              shieldedAddress:shieldedAddress
                       resolve:resolve
                        reject:reject];
 }

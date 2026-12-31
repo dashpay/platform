@@ -38,6 +38,9 @@ struct ContactRequestsView: View {
     /// What an Ignore that failed left to say on its row.
     @State private var ignoreErrors: [Data: String] = [:]
 
+    /// The contacts whose reply is to give them no shielded address.
+    @State private var noShieldedAddressIds: Set<Data> = []
+
     /// Optimistic overlay for accept/reject: ids whose incoming
     /// row should stop rendering before the persister catches up.
     /// Pruned in `onChange(of: requestRows)` once the query reflects
@@ -171,6 +174,7 @@ struct ContactRequestsView: View {
                                 createdAtMillis: row.createdAtMillis,
                                 isFromCode: fromCode.senders.contains(row.contactIdentityId),
                                 state: state(of: row.contactIdentityId),
+                                noShieldedAddress: noShieldedAddress(for: row.contactIdentityId),
                                 onRetryHeld: { retryHeldRequest(contactId: row.contactIdentityId) },
                                 onAccept: { accept(contactId: row.contactIdentityId) },
                                 onIgnore: { ignore(contactId: row.contactIdentityId) }
@@ -369,6 +373,18 @@ struct ContactRequestsView: View {
         ContactRequestPair(identityId: identity.identityId, contactId: contactId)
     }
 
+    private func noShieldedAddress(for contactId: Data) -> Binding<Bool> {
+        Binding(
+            get: { noShieldedAddressIds.contains(contactId) },
+            set: { isOn in
+                if isOn {
+                    noShieldedAddressIds.insert(contactId)
+                } else {
+                    noShieldedAddressIds.remove(contactId)
+                }
+            })
+    }
+
     /// What the user is to be asked, while this screen can ask.
     private var questionToAsk: ContactRequestActivity.Question? {
         guard isShown, let question = activity.question,
@@ -444,6 +460,7 @@ struct ContactRequestsView: View {
         // Without a question only a public reply goes out
         let reply = ContactRequestActivity.Submission(
             kind: .reply, way: (agreedTo ?? .publicReply).way, contactName: nameInText(contactId))
+        let leavesAddressOut = noShieldedAddressIds.contains(contactId)
         guard activity.begin(pair, agreedTo == nil ? .preparing : .sending(reply)) else { return }
         ignoreErrors[contactId] = nil
         activity.keep(nil, of: pair, at: .requests)
@@ -485,17 +502,22 @@ struct ContactRequestsView: View {
                 case .stop(let message):
                     say(message)
                     return
+                case .ask(.throughKeyExchange) where leavesAddressOut:
+                    say(ContactRequestRoute.alwaysGivesShieldedAddressMessage)
+                    return
                 case .ask(let accept):
                     activity.ask(about: pair, accept)
                     return
                 case .send(let accept):
                     acceptingOn = route
                     activity.send(reply, to: pair)
-                    try await walletManager.acceptContactRequest(
-                        request, as: accept, wallet: wallet, of: pair,
+                    let missing = try await walletManager.acceptContactRequest(
+                        request, as: accept, shieldedAddress: leavesAddressOut ? .leaveOut : .give,
+                        wallet: wallet, of: pair,
                         signer: KeychainSigner(modelContainer: modelContext.container, network: identity.network))
+                    let notice = ContactRequestClosingNotice.sent(reply, without: missing)
+                    say(notice?.message ?? reply.sentText, isSuccess: true)
                 }
-                say(reply.sentText, isSuccess: true)
                 // Optimistic removal — the persister will promote the
                 // pair to established shortly.
                 removedOverlayIds.insert(contactId)
@@ -600,6 +622,8 @@ struct IncomingRequestRow: View {
     /// Whether it came from a contact code this identity showed.
     var isFromCode = false
     let state: IncomingRequestState
+    /// The reply is to give them no shielded address.
+    @Binding var noShieldedAddress: Bool
     /// Asks the wallet again about a held reply.
     let onRetryHeld: () -> Void
     let onAccept: () -> Void
@@ -651,6 +675,10 @@ struct IncomingRequestRow: View {
                     Spacer()
                 }
             } else {
+                Toggle("Don't allow shielded payments", isOn: $noShieldedAddress)
+                    .font(.caption)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("dashpay.request.noShieldedAddress")
                 HStack(spacing: 12) {
                     Button("Accept", action: onAccept)
                         .buttonStyle(.borderedProminent)

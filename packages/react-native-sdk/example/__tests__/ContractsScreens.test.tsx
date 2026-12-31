@@ -11,6 +11,7 @@
 import {
   inputValue,
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -387,5 +388,21 @@ describe('contract screens', () => {
       'ownerIdentityId',
       'tokenSchemasJson',
     ]);
+  });
+
+  test('should show an erase that submitted nothing with its value and evidence with no steps', async () => {
+    const written = {
+      value: { kind: 'notSubmitted', reason: 'notNewestOwner', owner: DPNS, before: null },
+      evidence: { kind: 'available', steps: [] },
+    };
+    nativeModule.eraseDocumentWithWaitResult.mockResolvedValue(written);
+    await open('contracts-document-actions');
+    await type('contracts-document-actions-contractId-input', DPNS);
+    await type('contracts-document-actions-documentType-input', 'note');
+    await type('contracts-document-actions-documentId-input', 'dd'.repeat(32));
+    await press('eraseDocumentWithWaitResult-button');
+
+    expect(output('eraseDocumentWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+    expect(Object.keys(nativeCalls())).toStrictEqual(['eraseDocumentWithWaitResult']);
   });
 });

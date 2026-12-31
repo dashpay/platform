@@ -348,6 +348,25 @@ enum ContactRequestSubmissionOutcome: Equatable {
     }
 }
 
+extension MissingShieldedAddress {
+    /// What to say beside "sent" of a request of one of the older types that went out
+    /// without a shielded address, nil where there is nothing to tell. Rust says which
+    /// reasons are news.
+    var textForUser: String? {
+        guard !isExpected else { return nil }
+        let why = switch reason {
+        case .networkDoesNotCarryIt: "the network does not support it yet"
+        case .builtWithoutShielded: "this app was built without shielded support"
+        case .shieldedNotSetUp: "this wallet's shielded balance was not set up when the request was sent"
+        case .identityNotProved: "this wallet could not confirm that the identity comes from its recovery phrase"
+        case .identityChanged: "the identity changed while the request was being made"
+        case .noShieldedAccount: "this identity has no shielded account"
+        case .notWanted: "you chose not to give them one"
+        }
+        return "This contact did not get a shielded address to pay you at, because \(why)."
+    }
+}
+
 /// What a sheet that sends a contact request tells the user before it closes,
 /// with nothing left to submit.
 struct ContactRequestClosingNotice: Equatable {
@@ -368,18 +387,23 @@ struct ContactRequestClosingNotice: Equatable {
     /// next one goes so too: the wallet refuses a public one, which would show that
     /// the two are connected.
     static func alreadySent(
-        offeringAgain submission: ContactRequestActivity.Submission, isPrivatePair: Bool
+        offeringAgain submission: ContactRequestActivity.Submission, isPrivatePair: Bool,
+        shieldedAddress: ShieldedAddressChoice = .give
     ) -> Self {
         let way = isPrivatePair ? .privately : submission.way
         let price = switch way {
         case .privately: "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
         case .publicly: "Its fee is paid from this identity's credits each time."
         }
+        let addresses = switch shieldedAddress {
+        case .give: "It carries the same Dash addresses as before; only the shielded address in it is new."
+        case .leaveOut:
+            "It carries the same Dash addresses as before and no shielded address, also where they had one."
+        }
         return .init(
             title: alreadySent.title,
             message: "\(alreadySent.message)\n\nIf \(submission.contactName) cannot pay you, you can send the "
-                + "request again. \(price) It carries the same Dash addresses as before; only the shielded "
-                + "address in it is new.",
+                + "request again. \(price) \(addresses)",
             sendsAgain: way)
     }
 
@@ -387,6 +411,15 @@ struct ContactRequestClosingNotice: Equatable {
     /// paid for it, so nothing is said of that.
     static func sent(_ submission: ContactRequestActivity.Submission) -> ContactRequestClosingNotice {
         ContactRequestClosingNotice(title: "Sent", message: submission.sentText)
+    }
+
+    /// The notice after `submission`, one of an older type, was sent: nil where the
+    /// sheet only closes, as its contact got a shielded address with it or there is
+    /// nothing to tell of `missing`.
+    static func sent(
+        _ submission: ContactRequestActivity.Submission, without missing: MissingShieldedAddress?
+    ) -> ContactRequestClosingNotice? {
+        missing?.textForUser.map { .init(title: "Sent", message: "\(submission.sentText) \($0)") }
     }
 
     /// The notice after a send or accept that ended in `outcome` with `error`:

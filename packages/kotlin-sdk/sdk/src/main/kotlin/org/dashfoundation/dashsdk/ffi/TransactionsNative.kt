@@ -38,7 +38,7 @@ internal object TransactionsNative {
      * Add public keys and/or disable existing key ids on an identity,
      * signing the resulting `IdentityUpdateTransition` via [signerHandle]
      * (the identity's MASTER auth key). Bridges
-     * `platform_wallet_update_identity_with_signer` — the exact call Swift
+     * `platform_wallet_update_identity_with_signer_with_wait_result` — the exact call Swift
      * `AddIdentityKeyView.submit` makes through `wallet.updateIdentity(...)`.
      *
      * @param addPubkeysBlob big-endian rows for the keys to add: `u32
@@ -64,7 +64,8 @@ internal object TransactionsNative {
         signerHandle: Long,
         externalKeyIds: IntArray,
         mnemonicResolverHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null

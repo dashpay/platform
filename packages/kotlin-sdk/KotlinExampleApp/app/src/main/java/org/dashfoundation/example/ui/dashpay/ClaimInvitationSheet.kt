@@ -31,6 +31,7 @@ import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -324,7 +325,7 @@ fun ClaimInvitationSheet(
         }
     }
 
-    fun sendContact(prompt: InviterPrompt) {
+    fun sendContact(prompt: InviterPrompt, shieldedAddress: ShieldedAddressChoice) {
         val wallet = claimWallet ?: return
         val mgr = manager ?: return
         // The sheet stays until this ends, to say how it ended.
@@ -363,6 +364,7 @@ fun ClaimInvitationSheet(
                             intent = ContactRequestIntent.FIRST,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
+                            shieldedAddress = shieldedAddress,
                         )
                     }
                 }
@@ -477,21 +479,32 @@ fun ClaimInvitationSheet(
     }
 
     contactPrompt?.let { prompt ->
+        var noShieldedAddress by remember(prompt) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { /* explicit choice required */ },
             title = { Text("Add ${prompt.username}?") },
             text = {
-                Text(
-                    listOfNotNull(
-                        "Send a contact request to the person who invited you.",
-                        prompt.route.note,
-                    ).joinToString(" "),
-                )
+                Column {
+                    Text(
+                        listOfNotNull(
+                            "Send a contact request to the person who invited you.",
+                            prompt.route.note,
+                        ).joinToString(" "),
+                    )
+                    // One through a key exchange always gives an address.
+                    if (prompt.route == Dashpay.ContactRequestRoute.CLASSICAL) {
+                        NoShieldedAddressCheckbox(
+                            checked = noShieldedAddress,
+                            testTag = "dashpay.invite.claim.noShieldedAddress",
+                            onChange = { noShieldedAddress = it },
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     contactPrompt = null
-                    sendContact(prompt)
+                    sendContact(prompt, shieldedAddressChoice(leavesOut = noShieldedAddress))
                 }) { Text("Add") }
             },
             dismissButton = {

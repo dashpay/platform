@@ -258,6 +258,8 @@ fn key_ids_from_ints(ints: &[jint]) -> Option<Vec<u32>> {
 /// Rust check an added post-quantum key against its slot, to store it with the
 /// slot's coordinates. Returns nothing on success (throws on
 /// error); Room learns of the change through the persistence changeset.
+/// Calls the `_with_wait_result` form and returns the write's evidence JSON
+/// when `wantWaitResult` is set and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_updateIdentity(
@@ -270,25 +272,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
     signer_handle: jlong,
     external_key_ids: jni::objects::JIntArray,
     mnemonic_resolver_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
 
         // Decode the add-rows into owned buffers that outlive the FFI call
         // (the FFI borrows every `pubkey_bytes` / `contract_bounds_*` pointer
         // for the call duration).
         let Some(decoded) = decode_update_pubkeys_blob(env, &add_pubkeys_blob) else {
-            return;
+            return ptr::null_mut();
         };
 
         let Some(disable_ids) = read_key_ids(env, &disable_public_key_ids, "disablePublicKeyIds")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(external_ids) = read_key_ids(env, &external_key_ids, "externalKeyIds") else {
-            return;
+            return ptr::null_mut();
         };
 
         if decoded.is_empty() && disable_ids.is_empty() {
@@ -297,14 +300,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 1,
                 "updateIdentity needs at least one key to add or disable",
             );
-            return;
+            return ptr::null_mut();
         }
 
         // Build the FFI rows referencing the owned buffers in `decoded`.
         let ffi_rows: Vec<IdentityPubkeyFFI> = decoded.iter().map(|row| row.to_ffi()).collect();
 
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_update_identity_with_signer(
+            platform_wallet_ffi::platform_wallet_update_identity_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 if ffi_rows.is_empty() {
@@ -327,12 +331,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 disable_ids.len(),
                 signer_handle as *mut SignerHandle,
                 mnemonic_resolver_handle as *mut MnemonicResolverHandle,
+                evidence.slot(want_wait_result),
             )
         };
         // `decoded` / `ffi_rows` / `external_ids` / `disable_ids` own the
         // buffers the pointers reference; they stay in scope through the FFI
         // call above.
-        take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -1398,10 +1406,11 @@ mod signer_vote_signature_tests {
                     "Long",      // signer_handle
                     "IntArray",  // external_key_ids
                     "Long",      // mnemonic_resolver_handle
+                    "Boolean",   // want_wait_result
                 ]
                 .map(String::from)
                 .to_vec(),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

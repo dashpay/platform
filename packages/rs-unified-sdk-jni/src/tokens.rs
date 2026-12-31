@@ -48,7 +48,8 @@
 
 use crate::narrow::{jint_u16, jint_u8};
 use crate::support::{
-    guard, hand_back_sent_request, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    accepted_contact_longs, guard, hand_back_accepted_contact, hand_back_sent_request,
+    older_contact_send_longs, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use crate::wait_result::{wanted_into, WaitResultOut};
@@ -59,6 +60,7 @@ use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
 use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::platform_address_bytes;
+use platform_wallet_ffi::MissingShieldedAddressFFI;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -1336,10 +1338,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_groupAct
 /// `accountReference` through it, so no resident seed is needed (mirror
 /// of the Swift `sendContactRequest` wrapper, which pins a
 /// `MnemonicResolver` for the call). `intent` is one of the C interface's
-/// `CONTACT_REQUEST_INTENT_*` numbers. Returns two longs: the
-/// `ContactRequest` handle for follow-up reads, released with
-/// [`Java_..._contactRequestDestroy`], and one of the C interface's
-/// `CONTACT_REQUEST_OUTCOME_*` numbers. Null with an exception pending.
+/// `CONTACT_REQUEST_INTENT_*` numbers. Returns the longs of
+/// [`older_contact_send_longs`]: the `ContactRequest` handle for follow-up reads,
+/// released with [`Java_..._contactRequestDestroy`], one of the C interface's
+/// `CONTACT_REQUEST_OUTCOME_*` numbers, and why the request that was sent carries
+/// no shielded address. Null with an exception pending.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendContactRequest(
@@ -1349,6 +1352,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
@@ -1387,12 +1391,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
         };
         let mut out_handle: Handle = 0;
         let mut outcome = 0u8;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_send_contact_request_with_signer(
                 wallet_handle as Handle,
                 sender.as_ptr(),
                 recipient.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 opt_c_ptr(&label),
                 proof_ptr,
                 proof_len,
@@ -1400,12 +1406,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_handle,
                 &mut outcome,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, out_handle, outcome)
+        hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing))
     })
 }
 
@@ -1413,33 +1420,38 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendCont
 /// sending the reciprocal request via `signerHandle`. `coreSignerHandle`
 /// is the manager's `MnemonicResolverHandle` — the reciprocal send and
 /// the external-account registration source all key material through it
-/// (mirror of the Swift `acceptContactRequest` wrapper). Returns the
-/// resulting `EstablishedContact` handle as a jlong; release with
-/// [`Java_..._establishedContactDestroy`].
+/// (mirror of the Swift `acceptContactRequest` wrapper). Returns the longs of
+/// [`accepted_contact_longs`]: the resulting `EstablishedContact` handle, released
+/// with [`Java_..._establishedContactDestroy`], and why the reply that was sent
+/// carries no shielded address. Null with an exception pending.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_acceptContactRequest(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
     core_signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         let mut out_handle: Handle = 0;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_accept_contact_request_with_signer(
                 wallet_handle as Handle,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_handle as *mut Handle,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        out_handle as jlong
+        hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing))
     })
 }
 
