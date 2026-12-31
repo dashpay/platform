@@ -26,6 +26,7 @@ import React, { useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import {
   claimInvitation,
+  claimInvitationWithWaitResult,
   createInvitation,
   isDashSdkError,
   invitationDuffsLimits,
@@ -353,6 +354,14 @@ export function ClaimInvitationScreen() {
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [claimedId, setClaimedId] = useState('');
 
+  /** The claim's arguments: the link, the keys prepared above at their slot, and the time. */
+  const claimArgs = () => ({
+    uri,
+    identityIndex: own?.identityIndex as number,
+    keys: own?.keys as IdentityKeys,
+    nowUnix,
+  });
+
   return (
     <>
       <Section
@@ -388,12 +397,7 @@ export function ClaimInvitationScreen() {
         call="claimInvitation"
         note="Uses managerId and walletId, the link above and the keys prepared above, at their slot. Registers a new identity of the wallet funded by the voucher; resolves its id. Prepare the keys first: without them the native module refuses the call."
         run={() => {
-          const args = {
-            uri,
-            identityIndex: own?.identityIndex as number,
-            keys: own?.keys as IdentityKeys,
-            nowUnix,
-          };
+          const args = claimArgs();
           return withPrepared(own, setPrepared, () => claimInvitation(managerId, walletId, args));
         }}
         onSuccess={value => setClaimedId(typeof value === 'string' ? value : '')}
@@ -405,6 +409,16 @@ export function ClaimInvitationScreen() {
           onChangeText={setNowUnix}
         />
       </Action>
+
+      <Action
+        call="claimInvitationWithWaitResult"
+        note="The same claim with the link, the keys and the time above, returning the new identity's id as value beside the evidence of its wait (one step, identity_create). A claim the wallet adopted has it absent: earlierResultAdopted (an earlier claim created the identity) or provedByLaterRead (found after a submission of this call with no known result; which transition created it is not shown). Press one of the two. A maybeSent rejection may have claimed it: read the claim status before claiming again."
+        run={() => {
+          const args = claimArgs();
+          return withPrepared(own, setPrepared, () => claimInvitationWithWaitResult(managerId, walletId, args));
+        }}
+        onSuccess={written => setClaimedId(typeof written?.value === 'string' ? written.value : '')}
+      />
 
       {claimedId === '' ? null : (
         <Section

@@ -55,7 +55,7 @@ so far:
 - **The evidence of the wallet writes' waits** (the `...WithWaitResult`
   forms of the identity credit, token, document, contract, identity key,
   name, proposal, moderation, masternode, fee share, shielded, token pool,
-  asset-lock shielded and Platform address funding writes; see
+  asset-lock shielded, Platform address funding and DashPay writes; see
   [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
   either platform. The TypeScript layer and the example's screens have Jest
   tests, and the iOS module builds in the example's Debug build for the iOS
@@ -965,7 +965,10 @@ again to fill it in.
   wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`),
   the masternode withdrawals, the shielded spends and shields, the token
   pool writes, the asset-lock shielded writes (the funding, its resume and
-  the seed pool run) and the Platform address funding to typed destinations.
+  the seed pool run), the Platform address funding to typed destinations, and
+  the DashPay writes that publish a document (the public contact request
+  sends, the public accept, contact info and the profile writes) with the
+  invitation claim.
   Those whose plain form returns nothing (the credit transfer and
   withdrawal, the two identity key updates, the token writes that resolve
   `void`, the shielded spends and the tip, the token pool writes but the
@@ -1080,6 +1083,13 @@ if (evidence.kind === 'available') {
 | `shieldedTokenPurchaseToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase_to_pool` | never |
 | `shieldedTokenMintToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_mint_to_pool` | never |
 | `fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
+| `sendContactRequestWithWaitResult` (`core.ts`) | `WalletWriteResult<ContactRequestResult>` | `dashpay_contact_request`, or none (see below) | `earlierResultAdopted` for a request this call found on Platform with a proved read (see below) |
+| `sendContactRequestFromQrWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<ContactRequestResult>` | as `sendContactRequestWithWaitResult` | as `sendContactRequestWithWaitResult` |
+| `acceptPublicContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<AcceptedContactRequest>` | `dashpay_contact_request` (the reply), or none when the wallet tracked a reply already | `earlierResultAdopted` for a reply this call found on Platform |
+| `setContactInfoWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<ContactInfoPublishOutcome>` | `dashpay_contact_info_create` or `dashpay_contact_info_replace`; none when it published nothing | never |
+| `createProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_create` | never |
+| `updateProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_replace` | never |
+| `claimInvitationWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` or `provedByLaterRead` for a claim the wallet adopted (see below) |
 | `resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
 
 The last column is what the wallet (Rust, beneath both SDKs) gives today; a
@@ -1104,11 +1114,41 @@ batch, in the order the batches were sent. Read the whole list; a lookup by
 name finds the first batch only. A run that fails rejects and hands out no
 evidence, also when earlier batches succeeded.
 
-Two writes can give evidence with no steps. When the erase submits nothing,
-its value (`DocumentEraseOutcome`, `notSubmitted`) says why, and the evidence
-is `{ kind: 'available', steps: [] }`, never `notWritten` or `unreadable`. A
-seed pool run that found the pool at its target gives the same, and there it
-does mean that nothing was sent: every batch a run sends has a step. A resumed top-up never takes over an earlier result: when its lock was
+Some writes can give evidence with no steps, `{ kind: 'available', steps:
+[] }`, never `notWritten` or `unreadable`:
+
+- When the erase submits nothing, its value (`DocumentEraseOutcome`,
+  `notSubmitted`) says why.
+- A seed pool run that found the pool at its target, and a contact info save
+  that stored the edit and published nothing (`deferredUntilTwoContacts`,
+  `skippedWatchOnly`): there no steps do mean that nothing was sent.
+- A DashPay send whose request the wallet tracked as sent already, and an
+  accept whose reply it tracked already: the call holds no result of a wait,
+  and no more. That never says that nothing was sent, nor that any call
+  waited for the request, which the wallet may track from a proved read
+  alone, as one another device sent.
+
+A DashPay send or public accept that found its request (or reply) on
+Platform with a proved read of this same call, and took it over, names its
+step instead: `dashpay_contact_request`, `absent` with
+`earlierResultAdopted`. Only a request that is the very one the read found
+(the same sender, recipient, account reference and kind) is reported so. The
+read shows a `contactRequest` document of the sender, to the recipient, with
+that account reference, on Platform at its height; it does not show which
+transition created it. In both cases the value is `alreadySent` for a send.
+The value's `missingShieldedAddress` is the plain form's, unchanged.
+
+An invitation claim the wallet adopted (Platform refused this claim because
+the voucher is spent, and a proved read found, at the invitation's id, an
+identity carrying exactly the keys submitted) gives its `identity_create`
+step `absent`: `earlierResultAdopted` where this call's one submission was
+refused outright, `provedByLaterRead` where the refusal came after a
+submission of this call whose result is not known. Either read shows that
+such an identity exists, not which transition created it, so with
+`provedByLaterRead` the identity may still be an earlier call's. Whether that
+case gets a reason of its own is the same open decision
+([#8218](https://github.com/dashpay/platform/issues/8218)); read the reason
+as it comes. A resumed top-up never takes over an earlier result: when its lock was
 already used, the wallet refuses the resume before sending anything
 (`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
 `maybeSent`, as an earlier attempt may have paid: do not top up again.
@@ -1221,6 +1261,26 @@ What a rejection asks of you differs by write:
   call started nothing, but an earlier attempt with the same operation id
   may have run: keep the id, read its status (`shieldedWalletDrainStatus`)
   and do what the drain rules say before starting another drain.
+- **A DashPay contact request send** (`sendContactRequest`,
+  `sendContactRequestFromQr`) **or public accept** that rejects with
+  `maybeSent` may have published the request or the reply: do not write it
+  again before contact requests are synced (`syncContactRequests`) or the
+  contact is read. While a public request is broadcast with no proof of its
+  outcome, the wallet refuses every request or acceptance to that recipient
+  (wallet code 76, `publicContactRequestUnconfirmed`); the DashPay sync
+  settles it.
+- **A contact info save** that rejects with `maybeSent` may have published
+  the document: read the contact (a DashPay sync refreshes it) before saving
+  again.
+- **A profile write** that rejects with `maybeSent` may have written the
+  profile: sync profiles (`syncProfiles`) before writing it again.
+- **An invitation claim** that rejects with `maybeSent` may have claimed the
+  invitation: read its claim status before claiming again, as the identity
+  it names is there once a claim went through. Both SDKs have that read
+  (`invitationClaimStatus`), which this package does not bridge yet.
+- On Android a panic in one of these DashPay writes rejects with `maybeSent`
+  (`transactionBroadcastUnconfirmed`, wallet code 20, for all but the
+  profile write); the iOS library aborts on a panic.
 - **A Platform address funding from an asset lock** that rejects with
   `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
   outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
@@ -1246,16 +1306,21 @@ How to read a wallet write's result:
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
   was sent, except from a seed pool run, which sends nothing when the pool
-  is at its target.
+  is at its target, and from a contact info save whose value says it
+  published nothing.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
   call holds no result of a wait for it: `earlierResultAdopted` (a resumed
   registration found, with a proved read, the identity an earlier attempt
   with the same lock had registered, and took it in, a DPNS registration
-  revealed a preorder an earlier call had sent, or a drain found its lock
-  consumed by an earlier attempt: either way this call sent nothing for that
-  step and waited for nothing) or `provedByLaterRead` (a transfer or
+  revealed a preorder an earlier call had sent, a drain found its lock
+  consumed by an earlier attempt, a DashPay send or accept found its
+  request on Platform, or a claim's one submission was refused because an
+  earlier claim had created the identity: either way this call sent nothing
+  for that step, or nothing that executed, and waited for nothing) or
+  `provedByLaterRead` (a claim whose identity a read found after a
+  submission of this call whose result is not known, a transfer or
   withdrawal whose wait returned no verified result, which proved reads then
   showed had executed, an identity create from the shielded pool whose
   identity proved reads then found, which does not show which transition
@@ -1284,15 +1349,20 @@ How to read a wallet write's result:
   plain forms of the DPNS registration, the four name marketplace writes,
   the masternode vote, the shielded spends and shields, the token pool
   writes, the asset-lock funding of the pool, its resume, the seed pool run,
-  the wallet drain and the Platform address fundings to typed destinations
-  do the same.
+  the wallet drain, the Platform address fundings to typed destinations, the
+  DashPay contact request sends, the public accept, contact info, the profile
+  writes and the invitation claim do the same.
 
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
 provisional: an open decision (D-100) may change what a host returns there.
 
 Not every wallet write has the form yet:
 
-- `claimInvitation`: neither SDK returns the evidence of a claim.
+- The DashPay writes paid from the shielded pool (the private contact
+  request and its accept, the request and accept through a key exchange,
+  the key exchange itself, a private document entry, and the accept that
+  replies in kind, `acceptContactRequest`): both SDKs' forms are in review
+  and not merged yet, so this package offers them on neither platform.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
 - The shield from Platform addresses (`shieldFromPlatformAddress`): the

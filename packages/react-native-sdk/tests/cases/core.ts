@@ -217,6 +217,13 @@ export const cases: ForwardCase[] = [
     missingShieldedAddress: null,
   }),
   forward(
+    'sendContactRequestWithWaitResult',
+    [M, W, contactArgs],
+    'sendContactRequestWithWaitResult',
+    [M, W, contactArgs],
+    { value: { outcome: 'sent', missingShieldedAddress: null }, evidence: written('dashpay_contact_request') },
+  ),
+  forward(
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
     'sendPrivateContactRequest',

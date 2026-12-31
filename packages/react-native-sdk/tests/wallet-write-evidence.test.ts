@@ -292,6 +292,42 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     kind: 'available',
     steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
   },
+  // A DashPay send whose request a proved read of the same call found on Platform.
+  contactRequestAdopted: {
+    kind: 'available',
+    steps: [{ step: 'dashpay_contact_request', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+  },
+  // A DashPay send the wallet tracked as sent already: no step, which never says nothing was sent.
+  contactRequestTracked: { kind: 'available', steps: [] },
+  // A DashPay profile create: its document did not exist at the block before.
+  profileCreated: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'dashpay_profile_create',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries(null, [
+            {
+              key: {
+                type: 'document',
+                contractId: '0e'.repeat(32),
+                documentType: 'profile',
+                documentId: '1c'.repeat(32),
+                contested: false,
+              },
+              state: { type: 'absent' },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  // A claim whose identity a proved read found after a submission of this call with no known result.
+  invitationClaimProvedLater: {
+    kind: 'available',
+    steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  },
   // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
@@ -920,6 +956,50 @@ const forms: Form[] = [
     }),
   },
   {
+    module: 'DashSdk',
+    method: 'sendContactRequestWithWaitResult',
+    call: () => api.sendContactRequestWithWaitResult(M, W, { senderId: I, recipientId: C, intent: 'first' }),
+    value: { outcome: 'sent', missingShieldedAddress: null },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'sendContactRequestFromQrWithWaitResult',
+    call: () => api.sendContactRequestFromQrWithWaitResult(M, W, I, 'dash:?du=alice', 'first'),
+    value: { outcome: 'alreadySent', missingShieldedAddress: null },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'acceptPublicContactRequestWithWaitResult',
+    call: () => api.acceptPublicContactRequestWithWaitResult(M, W, I, C, 'leaveOut'),
+    value: { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'setContactInfoWithWaitResult',
+    call: () => api.setContactInfoWithWaitResult(M, W, { identityId: I, contactId: C, alias: 'Al', hidden: false }),
+    value: 'deferredUntilTwoContacts',
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'createProfileWithWaitResult',
+    call: () => api.createProfileWithWaitResult(M, W, { identityId: I, displayName: 'Alice' }),
+    value: { displayName: 'Alice' },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'updateProfileWithWaitResult',
+    call: () => api.updateProfileWithWaitResult(M, W, { identityId: I, publicMessage: 'hi' }),
+    value: { displayName: 'Alice', publicMessage: 'hi' },
+  },
+  {
+    module: 'DashSdkDashPay',
+    method: 'claimInvitationWithWaitResult',
+    call: () => api.claimInvitationWithWaitResult(M, W, {
+      uri: 'dashpay://invite?x=1', identityIndex: 3, keys: [key], nowUnix: '1765000000',
+    }),
+    value: I,
+  },
+  {
     module: 'DashSdkAddresses',
     method: 'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
     call: () => api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
@@ -1035,6 +1115,13 @@ type Declared = [
   ResolvesWith<typeof api.shieldedTokenShieldFromIdentityWithWaitResult, WalletWriteResult<api.UInt64String>>,
   ResolvesWith<typeof api.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
   ResolvesWith<typeof api.shieldedTokenMintToPoolFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.sendContactRequestWithWaitResult, WalletWriteResult<api.ContactRequestResult>>,
+  ResolvesWith<typeof api.sendContactRequestFromQrWithWaitResult, WalletWriteResult<api.ContactRequestResult>>,
+  ResolvesWith<typeof api.acceptPublicContactRequestWithWaitResult, WalletWriteResult<api.AcceptedContactRequest>>,
+  ResolvesWith<typeof api.setContactInfoWithWaitResult, WalletWriteResult<api.ContactInfoPublishOutcome>>,
+  ResolvesWith<typeof api.createProfileWithWaitResult, WalletWriteResult<api.DashPayProfile>>,
+  ResolvesWith<typeof api.updateProfileWithWaitResult, WalletWriteResult<api.DashPayProfile>>,
+  ResolvesWith<typeof api.claimInvitationWithWaitResult, WalletWriteResult<api.IdentityId>>,
   ResolvesWith<
     typeof api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
     WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
@@ -1062,6 +1149,7 @@ describe('evidence of a wallet write', () => {
       true, true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true,
     ];
 
     expect(checks).toHaveLength(forms.length);

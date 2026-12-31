@@ -558,6 +558,9 @@ Every row needs an open manager (`openManager`) with the wallet loaded (`createW
 | RNDP-02 | **Reserve a contact's payment address** | Platform | Uncommon | ✅ | ✅ |  | No native plan row. DashPay > Contacts > Contacts (`contacts`): fill `reserveContactPaymentAddress-toContactIdentityId-input` with an established contact (`DP-02`) and press `reserveContactPaymentAddress`; the session identity is the payer. Pass: the output is a Core address of the network, as text; a second press returns another address, since each call consumes one for good. Press it only to test: the addresses it consumes are not given back. |
 | RNDP-03 | **DashPay status: unlock banner and what contacts paid** | Platform | Common | ✅ | ✅ |  | No native plan row; the top of the native apps' DashPay tab. DashPay tab home (`home-dashpay`), below the list, for the session's wallet and identity. Press `dashpayStatus-read-button` (`walletUnlockStatus` and `accountBalances`): `dashpayStatus-received` shows the DASH the identity's contacts sent it, confirmed and unconfirmed, and `dashpayStatus-banner` shows only when there is something to say: contacts waiting to finish setup, setup being finished, or a stored seed that is not this wallet's (no call can store one, so this cannot be produced here). The first also offers `dashpayStatus-unlock-button` (`unlockWallet`), after which the banner is read again. Fixtures: an identity with a contact that paid it (`DP-03`); for the banner, a restored wallet with contacts, read before anything unlocked it. Pass: the amount equals the payments received and not yet spent, and is already part of `walletBalance`; after the unlock the banner goes, at once or on a later read once setup has finished. A wallet with no mnemonic on the device says so and keeps the banner. Changing the session's wallet or identity empties the values. |
 | RNDP-04 | **Reclaim an invitation and read the evidence of its wait** | Platform | Uncommon | ✅ | ✅ | funding | No native plan row. Invitation (`dashpay-invitation`), as in `DP-17` and `DP-18`: press `reclaimInvitationAsTopUpWithWaitResult` or `reclaimInvitationAsNewIdentityWithWaitResult` instead of the plain call; either consumes the voucher, so press one of the two. Pass: the output's `value` is what the plain call returns, and `evidence` is the evidence of the write's wait (`WalletWriteEvidenceResult`): `kind` `available` with one step named `identity_top_up` or `identity_create`, whose `wait` is `waited`, with `guarantee` (`affectedState` or `executionProved`), `metadata` with the block's `height`, `receipt` with `code` 0 or `null` when the node sent none, and `stateBeforeBlock` (`notInResponse` before protocol version 16). The top-up reclaim always gives `waited`. The new-identity reclaim gives `absent` with `reason` `earlierResultAdopted` only where an earlier reclaim of this voucher had registered the identity, which it then takes in. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. The `value` is the identity's new balance or the new identity's id, and the Sent invitations row reads `, reclaimed (this app)`. |
+| RNDP-05 | **Send or accept a public contact request and read the evidence of the wait** | Platform | Thorough | ✅ | ✅ |  | No native plan row. Contacts (`contacts`) and Add from a contact code (`dashpay-add-from-qr`), with the fields of `DP-01`, `DP-02` and `DP-08`: press `sendContactRequestWithWaitResult`, `sendContactRequestFromQrWithWaitResult` or `acceptPublicContactRequestWithWaitResult` instead of the plain call; each is a write of its own. Pass: the output's `value` is what the plain call returns (`outcome` and `missingShieldedAddress` for a send, `missingShieldedAddress` for an accept), with the same note, and `evidence` is `kind` `available` with one step `dashpay_contact_request`, `waited`, for a request or reply this call sent. A request or reply this call found on Platform with a proved read has that step `absent` with `earlierResultAdopted` (a pass: an earlier send published it, and this call sent nothing). One the wallet tracked as sent already has no steps (a pass: this call holds no result of a wait, which never says that nothing was sent). Any other `absent` reason is a fail. A `maybeSent` rejection may have published it: sync contact requests before writing again. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
+| RNDP-06 | **Save contact info or write the profile and read the evidence of the wait** | Platform | Thorough | ✅ | ✅ |  | No native plan row. Contact (`dashpay-contact`) and Your profile (`dashpay-profile`), with the fields of `DP-09` and `DP-04`: press `setContactInfoWithWaitResult`, `createProfileWithWaitResult` or `updateProfileWithWaitResult` instead of the plain call. Pass: the output's `value` is what the plain call returns. A contact info save that published has one `waited` step, `dashpay_contact_info_create` or `dashpay_contact_info_replace`; one whose value is `deferredUntilTwoContacts` or `skippedWatchOnly` has no steps, and there nothing was sent. A profile write has one `waited` step, `dashpay_profile_create` or `dashpay_profile_replace`, always. The wallet gives these steps no `absent` reason today: an `absent` step is a fail. A `maybeSent` rejection of a profile write: sync profiles before writing again; of contact info: read the contact first. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
+| RNDP-07 | **Claim an invitation and read the evidence of the wait** | Cross | Thorough | ✅ | ✅ | funding | No native plan row. Claim invitation (`dashpay-claim-invitation`), with the link and the prepared keys of `DP-13`: press `claimInvitationWithWaitResult` instead of `claimInvitation`; a voucher pays for one claim. Pass: the output's `value` is the new identity's id, which the screen shows as the plain call does, and `evidence` is `kind` `available` with one step `identity_create`, `waited`. A claim the wallet adopted, where Platform refused it because the voucher is spent and a proved read found an identity with exactly the submitted keys at the invitation's id, has that step `absent`: `earlierResultAdopted` where this call's one submission was refused outright, `provedByLaterRead` where the refusal followed a submission of this call whose result is not known. Both are passes; the read does not show which transition created the identity (open question, #8218). Any other `absent` reason is a fail. A `maybeSent` rejection may have claimed it: read the invitation's claim status before claiming again. A `notWritten` or `unreadable` evidence still means the write succeeded: report it as a fail of the evidence, not of the write. |
 
 ### 4.11 System / Protocol / Diagnostics (`Domain=System`)
 
@@ -598,13 +601,13 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 382 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 385 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 372 | 377 |
+| ✅ runs in full | 375 | 380 |
 | ⚠️ runs in part | 7 | 3 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -616,7 +619,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
 | Common | 78 | 78 | yes |
-| Thorough | 131 | 130 | yes |
+| Thorough | 134 | 133 | yes |
 | Uncommon | 141 | 143 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
 
@@ -625,8 +628,8 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 34 | 34 |
-| Platform | 243 | 244 |
-| Cross | 40 | 40 |
+| Platform | 245 | 246 |
+| Cross | 41 | 41 |
 | Shielded | 60 | 60 |
 
 ---
@@ -644,7 +647,7 @@ The rows of each category, by section.
 - **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..08`, `ACL-19`
 - **Token**: `TOK-01..19`, `RNTOK-01..17`
 - **Shielded**: `SH-01..28`, `SH-39`, `SH-42`, `RNSH-01..17`
-- **DashPay**: `DP-01..38`, `DP-40..41`, `DP-43`, `DP-50`, `DP-48`, `DP-46`, `DP-60..65`, `DP-67..70`, `DP-72..73`, `RNDP-01..04`
+- **DashPay**: `DP-01..38`, `DP-40..41`, `DP-43`, `DP-50`, `DP-48`, `DP-46`, `DP-60..65`, `DP-67..70`, `DP-72..73`, `RNDP-01..07`
 - **System / Diagnostics**: `SYS-01..06`, `SYS-08..13`, `RNSYS-01..16`
 
 ### Tag index
@@ -661,7 +664,7 @@ Tags are cross-cutting. A row may appear under several.
 - **withdrawal**: `CORE-47`, `ID-10`, `ID-19..20`, `ID-36`, `RNID-06`, `RNID-16`, `RNID-18`, `MNP2SH-11`, `MNP2SH-14`, `ADDR-04`, `RNADDR-02`, `SH-08`, `SH-16`, `RNSH-12`
 - **regression**: `ID-18`, `MNP2SH-11`, `MNP2SH-14`, `RNADDR-03`, `ACL-26`, `TOK-17`, `SH-39`, `SH-42`, `DP-10`, `DP-50`, `RNSYS-16`
 - **testnet**: `MNP2SH-11`, `MNP2SH-14`, `ACL-18`, `ACL-20`, `ACL-26`, `ACL-19`
-- **funding**: `SH-19`, `RNSH-15`, `DP-12`, `DP-17..18`, `DP-46`, `RNDP-04`
+- **funding**: `SH-19`, `RNSH-15`, `DP-12`, `DP-17..18`, `DP-46`, `RNDP-04`, `RNDP-07`
 - **group**: `TOK-15..16`, `TOK-18..19`, `RNTOK-17`
 - **permissions**: `ACL-18`, `ACL-20`, `ACL-26`, `ACL-19`
 - **proof**: `ID-19..20`, `RNTOK-12..13`

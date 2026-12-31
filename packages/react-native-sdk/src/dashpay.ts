@@ -590,6 +590,39 @@ export function createProfile(
 }
 
 /**
+ * {@link createProfile}, returning the profile as the wallet now holds it
+ * with the evidence of the write's wait: one `waited` step,
+ * `dashpay_profile_create`. A profile write always sends and waits, so its
+ * evidence always has that step.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have written the profile: sync
+ * profiles ({@link syncProfiles}) before writing it again. On Android a panic
+ * in the native call rejects with `maybeSent` too; the iOS library aborts on
+ * a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.createDashPayProfileWithWaitResult`.
+ * Android: `Dashpay.createOrUpdateProfileWithWaitResult` with `doCreate = true`.
+ */
+export function createProfileWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ProfileUpdateArgs,
+): Promise<WalletWriteResult<DashPayProfile>> {
+  return call(
+    () => NativeDashSdkDashPay.createProfileWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<DashPayProfile>>,
+  );
+}
+
+/**
  * Replaces the identity's published DashPay profile and returns it as the
  * wallet now holds it.
  * iOS: `ManagedPlatformWallet.updateDashPayProfile(identityId:update:signer:)`.
@@ -601,6 +634,39 @@ export function updateProfile(
   args: ProfileUpdateArgs,
 ): Promise<DashPayProfile> {
   return call(() => NativeDashSdkDashPay.updateProfile(managerId, walletId, args) as Promise<DashPayProfile>);
+}
+
+/**
+ * {@link updateProfile}, returning the profile as the wallet now holds it
+ * with the evidence of the write's wait: one `waited` step,
+ * `dashpay_profile_replace`. A profile write always sends and waits, so its
+ * evidence always has that step.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have written the profile: sync
+ * profiles ({@link syncProfiles}) before writing it again. On Android a panic
+ * in the native call rejects with `maybeSent` too; the iOS library aborts on
+ * a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.updateDashPayProfileWithWaitResult`.
+ * Android: `Dashpay.createOrUpdateProfileWithWaitResult` with `doCreate = false`.
+ */
+export function updateProfileWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ProfileUpdateArgs,
+): Promise<WalletWriteResult<DashPayProfile>> {
+  return call(
+    () => NativeDashSdkDashPay.updateProfileWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<DashPayProfile>>,
+  );
 }
 
 /**
@@ -759,6 +825,67 @@ export function sendContactRequestFromQr(
   ) as Promise<ContactRequestResult>;
 }
 
+/**
+ * {@link sendContactRequestFromQr}, returning what it returns (whether this
+ * call sent the request, and why a request it sent carries no shielded
+ * address, unchanged) with the evidence of the send's wait: one step at most,
+ * `dashpay_contact_request`, as for `sendContactRequestWithWaitResult`.
+ *
+ * - `outcome` `sent`: the step is `waited`, with what the wait for the
+ *   request established.
+ * - `outcome` `alreadySent`, for a request this call found on Platform with a
+ *   proved read and took over: the step is `absent` with
+ *   `earlierResultAdopted`. An earlier send, of this device or another,
+ *   published it; this call sent nothing and waited for nothing. Only a
+ *   request that is the very one the read found (the same sender, recipient,
+ *   account reference and kind, public or private) is reported so. The read
+ *   shows a `contactRequest` document of the sender, to the recipient, with
+ *   that account reference, on Platform at the read's height; it does not
+ *   show which transition created it.
+ * - `outcome` `alreadySent`, for a request the wallet tracked as sent already
+ *   and no read of this call returned: no steps. This call holds no result of
+ *   a wait, and no more: never that nothing was sent, and not that any call
+ *   waited for the request, which the wallet may track from a proved read
+ *   alone, as one another device sent.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have published the request: do
+ * not send it again before contact requests are synced
+ * (`syncContactRequests`) or the request is read. While a public request is
+ * broadcast with no proof of its outcome, the wallet holds it and refuses
+ * every request or acceptance to that recipient (wallet code 76,
+ * {@link publicContactRequestUnconfirmed}); the DashPay sync settles it. On
+ * Android a panic in the native call rejects with `maybeSent` too
+ * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
+ * on a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.sendContactRequestFromQRWithWaitResult`.
+ * Android: `Dashpay.sendContactRequestFromQrWithWaitResult`.
+ */
+export function sendContactRequestFromQrWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  senderIdentityId: IdentityId,
+  uri: string,
+  intent: ContactRequestIntent,
+  shieldedAddress?: ShieldedAddressChoice,
+): Promise<WalletWriteResult<ContactRequestResult>> {
+  return call(
+    () => NativeDashSdkDashPay.sendContactRequestFromQrWithWaitResult(
+        managerId,
+        walletId,
+        senderIdentityId,
+        uri,
+        intent,
+        shieldedAddress ?? null,
+      ) as Promise<WalletWriteResult<ContactRequestResult>>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Contacts and requests
 // ---------------------------------------------------------------------------
@@ -791,6 +918,45 @@ export function setContactInfo(
 ): Promise<ContactInfoPublishOutcome> {
   return call(
     () => NativeDashSdkDashPay.setContactInfo(managerId, walletId, args) as Promise<ContactInfoPublishOutcome>,
+  );
+}
+
+/**
+ * {@link setContactInfo}, returning what it returns with the evidence of the
+ * save's wait.
+ *
+ * - `published`: one `waited` step, `dashpay_contact_info_create` where the
+ *   contact had no document yet, `dashpay_contact_info_replace` where its
+ *   newest one was rewritten.
+ * - `deferredUntilTwoContacts` and `skippedWatchOnly`: the edit is stored
+ *   locally and nothing is published, so there are no steps, and here no
+ *   steps do mean that nothing was sent; the value says why.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have published the document:
+ * do not save again before the contact is read (a DashPay sync refreshes it).
+ * On Android a panic in the native call rejects with `maybeSent` too
+ * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
+ * on a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.setDashPayContactInfoWithWaitResult`.
+ * Android: `Dashpay.setContactInfoWithWaitResult`.
+ */
+export function setContactInfoWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SetContactInfoArgs,
+): Promise<WalletWriteResult<ContactInfoPublishOutcome>> {
+  return call(
+    () => NativeDashSdkDashPay.setContactInfoWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContactInfoPublishOutcome>>,
   );
 }
 
@@ -1174,6 +1340,51 @@ export function acceptPublicContactRequest(
 }
 
 /**
+ * {@link acceptPublicContactRequest}, returning what it returns (why a reply
+ * this call sent carries no shielded address, unchanged) with the evidence of
+ * the reply's wait. An accept sends one state transition at most, its reply,
+ * `dashpay_contact_request`, and its evidence is the reply's as for a send:
+ *
+ * - a reply this call sent: the step is `waited`;
+ * - a reply this call found on Platform with a proved read: the step is
+ *   `absent` with `earlierResultAdopted`, and this call sent nothing;
+ * - an accept that sent no reply because the wallet tracked one already: no
+ *   steps. This call holds no result of a wait; that does not say that no
+ *   reply was sent, nor that any call waited for it.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have published the reply: do
+ * not accept again before contact requests are synced (`syncContactRequests`)
+ * or the contact is read. On Android a panic in the native call rejects with
+ * `maybeSent` too (`transactionBroadcastUnconfirmed`, wallet code 20); the
+ * iOS library aborts on a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.acceptContactRequestWithWaitResult`.
+ * Android: `Dashpay.acceptContactRequestWithWaitResult`.
+ */
+export function acceptPublicContactRequestWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ourIdentityId: IdentityId,
+  senderIdentityId: IdentityId,
+  shieldedAddress?: ShieldedAddressChoice,
+): Promise<WalletWriteResult<AcceptedContactRequest>> {
+  return call(
+    () => NativeDashSdkDashPay.acceptPublicContactRequestWithWaitResult(
+        managerId,
+        walletId,
+        ourIdentityId,
+        senderIdentityId,
+        shieldedAddress ?? null,
+      ) as Promise<WalletWriteResult<AcceptedContactRequest>>,
+  );
+}
+
+/**
  * What a contact request from `identityId` waits for, as the wallet decides
  * it. Not a pure read: a journal record discharged since is applied first.
  * Rejects for an identity the wallet does not hold.
@@ -1431,6 +1642,59 @@ export function claimInvitation(
   args: ClaimInvitationArgs,
 ): Promise<IdentityId> {
   return call(() => NativeDashSdkDashPay.claimInvitation(managerId, walletId, args));
+}
+
+/**
+ * {@link claimInvitation}, returning the new identity's id with the evidence
+ * of the claim's wait. A claim is one state transition, the identity create
+ * the voucher pays for, `identity_create`:
+ *
+ * - a submission of this call created the identity: the step is `waited`;
+ * - the wallet adopted a claim that had landed already (Platform refused this
+ *   one because the voucher is spent, and a proved read found, at the
+ *   invitation's id, an identity carrying exactly the keys submitted):
+ *   nothing was waited for, and the step is `absent`. `earlierResultAdopted`
+ *   where this call's one submission was refused outright: an earlier call's
+ *   claim created the identity. `provedByLaterRead` where the refusal came
+ *   after a submission of this call whose result is not known: this call sent
+ *   a claim, its wait returned no result, and the read then found the
+ *   identity.
+ *
+ * Either read shows that an identity with those keys is at the invitation's
+ * id, not which state transition created it, so with `provedByLaterRead` the
+ * identity may still be an earlier call's. Whether that case gets a reason of
+ * its own is an open decision
+ * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
+ * reason as it comes.
+ *
+ * A rejection with `delivery: 'maybeSent'` may have claimed the invitation:
+ * do not claim again before reading the invitation's claim status, as the
+ * identity it names is there once a claim went through. Both SDKs have that
+ * read (`invitationClaimStatus`), which this package does not bridge yet. On
+ * Android a panic in the native call rejects with `maybeSent` too
+ * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
+ * on a panic.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
+ * by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.claimInvitationWithWaitResult`.
+ * Android: `identityRegistration.claimInvitationWithWaitResult`.
+ */
+export function claimInvitationWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ClaimInvitationArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkDashPay.claimInvitationWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
 }
 
 /**
