@@ -21,12 +21,13 @@ use dpp::version::PlatformVersion;
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
 use crate::outbox::record::{IntentKey, OperationId};
 use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
-use crate::write_evidence::{WaitResult, WriteStep};
+use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
 use crate::WalletResult;
 
 /// A spend of an identity's credits that the wallet keeps as a pending operation.
@@ -174,6 +175,18 @@ pub(crate) enum SpendAnswer {
 }
 
 impl SpendAnswer {
+    /// The evidence a spend proved executed hands back: what its result wait established when it
+    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
+    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
+    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+        match self {
+            SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
+            SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
+                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+            }
+        }
+    }
+
     /// Why the spend has no result, when that is what was answered.
     pub(crate) fn into_error(self) -> Option<dash_sdk::Error> {
         match self {
@@ -217,8 +230,10 @@ impl IdentityWallet {
     /// From the record until it is closed, a second spend of the same intent is refused. Dropped
     /// unsent (the signer refused, the caller went away), the reservation withdraws the record.
     /// When nothing was signed, the identity's next transition is offered the nonce.
+    #[allow(clippy::too_many_arguments)] // the admission and what the spend is built from
     pub(super) async fn sign_credit_spend<S, Built>(
         &self,
+        admission: Admission,
         spend: CreditSpend,
         identity: &Identity,
         signer: &SigningAttempts<'_, S>,
@@ -242,7 +257,7 @@ impl IdentityWallet {
         self.refuse_what_the_network_refuses(&spend, unsigned, checked)
             .await?;
 
-        let reservation = self.reserve_credit_spend(spend).await?;
+        let reservation = self.reserve_credit_spend(admission, spend).await?;
         self.core.outbox.reached(Stage::Reserved);
 
         let nonce = self
@@ -328,19 +343,21 @@ impl IdentityWallet {
     /// the signer is asked: a removal purges the wallet's records under its teardown gate, and a
     /// record inserted after that purge would hold the identity's next spend against a wallet
     /// re-created under the same id.
-    async fn reserve_credit_spend(&self, spend: CreditSpend) -> WalletResult<Reservation> {
+    async fn reserve_credit_spend(
+        &self,
+        admission: Admission,
+        spend: CreditSpend,
+    ) -> WalletResult<Reservation> {
         let _lifecycle = self.core.generation().payment_guard().await;
         {
             self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
             })?;
         }
-        Ok(self.core.outbox.reserve(
-            self.core.wallet_id,
-            spend.kind(),
-            spend.intent_key(),
-            Vec::new(),
-        )?)
+        Ok(self
+            .core
+            .outbox
+            .reserve_admitted(admission, spend.kind(), Vec::new())?)
     }
 
     /// Send a signed spend through the pending operations of `wallet`, which this identity wallet
@@ -408,7 +425,7 @@ where
 
 /// The bytes to send of `signed`, which carries its signature in its body, checked as a node at
 /// `version` checks them on arrival.
-pub(super) fn legacy_form(
+pub(crate) fn legacy_form(
     signed: &StateTransition,
     version: &PlatformVersion,
 ) -> Result<RawStateTransition, dash_sdk::Error> {

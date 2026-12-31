@@ -276,6 +276,14 @@ const APP_TRANSITION_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/AppTransitionNative.kt"
 ));
+const FUNDING_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/FundingNative.kt"
+));
+const SHIELD_P2PQKH_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ShieldP2pqkhNative.kt"
+));
 const WALLET_MANAGER_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletManagerNative.kt"
@@ -1432,6 +1440,274 @@ fn should_leave_the_platform_address_writes_that_wait_on_the_bridging_rule_as_th
             "withdrawAmount",
             types(&["Long", "Int", "Long", "String", "Int", "Long"]),
             "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The shielded spends and shields whose evidence form SwiftExampleApp reaches. Those that return
+/// nothing take the flag and return the evidence; the shield from an identity and the identity
+/// create keep their value and take the evidence's slot last.
+#[test]
+fn should_declare_the_shielded_writes_as_the_exports_take_them() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedTransfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Long",
+                "String?",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedTransferWithPlan",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Long",
+                "String?",
+                "ByteArray",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedUnshield",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "String",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedIdentityTopUpFromPool",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedWithdraw",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "String",
+                "Long",
+                "Int",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "sendShieldedTip",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "ByteArray?",
+                "Int",
+                "String",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray?",
+                "Long",
+                "String?",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedShieldFromIdentity",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "Long",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedIdentityCreateFromPool",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+        (
+            SHIELD_P2PQKH_NATIVE_KT,
+            "shield",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "Long",
+                "Boolean",
+                "Long",
+                "Long",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The shielded writes whose evidence form no SwiftExampleApp caller reaches keep their
+/// declarations, no flag and no slot, and their JNI exports call the plain C form.
+#[test]
+fn should_leave_the_shielded_writes_that_wait_on_the_bridging_rule_as_they_were() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedUnshieldWithPlan",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "String",
+                "Long",
+                "ByteArray",
+            ]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedIdentityTopUpFromPoolWithPlan",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Long",
+                "ByteArray",
+            ]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedWithdrawWithPlan",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "String",
+                "Long",
+                "Int",
+                "ByteArray",
+            ]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "sendShieldedTipWithPlan",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "ByteArray?",
+                "Int",
+                "String",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray?",
+                "Long",
+                "String?",
+                "ByteArray",
+            ]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedShield",
+            types(&["Long", "ByteArray", "Int", "Int", "Long", "Long"]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedShieldToRecipient",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Int",
+                "ByteArray",
+                "Long",
+                "String?",
+                "Long",
+            ]),
+            "Unit",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedShieldFromIdentityToRecipient",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "String?",
+                "Long",
+            ]),
+            "Long",
         ),
     ] {
         assert_eq!(

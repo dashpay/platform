@@ -6,7 +6,8 @@ const getDocumentsFixture = require('../../../lib/test/fixtures/getDocumentsFixt
 const generateRandomIdentifierAsync = require('../../../lib/test/utils/generateRandomIdentifierAsync');
 
 let {
-  Identifier, DocumentFactory, ExtendedDocument,
+  Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
+  MaxDocumentsTransitionsExceededError, IdentityContractNonceOutOfBoundsError,
   InvalidDocumentTypeInDataContractError, InvalidDocumentError,
   JsonSchemaError, NoDocumentsSuppliedError, MismatchOwnerIdsError, InvalidInitialRevisionError,
   InvalidActionNameError, DocumentCreateTransition,
@@ -27,8 +28,8 @@ describe('DocumentFactory', () => {
 
   beforeEach(async () => {
     ({
-      Identifier, DocumentFactory,
-      ExtendedDocument,
+      Identifier, DocumentFactory, ExtendedDocument, getLatestProtocolVersion,
+      MaxDocumentsTransitionsExceededError, IdentityContractNonceOutOfBoundsError,
       // Errors:
       InvalidDocumentTypeInDataContractError,
       InvalidDocumentError,
@@ -281,14 +282,63 @@ describe('DocumentFactory', () => {
       }
     });
 
-    it('should create DocumentsBatchTransition with passed documents', async () => {
+    it('should reject two documents at protocol version 1', () => {
+      try {
+        factory.createStateTransition({
+          create: documents.slice(0, 2),
+        }, {
+          [ownerId.toString()]: { [dataContractId.toString()]: '1' },
+        });
+        expect.fail('Expected the protocol version 1 batch limit');
+      } catch (e) {
+        expect(e).to.be.an.instanceOf(MaxDocumentsTransitionsExceededError);
+        expect(e.getCode()).to.equal(10412);
+      }
+    });
+
+    it('should start at nonce one when the owner and contract pair is missing', async () => {
+      const other = await generateRandomIdentifierAsync();
+      for (const counters of [
+        {},
+        { [other.toString()]: { [dataContractId.toString()]: '7' } },
+      ]) {
+        const batch = factory.createStateTransition({ create: [documents[0]] }, counters);
+        expect(batch.getTransitions()[0].getIdentityContractNonce()).to.equal(1n);
+      }
+    });
+
+    it('should reject an explicit zero nonce', () => {
+      try {
+        factory.createStateTransition({ create: [documents[0]] }, {
+          [ownerId.toString()]: { [dataContractId.toString()]: '0' },
+        });
+        expect.fail('Expected a nonzero nonce');
+      } catch (e) {
+        expect(e).to.be.an.instanceOf(IdentityContractNonceOutOfBoundsError);
+      }
+    });
+
+    it('should preserve the caller order of deletes and creates when assigning nonces', () => {
+      const latestFactory = new DocumentFactory(getLatestProtocolVersion());
+      const create = documents.slice(0, 2);
+      const remove = [documents[5]];
+      const counters = { [ownerId.toString()]: { [dataContractId.toString()]: '7' } };
+      const wire = (actions) => latestFactory.createStateTransition(actions, counters)
+        .getTransitions().map((t) => [t.getAction(), t.getIdentityContractNonce()]);
+
+      expect(wire({ delete: remove, create })).to.deep.equal([[2, 7n], [0, 8n], [0, 9n]]);
+      expect(wire({ create, delete: remove })).to.deep.equal([[0, 7n], [0, 8n], [2, 9n]]);
+    });
+
+    it('should create a multi-document batch at the latest protocol version', async () => {
       const [newDocument] = await getDocumentsFixture(dataContract);
       newDocument.setData({ lastName: 'Keck' });
 
       const identityId = newDocument.getOwnerId();
 
-      const stateTransition = factory.createStateTransition({
-        create: documents,
+      const latestFactory = new DocumentFactory(getLatestProtocolVersion());
+      const stateTransition = latestFactory.createStateTransition({
+        create: documents.slice(0, 2),
         replace: [newDocument],
       }, {
         [identityId.toString()]: {
@@ -296,14 +346,11 @@ describe('DocumentFactory', () => {
         },
       });
 
-      const replaceDocuments = stateTransition.getTransitions()
-        .filter((t) => t.getAction() === 1);
-      const createDocuments = stateTransition.getTransitions()
-        .filter((t) => t.getAction() === 0);
-
-      expect(replaceDocuments[0].getId()).to.deep.equal(newDocument.getId());
-      expect(replaceDocuments[0].getRevision()).to.deep.equal(BigInt(2));
-      expect(createDocuments).to.have.lengthOf(documents.length);
+      const transitions = stateTransition.getTransitions();
+      expect(transitions.map((t) => t.getAction())).to.deep.equal([0, 0, 1]);
+      expect(transitions.map((t) => t.getIdentityContractNonce())).to.deep.equal([1n, 2n, 3n]);
+      expect(transitions[2].getId()).to.deep.equal(newDocument.getId());
+      expect(transitions[2].getRevision()).to.equal(2n);
     });
   });
 });

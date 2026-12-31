@@ -20,10 +20,6 @@ use dpp::state_transition::StateTransition::{
     MasternodeVote, ShieldFromIdentity,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
@@ -449,6 +445,7 @@ impl StateTransitionWasm {
         }
     }
 
+    /// For a batch, only a singleton has a scalar nonce. Read other nonces from its transitions.
     #[wasm_bindgen(getter = "identityContractNonce")]
     pub fn identity_contract_nonce(&self) -> Option<IdentityNonce> {
         use StateTransition::*;
@@ -457,20 +454,7 @@ impl StateTransitionWasm {
             DataContractUpdate(contract_update) => Some(contract_update.identity_contract_nonce()),
             ContractUserModeration(st) => Some(st.identity_contract_nonce()),
             ContractFeeClaim(st) => Some(st.identity_contract_nonce()),
-            Batch(batch) => match batch {
-                BatchTransition::V0(v0) => Some(v0.transitions.first()?.identity_contract_nonce()),
-                BatchTransition::V1(v1) => match v1.transitions.first()? {
-                    BatchedTransition::Document(doc_batch) => {
-                        Some(doc_batch.identity_contract_nonce())
-                    }
-                    BatchedTransition::Token(token_batch) => {
-                        Some(token_batch.identity_contract_nonce())
-                    }
-                    BatchedTransition::Share(share_batch) => {
-                        Some(share_batch.identity_contract_nonce())
-                    }
-                },
-            },
+            Batch(batch) => batch.identity_contract_nonce(),
             StateTransition::IdentityCreate(_) => None,
             IdentityTopUp(_) => None,
             IdentityCreditWithdrawal(_) => None,
@@ -748,7 +732,7 @@ impl StateTransitionWasm {
                 }
             },
             Batch(mut batch) => {
-                batch.set_identity_contract_nonce(nonce);
+                batch.try_set_identity_contract_nonce(nonce)?;
 
                 batch.into()
             }
@@ -956,6 +940,31 @@ impl StateTransitionWasm {
 }
 
 impl_wasm_type_info!(StateTransitionWasm, StateTransition);
+
+#[cfg(test)]
+mod batch_nonce_tests {
+    use super::*;
+    use dpp::state_transition::batch_transition::BatchTransitionV1;
+    use dpp::state_transition::batch_transition::batched_transition::DocumentTransition;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
+
+    #[test]
+    fn should_only_expose_a_singleton_batch_nonce() {
+        let mut batch = BatchTransitionV1::default();
+        for nonce in 1..=2 {
+            let mut item = DocumentTransition::Delete(DocumentDeleteTransitionV0::default().into());
+            item.set_identity_contract_nonce(nonce);
+            batch.transitions.push(item.into());
+            let transition =
+                StateTransitionWasm::from(StateTransition::Batch(batch.clone().into()));
+            assert_eq!(
+                transition.identity_contract_nonce(),
+                (nonce == 1).then_some(1)
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod sign_with_private_key_bytes_tests {

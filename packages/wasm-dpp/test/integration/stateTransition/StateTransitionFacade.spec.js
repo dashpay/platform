@@ -104,10 +104,10 @@ describe('StateTransitionFacade', () => {
 
     const documents = await getDocumentsFixture(dataContract);
     documentsBatchTransition = documentFactory.createStateTransition({
-      create: documents,
+      create: [documents[0]],
     }, {
       [documents[0].getOwnerId().toString()]: {
-        [documents[0].getDataContractId().toString()]: '0',
+        [documents[0].getDataContractId().toString()]: '1',
       },
     });
     await documentsBatchTransition.sign(identityPublicKey, privateKey);

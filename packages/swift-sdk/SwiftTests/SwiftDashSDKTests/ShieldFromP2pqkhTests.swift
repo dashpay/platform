@@ -80,9 +80,9 @@ final class ShieldFromP2pqkhTests: XCTestCase {
         return PlatformWalletNativeShieldedSpendCalls(
             planSpend: { _, _, _, _, _, _, _, _ in unexpected("planSpend") },
             planWithdrawal: { _, _, _, _, _, _, _, _ in unexpected("planWithdrawal") },
-            transfer: { _, _, _, _, _, _, _ in unexpected("transfer") },
-            transferWithPlan: { _, _, _, _, _, _, _, _ in unexpected("transferWithPlan") },
-            shield: { handle, walletId, shielded, payment, amount, signer in
+            transfer: { _, _, _, _, _, _, _, _ in unexpected("transfer") },
+            transferWithPlan: { _, _, _, _, _, _, _, _, _ in unexpected("transferWithPlan") },
+            shield: { handle, walletId, shielded, payment, amount, signer, _ in
                 log.record(
                     NativeCall(
                         export: "shield", handle: handle,
@@ -91,9 +91,9 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         amount: amount, memo: nil, hasSigner: signer != nil,
                         hasResolver: false))
             },
-            shieldFromIdentity: { _, _, _, _, _, _, _ in unexpected("shieldFromIdentity") },
+            shieldFromIdentity: { _, _, _, _, _, _, _, _ in unexpected("shieldFromIdentity") },
             shieldToRecipient: {
-                handle, walletId, shielded, payment, recipient, amount, memo, signer in
+                handle, walletId, shielded, payment, recipient, amount, memo, signer, _ in
                 log.record(
                     NativeCall(
                         export: "shieldToRecipient", handle: handle,
@@ -103,7 +103,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         amount: amount, memo: memo.map { String(cString: $0) },
                         hasSigner: signer != nil, hasResolver: false))
             },
-            shieldWithP2pqkh: { handle, walletId, shielded, payment, amount, signer, resolver in
+            shieldWithP2pqkh: { handle, walletId, shielded, payment, amount, signer, resolver, _ in
                 log.record(
                     NativeCall(
                         export: "shieldWithP2pqkh", handle: handle,
@@ -113,7 +113,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         hasResolver: resolver != nil))
             },
             shieldToRecipientWithP2pqkh: {
-                handle, walletId, shielded, payment, recipient, amount, memo, signer, resolver in
+                handle, walletId, shielded, payment, recipient, amount, memo, signer, resolver, _ in
                 log.record(
                     NativeCall(
                         export: "shieldToRecipientWithP2pqkh", handle: handle,
@@ -123,7 +123,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         amount: amount, memo: memo.map { String(cString: $0) },
                         hasSigner: signer != nil, hasResolver: resolver != nil))
             },
-            shieldWithinFeeLimit: { handle, walletId, shielded, payment, amount, maxFee, signer in
+            shieldWithinFeeLimit: { handle, walletId, shielded, payment, amount, maxFee, signer, _ in
                 log.record(
                     NativeCall(
                         export: "shieldWithinFeeLimit", handle: handle,
@@ -133,7 +133,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         hasSigner: signer != nil, hasResolver: false))
             },
             shieldToRecipientWithinFeeLimit: {
-                handle, walletId, shielded, payment, recipient, amount, memo, maxFee, signer in
+                handle, walletId, shielded, payment, recipient, amount, memo, maxFee, signer, _ in
                 log.record(
                     NativeCall(
                         export: "shieldToRecipientWithinFeeLimit", handle: handle,
@@ -144,7 +144,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         maxFeeCredits: maxFee, hasSigner: signer != nil, hasResolver: false))
             },
             shieldWithP2pqkhWithinFeeLimit: {
-                handle, walletId, shielded, payment, amount, maxFee, signer, resolver in
+                handle, walletId, shielded, payment, amount, maxFee, signer, resolver, _ in
                 log.record(
                     NativeCall(
                         export: "shieldWithP2pqkhWithinFeeLimit", handle: handle,
@@ -155,7 +155,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
             },
             shieldToRecipientWithP2pqkhWithinFeeLimit: {
                 handle, walletId, shielded, payment, recipient, amount, memo, maxFee, signer,
-                resolver in
+                resolver, _ in
                 log.record(
                     NativeCall(
                         export: "shieldToRecipientWithP2pqkhWithinFeeLimit", handle: handle,
@@ -166,16 +166,16 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         maxFeeCredits: maxFee, hasSigner: signer != nil,
                         hasResolver: resolver != nil))
             },
-            unshield: { _, _, _, _, _, _ in unexpected("unshield") },
-            unshieldWithPlan: { _, _, _, _, _, _, _ in unexpected("unshieldWithPlan") },
-            identityTopUpFromPool: { _, _, _, _, _, _ in unexpected("identityTopUpFromPool") },
-            identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, _ in
+            unshield: { _, _, _, _, _, _, _ in unexpected("unshield") },
+            unshieldWithPlan: { _, _, _, _, _, _, _, _ in unexpected("unshieldWithPlan") },
+            identityTopUpFromPool: { _, _, _, _, _, _, _ in unexpected("identityTopUpFromPool") },
+            identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, _, _ in
                 unexpected("identityTopUpFromPoolWithPlan")
             },
             tokenPurchaseFromPool: { _, _, _, _, _, _, _, _ in unexpected("tokenPurchaseFromPool") },
-            withdraw: { _, _, _, _, _, _, _ in unexpected("withdraw") },
-            withdrawWithPlan: { _, _, _, _, _, _, _, _ in unexpected("withdrawWithPlan") },
-            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _ in
+            withdraw: { _, _, _, _, _, _, _, _ in unexpected("withdraw") },
+            withdrawWithPlan: { _, _, _, _, _, _, _, _, _ in unexpected("withdrawWithPlan") },
+            identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _, _ in
                 unexpected("identityCreateFromPool")
             },
             abandonIdentityDebit: { _, _, _, _, _ in unexpected("abandonIdentityDebit") })

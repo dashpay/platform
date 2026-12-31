@@ -32,4 +32,41 @@ impl StateTransitionEstimatedFeeValidation for ShieldTransition {
         let ShieldTransition::V0(v0) = self;
         compute_shielded_verification_fee(v0.actions.len(), platform_version)
     }
+
+    /// The same amount: a fee increase raises nothing in it. Settlement adds the compute fee
+    /// after raising the metered fee, and the structure check asks for it unraised.
+    fn calculate_min_required_fee_with_user_fee_increase(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        self.calculate_min_required_fee(platform_version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_transition::shield_transition::v0::ShieldTransitionV0;
+
+    #[test]
+    fn should_not_raise_the_compute_fee_by_the_fee_increase() {
+        let platform_version = PlatformVersion::latest();
+        let shield = |user_fee_increase| {
+            ShieldTransition::V0(ShieldTransitionV0 {
+                inputs: Default::default(),
+                actions: vec![],
+                amount: 1,
+                anchor: [0; 32],
+                proof: vec![],
+                binding_signature: [0; 64],
+                fee_strategy: vec![],
+                user_fee_increase,
+                input_witnesses: vec![],
+            })
+            .calculate_min_required_fee_with_user_fee_increase(platform_version)
+            .expect("expected the compute fee")
+        };
+        assert!(shield(0) > 0);
+        assert_eq!(shield(100), shield(0));
+    }
 }

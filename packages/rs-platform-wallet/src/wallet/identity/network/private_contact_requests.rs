@@ -41,10 +41,11 @@ use zeroize::Zeroizing;
 use super::contact_claim::ContactClaim;
 use super::contact_request_intent::OlderRequestAskedFor;
 use super::contact_requests::{
-    ingest_received_requests, ingest_sent_requests, newest_received_per_sender,
-    newest_sent_per_recipient, predates, records_or_supersedes, refuse_beside_a_request_under_way,
-    tear_down_stale_external_accounts, tracked_as_sent, AutoAcceptProofSource,
-    ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
+    adopted_from_platform, ingest_received_requests, ingest_sent_requests,
+    newest_received_per_sender, newest_sent_per_recipient, predates, records_or_supersedes,
+    refuse_beside_a_request_under_way, tear_down_stale_external_accounts, tracked_as_sent,
+    AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
+    SentRequestsRead,
 };
 use super::contacts::has_receiving_account;
 use super::loading::FoldStoreFailure;
@@ -654,9 +655,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// waits for ([`WriteStep::DashPayPrivateContactRequest`]):
     /// - [`ContactRequestOutcome::Sent`] comes with what `pay`'s wait established. The request
     ///   was read back after it, and that read adds nothing to the evidence;
-    /// - [`ContactRequestOutcome::AlreadySent`] has no step ([`WriteEvidence::none`]): the
-    ///   wallet tracked the request as sent, and nothing was paid. That says that this call
-    ///   holds no result of a wait, not that nothing was ever sent.
+    /// - [`ContactRequestOutcome::AlreadySent`] for a public request that this call's read of
+    ///   the sender's public requests returned names that request's step,
+    ///   [`WriteStep::DashPayContactRequest`], with [`AbsentWait::EarlierResultAdopted`], as a
+    ///   public send does. Nothing was paid;
+    /// - [`ContactRequestOutcome::AlreadySent`] has no step otherwise
+    ///   ([`WriteEvidence::none`]): the wallet tracked the request as sent, and nothing was
+    ///   paid. That says that this call holds no result of a wait, not that nothing was ever
+    ///   sent. A private request that this call's read of the private store brought in is
+    ///   answered this way too: that read is not followed request by request.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, F, Fut>(
         &self,
@@ -778,11 +785,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 *recipient_identity_id,
             ));
         }
+        // What this call's own read of the sender's public requests finds on Platform: a
+        // public request it answers with is then adopted from there.
+        let mut swept = SentRequestsRead::default();
         if asked_for.reads_sent_public_requests() {
-            if let Err(error) = Box::pin(self.read_sent_public_requests(sender_identity_id)).await {
-                return Err(self
-                    .private_store_read_failure(sender_identity_id, recipient_identity_id, error)
-                    .await);
+            match Box::pin(self.read_sent_public_requests(sender_identity_id)).await {
+                Ok(found) => swept = found,
+                Err(error) => {
+                    return Err(self
+                        .private_store_read_failure(
+                            sender_identity_id,
+                            recipient_identity_id,
+                            error,
+                        )
+                        .await)
+                }
             }
         }
         let held_by_wallet = self
@@ -825,7 +842,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(removed_before_send)??;
         let attempt = match reserved {
             PrivatePairReservation::Reserved(attempt) => attempt,
-            PrivatePairReservation::AlreadySent(sent) => return Ok(tracked_as_sent(sent)),
+            PrivatePairReservation::AlreadySent(sent) => {
+                return Ok(match swept.found(&sent) {
+                    true => adopted_from_platform(sent),
+                    false => tracked_as_sent(sent),
+                })
+            }
         };
         let mut reservation = PrivateReplyReservation {
             attempt,
@@ -1005,7 +1027,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::before_dispatch)?;
         Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
         let read = match read {
-            Ok(_) => self.read_sent_public_requests(sender).await,
+            Ok(_) => self.read_sent_public_requests(sender).await.map(|_| ()),
             Err(error) => Err(error),
         };
         if let Err(error) = read {
@@ -1702,26 +1724,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .private_store_read_failure(&request.recipient_id, &request.sender_id, error)
                 .await);
         }
-        // The reply's evidence, where the accept sends one. It stays without a step where the
-        // wallet tracked a reply already and the accept asks for none.
-        let mut evidence = WriteEvidence::none();
-        let reply_evidence = &mut evidence;
-        let accepted = Box::pin(self.accept_contact_request_replying_with(
-            request,
-            crypto,
-            move || async move {
-                let replied = self
-                    .send_private_reply(request, shielded_address_choice, signer, crypto, pay)
-                    .await?;
-                *reply_evidence = replied.evidence;
-                Ok(replied.value)
-            },
-        ))
-        .await?;
-        Ok(Written {
-            value: accepted,
-            evidence,
-        })
+        Box::pin(
+            self.accept_contact_request_replying_with(request, crypto, || {
+                self.send_private_reply(request, shielded_address_choice, signer, crypto, pay)
+            }),
+        )
+        .await
     }
 
     /// Accept `request` replying the way it came: privately, paid by `pay`, when it came privately

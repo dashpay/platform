@@ -240,10 +240,12 @@ class SyncAndAddressSymbolsSmokeTest {
         val id = ByteArray(32)
         refused { ShieldP2pqkhNative.preflight(0L, ByteArray(31), 0) }
         refused { ShieldP2pqkhNative.preflight(0L, id, -1) }
-        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, -1L, false, 0L, 1L, 1L) }
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, -1L, false, 0L, 1L, 1L, false) }
         // A negative limit is refused, never read as a huge one.
-        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, true, -1L, 1L, 1L) }
-        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, false, 0L, 1L, 0L) }
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, true, -1L, 1L, 1L, false) }
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, false, 0L, 1L, 0L, false) }
+        // Only the shield within a fee limit hands out evidence: asking without one is refused.
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, false, 0L, 1L, 1L, true) }
     }
 
     @Test

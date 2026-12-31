@@ -1,4 +1,4 @@
-//! A transfer and a withdrawal return what their wait established, beside what changed.
+//! A withdrawal returns what its wait established, beside what changed.
 
 use crate::test_support::prelude::*;
 
@@ -40,23 +40,6 @@ async fn assert_settled(
 }
 
 #[tokio::test]
-async fn should_return_the_evidence_of_a_transfers_wait_and_record_its_balances() {
-    let (manager, _store) = manager();
-    let wallet = register(&manager).await;
-    let address = address_at(&wallet, 0).await;
-
-    let transferred = wallet.platform().settle_transfer(spent_from(address)).await;
-
-    assert_settled(
-        transferred,
-        WriteStep::AddressFundsTransfer,
-        &wallet,
-        address,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn should_return_the_evidence_of_a_withdrawals_wait_and_record_its_balances() {
     let (manager, _store) = manager();
     let wallet = register(&manager).await;
@@ -86,15 +69,18 @@ async fn should_return_the_evidence_of_a_spend_whose_wallet_was_removed_meanwhil
     manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
     let writes = store.address_writes();
 
-    let transferred = wallet.platform().settle_transfer(spent_from(address)).await;
+    let withdrawn = wallet
+        .platform()
+        .settle_withdrawal(spent_from(address))
+        .await;
 
     assert_eq!(
-        transferred.evidence,
+        withdrawn.evidence,
         WriteEvidence::waited(
-            WriteStep::AddressFundsTransfer,
+            WriteStep::AddressCreditWithdrawal,
             split_typed_wait(spent_from(address)).1
         )
     );
-    assert_eq!(transferred.value, PlatformAddressChangeSet::default());
+    assert_eq!(withdrawn.value, PlatformAddressChangeSet::default());
     assert_eq!(store.address_writes(), writes);
 }

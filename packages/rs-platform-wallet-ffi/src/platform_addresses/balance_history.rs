@@ -662,7 +662,7 @@ mod tests {
                 .expect("register the compacted page");
         });
         sdk.mock().set_response_height(20);
-        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
 
         let mut recent = std::ptr::null_mut();
         let mut recent_count = 0usize;

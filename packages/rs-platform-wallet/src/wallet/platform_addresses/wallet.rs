@@ -22,7 +22,7 @@ use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::ledger::{Registered, WalletLedger};
 #[cfg(test)]
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::platform_wallet::{PlatformWallet, WalletId, WeakPlatformWallet};
 
 use crate::wallet::persister::WalletPersister;
 
@@ -86,6 +86,8 @@ pub struct PlatformAddressWallet {
     /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`).
     pub(crate) p2pqkh_discovery: Arc<P2pqkhDiscoveryControl>,
     pub(crate) ledger: Arc<WalletLedger>,
+    /// The wallet this is a part of, whose pending operations a spend is sent as.
+    owner: WeakPlatformWallet,
 }
 
 /// A write of platform address state was not made: the wallet it was for
@@ -94,14 +96,33 @@ pub struct PlatformAddressWallet {
 pub(crate) struct NotRegistered;
 
 impl PlatformAddressWallet {
-    pub(crate) fn for_locks(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
+    /// The Platform addresses of `owner`, whose session this is a part of.
+    pub(crate) fn for_locks(
+        asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
+        owner: WeakPlatformWallet,
+    ) -> Self {
         let core = &asset_locks.core;
         Self::new(
             Arc::clone(&core.sdk),
             Arc::clone(core.ledger()),
             Arc::clone(&asset_locks),
             asset_locks.persister.clone(),
+            owner,
         )
+    }
+
+    /// The same addresses as a part of `owner`.
+    #[cfg(test)]
+    pub(crate) fn owned_by(self, owner: WeakPlatformWallet) -> Self {
+        Self { owner, ..self }
+    }
+
+    /// The wallet this is a part of. It lives as long as a handle to it does, the manager's while
+    /// the wallet is registered: with none left, nothing can be sent for it.
+    pub(super) fn owner(&self) -> WalletResult<PlatformWallet> {
+        self.owner.upgrade().ok_or_else(|| {
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+        })
     }
 
     fn new(
@@ -109,6 +130,7 @@ impl PlatformAddressWallet {
         ledger: Arc<WalletLedger>,
         asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
         persister: WalletPersister,
+        owner: WeakPlatformWallet,
     ) -> Self {
         Self {
             sdk,
@@ -122,6 +144,7 @@ impl PlatformAddressWallet {
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
             p2pqkh_discovery: Arc::default(),
             ledger,
+            owner,
         }
     }
 
@@ -138,6 +161,7 @@ impl PlatformAddressWallet {
             Arc::new(WalletLedger::unbound(wallet_manager, wallet_id)),
             asset_locks,
             persister,
+            WeakPlatformWallet::default(),
         )
     }
 
@@ -443,7 +467,8 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::try_reconcile_address_infos`], storing durably when
-    /// `durably` is set.
+    /// `durably` is set. A wallet with no provider to hold the balances has
+    /// nothing written, which is then not taken for a durable write.
     async fn reconcile_storing(
         &self,
         address_infos: &AddressInfos,
@@ -484,7 +509,7 @@ impl PlatformAddressWallet {
                  provider for this wallet; local balances stay stale \
                  until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         };
         if provider.per_wallet_state(&self.wallet_id).is_none() {
             tracing::warn!(
@@ -494,7 +519,7 @@ impl PlatformAddressWallet {
                  provider state for this wallet; local balances stay \
                  stale until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         }
 
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {

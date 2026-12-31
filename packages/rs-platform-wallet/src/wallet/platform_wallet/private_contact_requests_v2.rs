@@ -339,26 +339,16 @@ impl PlatformWallet {
         Sending: Future<Output = WalletResult<Written<KeyExchangeRequestOutcome>>>,
     {
         let _running = Arc::clone(&reply.running);
-        // The reply's evidence, where the accept sends one. It stays without a step where the
-        // wallet tracked a reply already and the accept asks for none.
-        let mut evidence = WriteEvidence::none();
-        let reply_evidence = &mut evidence;
-        let accepted = self
-            .identity()
+        self.identity()
             .dashpay()
-            .accept_contact_request_replying_with(request, crypto, move || async move {
-                let replied = send(reply).await?;
-                *reply_evidence = replied.evidence;
-                Ok(match replied.value {
+            .accept_contact_request_replying_with(request, crypto, || async {
+                Ok(send(reply).await?.map(|replied| match replied {
                     KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent(None),
                     KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                })
+                }))
             })
-            .await?;
-        Ok(Written {
-            value: accepted.contact,
-            evidence,
-        })
+            .await
+            .map(|accepted| accepted.map(|accepted| accepted.contact))
     }
 
     /// How the latest contact requests between `identity_id`, an identity of this wallet, and

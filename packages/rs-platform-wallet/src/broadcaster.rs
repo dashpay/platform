@@ -10,8 +10,8 @@ use dashcore::{Transaction, Txid};
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
 
-/// A failed broadcast, classified by whether the transaction definitively
-/// never entered the network or its acceptance remains unknown.
+/// A failed broadcast, classified by whether the transaction definitively never entered the
+/// network, lost to another one, or its acceptance remains unknown.
 #[derive(Debug, thiserror::Error)]
 pub enum BroadcastError {
     /// The network definitively did not take the transaction — a rejection from the submitting
@@ -24,6 +24,24 @@ pub enum BroadcastError {
     /// reservation-TTL backstop reconciles it.
     #[error("transaction broadcast outcome unknown — the network may already have accepted it: {reason}")]
     MaybeSent { reason: String },
+
+    /// An InstantSend-locked transaction won an input of this one, so this one can never confirm.
+    /// The wallet's own finding: a [`TransactionBroadcaster`] does not report it.
+    #[error(
+        "transaction {txid} can never confirm: transaction {by} already spent a coin it depends on"
+    )]
+    Superseded { txid: Txid, by: Txid },
+}
+
+impl BroadcastError {
+    /// Whether the transaction holds its inputs no longer, so that the caller gives back what it
+    /// reserved for it.
+    pub(crate) fn frees_inputs(&self) -> bool {
+        match self {
+            Self::Rejected { .. } | Self::Superseded { .. } => true,
+            Self::MaybeSent { .. } => false,
+        }
+    }
 }
 
 impl From<BroadcastError> for PlatformWalletError {
@@ -34,6 +52,9 @@ impl From<BroadcastError> for PlatformWalletError {
             }
             BroadcastError::MaybeSent { reason } => {
                 PlatformWalletError::TransactionBroadcastUnconfirmed(reason)
+            }
+            BroadcastError::Superseded { txid, by } => {
+                PlatformWalletError::TransactionSuperseded { txid, by }
             }
         }
     }

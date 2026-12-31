@@ -46,8 +46,11 @@ floor locally and the node may require more at admission. A successful batch
 can leave the reserve untouched when a sponsor covers every item and the
 batch overhead, no item moves signer credits and there is no fee increase.
 An app can fund the reserve once at registration or by transferring credits.
-`BatchError.InsufficientBalance` reports the required and available amounts.
-The SDK never splits the batch.
+A local floor check or an unindexed admission check reports a shortfall as
+`BatchError.InsufficientBalance`. If CheckTx identifies the first item whose
+running reserve exceeds the balance, it returns `BatchError.Refused`.
+Its `refusal.hints` carries the consensus error code and message, `itemIndex`,
+`required` and `found`. The SDK never splits the batch.
 
 Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
@@ -216,6 +219,18 @@ from protocol version 16, the state before the block.
   evidence has no steps. The other address writes (the transfers, the other
   withdrawals and the fundings to fixed P2PKH rows or to someone else's
   address) have no twin yet.
+- The manager's shielded spends and shields: `shieldedTransfer` (with and
+  without a plan), `shieldedUnshield`, `shieldedWithdraw`,
+  `shieldedIdentityTopUpFromPool` and `sendShieldedTip` (without a plan), and
+  `shieldedShieldWithP2pqkh` within a fee limit
+  (`shieldedShieldWithP2pqkhWithWaitResult`, whose limit is required) return
+  the `WalletWriteEvidenceResult` alone, as their plain calls return nothing;
+  `shieldedShieldFromIdentityWithWaitResult` and
+  `shieldedIdentityCreateFromPoolWithWaitResult` return `WalletWriteResult`
+  with the balance and the new identity's id. The plan forms of the unshield,
+  the withdrawal, the top-up and the tip, `shieldedShield`,
+  `shieldedShieldToRecipient`, `shieldedShieldFromIdentityToRecipient` and the
+  shield from P2PQKH addresses without a fee limit have no twin yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
@@ -236,7 +251,17 @@ those do, the six moderation writes all name `contract_user_moderation`, and a
 masternode withdrawal names `identity_credit_withdrawal`. A Platform address
 funding, its resume and a refund name `address_funding_from_asset_lock`, and an
 address withdrawal `address_credit_withdrawal`; they give no absent reason
-either.
+either. Each shielded write is one step: `shield`, `shield_from_identity`,
+`shielded_transfer` (a tip too), `unshield`, `shielded_withdrawal`,
+`identity_top_up_from_shielded_pool` or `identity_create_from_shielded_pool`.
+The identity create's step is absent with `ProvedByLaterRead` when its wait
+returned nothing and proved reads then found an identity at the id it derives
+holding every submitted key. Those reads show that such an identity exists, not
+which transition created it: another device with the same seed spending the same
+notes for the same keys makes the same identity. Whether that case gets a
+weaker reason of its own is open
+([#8218](https://github.com/dashpay/platform/issues/8218)); a reason this
+version does not know reads as `AbsentWait.Other`.
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
@@ -261,7 +286,12 @@ resuming that asset lock (`heldAssetLock`); no class at all is not proven safe
 to retry. A write whose outcome is not known stays a pending operation
 (`manager.pendingOperations(walletId)`): resolve it before sending another.
 A panic in the native call is such an error too, classed as possibly sent
-(`MAYBE_SENT`), in the plain call and the twin alike.
+(`MAYBE_SENT`), in the plain call and the twin alike. For a shielded write it is
+`ShieldedSpendUnconfirmed`, which must never be sent again. A spend from the
+pool keeps its notes reserved until a shielded sync resolves it. A shield spends
+no notes: a shield from addresses stays pending until the shielded scan sees
+its note, and a shield from an identity leaves its debit to reconcile, which a
+sync may not do (`shieldedIdentityDebitRecoveryRecords`).
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and

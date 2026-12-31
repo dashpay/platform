@@ -3633,7 +3633,8 @@ mod tests {
             // `user_fee_increase` is in percent of the processing fee, which from protocol
             // version 16 holds the 100M credit charge for the quorum's signature: 100% adds
             // about 100M to a fee of about 210M.
-            // 0.05 DASH = 5B credits remaining >> what is required
+            // The minimum of about 400M is raised by it too, to about 800M.
+            // 0.05 DASH = 5B credits remaining >> 800M required
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {

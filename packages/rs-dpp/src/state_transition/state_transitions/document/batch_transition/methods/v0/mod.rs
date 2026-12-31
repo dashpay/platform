@@ -15,11 +15,15 @@ use crate::state_transition::batch_transition::accessors::DocumentsBatchTransiti
 use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
-use crate::ProtocolError;
+use crate::{NonConsensusError, ProtocolError};
 use platform_value::Identifier;
 #[cfg(feature = "state-transition-signing")]
 use platform_version::version::PlatformVersion;
-use crate::state_transition::batch_transition::batched_transition::{BatchedTransition, BatchedTransitionRef};
+use crate::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, BatchedTransitionMutRef, BatchedTransitionRef,
+};
+use crate::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
+use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -199,7 +203,44 @@ pub trait DocumentsBatchTransitionMethodsV0: DocumentsBatchTransitionAccessorsV0
     fn set_transitions(&mut self, transitions: Vec<BatchedTransition>)
         -> Result<(), ProtocolError>;
 
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce);
+    // Client editing only. Validation and execution read the nonce of each item directly.
+    /// Only a singleton batch has a scalar contract nonce.
+    fn identity_contract_nonce(&self) -> Option<IdentityNonce> {
+        if self.transitions_len() != 1 {
+            return None;
+        }
+        Some(self.first_transition()?.identity_contract_nonce())
+    }
+
+    /// Set the nonce of a singleton without overwriting independent item nonces.
+    /// Rebuild document creates whose IDs depend on the nonce. This setter
+    /// changes only the nonce field and cannot recompute the ID.
+    fn try_set_identity_contract_nonce(
+        &mut self,
+        nonce: IdentityNonce,
+    ) -> Result<(), ProtocolError> {
+        if self.transitions_len() > 1 {
+            return Err(NonConsensusError::StateTransitionCreationError(
+                "Cannot set a scalar nonce on a multi-item batch. Use per-item nonce setters, \
+                 but rebuild document creates with their final nonce when the ID depends on it."
+                    .into(),
+            )
+            .into());
+        }
+        match self.first_transition_mut() {
+            Some(BatchedTransitionMutRef::Document(doc)) => doc.set_identity_contract_nonce(nonce),
+            Some(BatchedTransitionMutRef::Token(token)) => token.set_identity_contract_nonce(nonce),
+            Some(BatchedTransitionMutRef::Share(share)) => share.set_identity_contract_nonce(nonce),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Legacy infallible setter. Leaves empty and multi-item batches unchanged.
+    #[deprecated(note = "use try_set_identity_contract_nonce or set each item's nonce separately")]
+    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
+        let _ = self.try_set_identity_contract_nonce(identity_contract_nonce);
+    }
 
     fn all_conflicting_index_collateral_voting_funds(
         &self,

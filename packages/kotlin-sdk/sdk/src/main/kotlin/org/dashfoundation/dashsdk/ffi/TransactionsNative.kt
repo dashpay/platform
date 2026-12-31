@@ -104,7 +104,7 @@ internal object TransactionsNative {
      * [price] credits, with [purchaserId] as the buyer — signed via
      * [signerHandle] with the purchaser's AUTHENTICATION key the Rust side
      * selects for the document type. Bridges
-     * `platform_wallet_document_purchase`. Returns the confirmed document's
+     * `platform_wallet_document_purchase_with_wait_result`. Returns the confirmed document's
      * canonical JSON (the confirmed 32-byte id is its `$id` field).
      */
     external fun documentPurchase(
@@ -122,7 +122,7 @@ internal object TransactionsNative {
      * Set the trade price of [documentId] on [contractId]'s [documentType],
      * owned by [ownerId], to [price] credits — signed via [signerHandle] with
      * the owner's AUTHENTICATION key the Rust side selects for the document
-     * type. Bridges `platform_wallet_document_set_price`.
+     * type. Bridges `platform_wallet_document_set_price_with_wait_result`.
      * Returns the confirmed document's canonical JSON (now carrying
      * `$price`).
      */
@@ -140,7 +140,7 @@ internal object TransactionsNative {
     /**
      * Create + broadcast a new document on [contractId]'s [documentType],
      * owned by [ownerId], signed via [signerHandle]. Bridges
-     * `platform_wallet_create_document_with_signer` (Swift
+     * `platform_wallet_create_document_with_signer_with_wait_result` (Swift
      * `ManagedPlatformWallet.createDocument`). Like every document write
      * here there is no key id — the Rust side selects an AUTHENTICATION +
      * ECDSA key satisfying the document type's security level from the
@@ -171,7 +171,7 @@ internal object TransactionsNative {
      * [contractId]'s [documentType], owned by [ownerId], signed via
      * [signerHandle] with the owner's AUTHENTICATION key the Rust side
      * selects for the document type. Bridges
-     * `platform_wallet_document_replace` (Swift
+     * `platform_wallet_document_replace_with_wait_result` (Swift
      * `ManagedPlatformWallet.replaceDocument`). The revision is bumped on
      * the Rust side — the caller does not pass a revision.
      *
@@ -196,7 +196,7 @@ internal object TransactionsNative {
      * Delete + broadcast [documentId] on [contractId]'s [documentType],
      * owned by [ownerId], signed via [signerHandle] with the owner's
      * AUTHENTICATION key the Rust side selects for the document type.
-     * Bridges `platform_wallet_document_delete` (Swift
+     * Bridges `platform_wallet_document_delete_with_wait_result` (Swift
      * `ManagedPlatformWallet.deleteDocument`). Delete returns no document
      * body, so this returns the deleted document's 32-byte id for
      * confirmation.
@@ -247,7 +247,7 @@ internal object TransactionsNative {
      * Transfer + broadcast [documentId] on [contractId]'s [documentType],
      * from [ownerId] to [recipientId], signed via [signerHandle] with the
      * owner's AUTHENTICATION key the Rust side selects for the document type.
-     * Bridges `platform_wallet_document_transfer` (Swift
+     * Bridges `platform_wallet_document_transfer_with_wait_result` (Swift
      * `ManagedPlatformWallet.transferDocument`). Only valid for document
      * types whose schema is `transferable`.
      *
@@ -267,7 +267,7 @@ internal object TransactionsNative {
 
     /**
      * Cast a masternode contested-resource vote and wait for the response.
-     * Bridges `dash_sdk_contested_resource_cast_vote` (Swift
+     * Bridges `dash_sdk_contested_resource_cast_vote_with_wait_result` (Swift
      * `SDK.castContestedResourceVote`).
      *
      * @param voteChoice `0` TowardsIdentity (requires [contenderIdentityId]),
@@ -298,7 +298,7 @@ internal object TransactionsNative {
     /**
      * Cast a masternode contested-resource vote signed by [signerHandle] and
      * wait for the response. Bridges
-     * `dash_sdk_contested_resource_cast_vote_with_signer` (Swift
+     * `dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result` (Swift
      * `SDK.castContestedResourceVote(..., votingAddress:, signer:)` in
      * `PlatformQueryExtensions.swift`). Rust builds the ECDSA_HASH160 voting
      * key from [votingAddress] and asks the signer to sign with it, so the

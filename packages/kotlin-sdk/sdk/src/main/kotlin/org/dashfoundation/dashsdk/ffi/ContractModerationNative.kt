@@ -110,7 +110,10 @@ internal object ContractModerationNative {
     /** `platform_wallet_contract_fee_claim_eligibility`. */
     external fun feeClaimEligibility(walletHandle: Long, contractId: ByteArray): String
 
-    /** `platform_wallet_contract_fee_claim`; [pot] is the FFI byte (0 owner, 1 moderators). */
+    /**
+     * `platform_wallet_contract_fee_claim_with_wait_result`; [pot] is the FFI byte (0 owner,
+     * 1 moderators).
+     */
     external fun feeClaim(
         walletHandle: Long,
         claimantIdentityId: ByteArray,

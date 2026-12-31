@@ -1,7 +1,7 @@
 use anyhow::anyhow;
 
 use dpp::document::document_factory::DocumentFactory;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use wasm_bindgen::prelude::*;
 
@@ -20,7 +20,6 @@ use crate::{
     utils::{IntoWasm, ToSerdeJSONExt, WithJsError},
     DataContractWasm, ExtendedDocumentWasm,
 };
-use dpp::identifier::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::document_transition_action_type::DocumentTransitionActionType;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -111,7 +110,6 @@ impl DocumentFactoryWASM {
         nonce_counter_value: &js_sys::Object, //IdentityID/ContractID -> nonce
     ) -> Result<BatchTransitionWasm, JsValue> {
         let mut nonce_counter = BTreeMap::new();
-        let mut contract_ids_to_check = HashSet::<&Identifier>::new();
 
         // TODO: move to a function and handle errors instead of doing unwraps
         {
@@ -139,21 +137,7 @@ impl DocumentFactoryWASM {
                 });
         }
 
-        nonce_counter.iter().for_each(|((_, contract_id), _)| {
-            contract_ids_to_check.insert(contract_id);
-        });
-
         let documents_by_action = extract_documents_by_action(documents)?;
-
-        for documents in documents_by_action.values() {
-            for document in documents.iter() {
-                if !contract_ids_to_check.contains(&document.data_contract().id()) {
-                    return Err(JsValue::from_str(
-                        "Document's data contract is not in the nonce counter",
-                    ));
-                }
-            }
-        }
 
         // TODO: use types or structs
         #[allow(clippy::type_complexity)]
@@ -280,46 +264,32 @@ impl DocumentFactoryWASM {
             .with_js_error()
     }
 }
-//
+
 fn extract_documents_by_action(
     documents: &JsValue,
-) -> Result<HashMap<DocumentTransitionActionType, Vec<ExtendedDocument>>, JsValue> {
-    check_actions(documents)?;
-
-    let mut documents_by_action: HashMap<DocumentTransitionActionType, Vec<ExtendedDocument>> =
-        Default::default();
-
-    let documents_create = extract_documents_of_action(documents, "create").with_js_error()?;
-    let documents_replace = extract_documents_of_action(documents, "replace").with_js_error()?;
-    let documents_delete = extract_documents_of_action(documents, "delete").with_js_error()?;
-
-    documents_by_action.insert(DocumentTransitionActionType::Create, documents_create);
-    documents_by_action.insert(DocumentTransitionActionType::Replace, documents_replace);
-    documents_by_action.insert(DocumentTransitionActionType::Delete, documents_delete);
-
-    Ok(documents_by_action)
-}
-
-fn check_actions(documents: &JsValue) -> Result<(), JsValue> {
+) -> Result<Vec<(DocumentTransitionActionType, Vec<ExtendedDocument>)>, JsValue> {
     if !documents.is_object() {
         return Err(anyhow!("Expected documents to be an object")).with_js_error();
     }
 
     let documents_object = js_sys::Object::from(documents.clone());
 
-    let actions: js_sys::Array = js_sys::Object::keys(&documents_object);
-
-    for action in actions.iter() {
-        let action_string: String = action
+    // Property order determines wire order and which item receives each nonce.
+    let mut groups = Vec::new();
+    for action in js_sys::Object::keys(&documents_object).iter() {
+        let name = action
             .as_string()
             .ok_or_else(|| anyhow!("Expected all keys to be strings"))
             .with_js_error()?;
-
-        DocumentTransitionActionType::try_from(action_string.as_str())
-            .map_err(|_| InvalidActionNameError::new(vec![action.clone()]))?;
+        let kind = DocumentTransitionActionType::try_from(name.as_str())
+            .map_err(|_| InvalidActionNameError::new(vec![action]))?;
+        let items = extract_documents_of_action(documents, &name).with_js_error()?;
+        if !items.is_empty() {
+            groups.push((kind, items));
+        }
     }
 
-    Ok(())
+    Ok(groups)
 }
 
 fn extract_documents_of_action(

@@ -695,7 +695,8 @@ mod tests {
         fn should_leave_the_released_floor_alone_when_the_signer_chose_an_increase() {
             use dpp::state_transition::StateTransitionIdentityEstimatedFeeValidation;
 
-            let platform_version = PlatformVersion::latest();
+            // The last version that selects generation 0
+            let platform_version = PlatformVersion::get(13).expect("expected version 13");
 
             // Generation 0 of the pre-check is what every protocol version up to 13 selects, and
             // those are released: the balance it admits has to stay exactly what it was, whatever
