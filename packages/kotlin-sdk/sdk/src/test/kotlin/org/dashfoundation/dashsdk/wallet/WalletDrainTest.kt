@@ -349,6 +349,35 @@ class WalletDrainTest {
     }
 
     /**
+     * Both drain forms take their fallback from [preparedDrainOutcome], which runs the loader
+     * before it reads Rust's prepared handback failure: the loader is what installs it, so on the
+     * first drain of a process, read first, it could still be null, and an outcome the heap could
+     * not hold after the drain ran would surface as a bare OutOfMemoryError. A library that cannot
+     * prepare it throws from the loader, before anything is read.
+     */
+    @Test
+    fun shouldRunTheLoaderBeforeReadingThePreparedOutcome() {
+        val seen = mutableListOf<String>()
+        val error = DashSdkError.InternalError("prepared")
+        val outcome = preparedDrainOutcome(load = { seen += "load" }, prepared = { seen += "read"; error })
+        assertEquals(listOf("load", "read"), seen)
+        assertSame(error, outcome?.error)
+        assertEquals(WalletDrainOutcome.State.Pending, outcome?.state)
+        assertNull(outcome?.outpoint)
+        assertNull(preparedDrainOutcome(load = {}, prepared = { null }))
+
+        seen.clear()
+        val refused = runCatching {
+            preparedDrainOutcome(
+                load = { throw IllegalStateException("the handback failure could not be prepared") },
+                prepared = { seen += "read"; error },
+            )
+        }.exceptionOrNull()
+        assertTrue(refused is IllegalStateException)
+        assertEquals(emptyList<String>(), seen)
+    }
+
+    /**
      * After the drain ran, an outcome the heap cannot hold for its error
      * falls back to the one built before dispatch (Rust's prepared handback
      * failure), not to a bare OutOfMemoryError; with none prepared, the OOM

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.batch.waitResultSlot
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -179,14 +180,33 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrainWithWaitResult(
     // Built before dispatch: the pair returned when, after the drain ran, the heap cannot hold
     // one built for its outcome. Pending, with Rust's prepared handback failure (MAYBE_SENT) and
     // no evidence: no second drain is offered, and the status read finds the operation by its id.
-    val prepared = DashSdkError.preparedHandbackFailure?.let {
-        WalletDrainWithEvidence(WalletDrainOutcome.unresolved(it), null)
+    // A library that cannot prepare it fails the drain below, which returns that as its outcome.
+    val prepared = try {
+        preparedDrainOutcome()?.let { WalletDrainWithEvidence(it, null) }
+    } catch (e: IllegalStateException) {
+        null
     }
     val out = waitResultSlot()
     val outcome = walletDrain(
         walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits, out,
     )
     return walletDrainWithEvidence(outcome, out, prepared)
+}
+
+/**
+ * The pending outcome a drain falls back to when, after it ran, the heap cannot hold one: Rust's
+ * prepared handback failure, which [NativeLoader.ensureLoaded] installs. The loader runs first,
+ * so the first drain of a process has it too, whatever loaded the library before; `null` only
+ * when none was prepared. A library that cannot prepare it throws here (`IllegalStateException`),
+ * and one that is missing (`UnsatisfiedLinkError`). [load] and [prepared] are replaced by tests;
+ * inline, so nothing is allocated for them.
+ */
+internal inline fun preparedDrainOutcome(
+    load: () -> Unit = NativeLoader::ensureLoaded,
+    prepared: () -> DashSdkError? = { DashSdkError.preparedHandbackFailure },
+): WalletDrainOutcome? {
+    load()
+    return prepared()?.let(WalletDrainOutcome::unresolved)
 }
 
 /**
@@ -213,7 +233,7 @@ internal suspend fun PlatformWalletManager.walletDrain(
         // ran, the heap cannot hold one built for its error. Pending, with
         // Rust's prepared handback failure (MAYBE_SENT): no second drain is
         // offered, and the status read finds the operation by its id.
-        handbackOutcome = DashSdkError.preparedHandbackFailure?.let(WalletDrainOutcome::unresolved)
+        handbackOutcome = preparedDrainOutcome()
         return teardownGate.opReturningCompletedResult {
             runWalletDrain(
                 managerHandle, { mnemonicResolverHandle }, walletId, operationId, fundingAccountIndex,
