@@ -24,7 +24,11 @@ use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::consensus::basic::contract_moderation::InvalidContractModerationDocumentFieldsError;
 use dpp::consensus::basic::decode::DecodingError;
-use dpp::consensus::basic::document::{DataContractNotPresentError, InvalidDocumentTypeError};
+use dpp::fee::fee_result::FeeResult;
+use dpp::consensus::basic::document::{
+    DataContractNotPresentError, DocumentPatternMatchFeeLimitExceededError,
+    InvalidDocumentTypeError,
+};
 use dpp::consensus::basic::overflow_error::OverflowError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::contract_moderation::{
@@ -1671,6 +1675,36 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
     // Each check runs only on a document the previous ones passed, as a replace's do: the later
     // two read values the schema check makes well formed.
     let properties = changed.properties();
+    // The changed document's texts are matched against the patterns of its type, which the
+    // moderator is charged for before any is, and held to what one transition may be charged.
+    // In place, for protocol versions 14 and 15 as well: `document_pattern_match_fee` counts
+    // nothing where its own gate is `None`, as in every table before protocol version 16, so
+    // nothing is charged or refused there.
+    let most_pattern_match_fee = platform_version
+        .system_limits
+        .max_state_transition_pattern_match_fee
+        .unwrap_or(u64::MAX);
+    let pattern_match_fee = contract.document_pattern_match_fee(
+        document_type_name,
+        properties,
+        false,
+        most_pattern_match_fee,
+        platform_version,
+    )?;
+    if pattern_match_fee > most_pattern_match_fee {
+        return refuse(
+            DocumentPatternMatchFeeLimitExceededError::new(
+                document_type_name.to_string(),
+                most_pattern_match_fee,
+            )
+            .into(),
+        );
+    }
+    if pattern_match_fee > 0 {
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(pattern_match_fee),
+        ));
+    }
     let result = contract.validate_document_properties(
         document_type_name,
         properties.into(),

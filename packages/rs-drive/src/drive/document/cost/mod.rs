@@ -24,6 +24,7 @@ pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWith
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
+use crate::drive::document::cost::document::{as_stored, keep_stored_fields, sized_sent_document};
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -294,10 +295,36 @@ impl DocumentCreateCost {
 /// It builds no batch, so it leaves out the archive fee and, from protocol
 /// version 16, the hash of the batch's signable bytes:
 /// [`document_type_create_cost_with_archive`] prices both.
+///
+/// From protocol version 16 it needs this crate's `server` or `document-create-cost`
+/// feature, which build in the document validator the charge for matching a document's
+/// texts against patterns is counted by, and is refused without either. That charge covers
+/// the texts `document` holds, so for a create that also sends transient texts, which a stored
+/// document does not hold, it is too low: [`document_type_create_cost`] samples those too.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     document: &Document,
+    assumptions: &CostAssumptions,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentCreateCost, Error> {
+    document_create_cost_validated_as(
+        contract,
+        document_type,
+        document,
+        document,
+        assumptions,
+        platform_version,
+    )
+}
+
+/// [`document_create_cost`] of `document`, the document as it is stored, where `sent` is the
+/// document its create carries: validation checks that one, transient fields included.
+fn document_create_cost_validated_as(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    document: &Document,
+    sent: &Document,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
@@ -395,6 +422,7 @@ pub fn document_create_cost(
         &known,
         ephemeral_bytes,
         document_bytes,
+        pattern_match_fee(contract, document_type, sent, platform_version)?,
         assumptions,
         platform_version,
     )?;
@@ -441,6 +469,49 @@ pub fn document_create_cost(
         refund_after_one_year,
         fields: Vec::new(),
     })
+}
+
+/// What a create of `sent` is charged for matching its texts against the patterns of its
+/// document type (protocol version 16, `DataContract::document_pattern_match_fee`), 0 at a
+/// protocol version that charges nothing for it. A create of a document charged more than
+/// `max_state_transition_pattern_match_fee` is priced all the same, though it is refused.
+#[cfg(any(feature = "server", feature = "document-create-cost"))]
+fn pattern_match_fee(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    Ok(contract.document_pattern_match_fee(
+        document_type.name(),
+        sent.properties(),
+        true,
+        Credits::MAX,
+        platform_version,
+    )?)
+}
+
+/// Without the document validator the charge can not be counted, so a protocol version that
+/// makes it is refused rather than priced too low.
+#[cfg(not(any(feature = "server", feature = "document-create-cost")))]
+fn pattern_match_fee(
+    _contract: &DataContract,
+    _document_type: DocumentTypeRef,
+    _sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .methods
+        .document_pattern_match_fee
+    {
+        None => Ok(0),
+        Some(_) => Err(Error::Drive(DriveError::NotSupported(
+            "pricing a document create at this protocol version needs drive's \
+             `document-create-cost` feature",
+        ))),
+    }
 }
 
 /// The trees from the root of the state down to a document type's tree: the documents
@@ -641,11 +712,15 @@ pub fn document_type_create_cost(
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
-    let (document, fields) = sized_document(contract, document_type, choices, platform_version)?;
-    let mut cost = document_create_cost(
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    let stored = as_stored(&sent, document_type);
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
-        &document,
+        &stored,
+        &sent,
         assumptions,
         platform_version,
     )?;
@@ -875,6 +950,7 @@ fn processing_costs(
     known: &[bool],
     ephemeral_bytes: Scenarios,
     document_bytes: u64,
+    pattern_match_fee: Credits,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<ProcessingCost>, Error> {
@@ -954,6 +1030,14 @@ fn processing_costs(
             exact: false,
         },
     ];
+    if pattern_match_fee > 0 {
+        parts.push(ProcessingCost {
+            code: "patternMatching",
+            text: "matching the document's texts against the patterns of its type".to_string(),
+            credits: exact(pattern_match_fee),
+            exact: true,
+        });
+    }
     let derived_index_reads =
         derived_index_reads_processing(contract, document_type, assumptions, platform_version)?;
     if derived_index_reads > 0 {

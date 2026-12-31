@@ -35,6 +35,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::TransitionForm;
+use crate::execution::validation::state_transition::batch::charge_pattern_matching;
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
@@ -1297,6 +1298,17 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 // action, and a batch that no longer covers them leaves the mempool.
                 if let StateTransitionAction::BatchAction(batch_action) = &action {
                     if let Err(error) = batch_action.validate_action_fee_agreements()? {
+                        return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
+                    }
+                    // Advanced structure validation also charged the batch for matching its
+                    // documents' texts against patterns, as a block will: the signer has to be
+                    // able to pay that still. Where a recheck runs that validation, for a
+                    // sponsored batch, what it meters is dropped, so this is the one charge.
+                    if let Some(error) = charge_pattern_matching(
+                        batch_action,
+                        &mut state_transition_execution_context,
+                        platform_version,
+                    )? {
                         return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
                     }
                 }

@@ -9,6 +9,8 @@ pub(in crate::execution) use action_validation::token::token_shielded_pool_commo
 mod member;
 pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
 mod advanced_structure;
+mod pattern_matching;
+pub(in crate::execution) use pattern_matching::charge_pattern_matching;
 mod data_triggers;
 mod identity_contract_nonce;
 mod state;
