@@ -2107,9 +2107,10 @@ export interface WaitEvidence {
  *
  * Every other identity credit write, and every document, token, data
  * contract, contract fee claim, identity key, DPNS, proposal, moderation,
- * masternode and fee share write, gives `waited` steps only today; a later
- * version of the wallet may give any step a reason, so a host handles
- * `absent` for every step.
+ * masternode and fee share write, gives `waited` steps only today, with the
+ * one exception named above: the `dpns_preorder` step of a DPNS registration
+ * that revealed an earlier preorder. A later version of the wallet may give
+ * any step a reason, so a host handles `absent` for every step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
