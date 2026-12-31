@@ -460,6 +460,14 @@ impl PlatformAddressWallet {
                     found.passes += 1;
                     passes_that_found_none += 1;
                     last_progress = Instant::now();
+                    if self.p2pqkh_book().is_look_unstored() {
+                        return Err(PlatformWalletError::Persistence(
+                            "a balance pass settled whether P2PQKH addresses of another key \
+                             type are in use, and the addresses to keep could not be stored; \
+                             the wallet does not hold them, and the next pass looks again"
+                                .to_string(),
+                        ));
+                    }
                 }
                 // The pass that has the turn may be the one this search needs, so the wallet
                 // is looked at again before a turn is asked for again.

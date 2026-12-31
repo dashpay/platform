@@ -413,7 +413,8 @@ impl PlatformAddressSyncManager {
     ///   [`PlatformAddressWallet::sync_balances`] began first if there is one.
     /// - [`PlatformWalletError::Persistence`] when every address was found and the store did
     ///   not take what a pass found for some of them. The wallet holds it until it restarts,
-    ///   and the next balance pass stores it.
+    ///   and the next balance pass stores it. Also when the store did not take the addresses
+    ///   of another key type: the wallet does not hold those, and the next pass looks again.
     ///
     /// [`PlatformAddressWallet::p2pqkh_addresses_to_derive`]: crate::wallet::PlatformAddressWallet::p2pqkh_addresses_to_derive
     /// [`PlatformAddressWallet::derive_p2pqkh_addresses`]: crate::wallet::PlatformAddressWallet::derive_p2pqkh_addresses

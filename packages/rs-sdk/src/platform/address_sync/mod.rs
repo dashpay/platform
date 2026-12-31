@@ -958,7 +958,7 @@ async fn incremental_catch_up<P: AddressProvider>(
     // Single end-of-pass recovery: foreign-wallet addresses fall out at
     // the extras-intersection check, so no per-block refresh and no log
     // flood on multi-wallet chains.
-    refresh_and_replay_unknown(key_to_tag, pending_unknown, provider, result).await;
+    let dropped = refresh_and_replay_unknown(key_to_tag, pending_unknown, provider, result).await;
 
     // TODO(address-sync): the watermark advances past every applied block, so a
     // delta dropped by the replay livelock guard is never re-queried (full
@@ -972,7 +972,7 @@ async fn incremental_catch_up<P: AddressProvider>(
     // exist in the tree. When the recent tree is empty (no address activity),
     // this stays at 0 and the next sync falls back to RangeFrom (inclusive).
     result.last_known_recent_block = highest_recent_block;
-    result.caught_up = true;
+    result.caught_up = dropped == 0;
     Ok(())
 }
 
@@ -1253,14 +1253,17 @@ const REPLAY_REFRESH_MAX_ITERATIONS: usize = 32;
 /// soon as no new addresses are resolved; the
 /// [`REPLAY_REFRESH_MAX_ITERATIONS`] livelock guard only bounds a
 /// misbehaving provider and is not expected to be reached in practice.
+///
+/// Returns how many changes of the provider's own addresses that guard
+/// dropped.
 async fn refresh_and_replay_unknown<P: AddressProvider>(
     key_to_tag: &HashMap<Vec<u8>, (P::Tag, P::Address)>,
     pending_unknown: Vec<PendingMiss>,
     provider: &mut P,
     result: &mut AddressSyncResult<P::Tag, P::Address>,
-) {
+) -> usize {
     if pending_unknown.is_empty() {
-        return;
+        return 0;
     }
 
     // Build the set of unknown keys for a fast intersection probe.
@@ -1303,7 +1306,7 @@ async fn refresh_and_replay_unknown<P: AddressProvider>(
                      address(es) the provider did not offer during this pass; ignoring",
                     pending_unknown.len()
                 );
-                return;
+                return 0;
             }
             // No new addresses surfaced this iteration — we're done.
             break;
@@ -1409,6 +1412,7 @@ async fn refresh_and_replay_unknown<P: AddressProvider>(
             foreign, total_replay_applied
         );
     }
+    wallet_owned_lost
 }
 
 /// Extract the highest block height from the recent tree boundaries in the proof.
@@ -2336,6 +2340,7 @@ mod tests {
 
     /// The query for the recent changes fails (this mock answers none). The
     /// pass goes on, and its result says that changes may be missing.
+    #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_not_read_as_caught_up_when_the_recent_changes_query_failed() {
         struct EmptyProvider;
@@ -3041,7 +3046,10 @@ mod tests {
             let _guard = tracing_subscriber::registry().with(warns).set_default();
             let mut provider = EndlessChainProvider { exposed: 1 };
             let mut result: AddressSyncResult<u32, PlatformAddress> = AddressSyncResult::new();
-            refresh_and_replay_unknown(&lookup, pending_unknown, &mut provider, &mut result).await;
+            let dropped =
+                refresh_and_replay_unknown(&lookup, pending_unknown, &mut provider, &mut result)
+                    .await;
+            assert_eq!(dropped, 1, "the caller must not read as caught up");
         }
         assert_eq!(
             collected.0.load(Ordering::Relaxed),
@@ -3104,8 +3112,10 @@ mod tests {
         {
             let _guard = tracing_subscriber::registry().with(warns).set_default();
             let mut provider = OneOwnedProvider { owned };
-            refresh_and_replay_unknown(&lookup, foreign_with_owned, &mut provider, &mut result)
-                .await;
+            let dropped =
+                refresh_and_replay_unknown(&lookup, foreign_with_owned, &mut provider, &mut result)
+                    .await;
+            assert_eq!(dropped, 0);
         }
         assert_eq!(
             collected.0.load(Ordering::Relaxed),

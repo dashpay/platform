@@ -258,34 +258,27 @@ impl PlatformAddressWallet {
             provider.update_sync_state(result);
         }
 
-        let (recorded, newly_held) = {
+        let (recorded, settled) = {
             let mut book = self.p2pqkh_book_mut();
-            let newly_held = book.settle_looks(p2pqkh);
-            let mut recorded = book.apply_pass(self.wallet_id, p2pqkh);
-            // No row of theirs is stored yet, so one is written for each address, also for one
-            // the pass left without an answer.
-            recorded.retain(|entry| !newly_held.contains(&entry.slot.branch));
-            let rows = book.entries(self.wallet_id).into_iter();
-            recorded.extend(rows.filter(|row| newly_held.contains(&row.slot.branch)));
-            (recorded, newly_held)
+            let settled = book.settled_looks(self.wallet_id, p2pqkh);
+            book.set_look_unstored(false);
+            (book.apply_pass(self.wallet_id, p2pqkh), settled)
         };
         cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
+        let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
+        cs.p2pqkh_addresses.extend(settled.entries(self.wallet_id));
 
         if !cs.is_empty() {
-            let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
             match self.store_registered(&state, |persister| persister.store_or_owe(cs.into())) {
                 Ok(Ok(())) => {
-                    let mut awaiting = self.p2pqkh_unstored();
-                    for hash in &rows {
-                        awaiting.remove(hash);
-                    }
+                    self.p2pqkh_unstored().retain(|hash| !rows.contains(hash));
+                    self.p2pqkh_book_mut().hold_settled(settled);
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
-                    self.p2pqkh_book_mut().look_again(&newly_held);
-                    let book = self.p2pqkh_book();
-                    let held = rows.into_iter().filter(|hash| book.slot_of(hash).is_some());
-                    self.await_storage_of(held);
+                    self.await_storage_of(rows);
+                    self.p2pqkh_book_mut()
+                        .set_look_unstored(!settled.is_empty());
                 }
                 Err(_) => {}
             }

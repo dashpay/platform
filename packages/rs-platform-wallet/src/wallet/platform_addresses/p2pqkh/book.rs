@@ -160,6 +160,8 @@ pub struct P2pqkhAddressBook {
     /// The first addresses of branches the wallet does not hold, for the next pass to look at:
     /// see [`Self::look_at`]. Not the wallet's addresses, and never stored.
     looking_at: BTreeMap<P2pqkhAddressBranch, BranchAddresses>,
+    /// Whether the store refused what the last pass settled of the looks.
+    look_unstored: bool,
 }
 
 impl PartialEq for P2pqkhAddressBook {
@@ -207,7 +209,7 @@ impl P2pqkhAddressBook {
 
     /// Whether the wallet holds one address of `branch` only to notice when the branch comes into
     /// use: a pass looked at the first addresses of the branch and found none used, and the
-    /// first of them was kept ([`Self::settle_looks`]). It is the stored record of that look,
+    /// first of them was kept ([`Self::settled_looks`]). It is the stored record of that look,
     /// so the wallet asks for its seed to look once. The balance passes cover the address, and
     /// once it is used the branch is one the wallet holds like any other.
     pub(crate) fn is_only_watched(&self, branch: &P2pqkhAddressBranch) -> bool {
@@ -246,7 +248,7 @@ impl P2pqkhAddressBook {
 
     /// Has the next pass look at `derived`, the first addresses of branches the wallet does not
     /// hold, beside the addresses it does hold. The pass settles each branch
-    /// ([`Self::settle_looks`]); until then none of them is an address of the wallet: none is
+    /// ([`Self::settled_looks`]); until then none of them is an address of the wallet: none is
     /// offered, counted or stored.
     pub(crate) fn look_at(&mut self, derived: Vec<(P2pqkhAddressSlot, P2pqkhAddressHash)>) {
         for (slot, hash) in derived {
@@ -275,47 +277,56 @@ impl P2pqkhAddressBook {
         covered
     }
 
-    /// Settles the branches `pass` looked at, and returns the ones the wallet holds from now on.
-    /// Called before [`Self::apply_pass`], which records what the pass proved of their addresses.
-    /// The caller stores every address of them, and gives them back ([`Self::look_again`]) when
-    /// the store does not take them.
+    /// The branches `pass` settled of the ones it looked at, as a book of their own that holds
+    /// what the pass proved of them. This book is not changed: the caller stores the addresses
+    /// first and then hands them to [`Self::hold_settled`], so none is the wallet's, and offered,
+    /// while a restarted wallet would not watch it.
     ///
-    /// A branch with a used address is held whole. A branch counts as unused only after a pass
-    /// that resolved every address and read the changes since its scan, and its first address
-    /// alone is then held ([`Self::is_only_watched`]); after any other pass the next one looks
-    /// again.
-    pub(crate) fn settle_looks(&mut self, pass: &P2pqkhPass) -> Vec<P2pqkhAddressBranch> {
+    /// A branch with a used address is settled whole. A branch is settled as unused only by a
+    /// pass that resolved every address and read the changes since its scan, and then with its
+    /// first address alone ([`Self::is_only_watched`]). The next pass looks at the others again.
+    pub(crate) fn settled_looks(&self, wallet_id: WalletId, pass: &P2pqkhPass) -> Self {
         let is_used = |hash: &P2pqkhAddressHash| {
             pass.seen_used.contains(hash)
                 || pass.found.get(hash).is_some_and(|funds| shows_use(*funds))
         };
         let is_resolved =
             |hash: &P2pqkhAddressHash| pass.found.contains_key(hash) || pass.absent.contains(hash);
-        let mut held = Vec::new();
-        for (branch, mut addresses) in std::mem::take(&mut self.looking_at) {
+        let mut settled = Self::default();
+        for (branch, addresses) in &self.looking_at {
             let hashes = &addresses.addresses;
+            let mut addresses = addresses.clone();
             if !hashes.right_values().any(is_used) {
                 if !(pass.complete && pass.caught_up && hashes.right_values().all(is_resolved)) {
-                    self.looking_at.insert(branch, addresses);
                     continue;
                 }
                 addresses
                     .addresses
                     .retain(|&address_index, _| address_index == 0);
             }
-            self.branches.insert(branch, addresses);
-            held.push(branch);
+            settled.branches.insert(*branch, addresses);
         }
-        held
+        settled.apply_pass(wallet_id, pass);
+        settled
     }
 
-    /// Takes `branches`, which [`Self::settle_looks`] returned, out of the wallet's again: their
-    /// addresses did not reach the store, and an address must not be offered while a restarted
-    /// wallet would not watch it. The next search derives and looks at them again.
-    pub(crate) fn look_again(&mut self, branches: &[P2pqkhAddressBranch]) {
-        for branch in branches {
-            self.branches.remove(branch);
+    /// Takes the branches of `settled` ([`Self::settled_looks`]) as the wallet's, once they are
+    /// stored. One the wallet came to hold meanwhile stays as it is.
+    pub(crate) fn hold_settled(&mut self, settled: Self) {
+        for (branch, addresses) in settled.branches {
+            self.looking_at.remove(&branch);
+            self.branches.entry(branch).or_insert(addresses);
         }
+    }
+
+    /// Whether the store refused what the last pass settled. The wallet holds none of it then,
+    /// and the next pass looks again.
+    pub(crate) fn is_look_unstored(&self) -> bool {
+        self.look_unstored
+    }
+
+    pub(crate) fn set_look_unstored(&mut self, unstored: bool) {
+        self.look_unstored = unstored;
     }
 
     /// The branches the book holds addresses of.

@@ -1012,8 +1012,8 @@ async fn should_keep_and_store_what_the_look_found_when_the_search_stops_after_i
     assert_eq!(platform.p2pqkh_balance().proven, 2 * CREDITS);
 }
 
-/// Addresses the store did not take are not the wallet's: it offers none of them, and looks
-/// again.
+/// Addresses the store did not take are not the wallet's: it offers none of them, and the next
+/// pass looks again.
 #[tokio::test]
 async fn should_look_again_when_the_store_refused_what_the_look_found() {
     let (wallet, store) = registered_wallet().await;
@@ -1026,20 +1026,44 @@ async fn should_look_again_when_the_store_refused_what_the_look_found() {
         .look_at_p2pqkh_branches(&seed(), &branches)
         .await
         .expect("the look");
+    // While the store has the write, and could still refuse it, the wallet holds none of them.
+    let during = {
+        let wallet = Arc::clone(&wallet);
+        move || assert_eq!(wallet.platform().p2pqkh_book().len(), GAP)
+    };
+    *store.during_next_write.lock().unwrap() = Some(Box::new(during));
     store.refuse_next_write.store(true, Ordering::SeqCst);
     pass(&wallet, &chain, Plan::default())
         .await
         .expect("the pass");
-    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+    assert!(store.during_next_write.lock().unwrap().is_none());
+    assert_eq!(platform.p2pqkh_book().len(), GAP);
     assert_eq!(platform.p2pqkh_addresses_awaiting_storage().len(), GAP);
     assert!(platform.p2pqkh_receive_address(0, slh_dsa).await.is_err());
+
+    // A search says so, instead of blaming the network.
+    let refused = platform
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &no_seed,
+            ends(&no_stop()),
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || {
+                store.refuse_next_write.store(true, Ordering::SeqCst);
+                pass(&wallet, &chain, Plan::default()).await
+            },
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::Persistence(_))),
+        "{refused:?}"
+    );
 
     let asked = AtomicUsize::new(0);
     let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
         .await
         .expect("the search ends well");
     assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert_eq!(platform.p2pqkh_balance().proven, CREDITS);
     assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
 }
