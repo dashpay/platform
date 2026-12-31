@@ -846,7 +846,7 @@ async fn should_not_ask_for_the_registration_fee_twice() {
     let latest = PlatformVersion::latest();
     let registration = not_raised(ContractCreate, latest);
     let fee = charged(ContractCreate, Funds::Exactly(dash_to_credits!(5.0)), 100).await;
-    let enough = Funds::Exactly(registration + registration / 2);
-    assert!(fee.total_base_fee() < enough.credits(0, 0));
-    charged(ContractCreate, enough, 100).await;
+    let enough = registration + registration / 2;
+    assert!(fee.total_base_fee() < enough);
+    charged(ContractCreate, Funds::Exactly(enough), 100).await;
 }
