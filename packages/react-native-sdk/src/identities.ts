@@ -677,7 +677,15 @@ export function registerIdentityWithFunding(
 
 /**
  * {@link registerIdentityWithFunding}, returning the new identity's id with
- * the evidence of the write's waits (one step, `identity_create`).
+ * the evidence of the write's waits (one step, `identity_create`). It is
+ * `waited`, or
+ * `absent` when its wait returned no verified result and proved reads made
+ * afterwards showed the registration: `provedByLaterRead` where a proved
+ * block holds this call's own registration, with result code 0, and
+ * `effectProvedByLaterRead` where an identity at the lock's id holds a key
+ * this call signed, which another registration the same lock paid for would
+ * leave as well: that read proves the identity, not which transition created
+ * it.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -825,7 +833,16 @@ export function resumeIdentityWithAssetLock(
  * the evidence of the write's waits (one step, `identity_create`). When an
  * earlier attempt with the lock had registered the identity, the step is
  * `absent` with `earlierResultAdopted`: this call took that identity in and
- * sent nothing.
+ * sent nothing. Otherwise it is `waited`, or
+ * `absent` when its wait returned no verified result and proved reads made
+ * afterwards showed the registration: `provedByLaterRead` where a proved
+ * block holds this call's own registration, with result code 0, and
+ * `effectProvedByLaterRead` where an identity at the lock's id holds a key
+ * this call signed, which another registration the same lock paid for would
+ * leave as well: that read proves the identity, not which transition created
+ * it. A call that signs an open registration again names
+ * `effectProvedByLaterRead` for a proved block too: that block can hold an
+ * attempt an earlier call sent.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1278,8 +1295,10 @@ export function transferCredits(
  * {@link transferCredits}, resolving with the evidence of the transfer's
  * waits (one step, `identity_credit_transfer`), or why the call handed out
  * none. Resolving at all means the transfer succeeded. The step is `absent`
- * with `provedByLaterRead` when the wait returned no verified result and
- * proved reads then showed the transfer executed.
+ * with `provedByLaterRead` when the wait returned no verified result and a
+ * proved block was then found holding this call's own transfer, with result
+ * code 0. That is its only later-read reason: only such a block shows that a
+ * transfer executed.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1330,7 +1349,11 @@ export function transferCreditsToAddresses(
 /**
  * {@link transferCreditsToAddresses}, returning the identity's remaining
  * balance with the evidence of the write's waits (one step,
- * `identity_credit_transfer_to_addresses`).
+ * `identity_credit_transfer_to_addresses`). It is `waited`, or `absent` with
+ * `provedByLaterRead` when the wait returned no verified result and a proved
+ * block was then found holding this call's own transfer, with result code 0.
+ * That is its only later-read reason: only such a block shows that a transfer
+ * executed.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1373,9 +1396,13 @@ export function withdrawCredits(
 /**
  * {@link withdrawCredits}, resolving with the evidence of the withdrawal's
  * waits (one step, `identity_credit_withdrawal`), or why the call handed out
- * none. Resolving at all means the withdrawal succeeded. The step is
- * `absent` with `provedByLaterRead` when the wait returned no verified result
- * and proved reads then showed the withdrawal executed.
+ * none. Resolving at all means the withdrawal succeeded. When the wait
+ * returned no verified result, the step is `absent` with what proved reads
+ * then showed: `provedByLaterRead` where a proved block holds this call's own
+ * withdrawal, with result code 0, and `effectProvedByLaterRead` where the
+ * nonce it signed is used and Platform stores a withdrawal document with its
+ * amount and script, which another withdrawal signed with the same nonce and
+ * the same terms would leave as well.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

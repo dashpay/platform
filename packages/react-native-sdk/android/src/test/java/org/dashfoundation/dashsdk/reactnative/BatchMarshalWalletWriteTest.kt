@@ -154,6 +154,10 @@ class BatchMarshalWalletWriteTest {
         "provedByLaterRead" to available(
             StepEvidence(WriteStep.IdentityCreditWithdrawal, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
         ),
+        // A withdrawal proved by its effect alone: its nonce used and its withdrawal document stored.
+        "effectProvedByLaterRead" to available(
+            StepEvidence(WriteStep.IdentityCreditWithdrawal, StepWait.Absent(AbsentWait.EffectProvedByLaterRead)),
+        ),
         "unknownStepAndReason" to available(
             StepEvidence(
                 WriteStep.named("identity_later_step"),
@@ -216,11 +220,12 @@ class BatchMarshalWalletWriteTest {
                 ),
             ),
         ),
-        // A create from the pool whose wait returned nothing; proved reads later found the identity.
-        "identityCreatedFromPoolProvedLater" to available(
+        // A create from the pool whose wait returned nothing; proved reads later found the identity, not
+        // which transition created it.
+        "identityCreatedFromPoolEffectProvedLater" to available(
             StepEvidence(
                 WriteStep.named("identity_create_from_shielded_pool"),
-                StepWait.Absent(AbsentWait.ProvedByLaterRead),
+                StepWait.Absent(AbsentWait.EffectProvedByLaterRead),
             ),
         ),
         // A seed pool run of three batches: three steps of one name, in the order they were sent.
@@ -249,8 +254,8 @@ class BatchMarshalWalletWriteTest {
             ),
         ),
         // A drain refused as spending a consumed lock, whose lock a proved read then showed consumed.
-        "drainLockProvedLater" to available(
-            StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
+        "drainLockEffectProvedLater" to available(
+            StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.EffectProvedByLaterRead)),
         ),
         // A DashPay send whose request a proved read of the same call found on Platform.
         "contactRequestAdopted" to available(
@@ -267,8 +272,8 @@ class BatchMarshalWalletWriteTest {
             ),
         ),
         // A claim whose identity a proved read found after a submission of this call with no known result.
-        "invitationClaimProvedLater" to available(
-            StepEvidence(WriteStep.IdentityCreate, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
+        "invitationClaimEffectProvedLater" to available(
+            StepEvidence(WriteStep.IdentityCreate, StepWait.Absent(AbsentWait.EffectProvedByLaterRead)),
         ),
         // A private contact request paid from the shielded pool: the spent note's nullifier was absent at the block before.
         "privateContactRequestPaid" to available(

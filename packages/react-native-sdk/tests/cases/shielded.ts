@@ -19,9 +19,9 @@ const [seedBatch] = (written('shield_from_asset_lock') as Extract<WalletWriteEvi
 const seeded: WalletWriteEvidenceResult = { kind: 'available', steps: [seedBatch, { ...seedBatch }] };
 
 /** A resume of a drain's lock refused as consumed, whose lock a proved read then showed consumed. */
-const lockProvedLater: WalletWriteEvidenceResult = {
+const lockEffectProvedLater: WalletWriteEvidenceResult = {
   kind: 'available',
-  steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
 };
 
 const outcome = {
@@ -188,7 +188,10 @@ export const cases: ForwardCase[] = [
     const proved: WalletWriteEvidenceResult = {
       kind: 'available',
       steps: [
-        { step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } },
+        {
+          step: 'identity_create_from_shielded_pool',
+          wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } },
+        },
       ],
     };
     return forward(
@@ -257,7 +260,7 @@ export const cases: ForwardCase[] = [
       [M, args],
       'shieldedResumeFundFromAssetLockWithWaitResult',
       [M, args],
-      lockProvedLater,
+      lockEffectProvedLater,
     );
   })(),
   forward('shieldedAssetLocks', [M, W], 'shieldedAssetLocks', [M, W], [lock]),

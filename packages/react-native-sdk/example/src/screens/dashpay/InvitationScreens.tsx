@@ -412,7 +412,7 @@ export function ClaimInvitationScreen() {
 
       <Action
         call="claimInvitationWithWaitResult"
-        note="The same claim with the link, the keys and the time above, returning the new identity's id as value beside the evidence of its wait (one step, identity_create). A claim the wallet adopted has it absent: earlierResultAdopted (an earlier claim created the identity) or provedByLaterRead (found after a submission of this call with no known result; which transition created it is not shown). Press one of the two. A maybeSent rejection may have claimed it: read the claim status before claiming again."
+        note="The same claim with the link, the keys and the time above, returning the new identity's id as value beside the evidence of its wait (one step, identity_create). A claim the wallet adopted has it absent: earlierResultAdopted (an earlier claim created the identity) or effectProvedByLaterRead (found after a submission of this call with no known result; which transition created it is not shown). Press one of the two. A maybeSent rejection may have claimed it: read the claim status before claiming again."
         run={() => {
           const args = claimArgs();
           return withPrepared(own, setPrepared, () => claimInvitationWithWaitResult(managerId, walletId, args));

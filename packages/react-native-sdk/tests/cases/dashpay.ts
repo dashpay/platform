@@ -152,9 +152,9 @@ const adoptedRequest: WalletWriteEvidenceResult = {
 const noSteps: WalletWriteEvidenceResult = { kind: 'available', steps: [] };
 
 /** A claim whose identity a proved read found after a submission of the same call with no known result. */
-const claimProvedLater: WalletWriteEvidenceResult = {
+const claimEffectProvedLater: WalletWriteEvidenceResult = {
   kind: 'available',
-  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
 };
 
 /** The calls of `dashpay.ts`, over the native module `DashSdkDashPay`. */
@@ -530,7 +530,7 @@ export const cases: ForwardCase[] = [
     [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
     'claimInvitationWithWaitResult',
     [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
-    { value: C, evidence: claimProvedLater },
+    { value: C, evidence: claimEffectProvedLater },
   ),
   forward(
     'reclaimInvitationAsTopUp',

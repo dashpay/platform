@@ -668,7 +668,12 @@ export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentit
 /**
  * {@link shieldFromIdentity}, returning the identity's proven balance after
  * the debit with the evidence of the shield's wait (one step,
- * `shield_from_identity`, always `waited`). A shield spends no notes. A
+ * `shield_from_identity`). It is `waited`, or, when the wait returned no
+ * verified result, `absent` with what proved reads then showed:
+ * `provedByLaterRead` where a proved block holds this call's own shield, with
+ * result code 0, and `effectProvedByLaterRead` where the nonce it signed is
+ * used and the pool records the nullifiers of its bundle as spent, which shows
+ * the effect and not which transition caused it. A shield spends no notes. A
  * rejection with `delivery: 'maybeSent'` may still execute and leaves the
  * identity's debit to reconcile, which a sync may not do: read
  * {@link shieldedIdentityDebitRecoveryRecords} before shielding again.

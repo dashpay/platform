@@ -1005,19 +1005,19 @@ if (evidence.kind === 'available') {
 
 | Call | Resolves with | Its step | When the step is `absent`, today |
 |---|---|---|---|
-| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | never |
+| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` | never |
-| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted`, `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
 | `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
 | `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
 | `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
 | `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` | never |
-| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` |
-| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | never |
-| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` |
+| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` only |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | `provedByLaterRead` only |
+| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
-| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted`, `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `tokenTransferWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_transfer` | never |
 | `tokenMintWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_mint` | never |
 | `tokenBurnWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_burn` | never |
@@ -1070,15 +1070,15 @@ if (evidence.kind === 'available') {
 | `approveContractTeamActionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
 | `sendShieldedTipWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
 | `shieldedTransferWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
-| `shieldFromIdentityWithWaitResult` (`core.ts`) | `WalletWriteResult<Credits>` | `shield_from_identity` | never |
+| `shieldFromIdentityWithWaitResult` (`core.ts`) | `WalletWriteResult<Credits>` | `shield_from_identity` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `shieldedUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `unshield` | never |
 | `shieldedWithdrawWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shielded_withdrawal` | never |
 | `shieldedIdentityTopUpFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `identity_top_up_from_shielded_pool` | never |
-| `shieldedIdentityCreateFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteResult<IdentityId>` | `identity_create_from_shielded_pool` | `provedByLaterRead` when its wait returned nothing and proved reads found an identity at its id holding every submitted key (see below) |
+| `shieldedIdentityCreateFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteResult<IdentityId>` | `identity_create_from_shielded_pool` | `effectProvedByLaterRead` when its wait returned nothing and proved reads found an identity at its id holding every submitted key (see below) |
 | `shieldedFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | never |
-| `shieldedResumeFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | for a drain's lock: `earlierResultAdopted` or `provedByLaterRead` (see below) |
+| `shieldedResumeFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | for a drain's lock: `earlierResultAdopted` or `effectProvedByLaterRead` (see below) |
 | `seedShieldedPoolNotesWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock`, one per batch, in the order they were sent; none when the pool was at its target | never |
-| `shieldedFundFromWalletDrainWithWaitResult` (`shielded.ts`) | `WalletDrainWithEvidence` | `shield_from_asset_lock` | `earlierResultAdopted` or `provedByLaterRead` (see below) |
+| `shieldedFundFromWalletDrainWithWaitResult` (`shielded.ts`) | `WalletDrainWithEvidence` | `shield_from_asset_lock` | `earlierResultAdopted` or `effectProvedByLaterRead` (see below) |
 | `shieldedTokenTransferWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_shielded_transfer_with_shielded_fee` | never |
 | `shieldedTokenUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_unshield_with_shielded_fee` | never |
 | `shieldedTokenPurchaseFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_purchase_from_shielded_pool` | never |
@@ -1095,7 +1095,7 @@ if (evidence.kind === 'available') {
 | `setContactInfoWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<ContactInfoPublishOutcome>` | `dashpay_contact_info_create` or `dashpay_contact_info_replace`; none when it published nothing | never |
 | `createProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_create` | never |
 | `updateProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_replace` | never |
-| `claimInvitationWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` or `provedByLaterRead` for a claim the wallet adopted (see below) |
+| `claimInvitationWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` or `effectProvedByLaterRead` for a claim the wallet adopted (see below) |
 | `sendPrivateContactRequestWithWaitResult` (`core.ts`) | `WalletWriteResult<ContactRequestResult>` | `dashpay_private_contact_request` for a request it paid for; `dashpay_contact_request` or none when it paid for nothing (see below) | `earlierResultAdopted` for a public request this call found on Platform with a proved read (see below) |
 | `acceptPrivateContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<AcceptedContactRequest>` | `dashpay_private_contact_request` for a reply it paid for; `dashpay_contact_request` or none when it paid for nothing | as `sendPrivateContactRequestWithWaitResult` |
 | `sendKeyExchangeContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<KeyExchangeRequestOutcome>` | `dashpay_key_exchange_contact_request` for `sent`; none for `alreadySent` | never |
@@ -1174,44 +1174,69 @@ payment was submitted and its wait came back. After that wait the wallet
 marks the notes spent; they stay reserved until a later shielded sync
 settles them only where the confirmed activity row did not reach the host or
 the local spent-state update failed. None of these writes gives
-`provedByLaterRead`.
+`provedByLaterRead` or `effectProvedByLaterRead`.
+
+Two reasons say that this call sent the transition, its wait returned no
+verified result, and proved reads made afterwards showed that it landed.
+They differ in what the read pins. `provedByLaterRead` is the strong one: a
+proved block holds exactly the transition this call sent, with result code
+0, so it executed and no other transition can be meant.
+`effectProvedByLaterRead` says less: the reads show the state the
+transition writes, and cannot tell this call's transition from another that
+writes the same state, such as another device with the same seed or an
+earlier attempt. A write gives the one its landing was shown by:
+
+- A credit transfer, between identities or to Platform addresses:
+  `provedByLaterRead` only, as only a proved block that holds the transfer
+  shows it executed.
+- A credit withdrawal: `provedByLaterRead` for the block, or
+  `effectProvedByLaterRead` where the nonce it signed is used and Platform
+  stores a withdrawal document with its amount and script.
+- A shield from an identity: `provedByLaterRead` for the block, or
+  `effectProvedByLaterRead` where the nonce it signed is used and the pool
+  records the nullifiers of its bundle as spent.
+- An identity registration paid by an asset lock (the registration, its
+  resume and the reclaim of an invitation as a new identity):
+  `provedByLaterRead` for the block, or `effectProvedByLaterRead` where an
+  identity at the lock's id holds a key this call signed, which another
+  registration the same lock paid for would leave as well. A resume or a
+  reclaim that signed an open registration again gives
+  `effectProvedByLaterRead` for a proved block too: that block can hold an
+  attempt an earlier call sent. A registration paid by a new lock never
+  adopts an earlier one.
+- The identity create from the shielded pool, the wallet drain and the
+  resume of a drain's lock, and the invitation claim:
+  `effectProvedByLaterRead` only (below).
 
 An invitation claim the wallet adopted (Platform refused this claim because
 the voucher is spent, and a proved read found, at the invitation's id, an
 identity carrying exactly the keys submitted) gives its `identity_create`
 step `absent`: `earlierResultAdopted` where this call's one submission was
-refused outright, `provedByLaterRead` where the refusal came after a
+refused outright, `effectProvedByLaterRead` where the refusal came after a
 submission of this call whose result is not known. Either read shows that
 such an identity exists, not which transition created it, so with
-`provedByLaterRead` the identity may still be an earlier call's. Whether that
-case gets a reason of its own is the same open decision
-([#8218](https://github.com/dashpay/platform/issues/8218)); read the reason
-as it comes. A resumed top-up never takes over an earlier result: when its lock was
+`effectProvedByLaterRead` the identity may still be an earlier call's. A
+resumed top-up never takes over an earlier result: when its lock was
 already used, the wallet refuses the resume before sending anything
 (`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
 `maybeSent`, as an earlier attempt may have paid: do not top up again.
 
 An identity create from the shielded pool gives its step `absent` with
-`provedByLaterRead` when its wait returned nothing and proved reads then
+`effectProvedByLaterRead` when its wait returned nothing and proved reads then
 found an identity at the id the create derives holding every submitted key.
 That read does not show which transition created the identity: the id
 commits to the spent notes, so another device with the same seed spending the
-same notes for the same keys makes the same identity. Whether that case gets
-a reason of its own is an open decision
-([#8218](https://github.com/dashpay/platform/issues/8218)); read the reason as
-it comes.
+same notes for the same keys makes the same identity.
 
 A wallet drain, or a resume of a drain's lock, can complete with no wait of
 this call, and its `shield_from_asset_lock` step is then `absent`.
 `earlierResultAdopted`: before anything was priced, proved or sent, Platform
 proved the drain's lock consumed by an earlier attempt; this call sent
-nothing. `provedByLaterRead`: this call submitted the shield, a node refused
-it as spending a lock that is already consumed, and a proved read made
-afterwards showed the lock consumed. That read proves the lock is consumed;
-it does not say which submission consumed it, this call's or an earlier
-attempt's. Whether this case gets a reason of its own is the same open
-decision ([#8218](https://github.com/dashpay/platform/issues/8218)); read the
-reason as it comes.
+nothing. `effectProvedByLaterRead`: this call submitted the shield, a node
+refused it as spending a lock that is already consumed, and a proved read
+made afterwards showed the lock consumed. That read proves the lock is
+consumed; it does not say which submission consumed it, this call's or an
+earlier attempt's.
 
 A token pool write carries the wait of its one transition as it came. A
 resolved promise means the write was submitted and its wait came back, not
@@ -1381,7 +1406,8 @@ How to read a wallet write's result:
   asset lock) or `effectProvedByLaterRead` (this call's wait returned no
   verified result, and proved reads then showed the state its transition
   writes, not which transition wrote it: a withdrawal, a shield from an
-  identity or a registration whose effect was read, an identity create from
+  identity or a registration whose effect was read (or, for a registration
+  signed again, whose block was found), an identity create from
   the shielded pool, a drain refused as spending a consumed lock, or a claim
   whose identity a read found after a submission of this call whose result
   is not known). A step name or a reason this version
