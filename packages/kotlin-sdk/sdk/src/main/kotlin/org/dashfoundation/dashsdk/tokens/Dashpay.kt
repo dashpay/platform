@@ -1516,7 +1516,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before writing
      * again. A panic in the native call comes back as
      * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
-     * (maybe sent, not retryable): read the contact's details before writing them again.
+     * (maybe sent, not retryable). Run a DashPay sync and read the contact before deciding to save
+     * again, and do not take matching details alone as proof that the document was published: the
+     * wallet stores the edit locally before it sends and keeps it when the send fails, and a sync
+     * applies only documents it could fetch and decrypt.
      */
     @Suppress("LongParameterList")
     suspend fun setContactInfoWithWaitResult(

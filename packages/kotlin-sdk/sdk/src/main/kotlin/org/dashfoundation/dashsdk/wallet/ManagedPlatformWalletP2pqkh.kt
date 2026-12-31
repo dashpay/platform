@@ -377,7 +377,10 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
  * [withdrawWithP2pqkh] within a fee limit, with the evidence of its wait beside the updated
  * balances: the same call, refusing, failing and succeeding exactly as it does. Its one step,
  * [WriteStep.AddressCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.AddressCreditWithdrawal],
- * always holds what the wait established: this write gives no absent reason. The evidence form of
+ * holds what the wait established, or, when the wait returned no verified result,
+ * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+ * a proved block made afterwards holds this call's own withdrawal, with result code 0. Only such a
+ * block shows it executed, so this write gives no other absent reason. The evidence form of
  * Swift's `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
  *
  * A returned result means the withdrawal succeeded. A thrown error is the plain form's, and does

@@ -250,27 +250,28 @@ class ShieldedWritesWaitResultTest {
     }
 
     /**
-     * The identity create's step may be absent with `proved_by_later_read`: proved reads found an
-     * identity at the derived id holding every submitted key. Kotlin reads that reason as the
-     * wallet writes it; a reason it does not know reads as [AbsentWait.Other].
+     * The identity create's step may be absent with `effect_proved_by_later_read`: proved reads found
+     * an identity at the derived id holding every submitted key, which another create with the same
+     * keys would also leave. Kotlin reads that reason as the wallet writes it; a reason it does not
+     * know reads as [AbsentWait.Other].
      */
     @Test
     fun `should read the identity create's absent wait as the wallet writes it`() {
         val proved = walletWriteEvidenceOf(
             """{"steps":[{"step":"identity_create_from_shielded_pool","wait_result":null,""" +
-                """"absent":{"type":"proved_by_later_read","tag":1}}]}""",
+                """"absent":{"type":"effect_proved_by_later_read","tag":2}}]}""",
         )
         assertEquals(
             WalletWriteEvidenceResult.Available(
                 WalletWriteEvidence(
-                    listOf(StepEvidence(WriteStep.IdentityCreateFromShieldedPool, StepWait.Absent(AbsentWait.ProvedByLaterRead))),
+                    listOf(StepEvidence(WriteStep.IdentityCreateFromShieldedPool, StepWait.Absent(AbsentWait.EffectProvedByLaterRead))),
                 ),
             ),
             proved,
         )
         val unknown = walletWriteEvidenceOf(
             """{"steps":[{"step":"identity_create_from_shielded_pool","wait_result":null,""" +
-                """"absent":{"type":"an_identity_with_these_keys_exists","tag":2}}]}""",
+                """"absent":{"type":"an_identity_with_these_keys_exists","tag":3}}]}""",
         )
         val wait = (unknown as WalletWriteEvidenceResult.Available).evidence.steps.single().wait
         assertEquals(AbsentWait.Other::class, ((wait as StepWait.Absent).reason)::class)

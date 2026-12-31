@@ -420,6 +420,7 @@ internal object BatchMarshal {
     private fun absentWait(reason: AbsentWait): Map<String, Any?> = when (reason) {
         AbsentWait.EarlierResultAdopted -> mapOf("type" to "earlierResultAdopted")
         AbsentWait.ProvedByLaterRead -> mapOf("type" to "provedByLaterRead")
+        AbsentWait.EffectProvedByLaterRead -> mapOf("type" to "effectProvedByLaterRead")
         is AbsentWait.Other -> other(reason.tag, reason.payload)
     }
 

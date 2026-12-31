@@ -165,6 +165,7 @@ internal object BatchJson {
     private fun JsonObject.absentWait(): AbsentWait = when (val id = kind) {
         0 to "earlier_result_adopted" -> AbsentWait.EarlierResultAdopted
         1 to "proved_by_later_read" -> AbsentWait.ProvedByLaterRead
+        2 to "effect_proved_by_later_read" -> AbsentWait.EffectProvedByLaterRead
         else -> AbsentWait.Other(id.first, this)
     }
 

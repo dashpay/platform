@@ -113,8 +113,13 @@ suspend fun PlatformWalletManager.shieldedShieldWithP2pqkh(
 /**
  * [shieldedShieldWithP2pqkh] within the fee limit [maxFeeCredits], with the evidence of its
  * wait: the same call, refusing, failing and succeeding exactly as it does. Its one step,
- * [WriteStep.Shield][org.dashfoundation.dashsdk.batch.WriteStep.Shield], holds what the wait
- * established. The limit is required here: the evidence form of the shield without one waits on
+ * [WriteStep.Shield][org.dashfoundation.dashsdk.batch.WriteStep.Shield], holds what the wait established, or, when the wait
+ * returned no verified result, names what the proved reads made afterwards showed:
+ * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: a proved block holds this call's own shield, with result code 0;
+ * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: only its effect was read, the nonces it signed used and the pool recording every
+ *   nullifier of its bundle as spent.
+ *
+ * The limit is required here: the evidence form of the shield without one waits on
  * the bridging rule, as the reference Swift app always passes a limit. The evidence form of
  * Swift's
  * `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:maxFeeCredits:addressSigner:storage:)`.

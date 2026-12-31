@@ -284,12 +284,12 @@ class IdentityCreditsWaitResultTest {
                     gate = gate,
                     coreTopUpNative = CoreTopUpNativeCall { _, _, _, _, _, out ->
                         twin.block()
-                        out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                        out?.set(0, WalletWriteEvidenceFixtures.WAITED)
                         100L
                     },
                 ).topUpFromCoreWithWaitResult(1, id, 50_000, 0, 3)
             }
-            assertEquals(WalletWriteResult(100L, WalletWriteEvidenceFixtures.provedLater), result)
+            assertEquals(WalletWriteResult(100L, WalletWriteEvidenceFixtures.waited), result)
 
             val plain = BlockingNative()
             assertEquals(
