@@ -2,6 +2,7 @@
 //! as a pending operation: the two calls a host makes, what tells the shield's own outcome, and
 //! the write of that outcome.
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{ShieldedNullifierStatuses, ShieldedNullifiersQuery};
 use dpp::prelude::IdentityNonce;
