@@ -163,6 +163,7 @@ internal object PlatformResults {
         "effectiveVersion" to info.effectiveVersion.toDouble(),
         "maximumSupportedVersion" to info.maximumSupportedVersion.toDouble(),
         "newerProtocolAvailable" to info.newerProtocolAvailable,
+        "zeroPriceIsFree" to info.zeroPriceIsFree,
     )
 
     /** `DataStatistics`: each count a decimal string, as on iOS. */

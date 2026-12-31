@@ -54,6 +54,12 @@ export interface ProtocolVersionInfo {
   maximumSupportedVersion: number;
   /** Whether the network runs a version newer than this build supports. */
   newerProtocolAvailable: boolean;
+  /**
+   * Whether the verified network carries out a purchase at a price of 0, which
+   * makes a document or token priced at 0 free to anyone who may buy it, for the
+   * fees alone; `null` before any proved read.
+   */
+  zeroPriceIsFree: boolean | null;
 }
 
 /** Arguments of {@link getEpochsInfo} and {@link getFinalizedEpochInfos}. */

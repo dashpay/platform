@@ -23,4 +23,16 @@ class ProtocolVersionInfoTest {
 
         assertEquals(ProtocolVersionInfo(null, 12, 12, true), info)
     }
+
+    @Test
+    fun `should read whether a price of 0 is free, and not knowing as null`() {
+        for ((text, expected) in listOf("true" to true, "false" to false, "null" to null)) {
+            val info = ProtocolVersionInfo.fromJson(
+                """{"verifiedVersion":16,"effectiveVersion":16,"maximumSupportedVersion":16,""" +
+                    """"newerProtocolAvailable":false,"zeroPriceIsFree":$text}""",
+            )
+
+            assertEquals(expected, info.zeroPriceIsFree)
+        }
+    }
 }

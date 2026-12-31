@@ -93,6 +93,26 @@ pub struct ProtocolVersionInfo {
     pub newer_protocol_available: bool,
 }
 
+impl ProtocolVersionInfo {
+    /// Whether the network carries out a purchase at a price of 0: what is priced at 0, a
+    /// document or a token, is then free to anyone who may buy it, for the fees alone.
+    ///
+    /// Judged by the verified version, not by the one this SDK builds with: the network
+    /// decides what becomes of a purchase, and an SDK pinned below it can still send one.
+    /// A version newer than this build knows carries it out. `None` before any verified
+    /// answer, so not knowing never reads as either answer.
+    pub fn zero_price_is_free(&self) -> Option<bool> {
+        self.verified_version.map(|version| {
+            // Generation 0 fails to estimate the removal of 0 credits from the buyer, so the
+            // purchase ends in an internal error (protocol version 16, note 60).
+            PlatformVersion::get(version).map_or(true, |platform_version| {
+                let update = &platform_version.drive.methods.identity.update;
+                update.remove_from_identity_balance >= 1
+            })
+        })
+    }
+}
+
 /// Metadata needed to select the rules for interpreting a proved response.
 /// Reading it does not authenticate it or update the SDK's stored version.
 pub trait ProofResponseMetadata {
@@ -3158,6 +3178,27 @@ pub(crate) mod test {
         assert!(info.newer_protocol_available);
         sdk.record_verified_protocol_version(version.protocol_version);
         assert_eq!(sdk.protocol_version_info(), info);
+    }
+
+    #[test]
+    fn should_say_from_the_verified_version_whether_a_price_of_0_is_free() {
+        let latest = super::PlatformVersion::latest().protocol_version;
+        let free = |verified_version, effective_version| {
+            super::ProtocolVersionInfo {
+                verified_version,
+                effective_version,
+                maximum_supported_version: latest,
+                newer_protocol_available: false,
+            }
+            .zero_price_is_free()
+        };
+
+        assert_eq!(free(None, latest), None, "nothing verified yet");
+        assert_eq!(free(Some(15), 15), Some(false));
+        assert_eq!(free(Some(16), 16), Some(true));
+        assert_eq!(free(Some(15), 16), Some(false), "the network decides");
+        assert_eq!(free(Some(16), 15), Some(true), "the network decides");
+        assert_eq!(free(Some(latest + 1), latest), Some(true), "a newer one");
     }
 
     #[test]

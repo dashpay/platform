@@ -427,12 +427,21 @@ export interface TransferDocumentArgs extends DocumentRef {
 /** Arguments of {@link setDocumentPrice}. */
 export interface SetDocumentPriceArgs extends DocumentRef {
   ownerIdentityId: IdentityId;
+  /**
+   * `"0"` does not take the document off sale: from protocol version 16 anyone
+   * who may buy it can then take it for the fees alone. A transfer to its
+   * current owner removes the price.
+   */
   price: Credits;
 }
 
 /** Arguments of {@link purchaseDocument}. */
 export interface PurchaseDocumentArgs extends DocumentRef {
   purchaserId: IdentityId;
+  /**
+   * The document's own price. `"0"` buys one priced at 0, for the fees alone,
+   * where `zeroPriceIsFree` of `protocolVersionInfo` is `true`.
+   */
   price: Credits;
 }
 

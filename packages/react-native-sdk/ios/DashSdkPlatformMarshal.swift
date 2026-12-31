@@ -97,6 +97,7 @@ enum DashSdkPlatformMarshal {
             "effectiveVersion": NSNumber(value: info.effectiveVersion),
             "maximumSupportedVersion": NSNumber(value: info.maximumSupportedVersion),
             "newerProtocolAvailable": info.newerProtocolAvailable,
+            "zeroPriceIsFree": orNull(info.zeroPriceIsFree),
         ]
     }
 
