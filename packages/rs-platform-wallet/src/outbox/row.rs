@@ -1321,6 +1321,33 @@ mod body_tests {
         assert_eq!(operation.attempts[0].dispatch, DispatchState::MaybeSent);
     }
 
+    /// The last byte of the body is the delivery of its attempt. A build that does not know the
+    /// value there holds the record as one it cannot read, still open.
+    #[test]
+    fn should_read_every_delivery_a_version_3_body_can_hold() {
+        let read = |tag: u8| {
+            let mut body = version_3_body();
+            *body.last_mut().expect("a byte") = tag;
+            let record = RawRecord::decode(&body).expect("a version 3 body");
+            assert!(record.is_open());
+            assert_eq!(record.encode(), body);
+            record
+                .read()
+                .map(|operation| operation.attempts[0].dispatch)
+        };
+
+        for (tag, delivery) in [
+            (0, DispatchState::NotYet),
+            (1, DispatchState::MaybeSent),
+            (2, DispatchState::Admitted),
+            (3, DispatchState::Refused),
+        ] {
+            assert_eq!(read(tag), Some(delivery));
+            assert_eq!(delivery.tag(), tag);
+        }
+        assert_eq!(read(4), None);
+    }
+
     /// The body's own version picks its decoder, not the version this build
     /// writes: with a decoder of another layout beside it, a version 3 body
     /// reads as before, and so does a body of that layout.

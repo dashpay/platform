@@ -34,13 +34,25 @@
 //! user.
 //!
 //! A registration that a node refuses for its proof is signed again in the
-//! same record, so one call may ask the signers more than once: at once with
-//! a ChainLock proof in place of an InstantSend one, and every 30 seconds,
-//! for up to 210 seconds in one call, while Platform does not know the Core
-//! height of the ChainLock proof. A resume of the lock signs the open
-//! registration again too, when the wallet has stopped sending it or no node
+//! same record, so one call may ask the signers more than once:
+//!
+//! - with a ChainLock proof in place of an InstantSend one. The call waits
+//!   for the ChainLock without a bound, and giving up on the registration
+//!   (`platform_wallet_manager_abandon_pending_operation`) does not end that
+//!   wait: the call then sends nothing more, and returns once the ChainLock
+//!   is there.
+//! - every 30 seconds, for up to 210 seconds in one call, while Platform
+//!   does not know the Core height of the ChainLock proof. Only these waits
+//!   are bounded.
+//!
+//! A resume of the lock signs the open registration again too, when a node
+//! refused it so, when the wallet has stopped sending it, or while no node
 //! is known to have taken its InstantSend proof. It then registers at the
-//! slot and with the keys of that registration, whatever slot the call names.
+//! slot and with the keys of that registration, whatever slot the call
+//! names. An open registration takes no more than 16 attempts, all at the
+//! protocol version of the first one. After that only its outcome ends it,
+//! or the user, who gives up on it: a resume then registers from the lock
+//! in a new record.
 //!
 //! Besides its own errors a registration, resumed or new, answers:
 //!
@@ -383,7 +395,9 @@ unsafe fn register_identity_from(
 ///   not sent, not retryable, the lock stays tracked; resume it with its
 ///   recorded slot. An invitation lock reclaimed with
 ///   `consume_invitation_voucher` registers at any free slot. Such a resume
-///   returned `ErrorAssetLockFundingMismatch` (25) before.
+///   returned `ErrorAssetLockFundingMismatch` (25) before. Not refused so is
+///   a resume that signs an open registration of this lock again: that one
+///   keeps its own slot and keys.
 /// - keys that are not all the keys the wallet derives from its seed at
 ///   `identity_index` for their key ids and types, with
 ///   `ErrorIdentityKeysNotDerivedAtSlot` (115): not retryable, the lock

@@ -393,6 +393,10 @@ pub(crate) struct Outbox {
     /// One lock per operation a call is signing attempts of
     /// ([`Self::try_attempts_turn`]).
     attempting: OperationLocks,
+    /// One lock per operation a further attempt of which is being sent
+    /// ([`Self::is_sending_further`]). Taken under `changing`, with the
+    /// attempt it is for.
+    sending_further: OperationLocks,
     /// One turn per request that is being prepared: one call for it at a time
     /// looks at the earlier operations and records its own ([`Self::admit`]).
     turns: Turns,
@@ -422,6 +426,7 @@ impl Outbox {
             stage_hook: Mutex::new(None),
             resolving: OperationLocks::default(),
             attempting: OperationLocks::default(),
+            sending_further: OperationLocks::default(),
             turns: Turns::default(),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
@@ -678,6 +683,21 @@ impl Outbox {
     /// It is held over waits without a bound, so nothing waits for it.
     pub(crate) fn try_attempts_turn(&self, id: OperationId) -> Option<OwnedMutexGuard<()>> {
         self.attempting.of(id).try_lock_owned().ok()
+    }
+
+    /// Whether a further attempt of the operation `id` is being sent: from
+    /// its record until its send is over.
+    ///
+    /// Nothing waits for it. A rebroadcast that finds it so sends nothing and
+    /// counts nothing, so the bytes stay due, and the next look at the
+    /// operation sends them. Beside that send it could have a node hold bytes
+    /// that the send is then told of as refused.
+    ///
+    /// Asked under [`Self::changing`], as the lock is taken under it: a
+    /// rebroadcast either counts its send of the attempt before, or finds the
+    /// further one.
+    fn is_sending_further(&self, id: OperationId) -> bool {
+        self.sending_further.of(id).try_lock().is_err()
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle
@@ -974,7 +994,7 @@ impl Outbox {
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash,
@@ -983,7 +1003,7 @@ impl Outbox {
                 })
             }
             Ok(BroadcastDelivery::MaybeDelivered(error)) => {
-                self.note_delivery(id, DispatchState::MaybeSent);
+                self.note_delivery(id, &hash, DispatchState::MaybeSent);
                 Ok(Sent {
                     id,
                     hash,
@@ -1078,7 +1098,7 @@ impl Outbox {
             NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
             NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
         })?;
-        {
+        let _sending = {
             // A rebroadcast reads the latest attempt and counts its send as
             // one step under this lock; the attempt list must not grow in
             // between, or the send of one attempt is counted on another.
@@ -1086,28 +1106,17 @@ impl Outbox {
             self.store
                 .record_attempt(id, submission.attempt(version))
                 .map_err(FurtherAttemptError::Store)?;
-        }
+            // `None` while another further attempt is still being sent: its
+            // own hold keeps rebroadcasts away for as long.
+            self.sending_further.of(id).try_lock_owned().ok()
+        };
         self.reached(Stage::BytesStored);
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.
-        if let Err(refused) = self.store.note_delivery(id, DispatchState::MaybeSent) {
-            // What is noted of a delivery is noted of the latest attempt, so
-            // an earlier send that ended just now may have noted its own
-            // admission on this one; noting less is then refused. The
-            // attempt is marked as sent all the same, and it is dispatched.
-            let marked = matches!(refused, OutboxStoreError::NotAllowed { .. })
-                && self.store.get(id).ok().flatten().is_some_and(|record| {
-                    record.state == OperationState::Dispatched
-                        && record.attempts.last().is_some_and(|latest| {
-                            latest.hash == submission.hash
-                                && latest.dispatch != DispatchState::NotYet
-                        })
-                });
-            if !marked {
-                return Err(FurtherAttemptError::Store(refused));
-            }
-        }
+        self.store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .map_err(FurtherAttemptError::Store)?;
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 
@@ -1136,7 +1145,7 @@ impl Outbox {
         match delivery {
             BroadcastDelivery::Admitted => {
                 self.reached(Stage::Dispatched);
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &submission.hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash: submission.hash,
@@ -1209,16 +1218,33 @@ impl Outbox {
                 latest.hash == *hash
                     && match latest.dispatch {
                         DispatchState::MaybeSent => true,
-                        DispatchState::NotYet | DispatchState::Admitted => false,
+                        DispatchState::NotYet
+                        | DispatchState::Admitted
+                        | DispatchState::Refused => false,
                     }
             });
         sent_by_this_send_only.then_some(refusal)
     }
 
-    /// Note what the dispatches proved. The record is already marked
-    /// dispatched, which is what a restart needs; this only refines it.
-    fn note_delivery(&self, id: OperationId, dispatch: DispatchState) {
-        if let Err(error) = self.store.note_delivery(id, dispatch) {
+    /// Note what a node answered to the attempt `hash`. The record is already
+    /// marked dispatched, which is what a restart needs; this only refines
+    /// it.
+    ///
+    /// A store notes a delivery on the latest attempt. A send of an earlier
+    /// one that ends after a further attempt was recorded says nothing of
+    /// that one, so its note is dropped: the earlier attempt stays one that
+    /// may have been sent.
+    pub(crate) fn note_delivery(&self, id: OperationId, hash: &[u8; 32], dispatch: DispatchState) {
+        let _changing = self.changing();
+        let noted = self.store.get(id).and_then(|record| {
+            let latest = record.as_ref().and_then(|record| record.attempts.last());
+            if latest.is_some_and(|latest| latest.hash == *hash) {
+                self.store.note_delivery(id, dispatch)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = noted {
             tracing::warn!(
                 operation = %id,
                 %error,

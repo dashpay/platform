@@ -120,6 +120,18 @@ enum Judged {
     },
 }
 
+/// What a registration that a node refused needs to pass once it is signed again.
+enum NeedsToPass {
+    /// A ChainLock proof in place of its InstantSend one.
+    ChainLockProof {
+        /// What the node answered, for the log.
+        refusal: String,
+    },
+    /// Nodes that know Core up to the height `needed` of its ChainLock proof. The one that refused
+    /// it knew it up to `known`.
+    CoreHeight { known: u32, needed: u32 },
+}
+
 /// How a registration ended.
 enum RegistrationOutcome {
     Executed {
@@ -168,8 +180,9 @@ impl PlatformWallet {
     ///    turns out to have executed refuses it once
     ///    ([`PlatformWalletError::EarlierOperationExecuted`]). An open one paid by the resumed lock
     ///    is signed once more instead, at its own slot, with its own keys and in the same record,
-    ///    when nothing else moves it: the wallet has stopped sending its bytes, or no node is known
-    ///    to have taken the InstantSend proof they carry. An open operation this build cannot read
+    ///    when nothing else moves it: the wallet has stopped sending its bytes, a node refused them
+    ///    for a reason another attempt answers, or no node is known to have taken the InstantSend
+    ///    proof they carry. An open operation this build cannot read
     ///    refuses the call too, until the user gives up on it, when it is a registration or its
     ///    kind is not known: a later build may have recorded a registration this one cannot tell
     ///    from another operation.
@@ -617,11 +630,12 @@ impl PlatformWallet {
                 seed_verified,
             },
         };
-        // `answer` is what the network said of the last attempt this call sent, if it sent one.
-        let (operation, _turn, mut answer) = match record {
+        // `answer` is what the network said of the last attempt this call sent, which `sent` is the
+        // hash of, if it sent one.
+        let (operation, _turn, mut answer, mut sent) = match record {
             RegistrationRecord::Open {
                 operation, turn, ..
-            } => (operation, Some(turn), None),
+            } => (operation, Some(turn), None, None),
             RegistrationRecord::New(admission) => {
                 // Nothing is signed yet, so whatever ends the call here leaves the lock to be
                 // resumed.
@@ -664,12 +678,19 @@ impl PlatformWallet {
                     )
                     .await?;
                 proof = content.proof;
-                (operation, turn, Some(answer))
+                (operation, turn, Some(answer), Some(raw.id()))
             }
         };
 
         loop {
             if let Some(answered) = &answer {
+                let needs = self.needs_to_pass(answered, &proof);
+                if let (Some(_), Some(sent)) = (&needs, &sent) {
+                    // Before anything is waited for: the app may stop, and this call may end with no
+                    // other attempt, and the next resume goes by it.
+                    self.outbox()
+                        .note_delivery(operation, sent, DispatchState::Refused);
+                }
                 if let SpendAnswer::RefusedOnArrival(refusal) | SpendAnswer::Waited(Err(refusal)) =
                     answered
                 {
@@ -697,7 +718,7 @@ impl PlatformWallet {
                     Judged::NotKnown {
                         takes_another_attempt: true,
                     } if self
-                        .may_pass_signed_again(answered, &proof, &mut waits_left)
+                        .may_pass_signed_again(needs.as_ref(), &mut waits_left)
                         .await => {}
                     Judged::NotKnown { .. } => break,
                 }
@@ -756,6 +777,7 @@ impl PlatformWallet {
             {
                 Ok(answered) => {
                     answer = Some(answered);
+                    sent = Some(raw.id());
                     proof = content.proof;
                 }
                 Err(error) => {
@@ -875,48 +897,61 @@ impl PlatformWallet {
         }
     }
 
-    /// Whether a registration sent with `proof` and answered with `answer` may pass once it is
-    /// signed again: with a ChainLock proof, or, once [`CORE_HEIGHT_CHECK_INTERVAL`] is over, when
-    /// a node knows more of Core. That wait is one of `waits_left`.
+    /// What a registration sent with `proof` and answered with `answer` needs to pass once it is
+    /// signed again. `None` when it was not refused, or for a reason no other attempt answers.
     ///
     /// The answer is one node's word. It ends no attempt, and proves nothing of what it refused.
-    async fn may_pass_signed_again(
-        &self,
-        answer: &SpendAnswer,
-        proof: &AssetLockProof,
-        waits_left: &mut u32,
-    ) -> bool {
+    fn needs_to_pass(&self, answer: &SpendAnswer, proof: &AssetLockProof) -> Option<NeedsToPass> {
         let refusal = match answer {
             // How the SDK reports one that the result wait answered.
             SpendAnswer::Waited(Err(dash_sdk::Error::StateTransitionResultUnconfirmed(
                 refusal,
             ))) => refusal.as_ref(),
             SpendAnswer::RefusedOnArrival(refusal) | SpendAnswer::Waited(Err(refusal)) => refusal,
-            SpendAnswer::Waited(Ok(_)) => return false,
+            SpendAnswer::Waited(Ok(_)) => return None,
         };
         if needs_chain_lock_proof(refusal, proof)
             || chain_lock_proof_covers_archive_shortfall(refusal, proof, self.sdk().version())
         {
-            tracing::warn!(%refusal,
-                "a node refused the InstantSend proof of a registration; signing it again with a \
-                 ChainLock proof");
-            return true;
+            return Some(NeedsToPass::ChainLockProof {
+                refusal: refusal.to_string(),
+            });
         }
-        let Some(behind) = as_asset_lock_proof_cl_height_too_low(refusal) else {
-            return false;
-        };
-        if *waits_left == 0 {
-            return false;
+        as_asset_lock_proof_cl_height_too_low(refusal).map(|behind| NeedsToPass::CoreHeight {
+            known: behind.current_core_chain_locked_height(),
+            needed: behind.proof_core_chain_locked_height(),
+        })
+    }
+
+    /// Whether a registration that `needs` this to pass may pass signed again now. One that needs a
+    /// node to know more of Core may once [`CORE_HEIGHT_CHECK_INTERVAL`] is over, which is one of
+    /// `waits_left`.
+    async fn may_pass_signed_again(
+        &self,
+        needs: Option<&NeedsToPass>,
+        waits_left: &mut u32,
+    ) -> bool {
+        match needs {
+            None => false,
+            Some(NeedsToPass::ChainLockProof { refusal }) => {
+                tracing::warn!(%refusal,
+                    "a node refused the InstantSend proof of a registration; signing it again \
+                     with a ChainLock proof");
+                true
+            }
+            Some(NeedsToPass::CoreHeight { .. }) if *waits_left == 0 => false,
+            Some(NeedsToPass::CoreHeight { known, needed }) => {
+                *waits_left -= 1;
+                tracing::warn!(
+                    known,
+                    needed,
+                    "a node does not know the Core height of a registration's ChainLock proof \
+                     yet; signing it again after a wait"
+                );
+                tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL).await;
+                true
+            }
         }
-        *waits_left -= 1;
-        tracing::warn!(
-            known = behind.current_core_chain_locked_height(),
-            needed = behind.proof_core_chain_locked_height(),
-            "a node does not know the Core height of a registration's ChainLock proof yet; \
-             signing it again after a wait"
-        );
-        tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL).await;
-        true
     }
 
     /// Whether the open registration `operation`, as it is recorded now, takes another attempt
@@ -1229,8 +1264,11 @@ impl PlatformWallet {
 }
 
 /// Whether nothing but the user moves the open registration `record`, so that a resume signs it
-/// again: the wallet does not send its bytes any more, or no node is known to have taken its
-/// InstantSend proof, which nodes refuse for good once it is a few minutes old.
+/// again: the wallet does not send its bytes any more, a node refused them for a reason another
+/// attempt answers, or no node is known to have taken their InstantSend proof, which nodes refuse
+/// for good once it is a few minutes old.
+///
+/// The last one is for a call that ended before it was told of the refusal.
 fn is_left_to_the_user(record: &PendingOperation) -> bool {
     let has_an_instant_send_proof = |attempt: &Attempt| {
         attempt.transition().is_some_and(|signed| {
@@ -1241,9 +1279,14 @@ fn is_left_to_the_user(record: &PendingOperation) -> bool {
         })
     };
     ResumePolicy::DEFAULT.is_stalled(record.rebroadcasts)
-        || record.attempts.last().is_some_and(|last| {
-            last.dispatch != DispatchState::Admitted && has_an_instant_send_proof(last)
-        })
+        || record
+            .attempts
+            .last()
+            .is_some_and(|last| match last.dispatch {
+                DispatchState::Refused => true,
+                DispatchState::Admitted => false,
+                DispatchState::NotYet | DispatchState::MaybeSent => has_an_instant_send_proof(last),
+            })
 }
 
 /// Whether the registration `record` takes another attempt, signed at `version`.

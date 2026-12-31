@@ -47,10 +47,10 @@ The contracts are on the types they bind. These rules span more than one type:
   asset lock (`PendingOperationInProgress`). The identity is then taken in with
   no call from the host; resuming the lock returns it. A registration refused
   for its proof is signed again in the same record, over the same lock and for
-  the same slot: by its own call, or by a resume of the lock once the wallet has
-  stopped sending it, or while no node is known to have taken its InstantSend
-  proof. No other attempt is sent after one is proved to have been charged to
-  the lock. Before the record, one
+  the same slot: by its own call, or by a resume of the lock once a node refused
+  it, once the wallet has stopped sending it, or while no node is known to have
+  taken its InstantSend proof. No other attempt is sent after one is proved to
+  have been charged to the lock. Before the record, one
   call at a time: from its look at the earlier registrations to its own record,
   a new registration, a resume or an invitation taken back holds the wallet's
   one turn (`Outbox::try_admit`). Another one is refused rather than queued, as

@@ -5,6 +5,7 @@ use dash_sdk::dapi_client::{
     DapiClientError, DumpData, ExecutionError, ExecutionResponse, ExecutionResult,
 };
 use dash_sdk::dapi_grpc::platform::v0::BroadcastStateTransitionResponse;
+use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::outcome::TransitionOutcome;
@@ -29,6 +30,8 @@ pub(crate) struct ScriptedReads {
     receipt: Option<VerifiedTransactionReceipt>,
     /// The transition the receipt must be asked for, when the test named it.
     attempt: Option<[u8; 32]>,
+    /// The one transition the receipt is of, when the node holds none of the others.
+    held: Option<[u8; 32]>,
     outcome: Result<TransitionOutcome, NoOutcome>,
     /// Whether the network serves the lookup by hash.
     lookup_served: bool,
@@ -50,6 +53,7 @@ impl ScriptedReads {
         Self {
             receipt: None,
             attempt: None,
+            held: None,
             outcome: Ok(outcome),
             lookup_served: true,
         }
@@ -61,6 +65,7 @@ impl ScriptedReads {
         Self {
             receipt: None,
             attempt: None,
+            held: None,
             outcome: Err(NoOutcome::NotJudged),
             lookup_served: true,
         }
@@ -71,6 +76,7 @@ impl ScriptedReads {
         Self {
             receipt: None,
             attempt: None,
+            held: None,
             outcome: Err(NoOutcome::Failed("no available addresses to use")),
             lookup_served: true,
         }
@@ -85,6 +91,7 @@ impl ScriptedReads {
                 gas_used: 0,
             }),
             attempt: None,
+            held: None,
             outcome: Err(NoOutcome::Failed(
                 "what the transition consumes is not asked once a block decided",
             )),
@@ -95,6 +102,12 @@ impl ScriptedReads {
     /// The network is below the protocol version that serves the lookup by hash.
     pub(crate) fn without_lookup_by_hash(mut self) -> Self {
         self.lookup_served = false;
+        self
+    }
+
+    /// The receipt is of the transition with `hash`. The node holds none of any other.
+    pub(crate) fn of_only(mut self, hash: [u8; 32]) -> Self {
+        self.held = Some(hash);
         self
     }
 
@@ -120,7 +133,9 @@ impl OutcomeSource for ScriptedReads {
         if !self.lookup_served {
             return Err(lookup_refused(None));
         }
-        Ok(self.receipt)
+        Ok(self
+            .receipt
+            .filter(|_| self.held.is_none_or(|held| held == raw.id())))
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
@@ -180,6 +195,19 @@ pub(crate) fn refuse_broadcasts_of(
     refusal: &ConsensusError,
 ) {
     answer_broadcasts_of(sdk, record, &consensus_refusal(refusal));
+}
+
+/// The same with a node that answers that it holds the bytes already.
+pub(crate) fn hold_broadcasts_of(sdk: &mut dash_sdk::Sdk, record: &PendingOperation) {
+    let held = Err(ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(Status::already_exists(
+            "tx already exists in cache",
+        ))),
+        possibly_accepted: false,
+        retries: 0,
+        address: None,
+    });
+    answer_broadcasts_of(sdk, record, &held);
 }
 
 /// A node's answer to a broadcast.

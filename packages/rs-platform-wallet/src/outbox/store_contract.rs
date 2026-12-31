@@ -436,6 +436,55 @@ pub fn should_keep_an_operation_a_node_admitted(store: &dyn OutboxStore) {
     );
 }
 
+/// A node that keeps the bytes it refused can answer the next send of them as if it held them.
+pub fn should_keep_the_refusal_of_an_attempt_whatever_a_later_send_is_answered(
+    store: &dyn OutboxStore,
+) {
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    for admitted_first in [false, true] {
+        let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+        if admitted_first {
+            store
+                .note_delivery(id, DispatchState::Admitted)
+                .expect("admitted");
+        }
+
+        store
+            .note_delivery(id, DispatchState::Refused)
+            .expect("refused");
+        store
+            .note_delivery(id, DispatchState::Admitted)
+            .expect("a later admission is no error");
+
+        assert_eq!(
+            stored(store, id).attempts[0].dispatch,
+            DispatchState::Refused
+        );
+        assert!(not_allowed(
+            store.note_delivery(id, DispatchState::MaybeSent)
+        ));
+        // Another node may have taken the bytes.
+        assert!(not_allowed(store.withdraw(id)));
+
+        // The refusal is that attempt's alone.
+        store
+            .record_attempt(id, asset_lock_attempt(1, 1))
+            .expect("a further attempt");
+        assert!(not_allowed(store.note_delivery(id, DispatchState::Refused)));
+        assert_eq!(
+            stored(store, id)
+                .attempts
+                .iter()
+                .map(|attempt| attempt.dispatch)
+                .collect::<Vec<_>>(),
+            [DispatchState::Refused, DispatchState::NotYet]
+        );
+        store.purge_wallet(WALLET).expect("purged");
+    }
+}
+
 pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &dyn OutboxStore) {
     let not_allowed = |result: Result<(), OutboxStoreError>| {
         matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
@@ -1067,6 +1116,7 @@ macro_rules! outbox_store_contract_tests {
             should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes,
             should_refuse_an_attempt_that_is_already_dispatched,
             should_keep_an_operation_a_node_admitted,
+            should_keep_the_refusal_of_an_attempt_whatever_a_later_send_is_answered,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
             should_read_back_each_outcome_as_it_was_set,
             should_answer_not_found_for_a_write_to_a_purged_operation,

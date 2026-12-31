@@ -35,6 +35,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use tokio::time::timeout;
 
 use super::*;
+use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::{Attribution, DurablyApplied, IdentityCreateOrigin, Probe};
 use crate::outbox::now;
@@ -44,7 +45,9 @@ use crate::outbox::record::{
 };
 use crate::outbox::row::{host_outbox_store, MemoryRows};
 use crate::seed_for_mnemonic;
-use crate::test_support::outbox::{refuse_broadcasts_of, still_possible, ScriptedReads};
+use crate::test_support::outbox::{
+    hold_broadcasts_of, refuse_broadcasts_of, still_possible, ScriptedReads,
+};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
@@ -2122,6 +2125,99 @@ async fn should_go_on_with_a_registration_whose_instant_send_proof_no_node_is_kn
     assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
 }
 
+/// A node may keep the bytes it refused, and answer the next send of them as if it held them. The
+/// refusal stays what the next resume goes by, in the same process and after a restart.
+#[tokio::test(start_paused = true)]
+async fn should_sign_a_refused_registration_again_after_a_node_said_it_holds_the_same_bytes() {
+    for restarted in [false, true] {
+        let mut fixture = Fixture::new().await;
+        let mut transaction = fixture.instant_send_lock().await;
+        fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+        let signer = MismatchedStoredKeys::holding_every_key();
+        timeout(Duration::from_secs(60), fixture.register(&signer))
+            .await
+            .expect_err("it waits for the ChainLock");
+        let refused = fixture.wallet.pending_operation();
+        assert_eq!(attempts_of(&refused), [(false, 0)]);
+        // Kept before the wait, which nothing but the ChainLock ends.
+        assert_eq!(refused.attempts[0].dispatch, DispatchState::Refused);
+
+        let mut node = dash_sdk::Sdk::new_mock();
+        hold_broadcasts_of(&mut node, &refused);
+        let delivery = fixture
+            .wallet
+            .outbox()
+            .rebroadcast_once(&node, &fixture.wallet, refused.id)
+            .await
+            .unwrap();
+        assert_matches!(delivery, BroadcastDelivery::Admitted);
+
+        if restarted {
+            fixture = Fixture::over(Arc::clone(&fixture.rows)).await;
+            transaction = fixture.instant_send_lock().await;
+            fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+        }
+        let (sent, ()) = tokio::join!(
+            fixture.sent(),
+            fixture.chain_lock_after(Duration::from_secs(60), transaction)
+        );
+
+        assert_eq!(sent.id, refused.id);
+        assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
+        fixture
+            .platform
+            .executes_registration(fixture.out_point, fixture.keys.clone())
+            .await;
+        fixture.look().await;
+        assert!(fixture.wallet.open_operations().is_empty());
+        assert_eq!(
+            fixture.identity_at_the_slot().await,
+            Some(fixture.identity_id())
+        );
+    }
+}
+
+/// A refusal is one node's word: another node took the first attempt, which executes once the
+/// second one is sent. Both register the same identity, and nothing more is signed for it.
+#[tokio::test(start_paused = true)]
+async fn should_take_in_the_identity_of_a_refused_attempt_that_executed_after_the_next_was_sent() {
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+    let (sent, ()) = tokio::join!(
+        fixture.sent(),
+        fixture.chain_lock_after(Duration::from_secs(60), transaction)
+    );
+    assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
+    fixture
+        .platform
+        .executes_registration(fixture.out_point, fixture.keys.clone())
+        .await;
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let registered = fixture
+        .register_from(
+            &ScriptedReads::in_block(0, EXECUTED_AT).of_only(sent.attempts[0].hash),
+            &signer,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert!(signer.asked().is_empty());
+    let landed = fixture.recorded().remove(0);
+    assert_eq!(landed.id, sent.id);
+    assert_eq!(landed.attempts.len(), 2);
+    assert_eq!(
+        landed.state,
+        OperationState::Landed {
+            height: EXECUTED_AT,
+            by: LandedBy::Hash
+        }
+    );
+}
+
 /// The host provisions a slot for every try to take an invitation back. What the first try sent may
 /// still execute, so the next one registers the same keys at the first slot, and the new slot is
 /// free again.
@@ -2247,6 +2343,42 @@ async fn should_give_up_on_a_core_height_after_210_seconds_however_it_learns_of_
         assert!(
             (Duration::from_secs(210)..Duration::from_secs(240)).contains(&waited),
             "{waited:?}"
+        );
+    }
+}
+
+/// The call that waited 210 seconds ended with a refusal, which the user is shown. Their next tap
+/// signs the registration again at once, after a restart too, though nodes do not refuse a
+/// ChainLock proof for its age.
+#[tokio::test(start_paused = true)]
+async fn should_go_on_right_after_a_call_gave_up_on_a_core_height() {
+    for restarted in [false, true] {
+        let mut fixture = Fixture::new().await;
+        fixture.refuse_what_is_sent(|_| Some(core_height_refusal()));
+        let signer = MismatchedStoredKeys::holding_every_key();
+        fixture.register(&signer).await.unwrap_err();
+        let given_up = fixture.wallet.pending_operation();
+        assert_eq!(given_up.attempts.len() as u32, CORE_HEIGHT_CHECKS);
+        assert!(given_up
+            .attempts
+            .iter()
+            .all(|attempt| attempt.dispatch == DispatchState::Refused));
+
+        if restarted {
+            fixture = Fixture::over(Arc::clone(&fixture.rows)).await;
+        }
+        fixture.refuse_what_is_sent(|_| None);
+        let started = tokio::time::Instant::now();
+        let sent = fixture.sent().await;
+
+        assert_eq!(sent.id, given_up.id);
+        assert_eq!(sent.attempts.len(), given_up.attempts.len() + 1);
+        assert!(started.elapsed() < CORE_HEIGHT_CHECK_INTERVAL);
+        // No node is known to have refused this one, so it is left to the network.
+        let error = fixture.register(&signer).await.unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::PendingOperationInProgress { .. }
         );
     }
 }
@@ -2418,7 +2550,8 @@ async fn should_sign_a_registration_again_only_at_the_same_protocol_version() {
     }
 }
 
-/// A node that took the bytes may still execute them, and a ChainLock proof does not age.
+/// A node that took the bytes may still execute them, and a ChainLock proof does not age. One that
+/// refused them will not take them later.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_leave_a_registration_that_may_be_about_to_execute_to_the_network() {
     let left_to_the_user = async |instant_send: bool, change: fn(&mut PendingOperation)| {
@@ -2434,8 +2567,14 @@ async fn should_leave_a_registration_that_may_be_about_to_execute_to_the_network
         record.attempts[0].dispatch = DispatchState::Admitted;
     };
 
+    let refused = |record: &mut PendingOperation| {
+        record.attempts[0].dispatch = DispatchState::Refused;
+    };
+
     assert!(left_to_the_user(true, |_| ()).await);
     assert!(!left_to_the_user(true, admitted).await);
+    assert!(left_to_the_user(true, refused).await);
+    assert!(left_to_the_user(false, refused).await);
     assert!(!left_to_the_user(false, |_| ()).await);
     assert!(left_to_the_user(false, |record| record.rebroadcasts = u32::MAX as _).await);
 }
