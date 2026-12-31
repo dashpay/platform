@@ -1362,9 +1362,9 @@ How to read a wallet write's result:
   way.
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
-  was sent, except from a seed pool run, which sends nothing when the pool
-  is at its target, and from a contact info save whose value says it
-  published nothing.
+  was sent, except from an erase whose value is `notSubmitted`, from a seed
+  pool run, which sends nothing when the pool is at its target, and from a
+  contact info save whose value says it published nothing.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
