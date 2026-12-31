@@ -43,7 +43,6 @@ FundingNative.shieldedWithdraw
 FundingNative.shieldedWithdrawWithPlan
 FundingNative.warmUpProver
 KeyExchangesNative.acceptContactRequestV2
-KeyExchangesNative.latestContactRequests
 KeyExchangesNative.sendContactRequestFromCodeV2
 KeyExchangesNative.sendContactRequestV2
 PrivateDocumentCreateNative.createEntryV2
