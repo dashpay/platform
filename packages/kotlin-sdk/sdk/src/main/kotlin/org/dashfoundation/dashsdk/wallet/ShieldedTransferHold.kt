@@ -27,8 +27,9 @@ data class UnresolvedShieldedTransfer(
     val startedAtMs: ULong?,
     /**
      * How far the re-broadcasts of it have come: 0 until a shielded sync
-     * claimed the first one. Not a number of sendings: a sync after a long
-     * absence sends once and moves this past every sending it missed.
+     * claimed the first one. Not a number of sendings: the first ones move
+     * it one by one, and after those a sync can send once and move it past
+     * several it missed.
      */
     val rebroadcasts: UInt,
 ) {
