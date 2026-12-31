@@ -135,10 +135,10 @@ fn write_matches(
 /// Errors: `ErrorInvalidParameter` with a user-facing message when the text
 /// can't be read (empty, unrecognized, a WIF for the other network, a node
 /// key whose public half doesn't match); `ErrorMasternodeListUnavailable`
-/// when SPV cannot supply a current list, including when the header tip
-/// is stale; `ErrorWalletOperation` when called inside a Tokio runtime, as
-/// from one of the wallet's callbacks. An empty match list with `Success`
-/// means no entry matched.
+/// with the SPV reason when no current list is available, including when the
+/// header tip is stale; `ErrorWalletOperation` when called inside a Tokio
+/// runtime, as from one of the wallet's callbacks. An empty match list with
+/// `Success` means no entry matched.
 ///
 /// # Safety
 /// `text` must be a valid NUL-terminated UTF-8 string; `out_matches`,
@@ -204,9 +204,9 @@ pub unsafe extern "C" fn platform_wallet_manager_locate_masternode(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
             e.to_string(),
         ),
-        Err(MasternodeLocateError::ListUnavailable) => PlatformWalletFFIResult::err(
+        Err(error @ MasternodeLocateError::ListUnavailable(_)) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorMasternodeListUnavailable,
-            "the masternode list is not available yet",
+            error.to_string(),
         ),
     }
 }
@@ -325,7 +325,49 @@ mod tests {
     use crate::runtime::runtime;
     use crate::test_fixtures::mock_manager;
     use platform_wallet::masternode::{LocatorMatchKind, MasternodeListSummary};
+    use platform_wallet::spv::MasternodeListNotCurrentError;
     use std::ptr;
+
+    #[test]
+    fn should_report_why_the_masternode_locator_has_no_current_list() {
+        let manager = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let mut matches = ptr::null();
+        let (mut count, mut lookup) = (0, 0);
+        let mut result = unsafe {
+            platform_wallet_manager_locate_masternode(
+                manager,
+                c"1.2.3.4".as_ptr(),
+                false,
+                &mut matches,
+                &mut count,
+                &mut lookup,
+                ptr::null_mut(),
+            )
+        };
+
+        let (code, delivery) = (result.code, result.payment_delivery);
+        assert!(!result.message.is_null());
+        let message = unsafe { CStr::from_ptr(result.message) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
+
+        assert_eq!(
+            code,
+            PlatformWalletFFIResultCode::ErrorMasternodeListUnavailable
+        );
+        assert_eq!(code as i32, 46);
+        assert_eq!(delivery, PlatformWalletFFIPaymentDelivery::Unknown);
+        assert_eq!(
+            message,
+            format!(
+                "the masternode list is not available yet: {}",
+                MasternodeListNotCurrentError::NotRunning
+            )
+        );
+    }
 
     /// A wallet callback runs inside the runtime, where these calls can not wait for a lock.
     #[test]

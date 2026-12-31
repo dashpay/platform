@@ -908,7 +908,12 @@ impl TrackedMasternodes {
         mut snapshot: TrackedMasternodeSnapshot,
     ) -> (TrackedMasternodeSnapshot, RefreshOutcome) {
         // A list that does not follow the chain is no current entry: the cached one stays.
-        let list_now = self.spv.current_masternode_list_summaries().await;
+        let list_now = self
+            .spv
+            .current_masternode_list()
+            .await
+            .ok()
+            .map(|list| list.summaries);
         if let Some(Some(entry)) = list_now
             .as_ref()
             .map(|s| s.iter().find(|e| e.pro_tx_hash == *pro_tx_hash))
