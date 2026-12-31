@@ -9,7 +9,9 @@
  * `UnsafeObject`, required numbers are nullable (native refuses `null`),
  * results are plain shapes, and every promise rejects with code
  * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A union of string
- * literals in `names.ts` is a plain `string` here.
+ * literals in `names.ts` is a plain `string` here. A `...WithWaitResult`
+ * method resolves with a `WalletWriteResult` of `tokens.ts`, a union codegen
+ * cannot declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -190,6 +192,13 @@ export interface Spec extends TurboModule {
     name: string,
     maxContestFund: string | null,
   ): Promise<string>;
+  registerDpnsNameWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    name: string,
+    maxContestFund: string | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // An identity's names
   identityDpnsNames(managerId: string, identityId: string): Promise<Array<NativeStoredDpnsName>>;
@@ -204,6 +213,11 @@ export interface Spec extends TurboModule {
     name: string,
   ): Promise<NativeDpnsNameGiveUpChoices>;
   giveUpDpnsName(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<NativeDpnsNameGivenUp>;
+  giveUpDpnsNameWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   dpnsGiveUpClearsMainName(managerId: string, mainName: string | null, givenUpName: string): Promise<boolean>;
 
   // Marketplace
@@ -232,12 +246,25 @@ export interface Spec extends TurboModule {
     name: string,
     priceCredits: string,
   ): Promise<NativeDpnsMarketplaceName>;
+  setDpnsNamePriceWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    name: string,
+    priceCredits: string,
+  ): Promise<CodegenTypes.UnsafeObject>;
   delistDpnsName(
     managerId: string,
     walletId: string,
     ownerIdentityId: string,
     name: string,
   ): Promise<NativeDpnsMarketplaceName>;
+  delistDpnsNameWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    name: string,
+  ): Promise<CodegenTypes.UnsafeObject>;
   transferDpnsName(
     managerId: string,
     walletId: string,
@@ -245,6 +272,13 @@ export interface Spec extends TurboModule {
     name: string,
     recipientIdentityId: string,
   ): Promise<NativeDpnsMarketplaceName>;
+  transferDpnsNameWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    name: string,
+    recipientIdentityId: string,
+  ): Promise<CodegenTypes.UnsafeObject>;
   purchaseDpnsName(
     managerId: string,
     walletId: string,
@@ -252,6 +286,13 @@ export interface Spec extends TurboModule {
     name: string,
     expectedPriceCredits: string,
   ): Promise<NativeDpnsMarketplaceName>;
+  purchaseDpnsNameWithWaitResult(
+    managerId: string,
+    walletId: string,
+    purchaserIdentityId: string,
+    name: string,
+    expectedPriceCredits: string,
+  ): Promise<CodegenTypes.UnsafeObject>;
   syncDpnsMarketplace(managerId: string, walletId: string): Promise<NativeDpnsMarketplaceSyncSummary>;
 
   // Queries

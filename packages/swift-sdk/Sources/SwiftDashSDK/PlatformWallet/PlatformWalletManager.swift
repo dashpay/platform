@@ -898,6 +898,11 @@ public class PlatformWalletManager: ObservableObject {
     /// [`nativeTeardownCalls`].
     internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
 
+    /// Test seam for the native calls of the admitted masternode withdrawals
+    /// (`masternodeWithdraw`, `trackedMasternodeWithdraw` and their
+    /// `...WithWaitResult` forms); same contract as [`nativeTeardownCalls`].
+    internal var nativeMasternodeWithdrawalCalls = PlatformWalletNativeMasternodeWithdrawalCalls.live
+
     /// Test seam for the native calls of `sendShieldedTip`, with and without
     /// a plan; same contract as [`nativeTeardownCalls`].
     internal var nativeShieldedTipCalls = PlatformWalletNativeShieldedTipCalls.live
@@ -2291,19 +2296,6 @@ public class PlatformWalletManager: ObservableObject {
             }
         }
 
-        // Kick off a background catch-up pass for every persisted
-        // asset lock at `statusRaw < 2`. Closes the SPV-restart gap:
-        // the wallet's in-memory transactions map was just
-        // selectively repopulated by the load path (Rust-side
-        // `restore_unresolved_asset_lock_tx_records`), so the next
-        // chain-lock event picked up by SPV will cascade through
-        // `apply_chain_lock` and promote each funding tx; the
-        // catch-up `Task` parks on `wait_for_proof` until that
-        // happens and on success the Rust changeset writes
-        // `statusRaw = 3 + proofBytes` back to SwiftData. UI updates
-        // reactively via `@Query`.
-        catchUpStuckAssetLocks(wallets: restored)
-
         SDKLogger.event(
             "wallet_restore_completed",
             category: .lifecycle,
@@ -2416,7 +2408,7 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Off-main variant of [`loadFromPersistor()`]: identical semantics
     /// (bulk restore, per-wallet handle lookup, publish, best-effort
-    /// keychain unlock, asset-lock catch-up), but the blocking native work
+    /// keychain unlock), but the blocking native work
     /// — the bulk restore's persister reads and Rust wallet
     /// reconstruction plus the per-wallet lookups, measured at roughly
     /// 400ms per persisted wallet — runs on [`destroyQueue`] instead of
@@ -2511,7 +2503,6 @@ public class PlatformWalletManager: ObservableObject {
             ]
         )
 
-        catchUpStuckAssetLocks(wallets: restored)
         return restored
     }
 
@@ -3097,272 +3088,6 @@ public class PlatformWalletManager: ObservableObject {
                 ]
             )
         }
-    }
-
-    /// For every persisted asset lock at `statusRaw < 2` (Built /
-    /// Broadcast), kick off a background `Task` that drives
-    /// `asset_lock_manager_catch_up_blocking` to completion or
-    /// timeout. Fire-and-forget — the proof reaches the UI via the
-    /// `AssetLockChangeSet` that the catch-up call queues internally.
-    ///
-    /// Called from `loadFromPersistor` after every wallet is
-    /// inserted. App-foreground / network-reconnect callers can
-    /// invoke this directly to retry whatever was still pending.
-    ///
-    /// Safe to call before SPV is up, and hosts must not add a
-    /// readiness gate of their own here. Load runs before
-    /// `platform_wallet_manager_start_spv`, so a lock still at
-    /// `Built` would otherwise take a never-sent rejection and — with
-    /// nothing rescheduling the catch-up — stay stranded for the
-    /// session. Rust's `resume_asset_lock` gives the SPV transport a
-    /// bounded chance to come up before it broadcasts. Gating here
-    /// would delay the locks that need no broadcast at all, and a gate
-    /// that waited on the same thread pool the host needs to *reach* the
-    /// async `startSpv(config:)` would delay the transport it is waiting
-    /// for.
-    public func catchUpStuckAssetLocks(wallets: [ManagedPlatformWallet]) {
-        guard let persistenceHandler = persistenceHandler else { return }
-        for wallet in wallets {
-            let walletId = wallet.walletId
-            let locks: [PlatformWalletPersistenceHandler.AssetLockEntrySnapshot]
-            do {
-                locks = try persistenceHandler.loadCachedAssetLocks(walletId: walletId)
-            } catch {
-                self.lastError = error
-                continue
-            }
-            let pending = locks.filter { $0.statusRaw < 2 }
-            if pending.isEmpty { continue }
-
-            // Snapshot the asset-lock manager wrapper ON the main
-            // actor (where `wallet` lives), then hand the wrapper
-            // itself — not just its bare `Handle` — to the detached
-            // tasks. Each task's capture is a retain on the wrapper,
-            // so `deinit` (which calls `asset_lock_manager_destroy`
-            // and invalidates the FFI handle) can't fire until the
-            // last in-flight catch-up task drops its retain. That
-            // closes the lifetime race where a follow-up
-            // `catchUpStuckAssetLocks` call (e.g. on
-            // app-foreground / network-reconnect) used to destroy
-            // the previous batch's handles mid-FFI-call.
-            //
-            // `ManagedAssetLockManager` is `@unchecked Sendable`
-            // (immutable `let handle`, no shared mutable state, deinit
-            // runs exactly once via ARC), so capturing it across
-            // task boundaries is safe.
-            let assetLockManager: ManagedAssetLockManager
-            do {
-                assetLockManager = try wallet.assetLockManager()
-            } catch {
-                self.lastError = error
-                continue
-            }
-
-            // Cap concurrency to avoid saturating iOS's cooperative
-            // thread pool. Each catch-up `block_on` parks a worker
-            // thread for up to 300s; N stuck locks at launch (after a
-            // multi-identity registration interrupted by an app kill)
-            // would otherwise spawn N parallel parked threads,
-            // starving every other `Task` in the app (UI updates,
-            // SwiftData writes, network calls).
-            //
-            // `MAX_CONCURRENT_CATCH_UPS = 4` is conservative for a
-            // 4-8 worker pool typical on iPhones. The real bottleneck
-            // is per-lock SPV chainlock arrival, not the catch-up
-            // throughput — running 4 in parallel vs 50 changes nothing
-            // about how fast each individual lock resolves.
-            let outpoints: [(txid: Data, vout: UInt32)] = pending.compactMap {
-                PlatformWalletManager.decodeOutPointForCatchUp($0.outPointHex)
-            }
-            guard !outpoints.isEmpty else { continue }
-            // A `@MainActor` closure is the only piece of `self` the
-            // detached task needs: it hops back to the main actor to
-            // publish, and capturing it (rather than `self`) keeps the
-            // task's captures Sendable under strict concurrency.
-            let publishConflict: @MainActor @Sendable (PlatformWalletError) -> Void = {
-                [weak self] verdict in
-                self?.lastError = verdict
-            }
-            Task.detached(priority: .background) {
-                await withTaskGroup(of: CatchUpFailure?.self) { group in
-                    let maxConcurrent = 4
-                    var nextIndex = 0
-                    var published = false
-                    // The failure to publish once the batch has drained,
-                    // if none was published on arrival.
-                    var heldBack: CatchUpFailure?
-                    // Seed the group with up to `maxConcurrent` tasks.
-                    // Each `group.addTask` closure captures
-                    // `assetLockManager` — that retain keeps the
-                    // wrapper alive for the duration of the FFI call,
-                    // independently of the outer detached task and
-                    // independently of any future
-                    // `catchUpStuckAssetLocks` invocation.
-                    while nextIndex < outpoints.count && nextIndex < maxConcurrent {
-                        let (txid, vout) = outpoints[nextIndex]
-                        group.addTask {
-                            Self.runCatchUp(assetLockManager: assetLockManager, txid: txid, vout: vout)
-                        }
-                        nextIndex += 1
-                    }
-                    // As each finishes, queue the next pending entry and
-                    // report its failure the way the wallet says to
-                    // (`AssetLockCatchUpReportFFI`); this loop only
-                    // schedules and publishes. `lastError` is the
-                    // manager's one public error surface.
-                    //
-                    // Rust marks a double-spend verdict "at once": a
-                    // sibling catch-up can legitimately sit in its proof
-                    // wait, and the host must not wait on that drain to
-                    // learn a lock is stuck. The verdict arrives at the
-                    // END of its own lock's bounded wait, not ahead of it:
-                    // Rust deliberately does not refuse a resume on a
-                    // conflict sighting, because the sighting can be a
-                    // restored block record that no live event will ever
-                    // retract, and refusing would strand a lock that is
-                    // free to confirm. The wait it runs under is capped
-                    // below this call's 300s ceiling for exactly that case.
-                    //
-                    // Every other failure is held back and one is
-                    // published once the batch has drained, only if no
-                    // verdict was: the one Rust ranks first (the input-cap
-                    // refusal ahead of any other), the earliest on a tie.
-                    while let outcome = await group.next() {
-                        if let failure = outcome {
-                            if failure.report == ASSET_LOCK_CATCH_UP_REPORT_FFI_AT_ONCE.rawValue {
-                                if !published {
-                                    published = true
-                                    await publishConflict(failure.error)
-                                }
-                            } else if failure.report < heldBack?.report ?? .max {
-                                heldBack = failure
-                            }
-                        }
-                        if nextIndex < outpoints.count {
-                            let (txid, vout) = outpoints[nextIndex]
-                            group.addTask {
-                                Self.runCatchUp(assetLockManager: assetLockManager, txid: txid, vout: vout)
-                            }
-                            nextIndex += 1
-                        }
-                    }
-                    if !published, let heldBack {
-                        await publishConflict(heldBack.error)
-                    }
-                }
-            }
-        }
-    }
-
-    /// A catch-up failure the host reports, with Rust's report class for it:
-    /// the raw value of an `AssetLockCatchUpReportFFI` other than "not
-    /// reported". Lower values are published first.
-    struct CatchUpFailure: @unchecked Sendable {
-        let report: UInt32
-        let error: PlatformWalletError
-    }
-
-    /// Single catch-up invocation body. Extracted from the inline
-    /// `Task.detached` so the `withTaskGroup` coordinator can call it
-    /// directly. The `assetLockManager` parameter is captured by each
-    /// task closure — the task's retain on the wrapper guarantees the
-    /// FFI handle (read via `assetLockManager.handle`) stays valid
-    /// for the entire `asset_lock_manager_catch_up_blocking` call,
-    /// even if a follow-up `catchUpStuckAssetLocks` invocation
-    /// replaces the manager-wide reference midway through.
-    ///
-    /// `nonisolated` because `PlatformWalletManager` is
-    /// `@MainActor`-isolated by default and the detached task body
-    /// runs off the main actor — the FFI call is synchronous and
-    /// reads no `PlatformWalletManager` state.
-    /// Returns the failure to report, or `nil` when there is none (see
-    /// `catchUpFailure`).
-    nonisolated private static func runCatchUp(assetLockManager: ManagedAssetLockManager, txid: Data, vout: UInt32) -> CatchUpFailure? {
-        // Build the txid tuple inline so the Task body captures only
-        // Sendable values.
-        var txidTuple: FFIByteTuple32 =
-            (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-             0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
-        txid.withUnsafeBytes { buf in
-            withUnsafeMutableBytes(of: &txidTuple) { dst in
-                dst.copyBytes(from: buf.prefix(32))
-            }
-        }
-        // Five-minute ceiling matches the `wait_for_proof` deadline
-        // the production resume path uses. Wrapping the raw struct in
-        // `PlatformWalletResult` frees the Rust-owned message when the
-        // wrapper deinits — the raw struct must never be dropped bare.
-        // Rust fills in how this result is reported; the value set here is
-        // never read back unless Rust left it untouched.
-        var report = ASSET_LOCK_CATCH_UP_REPORT_FFI_AFTER_PASS_LAST
-        let result = PlatformWalletResult(
-            asset_lock_manager_catch_up_blocking(
-                assetLockManager.handle, &txidTuple, vout, 300, &report
-            )
-        )
-        return catchUpFailure(of: result, report: report, txid: txid, vout: vout)
-    }
-
-    /// The failure a finished catch-up reports to the host, or `nil` when
-    /// there is nothing to report.
-    ///
-    /// The wallet decides both whether a result is reported and in which
-    /// order, and the catch-up call hands that over as `report`; this
-    /// function reads it and builds the error. The wallet reports nothing
-    /// for a success and for the ordinary catch-up that ends with the lock
-    /// still waiting for its proof (SPV has not reached the funding block,
-    /// the chain lock has not fired): that lock stays tracked and the next
-    /// catch-up resumes it. It reports the double-spend verdicts, the
-    /// input-cap refusal, and a lock that could not be sent again after the
-    /// restart.
-    ///
-    /// `errorInvalidHandle` is additionally logged: each task retains its
-    /// own `assetLockManager` wrapper, so an invalid handle is a programmer
-    /// error an operator running without `tracing` capture should still see.
-    nonisolated static func catchUpFailure(
-        of result: PlatformWalletResult,
-        report: AssetLockCatchUpReportFFI,
-        txid: Data,
-        vout: UInt32
-    ) -> CatchUpFailure? {
-        if report == ASSET_LOCK_CATCH_UP_REPORT_FFI_NOT_REPORTED {
-            return nil
-        }
-        if result.code == .errorInvalidHandle {
-            NSLog(
-                "[catch-up] asset_lock_manager_catch_up_blocking returned errorInvalidHandle for outpoint %@:%u — handle invalid despite task-owned wrapper retain",
-                txid.map { String(format: "%02x", $0) }.joined(),
-                vout
-            )
-        }
-        return CatchUpFailure(report: report.rawValue, error: PlatformWalletError(result: result))
-    }
-
-    /// Parse `<txid_hex (display order)>:<vout>` into the wire-order
-    /// 32-byte `txid` + `vout` pair the FFI expects. Internal to
-    /// `catchUpStuckAssetLocks`; mirrors the Swift-side
-    /// `decodeOutPointHex` helper without taking a dependency on the
-    /// private one in the persistence handler.
-    private static func decodeOutPointForCatchUp(
-        _ hex: String
-    ) -> (txid: Data, vout: UInt32)? {
-        let parts = hex.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        let txidHex = String(parts[0])
-        guard let vout = UInt32(parts[1]) else { return nil }
-        guard txidHex.count == 64 else { return nil }
-        var txid = Data(capacity: 32)
-        var idx = txidHex.startIndex
-        for _ in 0..<32 {
-            let end = txidHex.index(idx, offsetBy: 2)
-            guard let byte = UInt8(txidHex[idx..<end], radix: 16) else { return nil }
-            txid.append(byte)
-            idx = end
-        }
-        // outPointHex is display-order; the FFI expects wire-order
-        // (the same orientation `PersistentTransaction.txid` is
-        // stored in).
-        return (txid: Data(txid.reversed()), vout: vout)
     }
 
     // MARK: - Wallet deletion

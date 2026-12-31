@@ -119,6 +119,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
                    reject:reject];
 }
 
+- (void)registerDpnsNameWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId name:(NSString *)name maxContestFund:(NSString *_Nullable)maxContestFund resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl registerDpnsNameWithWaitResult:managerId walletId:walletId identityId:identityId name:name maxContestFund:maxContestFund resolve:resolve reject:reject];
+}
+
 // MARK: - An identity's names
 
 - (void)identityDpnsNames:(NSString *)managerId
@@ -171,6 +176,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
                 reject:(RCTPromiseRejectBlock)reject
 {
   [_impl giveUpDpnsName:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)giveUpDpnsNameWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl giveUpDpnsNameWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)dpnsGiveUpClearsMainName:(NSString *)managerId
@@ -245,6 +255,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
                    reject:reject];
 }
 
+- (void)setDpnsNamePriceWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId name:(NSString *)name priceCredits:(NSString *)priceCredits resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setDpnsNamePriceWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId name:name priceCredits:priceCredits resolve:resolve reject:reject];
+}
+
 - (void)delistDpnsName:(NSString *)managerId
               walletId:(NSString *)walletId
        ownerIdentityId:(NSString *)ownerIdentityId
@@ -258,6 +273,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
                    name:name
                 resolve:resolve
                  reject:reject];
+}
+
+- (void)delistDpnsNameWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId name:(NSString *)name resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl delistDpnsNameWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId name:name resolve:resolve reject:reject];
 }
 
 - (void)transferDpnsName:(NSString *)managerId
@@ -277,6 +297,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
                    reject:reject];
 }
 
+- (void)transferDpnsNameWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId name:(NSString *)name recipientIdentityId:(NSString *)recipientIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferDpnsNameWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId name:name recipientIdentityId:recipientIdentityId resolve:resolve reject:reject];
+}
+
 - (void)purchaseDpnsName:(NSString *)managerId
                 walletId:(NSString *)walletId
      purchaserIdentityId:(NSString *)purchaserIdentityId
@@ -292,6 +317,11 @@ RCT_EXPORT_MODULE(DashSdkNames)
      expectedPriceCredits:expectedPriceCredits
                   resolve:resolve
                    reject:reject];
+}
+
+- (void)purchaseDpnsNameWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId purchaserIdentityId:(NSString *)purchaserIdentityId name:(NSString *)name expectedPriceCredits:(NSString *)expectedPriceCredits resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl purchaseDpnsNameWithWaitResult:managerId walletId:walletId purchaserIdentityId:purchaserIdentityId name:name expectedPriceCredits:expectedPriceCredits resolve:resolve reject:reject];
 }
 
 - (void)syncDpnsMarketplace:(NSString *)managerId

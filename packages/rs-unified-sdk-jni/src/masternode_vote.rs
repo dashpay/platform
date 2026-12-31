@@ -13,11 +13,12 @@
 
 use crate::dpns_marketplace::{read_cstring, read_id32};
 use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
-use platform_wallet_ffi::masternode_vote::platform_wallet_manager_masternode_cast_contested_resource_vote;
+use platform_wallet_ffi::masternode_vote::platform_wallet_manager_masternode_cast_contested_resource_vote_with_wait_result;
 use rs_sdk_ffi::MnemonicResolverHandle;
 use std::ffi::CString;
 use std::ptr;
@@ -59,6 +60,8 @@ fn read_optional_cstring(
 /// `contenderIdentityId`, 1 abstain, 2 lock) and `votingKeyIndexHint` a
 /// `u32`: a value outside those widths is refused here before any call, so
 /// it can not truncate into another choice or index.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVoteNative_castContestedResourceVote(
@@ -76,6 +79,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVoteNative_
     has_voting_key_index_hint: jboolean,
     voting_key_index_hint: jlong,
     mnemonic_resolver: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
@@ -131,8 +135,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVoteNative_
             return 0;
         }
         let mut key_index = 0u32;
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_masternode_cast_contested_resource_vote(
+            platform_wallet_manager_masternode_cast_contested_resource_vote_with_wait_result(
                 manager as Handle,
                 wallet_id.as_ptr(),
                 pro_tx_hash.as_ptr(),
@@ -148,11 +156,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MasternodeVoteNative_
                 hint,
                 mnemonic_resolver as *mut MnemonicResolverHandle,
                 &mut key_index,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
-        jlong::from(key_index)
+        {
+            let value = jlong::from(key_index);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }

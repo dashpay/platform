@@ -204,6 +204,7 @@
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
     "platform_wallet_acknowledge_unfinished_asset_lock": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
     "platform_wallet_refresh_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
+    "platform_wallet_asset_lock_stuck_reason": "packages/rs-platform-wallet-ffi/src/asset_lock/stuck_reason.rs",
     "platform_wallet_tracked_asset_locks_free": "packages/rs-platform-wallet-ffi/src/manager_diagnostics.rs",
     "platform_wallet_tracked_asset_locks_list": "packages/rs-platform-wallet-ffi/src/manager_diagnostics.rs",
     "platform_wallet_unfinished_asset_locks": "packages/rs-platform-wallet-ffi/src/asset_lock/unfinished.rs",
@@ -1443,6 +1444,7 @@
         "platform_wallet_unfinished_asset_locks",
         "platform_wallet_unfinished_asset_locks_free",
         "platform_wallet_refresh_unfinished_asset_locks",
+        "platform_wallet_asset_lock_stuck_reason",
         "platform_wallet_acknowledge_unfinished_asset_lock"
       ],
       "required_persistence_capabilities": [
@@ -1455,13 +1457,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. A new Core-funded registration or top-up that Rust refuses beside such locks (code 132) shows a warning that names them, with a resume and a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). Remaining gate: the interrupted runs across process death of ID-40 and ID-49 to ID-51, and ID-16, have not been recorded."
+          "reason": "The example app lists the registration and top-up locks Rust returns as unfinished (platform_wallet_unfinished_asset_locks, after a refresh against Platform), Built ones and ones to load or assign an identity for among them, and resumes each as Rust's action says; it filters none itself, except the registrations it is running. A new Core-funded registration or top-up that Rust refuses beside such locks (code 132) shows a warning that names them, with a resume and a way to pay anyway (platform_wallet_acknowledge_unfinished_asset_lock). Rust sends a lock left Built or Broadcast by an earlier run and waits for its proof by itself after the wallet is loaded, and each row shows the reason it could not (platform_wallet_asset_lock_stuck_reason). Remaining gate: the interrupted runs across process death of ID-40 and ID-49 to ID-51, and ID-16, have not been recorded."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. The app still picks the locks to show with its own filter over the tracked-lock list, not the shared unfinished list. Rust sends a lock left Built or Broadcast by an earlier run by itself after the wallet is loaded, here too; the reason a lock is stuck (platform_wallet_asset_lock_stuck_reason) is not bridged. A new Core-funded registration or top-up refused beside unfinished locks (code 132) reaches Kotlin as an untyped error, and nothing calls platform_wallet_acknowledge_unfinished_asset_lock, so the app offers no way to pay anyway; it needs both before a release that contains the refusal. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -5231,14 +5233,14 @@
         "swift": {
           "sdk": "supported",
           "example_app": "partial",
-          "restart": "not_applicable",
-          "reason": "SDK.contractFeeShareHolding, contractFeeShareHolders, contractFeeShareOffers and contractFeeShareOffer wrap the four reads, and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares the four writes; each is one FFI call that marshals its arguments and decodes Rust's JSON, and checks no number. The claim of a holding is contracts.fee_claim, whose result now carries sharedOwnerPot and whose eligibility carries feeShareOwed. The SwiftExampleApp Fee Shares screen lists holders and offers and sends the five actions (TEST_PLAN DC-15 to DC-19). Partial because no simulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns; there is nothing to resume."
+          "restart": "required",
+          "reason": "SDK.contractFeeShareHolding, contractFeeShareHolders, contractFeeShareOffers and contractFeeShareOffer wrap the four reads, and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares the four writes; each is one FFI call that marshals its arguments and decodes Rust's JSON, and checks no number. The claim of a holding is contracts.fee_claim, whose result now carries sharedOwnerPot and whose eligibility carries feeShareOwed. The SwiftExampleApp Fee Shares screen lists holders and offers and sends the five actions (TEST_PLAN DC-15 to DC-19). Partial because no simulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns. Restart is required: a write whose process ends after it was signed and before it returned leaves no record, so the app started again does not say that it may have executed."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
-          "restart": "not_applicable",
-          "reason": "The JNI bridge (rs-unified-sdk-jni/src/contract_fee_shares.rs) and its Kotlin declarations (ffi/ContractFeeSharesNative.kt) exist; the public Kotlin API, its models and the KotlinExampleApp screen are not written yet."
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Sdk.contractFeeShares (holding, holders, offers, offer) and ManagedPlatformWallet.transferFeeShares, offerFeeShares, withdrawFeeShareOffer and purchaseFeeShares bridge the eight FFI entry points through ContractFeeSharesNative (rs-unified-sdk-jni/src/contract_fee_shares.rs) and decode Rust's JSON (ContractFeeSharesJson); a write's unreadable result carries Rust's handback class. The KotlinExampleApp Fee Shares screen ports the SwiftExampleApp one with the same contractFeeShares.* identifiers as testTags (TEST_PLAN DC-15 to DC-19). Partial because the binding test (FfiSmokeTest.contractFeeSharesSymbolsBindAndRejectInvalidInput) is not yet run on a device and no emulator or network run is recorded. Each write is one transition whose proved balances Rust persists as it returns. Restart is required: a write whose process ends after it was signed and before it returned leaves no record, so the app started again does not say that it may have executed."
         }
       },
       "verification": [
@@ -5270,6 +5272,21 @@
           "host": "swift",
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-19",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/feeshares/ContractFeeSharesModelsTest.kt",
+          "id": "shouldDecodeTheStateAPurchaseAffects",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "DC-19",
           "covers_restart": false
         }

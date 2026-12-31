@@ -5,6 +5,7 @@
 mod build;
 mod built_callback;
 mod manager;
+mod stuck_reason;
 mod sync;
 mod unfinished;
 
@@ -12,6 +13,7 @@ pub use build::*;
 pub use built_callback::AssetLockBuiltFn;
 pub(crate) use built_callback::{observer_ref, AssetLockBuiltCallback};
 pub use manager::*;
+pub use stuck_reason::*;
 pub use sync::*;
 pub use unfinished::*;
 

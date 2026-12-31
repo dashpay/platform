@@ -134,6 +134,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The contact (lower hex) whose request would be accepted with a reply paid from
     // the shielded balance, and how, while the user is asked.
     var acceptToConfirm by rememberSaveable { mutableStateOf<Pair<String, CollisionAccept>?>(null) }
+    // The contacts (lower hex) whose reply is to give them no shielded address.
+    var noShieldedAddressFor by rememberSaveable { mutableStateOf(emptySet<String>()) }
     // The first proof does not wait for the prover's key then.
     rememberProverReady(active = container.shieldedService.isAvailable && acceptToConfirm != null)
     var isRefreshing by remember { mutableStateOf(false) }
@@ -329,12 +331,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // first, unless [checked] says that it was read just now.
     fun reply(hex: String, accept: CollisionAccept, checked: Boolean = false) {
         val contactId = hex.hexToBytes()
+        val shieldedAddress = shieldedAddressChoice(leavesOut = hex in noShieldedAddressFor)
         submit(hex, Request(Kind.REPLY, nameInText(hex), accept.way)) { w, m ->
             if (checked) {
                 val route = ContactRequestRouteState.Loaded(accept.route)
-                replyToRequest(w, m, idBytes, contactId, accept) { route }
+                replyToRequest(w, m, idBytes, contactId, accept, shieldedAddress) { route }
             } else {
-                replyToRequest(w, m, idBytes, contactId, accept)
+                replyToRequest(w, m, idBytes, contactId, accept, shieldedAddress)
             }
         }
     }
@@ -377,13 +380,18 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     } else {
                         rowErrors = rowErrors + (hex to result.message)
                     }
-                is AcceptResult.AskFirst -> acceptToConfirm = hex to result.accept
+                is AcceptResult.AskFirst ->
+                    if (result.accept == CollisionAccept.ThroughKeyExchange && hex in noShieldedAddressFor) {
+                        rowErrors = rowErrors + (hex to SHIELDED_ADDRESS_ALWAYS_GIVEN_MESSAGE)
+                    } else {
+                        acceptToConfirm = hex to result.accept
+                    }
                 AcceptResult.Missing -> rowErrors = rowErrors + (hex to AcceptResult.Missing.message)
                 AcceptResult.AlreadyAnswered -> {
                     removedOverlayIds = removedOverlayIds + hex
                     kickDashPaySync(scope, m)
                 }
-                AcceptResult.Accepted -> if (publicGoesOut) {
+                is AcceptResult.Accepted -> if (publicGoesOut) {
                     looks.sends(look, hex)
                     reply(hex, CollisionAccept.PublicReply, checked = true)
                 }
@@ -519,6 +527,11 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                             it.messageBesideHolds(hex, holds)
                                         },
                                 ),
+                                noShieldedAddress = hex in noShieldedAddressFor,
+                                onNoShieldedAddressChange = { isOn ->
+                                    noShieldedAddressFor =
+                                        if (isOn) noShieldedAddressFor + hex else noShieldedAddressFor - hex
+                                },
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },
                                 // Shown beside the row's pending text, which
@@ -617,6 +630,9 @@ internal fun IncomingRequestRow(
     /** That a reply to the contact runs, null when none does. */
     runningMessage: String?,
     errorMessage: String?,
+    /** The reply is to give them no shielded address. */
+    noShieldedAddress: Boolean,
+    onNoShieldedAddressChange: (Boolean) -> Unit,
     onAccept: () -> Unit,
     onIgnore: () -> Unit,
     /** What the wallet answered when it was last asked again, while it still holds the contact. */
@@ -659,6 +675,11 @@ internal fun IncomingRequestRow(
                 )
             }
         } else {
+            NoShieldedAddressCheckbox(
+                checked = noShieldedAddress,
+                testTag = "dashpay.request.noShieldedAddress",
+                onChange = onNoShieldedAddressChange,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = onAccept, modifier = Modifier.testTag("dashpay.request.accept")) {
                     Text("Accept")

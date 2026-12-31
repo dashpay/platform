@@ -863,6 +863,19 @@ pub struct SystemLimits {
     /// (`config.feeShares.allocations`), each to a different identity. Read by
     /// `validate_fee_shares` 0, from protocol version 16; every table holds the same value.
     pub max_contract_fee_share_allocations: u16,
+    /// Earliest time, in milliseconds, a contract's fee shares declaration may name
+    /// (`lockedUntil`, and the `start`, `firstRelease` and `end` of a release rule): 9
+    /// September 2001. With `max_contract_fee_share_time_ms` it tells a time in milliseconds
+    /// from one in another unit: today's time is about 1.8 billion in seconds and 1.8 million
+    /// billion in microseconds, both outside. A declaration never changes, so a time in
+    /// seconds would leave the contract without its lock for good. Read by
+    /// `validate_fee_shares` 0, from protocol version 16; `None` in the earlier tables, which
+    /// admit no declaration.
+    pub min_contract_fee_share_time_ms: Option<u64>,
+    /// Latest time, in milliseconds, a contract's fee shares declaration may name: 20
+    /// November 2286. Read by `validate_fee_shares` 0, from protocol version 16; `None` in the
+    /// earlier tables, which admit no declaration.
+    pub max_contract_fee_share_time_ms: Option<u64>,
 }
 
 #[cfg(test)]

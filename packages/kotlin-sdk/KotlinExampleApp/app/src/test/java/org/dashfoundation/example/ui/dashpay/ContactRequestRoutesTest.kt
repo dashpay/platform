@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -293,7 +294,7 @@ class ContactRequestRoutesTest {
             assertEquals("$route: nothing is sent before", emptyList<CollisionAccept>(), theirs.acceptedAs)
             assertEquals(1, theirs.closed)
 
-            assertEquals(AcceptResult.Accepted, theirs.accept(route, waits, agreedTo = accept))
+            assertEquals(AcceptResult.Accepted(), theirs.accept(route, waits, agreedTo = accept))
             assertEquals("and then what was asked about", listOf(accept), theirs.acceptedAs)
         }
         val stopped = Request(camePrivately = true)
@@ -326,13 +327,21 @@ class ContactRequestRoutesTest {
     fun `should accept a request that waits on the route the user agreed to`() = runTest {
         val theirs = Request()
         assertEquals(
-            AcceptResult.Accepted,
+            AcceptResult.Accepted(),
             theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs), agreedTo = CollisionAccept.ThroughKeyExchange),
         )
-        assertEquals("a public one asks nothing", AcceptResult.Accepted, theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
+        assertEquals("a public one asks nothing", AcceptResult.Accepted(), theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
         assertEquals(listOf(CollisionAccept.ThroughKeyExchange, CollisionAccept.PublicReply), theirs.acceptedAs)
         assertEquals(2, theirs.closed)
         assertEquals("and so is each contact it gave", 2, theirs.contactsClosed)
+    }
+
+    @Test
+    fun `should pass on why the reply carries no shielded address`() = runTest {
+        val missing = MissingShieldedAddress(MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED, isExpected = false)
+        val theirs = Request(missing = missing)
+        assertEquals(AcceptResult.Accepted(missing), theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
+        assertEquals(1, theirs.contactsClosed)
     }
 
     /** A route that could not be read, or a look that failed, sends nothing. */
@@ -363,7 +372,10 @@ class ContactRequestRoutesTest {
     }
 
     /** Stands in for the native request, which has to be closed. */
-    private class Request(val camePrivately: Boolean = false) : AutoCloseable {
+    private class Request(
+        val camePrivately: Boolean = false,
+        val missing: MissingShieldedAddress? = null,
+    ) : AutoCloseable {
         val acceptedAs = mutableListOf<CollisionAccept>()
         var closed = 0
         var contactsClosed = 0
@@ -385,9 +397,9 @@ class ContactRequestRoutesTest {
         )
 
         /** Accepts it with [reply]; closing the contact that gives is counted too. */
-        fun answer(reply: CollisionAccept): AutoCloseable {
+        fun answer(reply: CollisionAccept): AcceptedReply {
             acceptedAs += reply
-            return AutoCloseable { contactsClosed++ }
+            return AcceptedReply({ contactsClosed++ }, missing)
         }
     }
 

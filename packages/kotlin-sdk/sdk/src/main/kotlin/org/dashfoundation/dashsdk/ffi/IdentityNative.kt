@@ -37,10 +37,12 @@ internal object IdentityNative {
      * JNI symbol:
      * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_resumeIdentityWithExistingAssetLock`
      * Descriptor:
-     * `(J[BII[BJJZ)Lorg/dashfoundation/dashsdk/ffi/IdentityRegistrationNativeResult;`
+     * `(J[BII[BJJZ[Ljava/lang/String;)Lorg/dashfoundation/dashsdk/ffi/IdentityRegistrationNativeResult;`
      *
      * Thinly marshals
-     * `platform_wallet_resume_identity_with_existing_asset_lock_signer`,
+     * `platform_wallet_resume_identity_with_existing_asset_lock_signer_with_wait_result`
+     * (`waitResultOut`: null, or a one-element array that receives the
+     * write's evidence on success),
      * forwarding [consumeInvitationVoucher] verbatim (Rust core refuses
      * invitation locks on every generic path — the flag only authorizes
      * the invitation-reclaim flow). Generic recovery call sites always
@@ -57,6 +59,7 @@ internal object IdentityNative {
         signerHandle: Long,
         coreSignerHandle: Long,
         consumeInvitationVoucher: Boolean,
+        waitResultOut: Array<String?>?,
     ): IdentityRegistrationNativeResult
 
     /**
@@ -476,6 +479,9 @@ internal object IdentityNative {
      * @param signerHandle identity-key `SignerHandle`.
      * @param coreSignerHandle `MnemonicResolverHandle` for the asset-lock
      *   credit-spend signature.
+     * @param waitResultOut null, or a one-element array that receives the
+     *   write's evidence on success
+     *   (`platform_wallet_register_identity_with_funding_signer_with_wait_result`).
      * @return the 32-byte identity id. Throws [DashSDKException] with the
      *   platform-wallet code offset by 1000 on a failure; 100
      *   (`ErrorIdentityFundingBelowMinimum`, not sent) when [amountDuffs] is
@@ -491,6 +497,7 @@ internal object IdentityNative {
         pubkeysBlob: ByteArray,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -585,6 +592,7 @@ internal object IdentityNative {
         label: String,
         maxContestFund: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -606,6 +614,7 @@ internal object IdentityNative {
         description: String?,
         configJson: String?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -635,5 +644,6 @@ internal object IdentityNative {
         configJson: String?,
         expectedCurrentVersion: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 }

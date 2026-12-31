@@ -1,5 +1,8 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
@@ -73,17 +76,82 @@ suspend fun ManagedPlatformWallet.claimContractFees(
     contractId: ByteArray,
     pot: ContractFeePot,
     signerHandle: Long,
+): ClaimedContractFees = gate.opReturningCompletedResult {
+    sendFeeClaim(handle, claimantIdentityId, contractId, pot, signerHandle, null, FeeClaimNativeCall.Jni)
+}
+
+/**
+ * [claimContractFees] with the evidence of its waits beside the claim: the same call, refusing,
+ * failing and succeeding exactly as it does. Its one step is
+ * [WriteStep.ContractFeeClaim][org.dashfoundation.dashsdk.batch.WriteStep.ContractFeeClaim].
+ * Port of Swift's `ManagedPlatformWallet.claimContractFeesWithWaitResult`.
+ *
+ * A returned result means the claim succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ * wallet's pending operation ([pendingOperations]) before claiming again. An evidence with no
+ * steps means this call holds no result of a wait; it never means that nothing was sent, and the
+ * claim's value, not its evidence, decides whether to try again. A claim the network confirmed is
+ * returned even if the caller was cancelled while the native call ran.
+ */
+suspend fun ManagedPlatformWallet.claimContractFeesWithWaitResult(
+    claimantIdentityId: ByteArray,
+    contractId: ByteArray,
+    pot: ContractFeePot,
+    signerHandle: Long,
+): WalletWriteResult<ClaimedContractFees> = gate.opReturningCompletedResult {
+    feeClaimWithEvidence(handle, claimantIdentityId, contractId, pot, signerHandle, FeeClaimNativeCall.Jni)
+}
+
+/** The JNI call behind [claimContractFees], a seam for the JVM tests. */
+internal fun interface FeeClaimNativeCall {
+    fun call(
+        walletHandle: Long,
+        claimantIdentityId: ByteArray,
+        contractId: ByteArray,
+        pot: Int,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    companion object {
+        /** [ContractModerationNative.feeClaim]. */
+        val Jni = FeeClaimNativeCall(ContractModerationNative::feeClaim)
+    }
+}
+
+/** The fee claim with the evidence [native] hands back. */
+internal fun feeClaimWithEvidence(
+    walletHandle: Long,
+    claimantIdentityId: ByteArray,
+    contractId: ByteArray,
+    pot: ContractFeePot,
+    signerHandle: Long,
+    native: FeeClaimNativeCall,
+): WalletWriteResult<ClaimedContractFees> {
+    val out = waitResultSlot()
+    val claimed = sendFeeClaim(walletHandle, claimantIdentityId, contractId, pot, signerHandle, out, native)
+    return walletWriteResult(out) { claimed }
+}
+
+/** The body [claimContractFees] and its twin share. */
+internal fun sendFeeClaim(
+    walletHandle: Long,
+    claimantIdentityId: ByteArray,
+    contractId: ByteArray,
+    pot: ContractFeePot,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: FeeClaimNativeCall,
 ): ClaimedContractFees {
     require(claimantIdentityId.size == 32) {
         "claimantIdentityId must be exactly 32 bytes, got ${claimantIdentityId.size}"
     }
     require(contractId.size == 32) { "contractId must be exactly 32 bytes, got ${contractId.size}" }
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.feeClaim(walletHandle, claimantIdentityId, contractId, pot.ffiTag, signerHandle)
-        }
-        readingPaidOutput("the contract fee claim") { ContractModerationJson.claimedFees(json) }
+    val json = mapNativeErrors {
+        native.call(walletHandle, claimantIdentityId, contractId, pot.ffiTag, signerHandle, waitResultOut)
     }
+    return readingPaidOutput("the contract fee claim") { ContractModerationJson.claimedFees(json) }
 }

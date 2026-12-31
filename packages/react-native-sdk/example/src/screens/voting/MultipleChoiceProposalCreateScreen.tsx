@@ -5,7 +5,7 @@
  * identity, held by the session wallet; Platform charges the processing fee.
  */
 import React, { useState } from 'react';
-import { createMultipleChoiceProposal } from '@dashevo/react-native-sdk';
+import { createMultipleChoiceProposal, createMultipleChoiceProposalWithWaitResult } from '@dashevo/react-native-sdk';
 import type {
   CreatedProposalDocument,
   MultipleChoiceProposalParams,
@@ -98,6 +98,13 @@ export function MultipleChoiceProposalCreateScreen() {
           onChange={setOpen}
         />
       </Action>
+
+      <Action
+        call="createMultipleChoiceProposalWithWaitResult"
+        note="The same create with the fields above, returning the proposal with the evidence of its wait (one step, document_create). It is a proposal of its own and pays again: press one of the two."
+        run={() => createMultipleChoiceProposalWithWaitResult(managerId, walletId, identityId, params())}
+        onSuccess={written => setCreated(written.value)}
+      />
 
       {created === null || created === undefined ? null : (
         <Section title="Proposal created">

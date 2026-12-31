@@ -511,6 +511,9 @@ enum DashSdkContractsMarshal {
         [
             "contractId": eligibility.contractId,
             "ownerPotClaimants": eligibility.ownerPotClaimants,
+            "feeShareOwed": eligibility.feeShareOwed.map {
+                ["identityId": $0.identityId, "owed": DashSdkMarshal.decimal($0.owed)]
+            },
             "moderatorsPotClaimants": eligibility.moderatorsPotClaimants,
             "moderatorsPotTeam": eligibility.moderatorsPotTeam.rawValue,
         ]
@@ -524,6 +527,102 @@ enum DashSdkContractsMarshal {
             "balances": claimed.balances.map {
                 ["identityId": $0.identityId, "balance": DashSdkMarshal.decimal($0.balance)]
             },
+            "sharedOwnerPot": claimed.sharedOwnerPot.map(sharedOwnerPot) ?? NSNull(),
+        ]
+    }
+
+    // MARK: - Contract fee shares (protocol version 16)
+    //
+    // Credits cross as decimal strings, as every 64-bit quantity of this
+    // package does, and so do the two values 128 bits wide. A number of
+    // shares fits a JavaScript number.
+
+    static func sharedOwnerPot(_ shared: ContractSharedOwnerPotClaim) -> [String: Any] {
+        [
+            "claimantId": shared.claimantId,
+            "payout": shared.payout.rawValue,
+            "holding": shared.holding.map(feeShareHolding) ?? NSNull(),
+            "owed": DashSdkMarshal.decimal(shared.owed),
+            "paidOut": String(shared.paidOut),
+        ]
+    }
+
+    static func feeShareHolding(_ holding: ContractFeeShareHolding) -> [String: Any] {
+        [
+            "shares": NSNumber(value: holding.shares),
+            "settledIndex": String(holding.settledIndex),
+            "unclaimed": DashSdkMarshal.decimal(holding.unclaimed),
+        ]
+    }
+
+    static func feeShareOffer(_ offer: ContractFeeShareOffer) -> [String: Any] {
+        ["shares": NSNumber(value: offer.shares), "pricePerShare": DashSdkMarshal.decimal(offer.pricePerShare)]
+    }
+
+    static func feeShareHoldingState(_ state: ContractFeeShareHoldingState) -> [String: Any] {
+        [
+            "contractId": state.contractId,
+            "holding": state.holding.map(feeShareHolding) ?? NSNull(),
+            "potCredits": DashSdkMarshal.decimal(state.potCredits),
+            "paidOut": state.paidOut.map { String($0) } ?? NSNull(),
+        ]
+    }
+
+    static func feeShareHoldersPage(_ page: ContractFeeShareHoldersPage) -> [String: Any] {
+        [
+            "holders": page.holders.map { holder -> [String: Any] in
+                var row = feeShareHolding(holder.holding)
+                row["identityId"] = holder.identityId
+                return row
+            },
+            "nextStartAfter": DashSdkMarshal.orNull(page.nextStartAfter),
+        ]
+    }
+
+    static func feeShareOpenOffer(_ offer: ContractFeeShareOpenOffer) -> [String: Any] {
+        [
+            "sellerId": offer.sellerId,
+            "shares": NSNumber(value: offer.shares),
+            "pricePerShare": DashSdkMarshal.decimal(offer.pricePerShare),
+        ]
+    }
+
+    static func feeShareOffersPage(_ page: ContractFeeShareOffersPage) -> [String: Any] {
+        [
+            "offers": page.offers.map(feeShareOpenOffer),
+            "nextStartAfter": DashSdkMarshal.orNull(page.nextStartAfter),
+        ]
+    }
+
+    static func feeShareTransferState(_ state: ContractFeeShareTransferState) -> [String: Any] {
+        [
+            "contractId": state.contractId,
+            "senderId": state.senderId,
+            "senderHolding": state.senderHolding.map(feeShareHolding) ?? NSNull(),
+            "senderOffer": state.senderOffer.map(feeShareOffer) ?? NSNull(),
+            "recipientId": state.recipientId,
+            "recipientHolding": state.recipientHolding.map(feeShareHolding) ?? NSNull(),
+        ]
+    }
+
+    static func feeShareOfferState(_ state: ContractFeeShareOfferState) -> [String: Any] {
+        [
+            "contractId": state.contractId,
+            "sellerId": state.sellerId,
+            "offer": state.offer.map(feeShareOffer) ?? NSNull(),
+        ]
+    }
+
+    static func feeSharePurchaseState(_ state: ContractFeeSharePurchaseState) -> [String: Any] {
+        [
+            "contractId": state.contractId,
+            "buyerId": state.buyerId,
+            "buyerHolding": state.buyerHolding.map(feeShareHolding) ?? NSNull(),
+            "buyerBalance": DashSdkMarshal.decimal(state.buyerBalance),
+            "sellerId": state.sellerId,
+            "sellerHolding": state.sellerHolding.map(feeShareHolding) ?? NSNull(),
+            "sellerOffer": state.sellerOffer.map(feeShareOffer) ?? NSNull(),
+            "sellerBalance": optionalDecimal(state.sellerBalance),
         ]
     }
 

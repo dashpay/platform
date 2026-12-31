@@ -55,14 +55,20 @@ enum ContactCodeTexts {
 
     /// What is said once `submission`, sent from a code on `route`, went out.
     /// `hasProof` is the wallet's word on the request it returned, nil where that
-    /// could not be read: the request is sent all the same. Nil where the sheet only
-    /// closes, as after every public request.
+    /// could not be read: the request is sent all the same. `missing` is why an older
+    /// one carries no shielded address. Nil where the sheet only closes, as after a
+    /// public request with nothing to tell.
     static func closingNotice(
-        after submission: ContactRequestActivity.Submission, on route: ContactRequestRoute, hasProof: Bool?
+        after submission: ContactRequestActivity.Submission, on route: ContactRequestRoute, hasProof: Bool?,
+        without missing: MissingShieldedAddress? = nil
     ) -> ContactRequestClosingNotice? {
+        let noAddress = missing?.textForUser
         switch (hasProof, route) {
-        case (false, _): return ContactRequestClosingNotice(title: "Contact request", message: sentWithoutProof)
-        case (_, .classical): return nil
+        case (false, _):
+            return ContactRequestClosingNotice(
+                title: "Contact request", message: [sentWithoutProof, noAddress].compactMap { $0 }.joined(separator: " "))
+        case (_, .classical):
+            return noAddress.map { ContactRequestClosingNotice(title: "Contact request", message: "Sent. \($0)") }
         case (true, _): return ContactRequestClosingNotice(title: "Contact request", message: sentWithProof)
         case (nil, _): return .sent(submission)
         }

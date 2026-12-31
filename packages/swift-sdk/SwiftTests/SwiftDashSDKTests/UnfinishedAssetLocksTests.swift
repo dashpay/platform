@@ -5,8 +5,8 @@ import XCTest
 
 /// The Swift side of the list of unfinished asset locks: every native row
 /// becomes the Swift one it stands for, a row this build cannot read is never
-/// passed over, and every call hands an error on. Which locks are listed, and
-/// which refuse a new payment, is Rust's, and tested there.
+/// passed over, and every call hands an error on. Which locks are listed, which
+/// refuse a new payment and why one is stuck is Rust's, and tested there.
 final class UnfinishedAssetLocksTests: XCTestCase {
     private let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data(repeating: 1, count: 32))
 
@@ -95,11 +95,29 @@ final class UnfinishedAssetLocksTests: XCTestCase {
         XCTAssertNil(UnfinishedAssetLock.decode(UnfinishedAssetLockFFI()))
     }
 
+    func testShouldDecodeEachStuckReasonAndRefuseACodeThisBuildDoesNotKnow() throws {
+        let cases: [(AssetLockStuckReasonFFI, AssetLockStuckReason?)] = [
+            (ASSET_LOCK_STUCK_REASON_FFI_NONE, nil),
+            (ASSET_LOCK_STUCK_REASON_FFI_NOT_CONNECTED, .notConnected),
+            (ASSET_LOCK_STUCK_REASON_FFI_INPUT_CONTESTED, .inputContested),
+            (ASSET_LOCK_STUCK_REASON_FFI_TOO_MANY_INPUTS, .tooManyInputs),
+            (ASSET_LOCK_STUCK_REASON_FFI_SEND_UNCONFIRMED, .sendUnconfirmed),
+            (ASSET_LOCK_STUCK_REASON_FFI_NOT_CREDITED, .notCredited),
+            (ASSET_LOCK_STUCK_REASON_FFI_OTHER, .other),
+        ]
+        for (native, expected) in cases {
+            XCTAssertEqual(try AssetLockStuckReason.decode(native), expected)
+        }
+        XCTAssertEqual(cases.compactMap(\.1), AssetLockStuckReason.allCases)
+        XCTAssertThrowsError(try AssetLockStuckReason.decode(AssetLockStuckReasonFFI(rawValue: 99)))
+    }
+
     func testShouldPassEveryCallToTheNativeWallet() async throws {
         let outPoint = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: Data(repeating: 1, count: 36)))
         for call in [
             { [wallet] in _ = try await wallet.unfinishedAssetLocks() },
             { [wallet] in _ = try await wallet.refreshUnfinishedAssetLocks() },
+            { [wallet] in _ = try await wallet.assetLockStuckReason(of: outPoint) },
             { [wallet] in try await wallet.acknowledgeUnfinishedAssetLock(outPoint: outPoint) },
         ] as [@Sendable () async throws -> Void] {
             do {

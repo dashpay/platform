@@ -18,10 +18,11 @@ class IdentityUpdatesTest {
     private var disabled: List<Int>? = null
     private var external: List<Int>? = null
     private var resolver: Long? = null
-    private val native = UpdateIdentityNativeCall { _, _, _, disablePublicKeyIds, _, externalKeyIds, resolverHandle ->
+    private val native = UpdateIdentityNativeCall { _, _, _, disablePublicKeyIds, _, externalKeyIds, resolverHandle, _ ->
         disabled = disablePublicKeyIds.toList()
         external = externalKeyIds.toList()
         resolver = resolverHandle
+        null
     }
     private val updates = IdentityUpdates(updateIdentityNative = native)
 

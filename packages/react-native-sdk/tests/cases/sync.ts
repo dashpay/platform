@@ -2,7 +2,7 @@
  * Forwarding cases of `sync.ts` (native module `DashSdkSync`), run by
  * `tests/forwarding.test.ts`.
  */
-import { forward, M, W } from '../helpers/forwarding';
+import { forward, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 
 const PRO_TX = '12'.repeat(32);
@@ -230,6 +230,13 @@ export const cases: ForwardCase[] = [
     'no hint: null',
   ),
   forward('masternodeWithdraw', [M, W, PRO_TX, withdrawArgs], 'masternodeWithdraw', [M, W, PRO_TX, withdrawArgs], '1000'),
+  forward(
+    'masternodeWithdrawWithWaitResult',
+    [M, W, PRO_TX, withdrawArgs],
+    'masternodeWithdrawWithWaitResult',
+    [M, W, PRO_TX, withdrawArgs],
+    { value: '1000', evidence: written('identity_credit_withdrawal') },
+  ),
   forward('masternodeProTxHashes', [M, VOTING_KEY_ID], 'masternodeProTxHashes', [M, VOTING_KEY_ID], [PRO_TX]),
 
   // Tracked masternodes
@@ -268,6 +275,13 @@ export const cases: ForwardCase[] = [
   forward('refreshTrackedMasternode', [M, PRO_TX], 'refreshTrackedMasternode', [M, PRO_TX], { ...masternode, source: 'tracked' }),
   forward('verifyMasternodeKey', [M, PRO_TX, 'owner', KEY_TEXT], 'verifyMasternodeKey', [M, PRO_TX, 'owner', KEY_TEXT], 'unverifiable'),
   forward('trackedMasternodeWithdraw', [M, trackedWithdrawArgs], 'trackedMasternodeWithdraw', [M, trackedWithdrawArgs], '1000'),
+  forward(
+    'trackedMasternodeWithdrawWithWaitResult',
+    [M, trackedWithdrawArgs],
+    'trackedMasternodeWithdrawWithWaitResult',
+    [M, trackedWithdrawArgs],
+    { value: '1000', evidence: written('identity_credit_withdrawal') },
+  ),
   forward(
     'trackedMasternodeWithdraw',
     [M, { proTxHash: PRO_TX, amountCredits: '1', role: 'owner', key: KEY_TEXT }],

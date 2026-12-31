@@ -158,6 +158,11 @@ struct ClaimInvitationSheet: View {
                 presenting: contactPrompt
             ) { prompt in
                 Button("Add") { sendContact(prompt) }
+                // An alert holds no switch. One through a key exchange always gives an address.
+                if prompt.route == .classical {
+                    Button("Add, don't allow shielded payments") { sendContact(prompt, shieldedAddress: .leaveOut) }
+                        .accessibilityIdentifier("dashpay.invite.claim.noShieldedAddress")
+                }
                 Button("Not now", role: .cancel) { dismiss() }
             } message: { prompt in
                 Text(["Send a contact request to the person who invited you.", prompt.route.note]
@@ -396,7 +401,7 @@ struct ClaimInvitationSheet: View {
         }
     }
 
-    private func sendContact(_ prompt: ContactPrompt) {
+    private func sendContact(_ prompt: ContactPrompt, shieldedAddress: ShieldedAddressChoice = .give) {
         let pair = ContactRequestPair(identityId: prompt.newIdentityId, contactId: prompt.inviterId)
         let request = ContactRequestActivity.Submission(
             kind: .request, way: prompt.route == .keyExchange ? .privately : .publicly,
@@ -442,10 +447,16 @@ struct ClaimInvitationSheet: View {
                         senderIdentityId: prompt.newIdentityId,
                         recipientIdentityId: prompt.inviterId,
                         intent: .first,
+                        shieldedAddress: shieldedAddress,
                         signer: signer
                     )
                     if case .alreadySent = sent {
                         closingNotice = .alreadySent
+                        return
+                    }
+                    if let text = sent.missingShieldedAddress?.textForUser {
+                        kickDashPaySync(walletManager)
+                        closingNotice = .init(title: "Sent", message: "Your request was sent. \(text)")
                         return
                     }
                 }

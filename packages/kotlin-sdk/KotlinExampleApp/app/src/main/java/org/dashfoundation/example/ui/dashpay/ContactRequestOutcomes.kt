@@ -2,9 +2,11 @@ package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.isPlatformRefusal
 import org.dashfoundation.example.util.toHex
@@ -375,6 +377,29 @@ sealed interface ContactRequestSubmissionOutcome {
 }
 
 /**
+ * What to say beside "sent" of a request of one of the older types that went out without a
+ * shielded address, null where there is nothing to tell. Rust says which reasons are news.
+ * ← Swift `MissingShieldedAddress.textForUser`.
+ */
+internal val MissingShieldedAddress.textForUser: String?
+    get() {
+        if (isExpected) return null
+        val why = when (reason) {
+            MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT -> "the network does not support it yet"
+            MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED -> "this app was built without shielded support"
+            MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP ->
+                "this wallet's shielded balance was not set up when the request was sent"
+            MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED ->
+                "this wallet could not confirm that the identity comes from its recovery phrase"
+            MissingShieldedAddress.Reason.IDENTITY_CHANGED ->
+                "the identity changed while the request was being made"
+            MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT -> "this identity has no shielded account"
+            MissingShieldedAddress.Reason.NOT_WANTED -> "you chose not to give them one"
+        }
+        return "This contact did not get a shielded address to pay you at, because $why."
+    }
+
+/**
  * What a screen that sends a contact request tells the user before it closes,
  * with nothing left to submit. ← Swift `ContactRequestClosingNotice`.
  */
@@ -394,10 +419,16 @@ data class ContactRequestClosingNotice(val title: String, val message: String) {
             } else {
                 "It is paid from this wallet's shielded balance, about 0.002 DASH each time."
             }
+            val addresses = when (again.shieldedAddress) {
+                ShieldedAddressChoice.GIVE ->
+                    "It carries the same Dash addresses as before; only the shielded address in it is new."
+                ShieldedAddressChoice.LEAVE_OUT ->
+                    "It carries the same Dash addresses as before and no shielded address, also where they " +
+                        "had one."
+            }
             return ALREADY_SENT.copy(
                 message = "${ALREADY_SENT.message}\n\nIf ${again.contactName} cannot pay you, you can send the request " +
-                    "again. $price It carries the same Dash addresses as before; only the shielded address " +
-                    "in it is new.",
+                    "again. $price $addresses",
             )
         }
 
@@ -884,10 +915,19 @@ class ContactRequestSubmission(
     val dpnsLabel: String?,
     /** Whether the wallet answers the request the recipient already sent privately ([answering]). */
     val repliesPrivately: Boolean = false,
+    /** Whether an older request, or the reply that accepts theirs, gives them a shielded address. */
+    val shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
 ) {
     /** This submission, where the recipient's own request waits and the wallet answers it [privately] or not. */
-    fun answering(privately: Boolean) =
-        ContactRequestSubmission(recipient, route, sendPrivately, accountLabel, dpnsLabel, repliesPrivately = privately)
+    fun answering(privately: Boolean) = ContactRequestSubmission(
+        recipient,
+        route,
+        sendPrivately,
+        accountLabel,
+        dpnsLabel,
+        repliesPrivately = privately,
+        shieldedAddress = shieldedAddress,
+    )
 
     /** How the collision dialog accepts the request the recipient already sent. */
     val collisionAccept: CollisionAccept get() = CollisionAccept.of(route, repliesPrivately, sendPrivately)
@@ -914,15 +954,23 @@ class ContactRequestSubmission(
             sendPrivately: Boolean,
             accountLabel: String,
             dpnsLabel: String?,
+            noShieldedAddress: Boolean = false,
         ): ContactRequestSubmission = ContactRequestSubmission(
             recipient = recipient.copyOf(),
             route = route,
             sendPrivately = sendPrivately,
             accountLabel = accountLabel.trim().ifEmpty { null },
             dpnsLabel = dpnsLabel,
+            // Not offered on another route, where what the form still holds counts for nothing.
+            shieldedAddress = shieldedAddressChoice(
+                leavesOut = noShieldedAddress && route == Dashpay.ContactRequestRoute.CLASSICAL,
+            ),
         )
     }
 }
+
+internal fun shieldedAddressChoice(leavesOut: Boolean): ShieldedAddressChoice =
+    if (leavesOut) ShieldedAddressChoice.LEAVE_OUT else ShieldedAddressChoice.GIVE
 
 /**
  * Why a read of contact requests may have left some. [notice] says it where only

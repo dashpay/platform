@@ -1,6 +1,7 @@
 //! Shielded tips to a DashPay username: an ordinary shielded transfer to the
 //! shielded address the name's profile publishes.
 
+use crate::write_evidence::Written;
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -554,7 +555,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.send_shielded_tip_body(
             admission,
             coordinator,
@@ -602,7 +603,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: &[u8; 32],
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.send_shielded_tip_body(
             admission,
             coordinator,
@@ -636,7 +637,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let (_sending, _lifecycle, _config, account, current) = async {
             ensure_expected_identity(expected_identity, &expected_recipient.identity_id)?;
             if !Arc::ptr_eq(
@@ -706,7 +707,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let (keyset, stage) = async {
             // Refused before anything is read: the transfer would refuse it
             // only after its notes are claimed.
@@ -755,7 +756,7 @@ impl PlatformWallet {
                 Some(&stage),
             )
             .await
-            .map(drop);
+            .map(|sent| sent.map(drop));
         self.settle_tip_recipient(coordinator, &stage, result).await
     }
 
@@ -775,13 +776,16 @@ impl PlatformWallet {
     /// [`PlatformWalletError::ShieldedSpendUnconfirmed`]: the tip left the
     /// wallet and must not be sent again, and the next review still holds the
     /// name or reports the tip as possibly paid.
-    pub(super) async fn settle_tip_recipient(
+    ///
+    /// `result` holds what the send returns on success, the evidence of its wait included, and
+    /// that is handed back unchanged once the recipient is settled.
+    pub(super) async fn settle_tip_recipient<T>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         stage: &TipStage,
-        result: WalletResult<()>,
-    ) -> WalletResult<()> {
-        result?;
+        result: WalletResult<T>,
+    ) -> WalletResult<T> {
+        let sent = result?;
         let mut store = coordinator.store().write().await;
         // Confirmed already, with the record's delete: nothing left to write,
         // so nothing that could fail.
@@ -792,7 +796,7 @@ impl PlatformWallet {
                 .confirmed_tip_recipient(self.wallet_id(), &stage.payer, &stage.label)
                 .is_ok_and(|confirmed| confirmed == Some(stage.recipient));
         if settled {
-            return Ok(());
+            return Ok(sent);
         }
         store
             .confirm_tip_recipient(
@@ -814,7 +818,8 @@ impl PlatformWallet {
                     ),
                     refusal: None,
                 }
-            })
+            })?;
+        Ok(sent)
     }
 
     async fn ensure_tip_source_selects(

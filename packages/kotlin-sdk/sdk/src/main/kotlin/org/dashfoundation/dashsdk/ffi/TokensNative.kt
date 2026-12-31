@@ -16,6 +16,12 @@ package org.dashfoundation.dashsdk.ffi
  * flattened `(kind, position, actionId?, actionIsProposer)` tuple. JSON
  * results are raw strings decoded by the public wrappers. Errors throw
  * [DashSDKException]; the public wrappers map them via `mapNativeErrors`.
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): a write that returns nothing
+ * takes `wantWaitResult` and returns the text; a write that returns a value
+ * takes `waitResultOut`, null for none or a one-element array that receives
+ * the text on success. No text means none was asked for or none was written.
  */
 internal object TokensNative {
 
@@ -40,6 +46,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Burn [amount] from the caller. Returns post-burn balances JSON or null. */
@@ -56,6 +63,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Transfer [amount] to [recipientId]. Single-signer. Returns balances JSON or null. */
@@ -69,6 +77,7 @@ internal object TokensNative {
         publicNote: String?,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     /** Freeze [frozenIdentityId]'s entire balance. Group-gatable. */
@@ -85,7 +94,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Unfreeze [frozenIdentityId]'s frozen balance. Group-gatable. */
     external fun tokenUnfreeze(
@@ -101,7 +111,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Destroy [frozenIdentityId]'s frozen balance. Group-gatable. */
     external fun tokenDestroyFrozenFunds(
@@ -117,7 +128,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Pause all token operations. Group-gatable. */
     external fun tokenPause(
@@ -132,7 +144,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Resume all token operations. Group-gatable. */
     external fun tokenResume(
@@ -147,7 +160,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Set the direct-purchase price ([pricePerToken] == 0 disables). Group-gatable. */
     external fun tokenSetPrice(
@@ -163,7 +177,8 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Purchase [amount] at the set price. Single-signer (never group-gated). */
     external fun tokenPurchase(
@@ -175,7 +190,8 @@ internal object TokensNative {
         expectedTotalCost: Long,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** Claim a distribution. [distributionType]: 0 = pre-programmed, 1 = perpetual, 2 = once per identity. Single-signer. */
     external fun tokenClaim(
@@ -187,7 +203,8 @@ internal object TokensNative {
         publicNote: String?,
         signingKeyId: Int,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Update token configuration. [changeItemTag] selects the variant and
@@ -230,6 +247,7 @@ internal object TokensNative {
         groupInfoActionIsProposer: Boolean,
         signingKeyId: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String?
 
     // ── Group-action queries ─────────────────────────────────────────
@@ -264,10 +282,15 @@ internal object TokensNative {
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle` — the
      * friendship xpub / ECDH / DIP-15 accountReference derivations all
      * route through it Rust-side. [intent] is an
-     * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number. Returns
-     * two longs: a native `ContactRequest` handle (release via
-     * [contactRequestDestroy]), then an
-     * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number.
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestIntent]'s number,
+     * [leaveOutShieldedAddress] an
+     * [org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice]. Returns
+     * four longs: a native `ContactRequest` handle (release via
+     * [contactRequestDestroy]), an
+     * [org.dashfoundation.dashsdk.tokens.ContactRequestOutcome]'s number, then
+     * the number of a
+     * [org.dashfoundation.dashsdk.tokens.MissingShieldedAddress.Reason], 0 for
+     * none, and 1 where that reason is expected.
      */
     @Suppress("LongParameterList")
     external fun sendContactRequest(
@@ -275,6 +298,7 @@ internal object TokensNative {
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
         intent: Int,
+        leaveOutShieldedAddress: Boolean,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
@@ -284,15 +308,17 @@ internal object TokensNative {
     /**
      * Accept an incoming contact request (by its handle), keying the
      * reciprocal send + external-account registration through
-     * [coreSignerHandle]. Returns a native `EstablishedContact` handle
-     * (release via [establishedContactDestroy]).
+     * [coreSignerHandle]. Returns three longs: a native `EstablishedContact`
+     * handle (release via [establishedContactDestroy]), then the last two of
+     * [sendContactRequest], of the reply that was sent.
      */
     external fun acceptContactRequest(
         walletHandle: Long,
         requestHandle: Long,
+        leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): Long
+    ): LongArray?
 
     /**
      * Ignore a contact sender (per-sender mute, = block, reversible,

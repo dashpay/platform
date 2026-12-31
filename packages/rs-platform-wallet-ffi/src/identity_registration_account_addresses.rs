@@ -3,31 +3,29 @@
 //! ones.
 
 use std::os::raw::c_char;
+use std::ptr;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
-use platform_wallet::{panicked_payment_class, ManagedIdentity};
+use platform_wallet::ManagedIdentity;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
-use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
+use crate::identity_registration_with_signer::{
+    decode_identity_pubkeys, IdentityPubkeyFFI, REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE,
+};
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
-use crate::wait_result::keep;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 #[cfg(test)]
 mod tests;
-
-/// What a host should know after this export panicked.
-const PANIC_GUIDANCE: &str = "The registration may have been signed and broadcast and may \
-     still execute: do NOT submit it again before the identity's and the addresses' state \
-     on Platform is known.";
 
 /// Register a new identity funded by Platform-address balances the wallet
 /// picks among the P2PQKH addresses of account `account_index` as well as its
@@ -101,19 +99,26 @@ pub unsafe extern "C" fn platform_wallet_register_identity_from_account_addresse
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
-    register_identity_from_account_addresses(
-        wallet_handle,
-        identity_index,
-        identity_pubkeys,
-        identity_pubkeys_count,
-        signer_identity_handle,
-        signer_address_handle,
-        mnemonic_resolver_handle,
-        account_index,
-        amount_credits,
-        out_identity_id,
-        out_identity_handle,
-        &mut WaitEvidence::discard(),
+    guarded_write(
+        "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            register_identity_from_account_addresses(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                account_index,
+                amount_credits,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
     )
 }
 
@@ -142,22 +147,27 @@ pub unsafe extern "C" fn platform_wallet_register_identity_from_account_addresse
     out_identity_handle: *mut Handle,
     wait_result_json_out: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    with_wait_result(wait_result_json_out, |evidence| {
-        register_identity_from_account_addresses(
-            wallet_handle,
-            identity_index,
-            identity_pubkeys,
-            identity_pubkeys_count,
-            signer_identity_handle,
-            signer_address_handle,
-            mnemonic_resolver_handle,
-            account_index,
-            amount_credits,
-            out_identity_id,
-            out_identity_handle,
-            evidence,
-        )
-    })
+    guarded_write(
+        "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
+        WritePanic::maybe_sent(REGISTRATION_FROM_ADDRESSES_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            register_identity_from_account_addresses(
+                wallet_handle,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                signer_identity_handle,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                account_index,
+                amount_credits,
+                out_identity_id,
+                out_identity_handle,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of
@@ -181,95 +191,83 @@ unsafe fn register_identity_from_account_addresses(
     out_identity_handle: *mut Handle,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The panic may come after the broadcast: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        PANIC_GUIDANCE,
-        || {
-            check_ptr!(identity_pubkeys);
-            check_ptr!(signer_identity_handle);
-            check_ptr!(signer_address_handle);
-            check_ptr!(mnemonic_resolver_handle);
-            check_ptr!(out_identity_id);
-            check_ptr!(out_identity_handle);
-            if identity_pubkeys_count == 0 {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    "`identity_pubkeys_count` must be >= 1",
-                );
-            }
-            // Blocking on the runtime panics inside a Tokio context (a wallet
-            // callback runs on it): refused before anything is read or signed.
-            if let Err(result) =
-                ensure_not_on_runtime("identity registration from account addresses")
-            {
-                return result;
-            }
-            let keys = unwrap_result_or_return!(decode_identity_pubkeys(
-                identity_pubkeys,
-                identity_pubkeys_count,
-            ));
+    check_ptr!(identity_pubkeys);
+    check_ptr!(signer_identity_handle);
+    check_ptr!(signer_address_handle);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(out_identity_id);
+    check_ptr!(out_identity_handle);
+    if identity_pubkeys_count == 0 {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "`identity_pubkeys_count` must be >= 1",
+        );
+    }
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it): refused before anything is read or signed.
+    if let Err(result) = ensure_not_on_runtime("identity registration from account addresses") {
+        return result;
+    }
+    let keys = unwrap_result_or_return!(decode_identity_pubkeys(
+        identity_pubkeys,
+        identity_pubkeys_count,
+    ));
 
-            // Take the wallet out of the registry in a short read, so the
-            // registry is not locked while the host signs.
-            let wallet = unwrap_option_or_return!(
-                PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone())
-            );
+    // Take the wallet out of the registry in a short read, so the
+    // registry is not locked while the host signs.
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
 
-            // Before the seed is read: a registration that needs none, or is
-            // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let needed = block_on_worker(async move {
-                asked
-                    .platform()
-                    .identity_funding_needs_p2pqkh_seed(account_index)
-                    .await
-            });
-            let seed = if unwrap_result_or_return!(needed) {
-                Some(unwrap_result_or_return!(resolve_seed_from_resolver(
-                    mnemonic_resolver_handle,
-                    &wallet.wallet_id()
-                )))
-            } else {
-                None
-            };
+    // Before the seed is read: a registration that needs none, or is
+    // refused, leaves the host's keychain alone.
+    let asked = wallet.clone();
+    let needed = block_on_worker(async move {
+        asked
+            .platform()
+            .identity_funding_needs_p2pqkh_seed(account_index)
+            .await
+    });
+    let seed = if unwrap_result_or_return!(needed) {
+        Some(unwrap_result_or_return!(resolve_seed_from_resolver(
+            mnemonic_resolver_handle,
+            &wallet.wallet_id()
+        )))
+    } else {
+        None
+    };
 
-            let placeholder = Identity::V0(IdentityV0 {
-                id: Identifier::default(),
-                public_keys: keys,
-                balance: 0,
-                revision: 0,
-            });
-            // The signer pointers go through `usize` so the future's capture
-            // is `Send + 'static`; the caller guarantees the handles outlive
-            // this synchronously awaited call.
-            let signer_identity_addr = signer_identity_handle as usize;
-            let signer_address_addr = signer_address_handle as usize;
-            let result = block_on_worker(async move {
-                let identity_signer: &VTableSigner =
-                    unsafe { &*(signer_identity_addr as *const VTableSigner) };
-                let address_signer: &VTableSigner =
-                    unsafe { &*(signer_address_addr as *const VTableSigner) };
-                wallet
-                    .register_from_account_addresses_with_p2pqkh_seed(
-                        &placeholder,
-                        account_index,
-                        amount_credits,
-                        identity_index,
-                        seed,
-                        identity_signer,
-                        address_signer,
-                        None,
-                    )
-                    .await
-            });
-            let identity = keep(evidence, unwrap_result_or_return!(result));
-            *out_identity_id = identity.id().to_buffer();
-            *out_identity_handle =
-                MANAGED_IDENTITY_STORAGE.insert(ManagedIdentity::new(identity, identity_index));
-            PlatformWalletFFIResult::ok()
-        },
-    )
+    let placeholder = Identity::V0(IdentityV0 {
+        id: Identifier::default(),
+        public_keys: keys,
+        balance: 0,
+        revision: 0,
+    });
+    // The signer pointers go through `usize` so the future's capture
+    // is `Send + 'static`; the caller guarantees the handles outlive
+    // this synchronously awaited call.
+    let signer_identity_addr = signer_identity_handle as usize;
+    let signer_address_addr = signer_address_handle as usize;
+    let result = block_on_worker(async move {
+        let identity_signer: &VTableSigner =
+            unsafe { &*(signer_identity_addr as *const VTableSigner) };
+        let address_signer: &VTableSigner =
+            unsafe { &*(signer_address_addr as *const VTableSigner) };
+        wallet
+            .register_from_account_addresses_with_p2pqkh_seed(
+                &placeholder,
+                account_index,
+                amount_credits,
+                identity_index,
+                seed,
+                identity_signer,
+                address_signer,
+                None,
+            )
+            .await
+    });
+    let identity = keep(evidence, unwrap_result_or_return!(result));
+    *out_identity_id = identity.id().to_buffer();
+    *out_identity_handle =
+        MANAGED_IDENTITY_STORAGE.insert(ManagedIdentity::new(identity, identity_index));
+    PlatformWalletFFIResult::ok()
 }

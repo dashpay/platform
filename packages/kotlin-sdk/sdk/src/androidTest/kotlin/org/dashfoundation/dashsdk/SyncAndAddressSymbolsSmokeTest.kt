@@ -49,11 +49,11 @@ class SyncAndAddressSymbolsSmokeTest {
         }
         assertEquals(1001, noManager.code)
         val negativeAmount = assertThrows(DashSDKException::class.java) {
-            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), -1L, false, null, false, 0L, 1L)
+            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), -1L, false, null, false, 0L, 1L, null)
         }
         assertEquals(1, negativeAmount.code)
         val noResolver = assertThrows(DashSDKException::class.java) {
-            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), 1L, false, "yAddress", false, 0L, 0L)
+            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), 1L, false, "yAddress", false, 0L, 0L, null)
         }
         assertEquals(1, noResolver.code)
     }
@@ -77,9 +77,9 @@ class SyncAndAddressSymbolsSmokeTest {
         assertEquals(1, code { TrackedMasternodesNative.capabilities(256) })
         assertEquals(1, code { TrackedMasternodesNative.capabilities(-1) })
         val key = "0".repeat(64).toByteArray()
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, -1L, 0, key, null) })
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 256, key, null) })
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 0, byteArrayOf(0x31, 0), null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, -1L, 0, key, null, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 256, key, null, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 0, byteArrayOf(0x31, 0), null, null) })
         assertEquals(1, code { TrackedMasternodesNative.locate(0L, byteArrayOf(0x31, 0), false) })
         assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, ByteArray(31), 0, key) })
         assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, hash, 256, key) })
@@ -160,7 +160,7 @@ class SyncAndAddressSymbolsSmokeTest {
         assertEquals(
             1,
             assertThrows(DashSDKException::class.java) {
-                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L)
+                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L, null)
             }.code,
         )
         assertEquals(
@@ -221,13 +221,15 @@ class SyncAndAddressSymbolsSmokeTest {
         NativeLoader.ensureLoaded()
         fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
         val id = ByteArray(32)
-        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L, null) }
+        // An evidence slot that is not a one-element array is refused before anything is sent.
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 1L, arrayOfNulls(2)) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L, null) }
     }
 
     @Test

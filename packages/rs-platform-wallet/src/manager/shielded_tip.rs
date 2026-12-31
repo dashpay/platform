@@ -16,6 +16,7 @@ use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 use crate::wallet::shielded::{
     NetworkShieldedCoordinator, ShieldedTipAdmission, ShieldedTipRecipient, ShieldedTipSource,
 };
+use crate::write_evidence::Written;
 
 /// What a shielded tip from one wallet needs from the manager: the wallet,
 /// the shielded coordinator whose store holds its notes, and the shielded
@@ -50,7 +51,7 @@ impl ShieldedTipSender {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.send_body(
             admission,
             seed,
@@ -82,7 +83,7 @@ impl ShieldedTipSender {
         memo: [u8; 36],
         prover: P,
         expected_plan: &[u8; 32],
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.send_body(
             admission,
             seed,
@@ -112,7 +113,7 @@ impl ShieldedTipSender {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let result = match expected_plan {
             Some(expected_plan) => {
                 self.wallet
@@ -179,7 +180,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-fn tip_needs_shielded_sync(result: &WalletResult<()>) -> bool {
+fn tip_needs_shielded_sync<T>(result: &WalletResult<T>) -> bool {
     matches!(
         result,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
@@ -207,7 +208,7 @@ mod tests {
 
     #[test]
     fn should_request_a_sync_only_for_a_tip_that_may_have_left_the_wallet() {
-        assert!(tip_needs_shielded_sync(&Err(
+        assert!(tip_needs_shielded_sync(&Err::<(), _>(
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "result wait timed out".to_string(),

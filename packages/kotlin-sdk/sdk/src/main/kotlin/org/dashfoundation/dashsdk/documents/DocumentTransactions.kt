@@ -1,7 +1,9 @@
 package org.dashfoundation.dashsdk.documents
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.errors.handbackFailure
-import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
@@ -20,9 +22,33 @@ import org.dashfoundation.dashsdk.ffi.TransactionsNative
  *
  * All ids are 32-byte canonical form; [contractId] / [documentId] /
  * [purchaserId] / [ownerId] must decode from base58 or hex before the call.
+ *
+ * Every write but [deleteByValues] has a `...WithWaitResult` twin, as Swift's
+ * `ManagedPlatformWallet` has: the same call, refusing, failing and succeeding exactly as the
+ * plain form does, that also hands back the evidence of its waits beside the value
+ * ([WalletWriteResult]). The plain form asks for none and reads none.
+ *
+ * - A returned result means the write succeeded. A thrown error is the plain form's, and does
+ *   not by itself mean that nothing was sent: read its payment class
+ *   ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ *   [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ *   wallet's pending operation
+ *   ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running the
+ *   write again.
+ * - An evidence with no steps means this call holds no result of a wait (an erase that submitted
+ *   nothing). It never means that nothing was sent: the write's value, not its evidence, decides
+ *   whether to try again.
+ *
+ * The native call cannot observe cancellation, so a write can complete after its caller was
+ * cancelled. Every write, plain form and twin alike, then still returns its result to the
+ * immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
+ * the calling coroutine stays cancelled, so record the result before suspending again.
  */
 class DocumentTransactions internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    /** The JNI calls of the document writes with a twin; tests replace it. */
+    private val native: DocumentWritesNative = DocumentWritesNative.Jni,
 ) {
 
     /**
@@ -45,21 +71,48 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendPurchase(walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, null)
+    }
+
+    /**
+     * [purchase] with the evidence of its waits beside the document's JSON: the same call,
+     * refusing, failing and succeeding exactly as it does. Its one step is
+     * [WriteStep.DocumentPurchase][org.dashfoundation.dashsdk.batch.WriteStep.DocumentPurchase].
+     * Port of Swift's `ManagedPlatformWallet.purchaseDocumentWithWaitResult`. See
+     * [DocumentTransactions] for what a returned result, a thrown error and an evidence with no
+     * steps mean.
+     */
+    suspend fun purchaseWithWaitResult(
+        walletHandle: Long,
+        purchaserId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        price: Long,
+        signerHandle: Long,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val document = sendPurchase(walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, out)
+        walletWriteResult(out) { document }
+    }
+
+    private fun sendPurchase(
+        walletHandle: Long,
+        purchaserId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        price: Long,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(purchaserId.size == 32) { "purchaserId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price > 0) { "price must be positive, got $price" }
-        mapNativeErrors {
-            TransactionsNative.documentPurchase(
-                walletHandle,
-                purchaserId,
-                contractId,
-                documentType,
-                documentId,
-                price,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            native.price(true, walletHandle, purchaserId, contractId, documentType, documentId, price, signerHandle, waitResultOut)
         }
     }
 
@@ -81,21 +134,46 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendSetPrice(walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, null)
+    }
+
+    /**
+     * [setPrice] with the evidence of its waits beside the document's JSON, as
+     * [purchaseWithWaitResult]. Its one step is
+     * [WriteStep.DocumentSetPrice][org.dashfoundation.dashsdk.batch.WriteStep.DocumentSetPrice].
+     * Port of Swift's `ManagedPlatformWallet.setDocumentPriceWithWaitResult`.
+     */
+    suspend fun setPriceWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        price: Long,
+        signerHandle: Long,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val document = sendSetPrice(walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, out)
+        walletWriteResult(out) { document }
+    }
+
+    private fun sendSetPrice(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        price: Long,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price >= 0) { "price must be non-negative, got $price" }
-        mapNativeErrors {
-            TransactionsNative.documentSetPrice(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                documentId,
-                price,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            native.price(false, walletHandle, ownerId, contractId, documentType, documentId, price, signerHandle, waitResultOut)
         }
     }
 
@@ -126,21 +204,46 @@ class DocumentTransactions internal constructor(
         propertiesJson: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendCreate(walletHandle, ownerId, contractId, documentType, propertiesJson, signerHandle, maxContestFund, null)
+    }
+
+    /**
+     * [create] with the evidence of its waits beside the document's JSON, as
+     * [purchaseWithWaitResult]. Port of Swift's `ManagedPlatformWallet.createDocumentWithWaitResult`.
+     */
+    suspend fun createWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        propertiesJson: String,
+        signerHandle: Long,
+        maxContestFund: Long? = null,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val document = sendCreate(walletHandle, ownerId, contractId, documentType, propertiesJson, signerHandle, maxContestFund, out)
+        walletWriteResult(out) { document }
+    }
+
+    private fun sendCreate(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        propertiesJson: String,
+        signerHandle: Long,
+        maxContestFund: Long?,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(maxContestFund == null || maxContestFund >= 0) {
             "maxContestFund must be non-negative, got $maxContestFund"
         }
-        mapNativeErrors {
-            TransactionsNative.documentCreate(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                propertiesJson,
-                maxContestFund ?: 0L,
-                signerHandle,
+        return mapNativeErrors {
+            native.create(
+                walletHandle, ownerId, contractId, documentType, propertiesJson, maxContestFund ?: 0L, signerHandle, waitResultOut,
             )
         }
     }
@@ -170,20 +273,45 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendReplace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, null)
+    }
+
+    /**
+     * [replace] with the evidence of its waits beside the document's JSON, as
+     * [purchaseWithWaitResult]. Its one step is
+     * [WriteStep.DocumentReplace][org.dashfoundation.dashsdk.batch.WriteStep.DocumentReplace].
+     * Port of Swift's `ManagedPlatformWallet.replaceDocumentWithWaitResult`.
+     */
+    suspend fun replaceWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val document = sendReplace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, out)
+        walletWriteResult(out) { document }
+    }
+
+    private fun sendReplace(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
-        mapNativeErrors {
-            TransactionsNative.documentReplace(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                documentId,
-                propertiesJson,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            native.replace(walletHandle, ownerId, contractId, documentType, documentId, propertiesJson, signerHandle, waitResultOut)
         }
     }
 
@@ -206,19 +334,44 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        sendDelete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, null)
+    }
+
+    /**
+     * [delete] with the evidence of its waits beside the deleted document's id, as
+     * [purchaseWithWaitResult]. Its one step is
+     * [WriteStep.DocumentDelete][org.dashfoundation.dashsdk.batch.WriteStep.DocumentDelete].
+     * Port of Swift's `ManagedPlatformWallet.deleteDocumentWithWaitResult` (the `documentId`
+     * form).
+     */
+    suspend fun deleteWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        signerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val deleted = sendDelete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, out)
+        walletWriteResult(out) { deleted }
+    }
+
+    private fun sendDelete(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
-        mapNativeErrors {
-            TransactionsNative.documentDelete(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                documentId,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            native.delete(walletHandle, ownerId, contractId, documentType, documentId, signerHandle, waitResultOut)
         }
     }
 
@@ -290,13 +443,46 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
-    ): DocumentEraseOutcome = gate.op {
+    ): DocumentEraseOutcome = gate.opReturningCompletedResult {
+        sendErase(walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle, null)
+    }
+
+    /**
+     * [eraseAndObserve] with the evidence of its waits beside the outcome, as
+     * [purchaseWithWaitResult]. An erase that submitted nothing
+     * ([DocumentEraseOutcome] of kind `NOT_SUBMITTED`) has evidence with no steps: this call holds
+     * no result of a wait. Otherwise its one step is
+     * [WriteStep.DocumentErase][org.dashfoundation.dashsdk.batch.WriteStep.DocumentErase]. Port of
+     * Swift's `ManagedPlatformWallet.eraseDocumentAndObserveWithWaitResult`.
+     */
+    suspend fun eraseAndObserveWithWaitResult(
+        walletHandle: Long,
+        submittingIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        signerHandle: Long,
+    ): WalletWriteResult<DocumentEraseOutcome> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val outcome = sendErase(walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle, out)
+        walletWriteResult(out) { outcome }
+    }
+
+    private fun sendErase(
+        walletHandle: Long,
+        submittingIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): DocumentEraseOutcome {
         require(submittingIdentityId.size == 32) { "submittingIdentityId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         val json = mapNativeErrors {
-            TransactionsNative.documentEraseAndObserve(
-                walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle,
+            native.eraseAndObserve(
+                walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle, waitResultOut,
             )
         }
         // An outcome Kotlin cannot decode is the public
@@ -304,7 +490,7 @@ class DocumentTransactions internal constructor(
         // retrying), which fromJson raises itself for any Exception. A JVM
         // Error (a heap that cannot hold even that, a decoder class that
         // fails to load or initialize) takes Rust's handback class.
-        try {
+        return try {
             DocumentEraseOutcome.fromJson(json)
         } catch (error: Error) {
             throw handbackFailure("the erase outcome", error)
@@ -333,21 +519,46 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendTransfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, null)
+    }
+
+    /**
+     * [transfer] with the evidence of its waits beside the document's JSON, as
+     * [purchaseWithWaitResult]. Its one step is
+     * [WriteStep.DocumentTransfer][org.dashfoundation.dashsdk.batch.WriteStep.DocumentTransfer].
+     * Port of Swift's `ManagedPlatformWallet.transferDocumentWithWaitResult`.
+     */
+    suspend fun transferWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        recipientId: ByteArray,
+        signerHandle: Long,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val document = sendTransfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, out)
+        walletWriteResult(out) { document }
+    }
+
+    private fun sendTransfer(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        recipientId: ByteArray,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(recipientId.size == 32) { "recipientId must be 32 bytes" }
-        mapNativeErrors {
-            TransactionsNative.documentTransfer(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                documentId,
-                recipientId,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            native.transfer(walletHandle, ownerId, contractId, documentType, documentId, recipientId, signerHandle, waitResultOut)
         }
     }
 }

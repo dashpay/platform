@@ -90,19 +90,52 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         name: String?,
         maxContestFund: String?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { registerDpnsName(managerId, walletId, identityId, name, maxContestFund, wantWaitResult = false) }
+
+    /**
+     * [registerDpnsName] with `identityRegistration.registerDpnsNameWithWaitResult`: `WalletWriteResult`, its
+     * evidence up to three steps in the order they were sent.
+     */
+    override fun registerDpnsNameWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        name: String?,
+        maxContestFund: String?,
+        promise: Promise,
+    ) = calls.run(promise) { registerDpnsName(managerId, walletId, identityId, name, maxContestFund, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.registerDpnsName(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        name: String?,
+        maxContestFund: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val identity = identityIdBytes(identityId, "identityId")
         val label = Marshal.present(name, "name")
         val fund = maxContestFund?.let(NamesResults::maxContestFund)
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        entry.manager.identityRegistration.registerDpnsName(
+        val registration = entry.manager.identityRegistration
+        if (!wantWaitResult) {
+            return registration.registerDpnsName(
+                walletHandle = wallet.handle,
+                identityId = identity,
+                label = label,
+                signerHandle = entry.manager.signerHandle,
+                maxContestFund = fund,
+            )
+        }
+        val written = registration.registerDpnsNameWithWaitResult(
             walletHandle = wallet.handle,
             identityId = identity,
             label = label,
             signerHandle = entry.manager.signerHandle,
             maxContestFund = fund,
         )
+        return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
 
     // ── An identity's names ────────────────────────────────────────────
@@ -156,15 +189,28 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
 
     /** `dpnsMarketplace.giveUpName(walletHandle, ownerIdentityId, name, expectedDocumentId, method, signerHandle)`. */
     override fun giveUpDpnsName(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val given = Args.of(args, "args")
-            val owner = given.hex("ownerIdentityId", ByteLength.IDENTITY_ID)
-            val label = given.string("name")
-            val document = given.hex("expectedDocumentId", DOCUMENT_ID_LENGTH)
-            val method = NamesResults.giveUpMethod(given.string("method"), "args.method")
-            val entry = entry(managerId)
-            val wallet = entry.wallet(walletIdBytes(walletId))
-            val result = entry.manager.dpnsMarketplace.giveUpName(
+        calls.run(promise) { giveUpDpnsName(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [giveUpDpnsName] with `dpnsMarketplace.giveUpNameWithWaitResult`: `WalletWriteResult`. */
+    override fun giveUpDpnsNameWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { giveUpDpnsName(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.giveUpDpnsName(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val given = Args.of(args, "args")
+        val owner = given.hex("ownerIdentityId", ByteLength.IDENTITY_ID)
+        val label = given.string("name")
+        val document = given.hex("expectedDocumentId", DOCUMENT_ID_LENGTH)
+        val method = NamesResults.giveUpMethod(given.string("method"), "args.method")
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        val marketplace = entry.manager.dpnsMarketplace
+        if (!wantWaitResult) {
+            val result = marketplace.giveUpName(
                 walletHandle = wallet.handle,
                 ownerIdentityId = owner,
                 name = label,
@@ -172,8 +218,18 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
                 method = method,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(NamesResults.givenUp(result))
+            return map(NamesResults.givenUp(result))
         }
+        val written = marketplace.giveUpNameWithWaitResult(
+            walletHandle = wallet.handle,
+            ownerIdentityId = owner,
+            name = label,
+            expectedDocumentId = document,
+            method = method,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(NamesResults.givenUp(written.value), written.evidence))
+    }
 
     /** `dpnsMarketplace.giveUpClearsMainName(mainName, givenUpName)`. */
     override fun dpnsGiveUpClearsMainName(
@@ -252,16 +308,38 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         name: String?,
         priceCredits: String?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { setDpnsNamePrice(managerId, walletId, ownerIdentityId, name, priceCredits, wantWaitResult = false) }
+
+    /** [setDpnsNamePrice] with `dpnsMarketplace.setPriceWithWaitResult`: `WalletWriteResult`. */
+    override fun setDpnsNamePriceWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        priceCredits: String?,
+        promise: Promise,
+    ) = calls.run(promise) { setDpnsNamePrice(managerId, walletId, ownerIdentityId, name, priceCredits, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.setDpnsNamePrice(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        priceCredits: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val label = Marshal.present(name, "name")
         val price = NamesResults.credits(Marshal.present(priceCredits, "priceCredits"), "priceCredits")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val state = entry.manager.dpnsMarketplace.setPrice(
-            wallet.handle, owner, label, price, entry.manager.signerHandle,
-        )
-        map(NamesResults.marketplaceName(state))
+        val marketplace = entry.manager.dpnsMarketplace
+        if (!wantWaitResult) {
+            val state = marketplace.setPrice(wallet.handle, owner, label, price, entry.manager.signerHandle)
+            return map(NamesResults.marketplaceName(state))
+        }
+        val written = marketplace.setPriceWithWaitResult(wallet.handle, owner, label, price, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(NamesResults.marketplaceName(written.value), written.evidence))
     }
 
     /** `dpnsMarketplace.delist(walletHandle, ownerIdentityId, name, signerHandle)`. */
@@ -271,13 +349,35 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         ownerIdentityId: String?,
         name: String?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { delistDpnsName(managerId, walletId, ownerIdentityId, name, wantWaitResult = false) }
+
+    /** [delistDpnsName] with `dpnsMarketplace.delistWithWaitResult`: `WalletWriteResult`. */
+    override fun delistDpnsNameWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        promise: Promise,
+    ) = calls.run(promise) { delistDpnsName(managerId, walletId, ownerIdentityId, name, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.delistDpnsName(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val label = Marshal.present(name, "name")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val state = entry.manager.dpnsMarketplace.delist(wallet.handle, owner, label, entry.manager.signerHandle)
-        map(NamesResults.marketplaceName(state))
+        val marketplace = entry.manager.dpnsMarketplace
+        if (!wantWaitResult) {
+            val state = marketplace.delist(wallet.handle, owner, label, entry.manager.signerHandle)
+            return map(NamesResults.marketplaceName(state))
+        }
+        val written = marketplace.delistWithWaitResult(wallet.handle, owner, label, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(NamesResults.marketplaceName(written.value), written.evidence))
     }
 
     /** `dpnsMarketplace.transfer(walletHandle, ownerIdentityId, name, recipientIdentityId, signerHandle)`. */
@@ -289,15 +389,41 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         recipientIdentityId: String?,
         promise: Promise,
     ) = calls.run(promise) {
+        transferDpnsName(managerId, walletId, ownerIdentityId, name, recipientIdentityId, wantWaitResult = false)
+    }
+
+    /** [transferDpnsName] with `dpnsMarketplace.transferWithWaitResult`: `WalletWriteResult`. */
+    override fun transferDpnsNameWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        recipientIdentityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        transferDpnsName(managerId, walletId, ownerIdentityId, name, recipientIdentityId, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.transferDpnsName(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        name: String?,
+        recipientIdentityId: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val label = Marshal.present(name, "name")
         val recipient = identityIdBytes(recipientIdentityId, "recipientIdentityId")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val state = entry.manager.dpnsMarketplace.transfer(
-            wallet.handle, owner, label, recipient, entry.manager.signerHandle,
-        )
-        map(NamesResults.marketplaceName(state))
+        val marketplace = entry.manager.dpnsMarketplace
+        if (!wantWaitResult) {
+            val state = marketplace.transfer(wallet.handle, owner, label, recipient, entry.manager.signerHandle)
+            return map(NamesResults.marketplaceName(state))
+        }
+        val written = marketplace.transferWithWaitResult(wallet.handle, owner, label, recipient, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(NamesResults.marketplaceName(written.value), written.evidence))
     }
 
     /** `dpnsMarketplace.purchase(walletHandle, purchaserIdentityId, name, expectedPriceCredits, signerHandle)`. */
@@ -309,6 +435,29 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         expectedPriceCredits: String?,
         promise: Promise,
     ) = calls.run(promise) {
+        purchaseDpnsName(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits, wantWaitResult = false)
+    }
+
+    /** [purchaseDpnsName] with `dpnsMarketplace.purchaseWithWaitResult`: `WalletWriteResult`. */
+    override fun purchaseDpnsNameWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        purchaserIdentityId: String?,
+        name: String?,
+        expectedPriceCredits: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        purchaseDpnsName(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.purchaseDpnsName(
+        managerId: String?,
+        walletId: String?,
+        purchaserIdentityId: String?,
+        name: String?,
+        expectedPriceCredits: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val purchaser = identityIdBytes(purchaserIdentityId, "purchaserIdentityId")
         val label = Marshal.present(name, "name")
         val price = NamesResults.credits(
@@ -317,10 +466,13 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
         )
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val state = entry.manager.dpnsMarketplace.purchase(
-            wallet.handle, purchaser, label, price, entry.manager.signerHandle,
-        )
-        map(NamesResults.marketplaceName(state))
+        val marketplace = entry.manager.dpnsMarketplace
+        if (!wantWaitResult) {
+            val state = marketplace.purchase(wallet.handle, purchaser, label, price, entry.manager.signerHandle)
+            return map(NamesResults.marketplaceName(state))
+        }
+        val written = marketplace.purchaseWithWaitResult(wallet.handle, purchaser, label, price, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(NamesResults.marketplaceName(written.value), written.evidence))
     }
 
     /** `dpnsMarketplace.sync(walletHandle)`. */

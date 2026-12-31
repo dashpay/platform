@@ -59,6 +59,10 @@ struct AddContactView: View {
     /// Send a private contact request (protocol version 15): paid from the
     /// wallet's shielded balance, so nothing on chain names either side.
     @State private var sendPrivately = false
+    /// The user does not want this contact to pay them at a shielded address. Counts for
+    /// the two older kinds only, as `sendPrivately`: a request through a key exchange
+    /// always gives one.
+    @State private var noShieldedAddress = false
 
     /// How Rust says the resolved recipient is reached. Read when they are
     /// picked, for the form to show, and again right before a send.
@@ -161,6 +165,7 @@ struct AddContactView: View {
             && resolvedRecipient != identity.identityId
             && !isSending
             && closingNotice == nil
+            && !isAddressAlwaysGiven
             && resolvedRecipient.map { offers(to: $0).submit } == true
     }
 
@@ -220,6 +225,9 @@ struct AddContactView: View {
                             // through a key exchange is private anyway.
                             if routeState.route == .classical {
                                 sendPrivatelySection
+                            }
+                            if routeState.route == .classical || isAddressAlwaysGiven {
+                                noShieldedAddressSection
                             }
                         }
                     }
@@ -539,6 +547,28 @@ struct AddContactView: View {
         }
     }
 
+    private var noShieldedAddressSection: some View {
+        Section {
+            Toggle("Don't allow shielded payments", isOn: $noShieldedAddress)
+                .accessibilityIdentifier("dashpay.addContact.noShieldedAddress")
+        } footer: {
+            Text(AddContactNotes.ofSwitch(
+                noShieldedAddress: noShieldedAddress, isAlwaysGiven: isAddressAlwaysGiven))
+                .foregroundColor(isAddressAlwaysGiven ? FailureMark.failed.tint : nil)
+                .accessibilityIdentifier("dashpay.addContact.noShieldedAddress.note")
+        }
+    }
+
+    /// **Don't allow shielded payments** is on for a contact whose request always gives an
+    /// address. It stays, says so, and **Send** is off until it is turned off.
+    private var isAddressAlwaysGiven: Bool { noShieldedAddress && routeState.route == .keyExchange }
+
+    /// What the older sends and accepts are asked for. Not offered on another route,
+    /// where what the form still holds counts for nothing.
+    private var shieldedAddress: ShieldedAddressChoice {
+        noShieldedAddress && routeState.route == .classical ? .leaveOut : .give
+    }
+
     private var notes: AddContactNotes {
         guard let recipient = resolvedRecipient else {
             return AddContactNotes(wait: nil, hasEarlierRequest: false, notice: nil, error: failure)
@@ -788,6 +818,13 @@ struct AddContactView: View {
         dismiss()
     }
 
+    /// The same for a sheet that has something to say first, and closes after it.
+    private func tellAfterSubmitting(_ notice: ContactRequestClosingNotice) {
+        reloadRecipientPending()
+        kickDashPaySync(walletManager)
+        closingNotice = notice
+    }
+
     /// Whether the wallet may be asked again about the first request, or the
     /// reply, that `recipient` is held for or that may be paid for.
     private func offersRetry(to recipient: Identifier) -> Bool {
@@ -832,6 +869,7 @@ struct AddContactView: View {
         // Fixed at the tap: the form can change while the route is read again.
         let sendPrivately = again.map { $0 == .privately } ?? self.sendPrivately
         let intent: ContactRequestIntent = again == nil ? .first : .again
+        let shieldedAddress = self.shieldedAddress
         guard let route = routeState.route else { return }
         let submission = held ?? submission(
             .request, route == .keyExchange || sendPrivately ? .privately : .publicly, to: recipient)
@@ -858,6 +896,7 @@ struct AddContactView: View {
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
                             intent: intent,
+                            shieldedAddress: shieldedAddress,
                             accountLabel: label,
                             signer: signer
                         )
@@ -866,6 +905,7 @@ struct AddContactView: View {
                             senderIdentityId: identity.identityId,
                             recipientIdentityId: recipient,
                             intent: intent,
+                            shieldedAddress: shieldedAddress,
                             accountLabel: label,
                             signer: signer
                         )
@@ -875,11 +915,19 @@ struct AddContactView: View {
                         do {
                             let between = try wallet.managedIdentity(identityId: identity.identityId)
                                 .privateContact(contactId: recipient)
-                            closingNotice = .alreadySent(offeringAgain: submission, isPrivatePair: between != nil)
+                            closingNotice = .alreadySent(
+                                offeringAgain: submission, isPrivatePair: between != nil,
+                                shieldedAddress: shieldedAddress)
                         } catch {
                             // Not known which kind the wallet would take: none is offered
                             closingNotice = .alreadySent
                         }
+                        return
+                    }
+                    if let notice = ContactRequestClosingNotice.sent(
+                        submission, without: sent.missingShieldedAddress) {
+                        onSent(recipient, username)
+                        tellAfterSubmitting(notice)
                         return
                     }
                 case .keyExchange:
@@ -946,8 +994,9 @@ struct AddContactView: View {
         repeating held: ContactRequestActivity.Submission? = nil
     ) {
         // A private request to this contact may be pending in the wallet.
-        guard held != nil || offers(to: recipient).submit,
-              begin(held ?? submission(.reply, accept.way, to: recipient), to: recipient) else { return }
+        let reply = held ?? submission(.reply, accept.way, to: recipient)
+        let shieldedAddress = self.shieldedAddress
+        guard held != nil || offers(to: recipient).submit, begin(reply, to: recipient) else { return }
         Task { @MainActor in
             defer { end(to: recipient) }
             // The route the accept takes, once it is one
@@ -969,10 +1018,14 @@ struct AddContactView: View {
                     return
                 }
                 acceptingOn = accept.route
-                try await walletManager.acceptContactRequest(
-                    request, as: accept, wallet: wallet, of: pair(recipient),
+                let missing = try await walletManager.acceptContactRequest(
+                    request, as: accept, shieldedAddress: shieldedAddress, wallet: wallet, of: pair(recipient),
                     signer: KeychainSigner(modelContainer: modelContext.container, network: identity.network))
-                closeAfterSubmitting()
+                if let notice = ContactRequestClosingNotice.sent(reply, without: missing) {
+                    tellAfterSubmitting(notice)
+                } else {
+                    closeAfterSubmitting()
+                }
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)
                 recipientPending.recordOutcome(outcome, for: recipient)

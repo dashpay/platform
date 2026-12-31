@@ -300,6 +300,12 @@ extension PlatformWalletManager {
     /// CLAUDE.md. The FFI blocks on the network round-trip, so it runs on a
     /// detached task. `proTxHash` is passed in stored WIRE order; Rust
     /// reverses it to the display-order identity id.
+    ///
+    /// The call is one of the manager's admitted native operations:
+    /// `shutdown()` waits for a running withdrawal before it destroys the
+    /// native manager. A withdrawal started once shutdown has begun throws
+    /// `PlatformWalletError.invalidParameter` (the manager is no longer
+    /// configured) and reaches no native call.
     public func masternodeWithdraw(
         walletId: Data,
         proTxHash: Data,
@@ -308,6 +314,45 @@ extension PlatformWalletManager {
         destinationAddress: String? = nil,
         ownerKeyIndexHint: UInt32? = nil
     ) async throws -> UInt64 {
+        try await masternodeWithdraw(
+            walletId: walletId, proTxHash: proTxHash, amountCredits: amountCredits,
+            signingKey: signingKey, destinationAddress: destinationAddress,
+            ownerKeyIndexHint: ownerKeyIndexHint, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``masternodeWithdraw(walletId:proTxHash:amountCredits:signingKey:destinationAddress:ownerKeyIndexHint:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// remaining balance. Refuses, fails and succeeds exactly as the plain
+    /// call does, `.masternodeWithdrawalUnconfirmed` included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, always
+    /// holds what the wait established: a masternode withdrawal succeeds
+    /// only with a result of its wait, so this write gives no absent reason.
+    public func masternodeWithdrawWithWaitResult(
+        walletId: Data,
+        proTxHash: Data,
+        amountCredits: UInt64,
+        signingKey: MasternodeWithdrawalSigningKey,
+        destinationAddress: String? = nil,
+        ownerKeyIndexHint: UInt32? = nil
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await masternodeWithdraw(
+            walletId: walletId, proTxHash: proTxHash, amountCredits: amountCredits,
+            signingKey: signingKey, destinationAddress: destinationAddress,
+            ownerKeyIndexHint: ownerKeyIndexHint, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func masternodeWithdraw<Evidence>(
+        walletId: Data,
+        proTxHash: Data,
+        amountCredits: UInt64,
+        signingKey: MasternodeWithdrawalSigningKey,
+        destinationAddress: String?,
+        ownerKeyIndexHint: UInt32?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE,
             walletId.count == 32, proTxHash.count == 32
         else {
@@ -315,44 +360,47 @@ extension PlatformWalletManager {
                 "Manager not configured, or wallet id / proTxHash not 32 bytes")
         }
 
-        let handle = self.handle
         let useOwnerKey = signingKey == .owner
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        let calls = nativeMasternodeWithdrawalCalls
+        // Admitted through the native call and the conversion of its result,
+        // the evidence included, as `castMasternodeContestedResourceVote` is:
+        // `shutdown()` waits for it instead of destroying the manager under
+        // it.
+        return try await withAdmittedNativeOperation("masternodeWithdraw") {
+            handle -> (value: UInt64, evidence: Evidence) in
             // Resolver-backed signer: the mnemonic is fetched from the
             // Keychain inside the resolver vtable Rust-side. Kept alive
             // across the synchronous FFI call, whose callback fires during it.
             let resolver = MnemonicResolver()
             var outBalance: UInt64 = 0
-            let ffiResult = withExtendedLifetime(resolver) { () -> PlatformWalletFFIResult in
-                walletId.withUnsafeBytes { (widRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
-                    proTxHash.withUnsafeBytes { (ptRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
-                        func call(_ destPtr: UnsafePointer<CChar>?) -> PlatformWalletFFIResult {
-                            platform_wallet_manager_masternode_withdraw(
-                                handle,
-                                widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                                ptRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                                amountCredits,
-                                useOwnerKey,
-                                destPtr,
-                                ownerKeyIndexHint != nil,
-                                ownerKeyIndexHint ?? 0,
-                                resolver.handle,
-                                &outBalance
-                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime(resolver) { () -> PlatformWalletFFIResult in
+                    walletId.withUnsafeBytes { (widRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
+                        proTxHash.withUnsafeBytes { (ptRaw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
+                            func call(_ destPtr: UnsafePointer<CChar>?) -> PlatformWalletFFIResult {
+                                calls.withdraw(
+                                    handle,
+                                    widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    ptRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    amountCredits,
+                                    useOwnerKey,
+                                    destPtr,
+                                    ownerKeyIndexHint != nil,
+                                    ownerKeyIndexHint ?? 0,
+                                    resolver.handle,
+                                    &outBalance,
+                                    waitResultOut
+                                )
+                            }
+                            if let destinationAddress {
+                                return destinationAddress.withCString { call($0) }
+                            }
+                            return call(nil)
                         }
-                        if let destinationAddress {
-                            return destinationAddress.withCString { call($0) }
-                        }
-                        return call(nil)
                     }
                 }
-            }
-            let result = PlatformWalletResult(ffiResult)
-            guard result.isSuccess else {
-                throw PlatformWalletError(result: result)
-            }
-            return outBalance
-        }.value
+            }, value: { outBalance })
+        }
     }
 
     /// Unban / update-service: broadcast a ProUpServTx re-asserting this

@@ -1,6 +1,6 @@
 use crate::drive::document::cost::{document_create_cost, CostAssumptions};
 use crate::drive::document::time_range_ttl_windows::fixtures::{
-    apply_contract, count_trees_below, create_document, grids_of, schedule_cost_of_drops,
+    apply_contract, count_trees_below, create_document, grids_of, prepaid, schedule_cost_of_drops,
     windowed_contract, windowed_document, OVERLAP,
 };
 use crate::drive::document::time_range_ttl_windows::paths::{
@@ -10,7 +10,6 @@ use crate::drive::document::time_range_ttl_windows::DrainedTimeRangeWindows;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
 use crate::util::batch::drive_op_batch::DocumentOperationType;
 use crate::util::batch::DriveOperation;
 use crate::util::object_size_info::DocumentInfo::{DocumentOwnedInfo, DocumentRefInfo};
@@ -127,13 +126,7 @@ fn prepaid_removal(
             platform_version,
         )
         .expect("the operations are built");
-    operations
-        .into_iter()
-        .map(|operation| match operation {
-            LowLevelDriveOperation::PreCalculatedFeeResult(fee) => fee.processing_fee,
-            _ => 0,
-        })
-        .sum()
+    prepaid(operations)
 }
 
 fn block_at(time_ms: u64) -> BlockInfo {

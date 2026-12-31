@@ -209,7 +209,7 @@ struct PaymentFailure: Equatable {
 
     /// A short heading for the failed state.
     var title: String {
-        guard unfinishedLocks.isEmpty else { return "Earlier payment unfinished" }
+        guard unfinishedLocks.isEmpty else { return "Not sent" }
         switch recovery {
         case .retry: return "Failed"
         case .wait: return "Not sent"

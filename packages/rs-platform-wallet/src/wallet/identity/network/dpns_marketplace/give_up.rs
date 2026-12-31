@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
 use dash_sdk::platform::dpns_usernames::{convert_to_homograph_safe_chars, normalize_dpns_label};
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -22,6 +23,7 @@ use crate::changeset::{
     DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry, DpnsNameStateKey,
 };
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
+use crate::write_evidence::{WriteStep, Written};
 
 use super::super::gated_signer::GatedSigner;
 use super::super::signing_key::SigningAttempts;
@@ -212,6 +214,26 @@ where
     }
 }
 
+/// The outcome of a give-up by delete, with what the delete's wait established. The result's
+/// type fixes the step: only the delete of a `domain` document returns it.
+pub(super) fn name_deleted(
+    waited: TypedWaitResult<DocumentDeleteResult>,
+) -> Written<DpnsNameGiveUpOutcome> {
+    Written::waited(WriteStep::DpnsNameDelete, waited)
+        .map(|DocumentDeleteResult::Deleted(_)| DpnsNameGiveUpOutcome::Deleted)
+}
+
+/// The outcome of a give-up by tombstone, with what the wait for the tombstone established.
+/// The result's type fixes the step: only the create of a tombstone returns the stored
+/// document.
+pub(super) fn name_tombstoned(waited: TypedWaitResult<Document>) -> Written<DpnsNameGiveUpOutcome> {
+    Written::waited(WriteStep::DpnsNameTombstone, waited).map(|tombstone| {
+        DpnsNameGiveUpOutcome::Tombstoned {
+            tombstone_id: tombstone.id(),
+        }
+    })
+}
+
 fn give_up_error(error: dash_sdk::Error, name: &str) -> PlatformWalletError {
     if matches!(error, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
         return PlatformWalletError::Sdk(error);
@@ -341,6 +363,11 @@ impl IdentityWallet {
     /// read detects is refused before signing; see below for what a tombstone consumes at
     /// execution), and the network must accept `method` for it (a contested name can only be
     /// tombstoned). The signing key is selected on the owner, as for the other DPNS writes.
+    ///
+    /// One call sends one state transition: the delete of the name's `domain` document, or the
+    /// create of a tombstone, which removes the domain when it executes. The evidence is what
+    /// its wait established, under [`WriteStep::DpnsNameDelete`] or
+    /// [`WriteStep::DpnsNameTombstone`].
     pub async fn give_up_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -348,7 +375,7 @@ impl IdentityWallet {
         expected_document_id: &Identifier,
         method: DpnsNameGiveUpMethod,
         signer: &S,
-    ) -> WalletResult<DpnsNameGivenUp>
+    ) -> WalletResult<Written<DpnsNameGivenUp>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -447,7 +474,10 @@ impl IdentityWallet {
         };
         let (held, sent_error, checked) = (&held, &sent_error, &target);
         let fallback = &std::sync::atomic::AtomicBool::new(false);
-        let outcome = attempts
+        let Written {
+            value: outcome,
+            evidence,
+        } = attempts
             .sign_with_a_usable_key_after(
                 first_signing_key,
                 select_signing_key,
@@ -465,26 +495,29 @@ impl IdentityWallet {
                         }
                     }
                     Ok(match method {
-                        DpnsNameGiveUpMethod::Delete => {
-                            let DocumentDeleteResult::Deleted(_) = self
-                                .core
+                        DpnsNameGiveUpMethod::Delete => name_deleted(
+                            self.core
                                 .sdk
-                                .delete_dpns_domain(checked.domain.clone(), &signing_key, held)
+                                .delete_dpns_domain_with_wait_result(
+                                    checked.domain.clone(),
+                                    &signing_key,
+                                    held,
+                                )
                                 .await
-                                .map_err(sent_error)?;
-                            DpnsNameGiveUpOutcome::Deleted
-                        }
-                        DpnsNameGiveUpMethod::Tombstone => {
-                            let tombstone = self
-                                .core
+                                .map_err(sent_error)?,
+                        ),
+                        DpnsNameGiveUpMethod::Tombstone => name_tombstoned(
+                            self.core
                                 .sdk
-                                .tombstone_dpns_name(name, *owner_identity_id, signing_key, held)
+                                .tombstone_dpns_name_with_wait_result(
+                                    name,
+                                    *owner_identity_id,
+                                    signing_key,
+                                    held,
+                                )
                                 .await
-                                .map_err(sent_error)?;
-                            DpnsNameGiveUpOutcome::Tombstoned {
-                                tombstone_id: tombstone.id(),
-                            }
-                        }
+                                .map_err(sent_error)?,
+                        ),
                     })
                 },
             )
@@ -497,10 +530,13 @@ impl IdentityWallet {
         self.refresh_identity_after_trade(owner_identity_id, "name give-up")
             .await;
         drop(gated);
-        Ok(DpnsNameGivenUp {
-            document_id: target.choices.document_id,
-            label: target.choices.label,
-            outcome,
+        Ok(Written {
+            value: DpnsNameGivenUp {
+                document_id: target.choices.document_id,
+                label: target.choices.label,
+                outcome,
+            },
+            evidence,
         })
     }
 

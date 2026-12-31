@@ -14,6 +14,12 @@ package org.dashfoundation.dashsdk.ffi
  *
  * Each function is a thin marshaler over a SINGLE FFI entry point — no
  * orchestration crosses this boundary (see `packages/kotlin-sdk/CLAUDE.md`).
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): a write that returns nothing
+ * takes `wantWaitResult` and returns the text; a write that returns a value
+ * takes `waitResultOut`, null for none or a one-element array that receives
+ * the text on success. No text means none was asked for or none was written.
  */
 internal object TransactionsNative {
 
@@ -32,7 +38,7 @@ internal object TransactionsNative {
      * Add public keys and/or disable existing key ids on an identity,
      * signing the resulting `IdentityUpdateTransition` via [signerHandle]
      * (the identity's MASTER auth key). Bridges
-     * `platform_wallet_update_identity_with_signer` — the exact call Swift
+     * `platform_wallet_update_identity_with_signer_with_wait_result` — the exact call Swift
      * `AddIdentityKeyView.submit` makes through `wallet.updateIdentity(...)`.
      *
      * @param addPubkeysBlob big-endian rows for the keys to add: `u32
@@ -58,7 +64,8 @@ internal object TransactionsNative {
         signerHandle: Long,
         externalKeyIds: IntArray,
         mnemonicResolverHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Why the wallet does not let key [keyId] of [identityId] be disabled on its own, or null
@@ -108,6 +115,7 @@ internal object TransactionsNative {
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -126,6 +134,7 @@ internal object TransactionsNative {
         documentId: ByteArray,
         price: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -154,6 +163,7 @@ internal object TransactionsNative {
         propertiesJson: String,
         maxContestFund: Long,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -179,6 +189,7 @@ internal object TransactionsNative {
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -197,6 +208,7 @@ internal object TransactionsNative {
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
@@ -228,6 +240,7 @@ internal object TransactionsNative {
         documentType: String,
         documentId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -249,6 +262,7 @@ internal object TransactionsNative {
         documentId: ByteArray,
         recipientId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**

@@ -403,8 +403,9 @@ SDK without naming a key, for one, takes the first matching key by key id, whate
 The selectors that follow the order, and the wallet's choice of a credit and of a token key,
 put the keys of a type an emergency switch stops after every other key, so while a type is
 paused or off an identity that also holds a key of another type signs with that one. They
-learn of a stopped type from the SDK, which reads the switches once a node has refused a
-transition by one, so the first transition signed with a stopped type is still refused; see
+learn of a stopped type from the SDK, which reads the switches once a node has refused the
+broadcast of a transition by one, so the first transition signed with a stopped type is still
+refused; see
 [A client that picks its own signing key](../architecture/emergency-switches.md#a-client-that-picks-its-own-signing-key).
 A selector that does not follow the order does not look at the switches. A caller that needs
 a certain key, or has to avoid one, names the key.

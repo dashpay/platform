@@ -1,0 +1,454 @@
+package org.dashfoundation.dashsdk.batch
+
+import java.util.Arrays
+import java.util.Objects
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * The evidence of a wallet write's waits, as a `platform_wallet_*_with_wait_result`
+ * function writes it (`packages/rs-platform-wallet-ffi/src/wait_result.rs`, which states the
+ * contract, over `platform_wallet::WriteEvidence`): one [StepEvidence] per state transition
+ * the write is made of, in the order they were sent. Port of Swift's `WalletWriteEvidence`
+ * (`packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/WalletWriteEvidence.swift`).
+ *
+ * A write that returns a value and made no write of its own (an erase that submitted nothing, an
+ * app transition that is not confirmed) has no steps: this call holds no result of a wait. That
+ * never means that nothing was sent; the write's value decides whether to try again.
+ *
+ * Each step is there, either with what this call's wait for it established
+ * ([StepWait.Waited], the same [WaitEvidence] a typed write of the SDK returns) or with the
+ * reason the call holds no result of a wait for it ([StepWait.Absent]). Rust verified the
+ * waits and decided each entry; nothing was read from the network again to fill it in. This
+ * type only carries it.
+ */
+data class WalletWriteEvidence(val steps: List<StepEvidence>) {
+    /**
+     * What this call's wait for [step] established (the first step of that name), or null
+     * when the write has no such step or this call holds no result of a wait for it. Rust's
+     * `WriteEvidence::wait_of`.
+     */
+    fun waitEvidenceFor(step: WriteStep): WaitEvidence? =
+        (steps.firstOrNull { it.step == step }?.wait as? StepWait.Waited)?.evidence
+}
+
+/**
+ * A wallet write's value with the evidence of its waits (Rust's `platform_wallet::Written`).
+ * Each wallet `...WithWaitResult` method whose plain form returns a value returns one; one
+ * whose plain form returns nothing returns its [WalletWriteEvidenceResult] alone. Port of
+ * Swift's `WalletWriteResult`.
+ *
+ * A returned result means the write succeeded, and [value] is what the plain form returns.
+ * The evidence is read apart from it: [evidence] says why there is none to read when there is
+ * none, and [value] stands all the same. A thrown error is the plain form's: it does not by
+ * itself mean that nothing was sent. Read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery] and
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ * wallet's pending operation
+ * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running
+ * the write again.
+ *
+ * Two results are equal when their evidence is and their values are by content: a [value]
+ * that is an array (a registration's `ByteArray` identity id) is compared and hashed by its
+ * elements, as Swift's `Data` is, never by reference.
+ */
+class WalletWriteResult<out T>(val value: T, val evidence: WalletWriteEvidenceResult) {
+    operator fun component1(): T = value
+
+    operator fun component2(): WalletWriteEvidenceResult = evidence
+
+    override fun equals(other: Any?): Boolean =
+        other is WalletWriteResult<*> &&
+            Objects.deepEquals(value, other.value) &&
+            evidence == other.evidence
+
+    override fun hashCode(): Int = 31 * Arrays.deepHashCode(arrayOf<Any?>(value)) + evidence.hashCode()
+
+    override fun toString(): String {
+        val shown = Arrays.deepToString(arrayOf<Any?>(value)).removeSurrounding("[", "]")
+        return "WalletWriteResult(value=$shown, evidence=$evidence)"
+    }
+}
+
+/**
+ * What a successful wallet write's `...WithWaitResult` call handed back of its evidence: the
+ * [WalletWriteEvidence], or why there is none to read. Port of Swift's
+ * `Result<WalletWriteEvidence, WalletWriteEvidenceError>`.
+ *
+ * It never fails the write: the call's result code alone says that the write succeeded, and
+ * nothing about its evidence takes that back.
+ */
+sealed interface WalletWriteEvidenceResult {
+    /** The evidence, or null for [NotWritten] and [Unreadable]. */
+    val evidenceOrNull: WalletWriteEvidence?
+        get() = (this as? Available)?.evidence
+
+    /** The evidence the call wrote. */
+    data class Available(val evidence: WalletWriteEvidence) : WalletWriteEvidenceResult
+
+    /**
+     * No evidence reached the SDK. Rust writes it for every successful write, so this is a bug
+     * on the Rust side, which logs it, or a JVM that could not hold its text.
+     */
+    data object NotWritten : WalletWriteEvidenceResult
+
+    /**
+     * The call wrote evidence this SDK version cannot read: not the object the contract
+     * describes. [reason] says what did not read.
+     */
+    data class Unreadable(val reason: String) : WalletWriteEvidenceResult
+}
+
+/** One state transition of a wallet write and what the call knows of the wait for it. */
+data class StepEvidence(val step: WriteStep, val wait: StepWait)
+
+/**
+ * Which of a wallet write's state transitions a step is, by the name Rust writes for it
+ * (`platform_wallet::WriteStep::name`). A step is named for what its transition does in the
+ * write, so two transitions of one kind in the same write have different names. A name this
+ * SDK version does not know is [Other], kept as it was written.
+ *
+ * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
+ * the document writes, the token writes, the data contract writes, the contract fee claim, the
+ * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
+ * proposal writes, contract moderation, the masternode vote and withdrawals, the fee share
+ * writes, and the Platform address writes (transfers, withdrawals and fundings from an asset
+ * lock). A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
+ * [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is read in
+ * full beside it.
+ *
+ * Several writes share a step name: the DPNS marketplace and the proposal writes are document
+ * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the
+ * six moderation writes all name `contract_user_moderation`, and a masternode withdrawal names
+ * `identity_credit_withdrawal`. A write made of more than one step (a DPNS registration) lists
+ * them in the order they were sent; look a step up by name ([WalletWriteEvidence.waitEvidenceFor]),
+ * never by position, because a step may be absent or missing.
+ */
+sealed interface WriteStep {
+    /** The step's name as Rust wrote it. */
+    val name: String
+
+    /** The identity create paid by an asset lock. */
+    data object IdentityCreate : WriteStep {
+        override val name: String get() = "identity_create"
+    }
+
+    /** The identity create paid from Platform addresses. */
+    data object IdentityCreateFromAddresses : WriteStep {
+        override val name: String get() = "identity_create_from_addresses"
+    }
+
+    /** The identity top-up paid by an asset lock. */
+    data object IdentityTopUp : WriteStep {
+        override val name: String get() = "identity_top_up"
+    }
+
+    /** The identity top-up paid from Platform addresses. */
+    data object IdentityTopUpFromAddresses : WriteStep {
+        override val name: String get() = "identity_top_up_from_addresses"
+    }
+
+    /** The credit transfer from an identity to another identity. */
+    data object IdentityCreditTransfer : WriteStep {
+        override val name: String get() = "identity_credit_transfer"
+    }
+
+    /** The credit transfer from an identity to Platform addresses. */
+    data object IdentityCreditTransferToAddresses : WriteStep {
+        override val name: String get() = "identity_credit_transfer_to_addresses"
+    }
+
+    /** The credit withdrawal from an identity to a Core address. */
+    data object IdentityCreditWithdrawal : WriteStep {
+        override val name: String get() = "identity_credit_withdrawal"
+    }
+
+    /** The document create. */
+    data object DocumentCreate : WriteStep {
+        override val name: String get() = "document_create"
+    }
+
+    /** The document replace. */
+    data object DocumentReplace : WriteStep {
+        override val name: String get() = "document_replace"
+    }
+
+    /** The document delete. */
+    data object DocumentDelete : WriteStep {
+        override val name: String get() = "document_delete"
+    }
+
+    /** The document erase. */
+    data object DocumentErase : WriteStep {
+        override val name: String get() = "document_erase"
+    }
+
+    /** The document transfer to another identity. */
+    data object DocumentTransfer : WriteStep {
+        override val name: String get() = "document_transfer"
+    }
+
+    /** The setting of a document's price. */
+    data object DocumentSetPrice : WriteStep {
+        override val name: String get() = "document_set_price"
+    }
+
+    /** The document purchase. */
+    data object DocumentPurchase : WriteStep {
+        override val name: String get() = "document_purchase"
+    }
+
+    /** The token claim of a distribution. */
+    data object TokenClaim : WriteStep {
+        override val name: String get() = "token_claim"
+    }
+
+    /** The token mint. */
+    data object TokenMint : WriteStep {
+        override val name: String get() = "token_mint"
+    }
+
+    /** The token burn. */
+    data object TokenBurn : WriteStep {
+        override val name: String get() = "token_burn"
+    }
+
+    /** The freeze of an identity's token balance. */
+    data object TokenFreeze : WriteStep {
+        override val name: String get() = "token_freeze"
+    }
+
+    /** The unfreeze of an identity's token balance. */
+    data object TokenUnfreeze : WriteStep {
+        override val name: String get() = "token_unfreeze"
+    }
+
+    /** The destruction of frozen token funds. */
+    data object TokenDestroyFrozenFunds : WriteStep {
+        override val name: String get() = "token_destroy_frozen_funds"
+    }
+
+    /** The pause of a token (an emergency action). */
+    data object TokenPause : WriteStep {
+        override val name: String get() = "token_pause"
+    }
+
+    /** The resume of a token (an emergency action). */
+    data object TokenResume : WriteStep {
+        override val name: String get() = "token_resume"
+    }
+
+    /** The direct purchase of tokens. */
+    data object TokenDirectPurchase : WriteStep {
+        override val name: String get() = "token_direct_purchase"
+    }
+
+    /** The setting of a token's direct-purchase price, one price or tiers. */
+    data object TokenSetPrice : WriteStep {
+        override val name: String get() = "token_set_price"
+    }
+
+    /** The token transfer. */
+    data object TokenTransfer : WriteStep {
+        override val name: String get() = "token_transfer"
+    }
+
+    /** The update of a token's configuration. */
+    data object TokenConfigUpdate : WriteStep {
+        override val name: String get() = "token_config_update"
+    }
+
+    /** The data contract create. */
+    data object DataContractCreate : WriteStep {
+        override val name: String get() = "data_contract_create"
+    }
+
+    /** The data contract update. */
+    data object DataContractUpdate : WriteStep {
+        override val name: String get() = "data_contract_update"
+    }
+
+    /** The claim of a contract's fee pot. */
+    data object ContractFeeClaim : WriteStep {
+        override val name: String get() = "contract_fee_claim"
+    }
+
+    /** The app transition a host submitted. */
+    data object AppTransition : WriteStep {
+        override val name: String get() = "app_transition"
+    }
+
+    /** The update of an identity's keys: keys added, keys disabled, or both. */
+    data object IdentityUpdate : WriteStep {
+        override val name: String get() = "identity_update"
+    }
+
+    /** The raise of the limits of one of an identity's keys. */
+    data object IdentityKeyLimitsUpdate : WriteStep {
+        override val name: String get() = "identity_key_limits_update"
+    }
+
+    /**
+     * The delete of a pending DPNS preorder about to expire, before the name is preordered anew.
+     */
+    data object DpnsExpiringPreorderDelete : WriteStep {
+        override val name: String get() = "dpns_expiring_preorder_delete"
+    }
+
+    /** The preorder of a DPNS name. */
+    data object DpnsPreorder : WriteStep {
+        override val name: String get() = "dpns_preorder"
+    }
+
+    /** The create of a DPNS name's domain, which registers the name. */
+    data object DpnsDomain : WriteStep {
+        override val name: String get() = "dpns_domain"
+    }
+
+    /** The delete of a DPNS name's domain, which gives the name up and frees it. */
+    data object DpnsNameDelete : WriteStep {
+        override val name: String get() = "dpns_name_delete"
+    }
+
+    /** The tombstone of a DPNS name, which gives the name up for good. */
+    data object DpnsNameTombstone : WriteStep {
+        override val name: String get() = "dpns_name_tombstone"
+    }
+
+    /** A moderation of a contract's user or document, or a step of a team's action on one. */
+    data object ContractUserModeration : WriteStep {
+        override val name: String get() = "contract_user_moderation"
+    }
+
+    /** The vote of a masternode. */
+    data object MasternodeVote : WriteStep {
+        override val name: String get() = "masternode_vote"
+    }
+
+    /** The transfer of fee shares of a contract to another identity. */
+    data object FeeShareTransfer : WriteStep {
+        override val name: String get() = "fee_share_transfer"
+    }
+
+    /** The offer of fee shares of a contract for sale. */
+    data object FeeShareOffer : WriteStep {
+        override val name: String get() = "fee_share_offer"
+    }
+
+    /** The withdrawal of an offer of fee shares. */
+    data object FeeShareOfferWithdrawal : WriteStep {
+        override val name: String get() = "fee_share_offer_withdrawal"
+    }
+
+    /** The purchase of fee shares another identity offers. */
+    data object FeeSharePurchase : WriteStep {
+        override val name: String get() = "fee_share_purchase"
+    }
+
+    /** The transfer of credits from Platform addresses to Platform addresses. */
+    data object AddressFundsTransfer : WriteStep {
+        override val name: String get() = "address_funds_transfer"
+    }
+
+    /** The withdrawal of credits from Platform addresses to a Core address. */
+    data object AddressCreditWithdrawal : WriteStep {
+        override val name: String get() = "address_credit_withdrawal"
+    }
+
+    /**
+     * The funding of Platform addresses from an asset lock: a funding, its resume, an external
+     * funding and the refund of one, which are the same transition.
+     */
+    data object AddressFundingFromAssetLock : WriteStep {
+        override val name: String get() = "address_funding_from_asset_lock"
+    }
+
+    /** A step this SDK version does not know, by the name Rust wrote. */
+    data class Other(override val name: String) : WriteStep
+
+    companion object {
+        private val known: Map<String, WriteStep> = listOf(
+            IdentityCreate,
+            IdentityCreateFromAddresses,
+            IdentityTopUp,
+            IdentityTopUpFromAddresses,
+            IdentityCreditTransfer,
+            IdentityCreditTransferToAddresses,
+            IdentityCreditWithdrawal,
+            DocumentCreate,
+            DocumentReplace,
+            DocumentDelete,
+            DocumentErase,
+            DocumentTransfer,
+            DocumentSetPrice,
+            DocumentPurchase,
+            TokenClaim,
+            TokenMint,
+            TokenBurn,
+            TokenFreeze,
+            TokenUnfreeze,
+            TokenDestroyFrozenFunds,
+            TokenPause,
+            TokenResume,
+            TokenDirectPurchase,
+            TokenSetPrice,
+            TokenTransfer,
+            TokenConfigUpdate,
+            DataContractCreate,
+            DataContractUpdate,
+            ContractFeeClaim,
+            AppTransition,
+            IdentityUpdate,
+            IdentityKeyLimitsUpdate,
+            DpnsExpiringPreorderDelete,
+            DpnsPreorder,
+            DpnsDomain,
+            DpnsNameDelete,
+            DpnsNameTombstone,
+            ContractUserModeration,
+            MasternodeVote,
+            FeeShareTransfer,
+            FeeShareOffer,
+            FeeShareOfferWithdrawal,
+            FeeSharePurchase,
+            AddressFundsTransfer,
+            AddressCreditWithdrawal,
+            AddressFundingFromAssetLock,
+        ).associateBy { it.name }
+
+        /** The names of the steps this version knows. */
+        internal val knownNames: Set<String> get() = known.keys
+
+        /** The step Rust wrote as [name]; [Other] for a name this version does not know. */
+        fun named(name: String): WriteStep = known[name] ?: Other(name)
+    }
+}
+
+/** What a wallet write's call knows of the wait for one of its state transitions. */
+sealed interface StepWait {
+    /** This call waited for the transition's result, and the wait established [evidence]. */
+    data class Waited(val evidence: WaitEvidence) : StepWait
+
+    /** The step succeeded and this call holds no result of a wait for it, for [reason]. */
+    data class Absent(val reason: AbsentWait) : StepWait
+}
+
+/**
+ * Why a successful step of a wallet write carries no evidence of a wait, as Rust names it
+ * and tags it (`platform_wallet::AbsentWait::name` and `tag`).
+ */
+sealed interface AbsentWait {
+    /**
+     * An earlier call sent the step's transition. This call found its result with a proved
+     * read and took it over: it sent nothing and waited for nothing.
+     */
+    data object EarlierResultAdopted : AbsentWait
+
+    /**
+     * This call sent the transition and its wait returned no verified result. Proved reads
+     * made afterwards showed that the transition executed.
+     */
+    data object ProvedByLaterRead : AbsentWait
+
+    /** A reason this SDK version does not model, with its whole native object. */
+    data class Other(val tag: Int, val payload: JsonObject) : AbsentWait
+}
