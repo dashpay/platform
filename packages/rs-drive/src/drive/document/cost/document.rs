@@ -307,7 +307,7 @@ fn fill(
 /// and records the sizes that gives in `fields`. A value the platform generates from its state,
 /// which the builders leave out, stands in wherever the platform stores one: where the document
 /// holds the parameter it reads, whether or not `choices` named the field.
-fn generate_texts(
+fn generate_values(
     document_type: DocumentTypeRef,
     data: &mut BTreeMap<String, Value>,
     fields: &mut [FieldSize],
@@ -338,6 +338,27 @@ fn generate_texts(
             if let (Some(length), Some(text)) = (&mut field.length, text) {
                 *length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Moves each integer-range source `data` holds clear of the bottom of its grid. Integers are
+/// sampled as 1, which can sit in the clamped bottom window and so price fewer windows than a
+/// typical document writes; this prices the grid's full fan-out.
+fn sample_full_fan_out(
+    document_type: DocumentTypeRef,
+    data: &mut BTreeMap<String, Value>,
+) -> Result<(), Error> {
+    for index in document_type.indexes().values() {
+        let Some(transform) = &index.integer_range else {
+            continue;
+        };
+        if data.get_optional_at_path(&transform.source)?.is_none() {
+            continue;
+        }
+        if let Some(value) = transform.key_type.value_of(transform.full_fan_out_value()) {
+            data.insert_at_path(&transform.source, value)?;
         }
     }
     Ok(())
@@ -410,19 +431,11 @@ pub(super) fn sized_sent_document(
         &mut fields,
         platform_version,
     );
-    // Integers are sampled as 1, which for an integer-range source can sit in
-    // the clamped bottom window and so price fewer windows than a typical
-    // document writes. Such a source is sampled clear of the bottom instead,
-    // so the estimate prices the grid's full fan-out.
-    for index in document_type.indexes().values() {
-        if let Some(transform) = &index.integer_range {
-            if let Some(value) = transform.key_type.value_of(transform.full_fan_out_value()) {
-                data.insert_at_path(&transform.source, value)?;
-            }
-        }
-    }
-
-    generate_texts(document_type, &mut data, &mut fields, platform_version)?;
+    // In this order: which generated fields the document holds, then the value of each
+    // integer-range source, a generated one included, so that nothing sampled after it
+    // puts it back in fewer windows
+    generate_values(document_type, &mut data, &mut fields, platform_version)?;
+    sample_full_fan_out(document_type, &mut data)?;
 
     let owner_id = Identifier::from([1; 32]);
     let required = document_type.required_fields();

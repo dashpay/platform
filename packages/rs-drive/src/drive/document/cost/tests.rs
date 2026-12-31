@@ -1975,6 +1975,76 @@ fn should_price_every_window_of_an_integer_range_and_match_what_drive_charges() 
     assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
 }
 
+/// An integer-range source the platform generates from its state is priced in every window
+/// too: the stand-in for a token's decimals is sampled clear of the bottom of the grid, and
+/// the estimate is what Drive charges for such a document.
+#[test]
+fn should_price_every_window_of_an_integer_range_over_a_state_generated_value() {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let contract = contract_with(platform_value!({ "price": {
+        "type": "object",
+        "properties": {
+            "tokenId": {
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": 0
+            },
+            "decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "generatedFrom": {
+                    "function": "sys.tokens.decimals",
+                    "params": ["tokenId"]
+                },
+                "position": 1
+            },
+            "category": { "type": "string", "maxLength": 20, "position": 2 }
+        },
+        "indices": [{
+            "name": "byDecimals",
+            "properties": [{ "decimals": "asc" }, { "category": "asc" }],
+            "integerRange": { "on": "decimals", "range": 6, "step": 2 },
+        }],
+        "required": ["tokenId", "decimals", "category"],
+        "additionalProperties": false,
+    }}));
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("expected to apply the contract");
+    let price = contract.document_type_for_name("price").expect("price");
+    let (document, _) = sized_document(&contract, price, &Default::default(), platform_version)
+        .expect("expected a sized document");
+    let references = writes_of(&contract, price, &document)
+        .into_iter()
+        .filter(|write| write.role == LayoutRole::Member)
+        .count();
+    assert_eq!(references, 3, "one reference per window");
+
+    let assumptions = CostAssumptions::new(platform_version);
+    let cost = document_type_create_cost(
+        &contract,
+        price,
+        &Default::default(),
+        &assumptions,
+        platform_version,
+    )
+    .expect("expected a cost");
+    let fee = insert(&drive, &contract, price, &document).expect("expected to insert");
+    assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
+}
+
 #[test]
 fn should_count_trees_keyed_by_the_document_id_as_new_and_unrefunded() {
     let platform_version = PlatformVersion::latest();
