@@ -31,7 +31,7 @@ mod tests {
     }
 
     /// Minimum ShieldedWithdrawal fee for `num_actions` (base + flat withdrawal-document storage
-    /// cost), sourced from the canonical `dpp::shielded::compute_shielded_withdrawal_fee` (against
+    /// cost + the charge for the quorum's threshold signature), sourced from the canonical `dpp::shielded::compute_shielded_withdrawal_fee` (against
     /// `PlatformVersion::latest()`, which is what every test in this module uses) so the test
     /// fixtures track the fee constants and can never go stale relative to the consensus fee gate.
     fn withdrawal_fee(num_actions: usize, reserve: u64) -> u64 {
@@ -82,7 +82,7 @@ mod tests {
     /// withdrawal transition. Has a non-zero anchor, valid field sizes, positive unshielding_amount.
     fn create_default_shielded_withdrawal_transition() -> StateTransition {
         // unshielding_amount = the 1-action ShieldedWithdrawal fee (base + flat withdrawal-document
-        // storage cost) + the min_withdrawal_amount floor for the net. Sizing it from the live fee
+        // storage cost + signing charge) + the min_withdrawal_amount floor for the net. Sizing it from the live fee
         // function keeps the gross above the fee gate's minimum so these state-validation tests
         // (anchor/nullifier/proof) reach the stage they intend to exercise instead of short-circuiting
         // on InsufficientShieldedFeeError, and stays correct if the fee constants change.
@@ -1217,9 +1217,10 @@ mod tests {
             action2.cmx = [99u8; 32]; // Different commitment but same nullifier
 
             // unshielding_amount = the 2-action ShieldedWithdrawal fee (base + flat
-            // withdrawal-document storage cost) + the min_withdrawal_amount floor for the net, so the
-            // gross clears the fee gate and the flow reaches the (earlier) proof-verification stage
-            // this test exercises rather than short-circuiting on InsufficientShieldedFeeError.
+            // withdrawal-document storage cost + signing charge) + the min_withdrawal_amount floor
+            // for the net, so the gross clears the fee gate and the flow reaches the (earlier)
+            // proof-verification stage this test exercises rather than short-circuiting on
+            // InsufficientShieldedFeeError.
             let core_fee = dpp::withdrawal::core_fee_in_credits(1).expect("core fee");
             let reserve = platform_version.system_limits.min_withdrawal_amount + core_fee;
             let unshielding_amount = reserve + withdrawal_fee(2, reserve);

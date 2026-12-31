@@ -446,7 +446,8 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                 // - `fee_kind`: which flat fee formula this transition's minimum uses. `Base` for
                 //   ShieldedTransfer, `Unshield` for Unshield (adds the `AddBalanceToAddress` output
                 //   write cost), `Withdrawal` for ShieldedWithdrawal (adds the Core withdrawal
-                //   document cost). MUST match what the builder/transformer carve from the pool.
+                //   document cost and, from protocol version 16, the quorum's signing charge). MUST
+                //   match what the builder/transformer carve from the pool.
                 let (validated_amount, num_actions, min_net_amount, max_net_amount, amount_is_pure_fee, fee_kind): (i64, usize, u64, u64, bool, ShieldedMinFeeKind) = match self {
                     // Shield: fee is paid from transparent address inputs, not from value_balance.
                     StateTransition::Shield(_) | StateTransition::ShieldFromIdentity(_) => {
@@ -2579,7 +2580,8 @@ mod tests {
         fn should_reject_shielded_withdrawal_with_net_below_min_withdrawal_amount() {
             let platform_version = PlatformVersion::latest();
             // ShieldedWithdrawal validation carves `compute_shielded_withdrawal_fee` (base +
-            // document cost), so the net the gate checks is `unshielding_amount - withdrawal_fee`.
+            // document cost + signing charge), so the net the gate checks is
+            // `unshielding_amount - withdrawal_fee`.
             // Use the SAME fee here so the constructed gross lands the net exactly at the
             // withdrawal-range boundary under test.
             let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
@@ -2607,7 +2609,8 @@ mod tests {
         fn should_accept_shielded_withdrawal_with_net_at_min_withdrawal_amount() {
             let platform_version = PlatformVersion::latest();
             // ShieldedWithdrawal validation carves `compute_shielded_withdrawal_fee` (base +
-            // document cost), so the net the gate checks is `unshielding_amount - withdrawal_fee`.
+            // document cost + signing charge), so the net the gate checks is
+            // `unshielding_amount - withdrawal_fee`.
             // Use the SAME fee here so the constructed gross lands the net exactly at the
             // withdrawal-range boundary under test.
             let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
@@ -2628,7 +2631,8 @@ mod tests {
         fn should_reject_shielded_withdrawal_with_net_above_max_withdrawal_amount() {
             let platform_version = PlatformVersion::latest();
             // ShieldedWithdrawal validation carves `compute_shielded_withdrawal_fee` (base +
-            // document cost), so the net the gate checks is `unshielding_amount - withdrawal_fee`.
+            // document cost + signing charge), so the net the gate checks is
+            // `unshielding_amount - withdrawal_fee`.
             // Use the SAME fee here so the constructed gross lands the net exactly at the
             // withdrawal-range boundary under test.
             let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
@@ -2658,7 +2662,8 @@ mod tests {
         fn should_accept_shielded_withdrawal_with_net_at_max_withdrawal_amount() {
             let platform_version = PlatformVersion::latest();
             // ShieldedWithdrawal validation carves `compute_shielded_withdrawal_fee` (base +
-            // document cost), so the net the gate checks is `unshielding_amount - withdrawal_fee`.
+            // document cost + signing charge), so the net the gate checks is
+            // `unshielding_amount - withdrawal_fee`.
             // Use the SAME fee here so the constructed gross lands the net exactly at the
             // withdrawal-range boundary under test.
             let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
