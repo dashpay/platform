@@ -386,7 +386,8 @@ impl Outbox {
     }
 
     /// Send the stored bytes of a dispatched operation once more, when
-    /// `policy` says they are due at `now`; `None` when they are not.
+    /// `policy` says they are due at `now`; `None` when they are not, and
+    /// while a further attempt is being sent ([`Self::is_sending_further`]).
     ///
     /// Whether they are due is read from the record in the same step that
     /// counts the send, so two callers that both found the operation due
@@ -450,7 +451,7 @@ impl Outbox {
             if record.state != OperationState::Dispatched {
                 return Err(ResolveError::NotDispatched(id));
             }
-            if !due(&record) {
+            if self.is_sending_further(id) || !due(&record) {
                 return Ok(None);
             }
             let stored = latest_transition(&record)?;
@@ -482,7 +483,9 @@ impl Outbox {
             // no node admitted. A record that was resolved, or given up on,
             // while the bytes were sent refuses the note, which is no error
             // of the send.
-            BroadcastDelivery::Admitted => self.note_delivery(id, DispatchState::Admitted),
+            BroadcastDelivery::Admitted => {
+                self.note_delivery(id, &raw.id(), DispatchState::Admitted)
+            }
             // Nothing to add: the attempt was marked as possibly sent before
             // the dispatch.
             BroadcastDelivery::MaybeDelivered(_) | BroadcastDelivery::NeverDelivered(_) => {}

@@ -142,6 +142,10 @@ pub enum DispatchState {
     MaybeSent,
     /// A node admitted the bytes, or already held them.
     Admitted,
+    /// A node refused the bytes for a reason that another attempt of the
+    /// operation answers. It is one node's word: another one may have taken
+    /// them, so they can still execute.
+    Refused,
 }
 
 impl DispatchState {
@@ -151,6 +155,7 @@ impl DispatchState {
             DispatchState::NotYet => 0,
             DispatchState::MaybeSent => 1,
             DispatchState::Admitted => 2,
+            DispatchState::Refused => 3,
         }
     }
 
@@ -160,6 +165,7 @@ impl DispatchState {
             0 => Some(DispatchState::NotYet),
             1 => Some(DispatchState::MaybeSent),
             2 => Some(DispatchState::Admitted),
+            3 => Some(DispatchState::Refused),
             _ => None,
         }
     }
@@ -686,32 +692,59 @@ impl PendingOperation {
     }
 
     /// Note what the dispatches of the latest attempt proved. What is known
-    /// only grows: a claimed dispatch is never noted as not sent, and an
-    /// admission is never taken back. A send that was under way when an
-    /// attempt was found to have failed still notes what it proved.
+    /// only grows: an admission gives way to a refusal only. A send that was
+    /// under way when an attempt was found to have failed still notes what
+    /// it proved.
+    ///
+    /// The send of a further attempt that handed its bytes to no node takes
+    /// its claim back ([`DispatchState::NotYet`]), so that the operation does
+    /// not wait for an attempt that cannot execute. That is refused once the
+    /// bytes were rebroadcast, which that send knows nothing of. A first
+    /// attempt nothing of was sent is withdrawn instead
+    /// ([`Self::check_withdraw`]).
+    ///
+    /// A refusal stays. An admission that comes after it is taken and changes
+    /// nothing: a node that keeps the bytes it refused can answer the next
+    /// send of them as if it held them.
     pub fn note_delivery(&mut self, dispatch: DispatchState) -> Result<(), NotAllowed> {
         if !self.state.is_unresolved() {
             return Err(self.refuse("noting a delivery"));
         }
         let refusal = self.refuse("noting a delivery with no attempt recorded");
         let backwards = self.refuse("noting less of a delivery than is known");
+        let never_sent = self.refuse("noting a refusal of an attempt that was not sent");
+        // A further attempt starts the count of rebroadcasts over.
+        let sent_by_its_send_only = self.attempts.len() > 1 && self.rebroadcasts == 0;
         let attempt = self.attempts.last_mut().ok_or(refusal)?;
         match (attempt.dispatch, dispatch) {
-            (_, DispatchState::NotYet) | (DispatchState::Admitted, DispatchState::MaybeSent) => {
+            (DispatchState::MaybeSent, DispatchState::NotYet) if sent_by_its_send_only => {
+                attempt.dispatch = dispatch
+            }
+            (_, DispatchState::NotYet)
+            | (DispatchState::Admitted | DispatchState::Refused, DispatchState::MaybeSent) => {
                 return Err(backwards)
             }
+            (DispatchState::NotYet, DispatchState::Refused) => return Err(never_sent),
+            (DispatchState::Refused, DispatchState::Admitted) => {}
             (DispatchState::NotYet | DispatchState::MaybeSent, DispatchState::MaybeSent)
-            | (_, DispatchState::Admitted) => attempt.dispatch = dispatch,
+            | (
+                DispatchState::NotYet | DispatchState::MaybeSent | DispatchState::Admitted,
+                DispatchState::Admitted,
+            )
+            | (
+                DispatchState::MaybeSent | DispatchState::Admitted | DispatchState::Refused,
+                DispatchState::Refused,
+            ) => attempt.dispatch = dispatch,
         }
         Ok(())
     }
 
     /// Whether the record may be withdrawn: nothing final is known of it, no
-    /// attempt of it is known to have failed in a block, no node admitted it,
-    /// it was never rebroadcast, and it took no further attempt after its
-    /// dispatch. Withdrawing a dispatched record is the first send's claim
-    /// that none of its dispatches was sent, which says nothing of a
-    /// rebroadcast's, or of another attempt's.
+    /// attempt of it is known to have failed in a block, no node admitted or
+    /// refused it, it was never rebroadcast, and it took no further attempt
+    /// after its dispatch. Withdrawing a dispatched record is the first
+    /// send's claim that none of its dispatches was sent, which says nothing
+    /// of a rebroadcast's, or of another attempt's.
     pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
@@ -719,12 +752,13 @@ impl PendingOperation {
         if matches!(self.state, OperationState::AttemptFailedPaid { .. }) {
             return Err(self.refuse("withdrawing after an attempt failed and was paid for"));
         }
-        if self
-            .attempts
-            .iter()
-            .any(|attempt| attempt.dispatch == DispatchState::Admitted)
-        {
-            return Err(self.refuse("withdrawing after a node admitted it"));
+        if self.attempts.iter().any(|attempt| {
+            matches!(
+                attempt.dispatch,
+                DispatchState::Admitted | DispatchState::Refused
+            )
+        }) {
+            return Err(self.refuse("withdrawing after a node admitted or refused it"));
         }
         if self.rebroadcasts > 0 {
             return Err(self.refuse("withdrawing after a rebroadcast"));

@@ -713,8 +713,10 @@ impl OperationKind {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => true,
             OperationKind::IdentityCreditWithdrawal(_) => false,
-            // Its call signs one attempt.
-            OperationKind::IdentityCreateFromAssetLock(_) => false,
+            // Its attempts spend one asset lock. A node that refuses the
+            // InstantSend proof of one can take the ChainLock proof of the
+            // next.
+            OperationKind::IdentityCreateFromAssetLock(_) => true,
             OperationKind::IdentityCreditTransfer(_) => false,
             OperationKind::IdentityCreditTransferToAddresses(_) => false,
             OperationKind::AddressFundsTransfer(_) => false,

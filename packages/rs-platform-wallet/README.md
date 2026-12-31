@@ -46,7 +46,12 @@ The contracts are on the types they bind. These rules span more than one type:
   before it sends them. Until proved reads show the outcome, after a restart
   too, the record stays open, and the wallet sends no other registration from an
   asset lock (`PendingOperationInProgress`). The identity is then taken in with
-  no call from the host; resuming the lock returns it. Before the record, one
+  no call from the host; resuming the lock returns it. A registration refused
+  for its proof is signed again in the same record, over the same lock and for
+  the same slot: by its own call, or by a resume of the lock once a node refused
+  it, once the wallet has stopped sending it, or while no node is known to have
+  taken its InstantSend proof. No other attempt is sent after one is proved to
+  have been charged to the lock. Before the record, one
   call at a time: from its look at the earlier registrations to its own record,
   a new registration, a resume or an invitation taken back holds the wallet's
   one turn (`Outbox::try_admit`). Another one is refused rather than queued, as

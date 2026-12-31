@@ -175,7 +175,8 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// wallet.
     fn claim_dispatch(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError>;
 
-    /// Note what the dispatches of the latest attempt proved.
+    /// Note what the dispatches of the latest attempt proved
+    /// ([`PendingOperation::note_delivery`] has the rule).
     fn note_delivery(
         &self,
         id: OperationId,
@@ -183,8 +184,9 @@ pub trait OutboxStore: Send + Sync + 'static {
     ) -> Result<(), OutboxStoreError>;
 
     /// Remove an operation of which nothing final is known, which no node
-    /// admitted, and which was neither sent again nor signed again since its
-    /// dispatch ([`PendingOperation::check_withdraw`]), with its gates.
+    /// admitted or refused, and which was neither sent again nor signed
+    /// again since its dispatch ([`PendingOperation::check_withdraw`]), with
+    /// its gates.
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError>;
 
     /// Set the outcome of a dispatched operation, or note that one of its
@@ -281,6 +283,20 @@ impl InMemoryOutboxStore {
         let mut id = [0u8; 16];
         id.copy_from_slice(&hash[..16]);
         OperationId(id)
+    }
+
+    /// Put `attempt` in the place of the latest one of `id`, which was sent, with no check: a
+    /// damaged row, or one a later build wrote, can hold what [`OutboxStore::record_attempt`]
+    /// refuses.
+    #[cfg(test)]
+    pub(crate) fn replace_sent_attempt(&self, id: OperationId, attempt: Attempt) {
+        let mut operations = locked(&self.operations);
+        let attempts = &mut operations.get_mut(&id).expect("recorded").attempts;
+        let sent = attempts.last_mut().expect("sent");
+        *sent = Attempt {
+            dispatch: sent.dispatch,
+            ..attempt
+        };
     }
 
     fn change(

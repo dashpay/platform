@@ -12,6 +12,7 @@ use dash_sdk::platform::{Fetch, FetchMany};
 use dash_sdk::query_types::{AddressInfo, AddressInfos, IdentityBalance};
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
@@ -40,7 +41,7 @@ use crate::outbox::record::{
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::outbox::{FurtherAttemptError, Reservation, SendError, Sent, SentDelivery};
 use crate::write_evidence::split_wait;
 
 /// Where settling a pending operation left it.
@@ -68,10 +69,11 @@ pub(crate) struct LandedOperation {
 /// closed ones included.
 #[derive(Debug, Default)]
 pub(crate) struct SignedOverLock {
-    /// The highest user fee increase, `None` when nothing was signed.
+    /// The highest user fee increase, `None` when nothing that can be read was signed.
     pub(crate) highest_fee_increase: Option<UserFeeIncrease>,
-    /// Whether a transition with an InstantSend proof was given up on, its outcome never proved.
-    pub(crate) gave_up_on_an_instant_send_proof: bool,
+    /// Whether a transition with an InstantSend proof, or one that cannot be read, has no proved
+    /// outcome: it may be the proof that nodes refuse.
+    pub(crate) may_need_a_chain_lock_proof: bool,
 }
 
 impl PlatformWallet {
@@ -243,28 +245,45 @@ impl PlatformWallet {
     }
 
     /// What this wallet signed over the asset lock at `out_point` before.
+    ///
+    /// A closed operation this build cannot read may have signed anything. That is no reason to
+    /// refuse the lock for as long as the store keeps the operation.
     pub(crate) fn signed_over_lock(
         &self,
         out_point: &OutPoint,
     ) -> Result<SignedOverLock, PlatformWalletError> {
         let mut before = SignedOverLock::default();
         for (_, summary) in self.operations_of_lock(out_point)? {
-            let Some(record) = self.outbox().store().get(summary.id).map_err(store_error)? else {
-                continue;
+            let record = match self.outbox().store().get(summary.id) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(OutboxStoreError::Unreadable(_)) if !summary.open => {
+                    before.may_need_a_chain_lock_proof = true;
+                    continue;
+                }
+                Err(error) => return Err(store_error(error)),
             };
-            let given_up_on = matches!(
-                record.state,
-                OperationState::Abandoned | OperationState::Unattributed { .. }
-            );
-            for signed in record.attempts.iter().filter_map(Attempt::transition) {
+            let has_a_proved_outcome = match record.state {
+                OperationState::Landed { .. }
+                | OperationState::FailedPaid { .. }
+                | OperationState::CannotLand { .. } => true,
+                OperationState::Recorded
+                | OperationState::Dispatched
+                | OperationState::AttemptFailedPaid { .. }
+                | OperationState::Abandoned
+                | OperationState::Unattributed { .. } => false,
+            };
+            for signed in record.attempts.iter().map(Attempt::transition) {
+                let is_chain_locked = signed.as_ref().is_some_and(|signed| {
+                    matches!(
+                        signed.optional_asset_lock_proof(),
+                        Some(AssetLockProof::Chain(_))
+                    )
+                });
+                before.may_need_a_chain_lock_proof |= !has_a_proved_outcome && !is_chain_locked;
                 before.highest_fee_increase = before
                     .highest_fee_increase
-                    .max(Some(signed.user_fee_increase()));
-                before.gave_up_on_an_instant_send_proof |= given_up_on
-                    && matches!(
-                        signed.optional_asset_lock_proof(),
-                        Some(AssetLockProof::Instant(_))
-                    );
+                    .max(signed.map(|signed| signed.user_fee_increase()));
             }
         }
         Ok(before)
@@ -341,7 +360,48 @@ impl PlatformWallet {
                 None,
             ),
         };
-        let answer = result_unless_refused(operation, noun, delivery, refusal, || async {
+        let answer = self
+            .answer_to(operation, raw, settings, noun, delivery, refusal, version)
+            .await;
+        Ok((operation, answer))
+    }
+
+    /// Send `raw` as the next attempt of the dispatched `operation`
+    /// ([`crate::outbox::Outbox::send_further_attempt`]) and wait for its result, as
+    /// [`Self::send_recorded_and_wait`] does for a first one.
+    pub(crate) async fn send_further_and_wait(
+        &self,
+        operation: OperationId,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        version: &PlatformVersion,
+    ) -> Result<SpendAnswer, FurtherAttemptError> {
+        let Sent {
+            delivery, refusal, ..
+        } = self
+            .outbox()
+            .send_further_attempt(self.sdk(), self, operation, raw, settings, version)
+            .await?;
+        Ok(self
+            .answer_to(operation, raw, settings, noun, delivery, refusal, version)
+            .await)
+    }
+
+    /// What the network answers to `raw`, an attempt of `operation` whose send ended with
+    /// `delivery` and `refusal` ([`result_unless_refused`]).
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_to(
+        &self,
+        operation: OperationId,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        noun: &str,
+        delivery: SentDelivery,
+        refusal: Option<Box<ConsensusError>>,
+        version: &PlatformVersion,
+    ) -> SpendAnswer {
+        result_unless_refused(operation, noun, delivery, refusal, || async {
             self.sdk()
                 .wait_for_raw_outcome_in_version(
                     raw,
@@ -355,8 +415,7 @@ impl PlatformWallet {
                     WaitedResult { result, wait }
                 })
         })
-        .await;
-        Ok((operation, answer))
+        .await
     }
 
     /// Look for the outcome of every operation of this wallet that was sent
