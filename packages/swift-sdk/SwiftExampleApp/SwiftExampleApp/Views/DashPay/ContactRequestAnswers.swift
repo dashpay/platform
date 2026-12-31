@@ -184,7 +184,8 @@ final class ContactRequestAnswers: ObservableObject {
     struct Calls {
         /// Reads how far the private payments are restored, after what was read last.
         let payments: @MainActor (PrivatePaymentsStanding) -> PrivatePaymentsStanding
-        let latest: @MainActor (ContactRequestPair) async throws -> LatestContactRequests
+        /// Asks about contacts of one identity at once: an answer for each, in their order.
+        let latest: @MainActor ([ContactRequestPair]) async throws -> [LatestContactRequests]
         /// Asked only about a contact with something unsettled.
         let unsettled: @MainActor (ContactRequestPair) -> UnsettledContactRequest
     }
@@ -230,7 +231,7 @@ final class ContactRequestAnswers: ObservableObject {
     /// attempt began since. For what a page shows of the past, never for a control.
     func lastKnown(of pair: ContactRequestPair) -> LatestContactRequests? { lastKnown[pair] }
 
-    /// Asks the wallet about `pairs`, and tells `activity` what it says.
+    /// Asks the wallet about `pairs`, contacts of one identity, and tells `activity` what it says.
     func ask(about pairs: [ContactRequestPair], _ activity: ContactRequestActivity, _ calls: Calls) async {
         next = (pairs, calls)
         guard !isAsking else { return }
@@ -244,25 +245,33 @@ final class ContactRequestAnswers: ObservableObject {
             guard !pairs.isEmpty else { continue }
             let now = calls.payments(payments)
             if now != payments { payments = now }
-            for pair in pairs { await ask(about: pair, activity, calls) }
+            await answer(pairs, activity, calls)
         }
     }
 
-    private func ask(about pair: ContactRequestPair, _ activity: ContactRequestActivity, _ calls: Calls) async {
+    private func answer(
+        _ pairs: [ContactRequestPair], _ activity: ContactRequestActivity, _ calls: Calls
+    ) async {
         let moment = activity.moment
-        var latest: LatestContactRequests?
+        var latest: [LatestContactRequests] = []
         do {
-            latest = try await calls.latest(pair)
+            latest = try await calls.latest(pairs)
         } catch {
             // Also an answer this app does not know: never "possible"
             SDKLogger.error("The wallet did not say how the latest contact requests went: \(error)")
         }
-        let isUnsettled = latest?.rotation == .earlierUnsettled
-        answers[pair] = Answer(
-            latest: latest, unsettled: isUnsettled ? calls.unsettled(pair) : .notNamed, moment: moment)
-        guard let latest else { return }
-        lastKnown[pair] = latest
-        if !activity.hasAttempt(for: pair, after: moment) { activity.settle(pair, by: latest) }
+        // One change for the screen
+        var answers = answers
+        for (index, pair) in pairs.enumerated() {
+            let latest = latest.indices.contains(index) ? latest[index] : nil
+            let isUnsettled = latest?.rotation == .earlierUnsettled
+            answers[pair] = Answer(
+                latest: latest, unsettled: isUnsettled ? calls.unsettled(pair) : .notNamed, moment: moment)
+            guard let latest else { continue }
+            lastKnown[pair] = latest
+            if !activity.hasAttempt(for: pair, after: moment) { activity.settle(pair, by: latest) }
+        }
+        self.answers = answers
     }
 }
 
@@ -360,21 +369,23 @@ extension View {
 func contactStandingNow(
     of pair: ContactRequestPair, wallet: ManagedPlatformWallet, _ walletManager: PlatformWalletManager
 ) async -> ContactStanding {
-    let latest = try? await latestContactRequests(walletManager, walletId: wallet.walletId, of: pair)
+    let latest = try? await latestContactRequests(walletManager, walletId: wallet.walletId, of: [pair]).first
     let payments = privateContactReadiness(wallet: wallet, identityId: pair.identityId)
     let restoring = PrivatePaymentsStanding(
         readiness: payments.readiness, restoreFailure: payments.restoreFailure).restoringText
     return ContactStanding(latest, restoring: restoring) { unsettledContactRequest(wallet, of: pair) }
 }
 
-/// How the latest requests between `pair` went, as the wallet has read them.
+/// How the latest requests of each of `pairs`, contacts of one identity, went, as the
+/// wallet has read them.
 @MainActor
 func latestContactRequests(
-    _ walletManager: PlatformWalletManager, walletId: Data?, of pair: ContactRequestPair
-) async throws -> LatestContactRequests {
+    _ walletManager: PlatformWalletManager, walletId: Data?, of pairs: [ContactRequestPair]
+) async throws -> [LatestContactRequests] {
+    guard let identityId = pairs.first?.identityId else { return [] }
     guard let walletId else { throw PlatformWalletError.walletOperation("No loaded wallet for the identity") }
     return try await walletManager.latestContactRequests(
-        walletId: walletId, identityId: pair.identityId, contactId: pair.contactId)
+        walletId: walletId, identityId: identityId, contactIds: pairs.map(\.contactId))
 }
 
 /// Which request the wallet waits for. It only words a text: a read that fails here
