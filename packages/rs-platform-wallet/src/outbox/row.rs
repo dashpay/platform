@@ -1079,6 +1079,22 @@ impl MemoryRows {
         row.body = record.encode();
     }
 
+    /// Make the attempts of the stored row `id` ones of a protocol version
+    /// this build does not know: as a later build would have signed them. The
+    /// record is read, and its transitions are not.
+    pub(crate) fn set_unknown_protocol_version(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        let mut record = RawRecord::decode(&row.body).expect("a body");
+        for attempt in &mut record.attempts {
+            attempt.protocol_version = u32::MAX;
+        }
+        row.body = record.encode();
+    }
+
     /// Change the stored body of the row `id` as damage would, leaving the
     /// row's plain fields as they are.
     pub(crate) fn damage_body(&self, id: [u8; 16], damage: impl FnOnce(&mut Vec<u8>)) {

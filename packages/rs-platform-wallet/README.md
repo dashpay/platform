@@ -32,14 +32,35 @@ The contracts are on the types they bind. These rules span more than one type:
   A refused registration has given its slot back, so the new one provisions a
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
+- **A payment from Platform addresses counts from the first step of its call.**
+  A transfer, a withdrawal to Core and a top-up of an identity from addresses
+  are begun before anything is awaited for them, the host's recovery phrase
+  included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
+  `PlatformWallet::begin_top_up_from_account_addresses`). When another call for
+  the same request executes meanwhile, this one is refused with
+  `EarlierOperationExecuted`, so a payment asked for twice at once goes out
+  once. A binding begins the call before it asks the host for anything.
+- **A registration from an asset lock settles itself.** Once its lock is proved,
+  `PlatformWallet::register_identity_with_funding` records the signed bytes
+  before it sends them. Until proved reads show the outcome, after a restart
+  too, the record stays open, and the wallet sends no other registration from an
+  asset lock (`PendingOperationInProgress`). The identity is then taken in with
+  no call from the host; resuming the lock returns it. Before the record, one
+  call at a time: from its look at the earlier registrations to its own record,
+  a new registration, a resume or an invitation taken back holds the wallet's
+  one turn (`Outbox::try_admit`). Another one is refused rather than queued, as
+  the wait for a ChainLock has no bound. Two managers over one store do not see
+  each other's turn.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
-  holds the lowest slot no stored identity, unconsumed registration lock or
-  other hold takes and Platform has no identity at, and derives the keys there.
+  holds the lowest slot no stored identity, unconsumed registration lock,
+  registration whose outcome is not known or other hold takes and Platform has
+  no identity at, and derives the keys there.
   The hold is in memory; the registration, claim or shielded-pool create at
-  that slot ends it only when nothing was sent, and a host that registers
+  that slot ends it only when it left nothing there, and a host that registers
   nothing calls `release_provisioned_identity_slot`, so the next provisioning
   takes the slot again. A host that registers at a slot it chose itself gets
-  no hold.
+  no hold, and is refused at one where a registration sent from another asset
+  lock may still register.
 - **One call finds a wallet's post-quantum addresses.** `P2pqkh` addresses
   derive from the seed alone, which the wallet does not keep, so a balance pass
   can mark one used and cannot derive the ones past it. When a wallet is
@@ -133,12 +154,13 @@ The contracts are on the types they bind. These rules span more than one type:
   withdrawal), the identity and key limits updates, the document, token and
   data contract writes, the DPNS, proposal, moderation, fee share and
   masternode writes, the app transition, the Platform address writes
-  (transfer, withdrawal, funding from an asset lock) and the shielded writes
+  (transfer, withdrawal, funding from an asset lock), the shielded writes
   that spend the credit pool's notes or shield into it (shield, transfer and
-  tip, unshield, withdrawal, identity top-up and identity create) return it;
-  the DashPay writes and the other shielded writes (the token pool, the shield
-  from an asset lock, private documents) follow. A batch hands out the evidence of its
-  one wait in its own form (`StateTransitionWaitResult`).
+  tip, unshield, withdrawal, identity top-up and identity create), the token
+  pool writes and the shields from an asset lock (with the wallet drain and
+  the seed pool, which has a step for each of its batches) return it; the
+  DashPay writes and the private documents follow. A batch hands out the
+  evidence of its one wait in its own form (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

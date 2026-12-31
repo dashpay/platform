@@ -505,6 +505,13 @@ extension ManagedPlatformAddressWallet {
     /// `storage`, what happens below protocol version 16 and the returned
     /// balances are as in
     /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`.
+    ///
+    /// The withdrawal is one of the wallet's pending operations, as
+    /// `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)` is: while
+    /// an earlier withdrawal from the account, or an earlier spend from any
+    /// address of it, has no known outcome, it throws
+    /// `PlatformWalletError.pendingOperationInProgress`. With named inputs an
+    /// earlier spend from one of those counts.
     @discardableResult
     public func withdrawWithP2pqkh(
         accountIndex: UInt32,
@@ -525,9 +532,11 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -571,9 +580,11 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -646,9 +657,11 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -717,9 +730,11 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -786,9 +801,11 @@ extension ManagedPlatformAddressWallet {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithP2pqkhWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,

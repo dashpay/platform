@@ -1056,9 +1056,8 @@ class SendViewModel: ObservableObject {
                     error = Self.platformFeeNotKnownMessage
                     return
                 }
-                let updated: [ManagedPlatformAddressWallet.UpdatedBalance]
                 do {
-                    updated = try await addressWallet.transferWithP2pqkh(
+                    try await addressWallet.transferWithP2pqkh(
                         accountIndex: request.accountIndex,
                         destinations: request.destinations,
                         maxFeeCredits: maxFeeCredits,
@@ -1074,56 +1073,7 @@ class SendViewModel: ObservableObject {
                     return
                 }
 
-                // Belt-and-suspenders: apply the post-broadcast
-                // balances/nonces returned by `transfer` to SwiftData
-                // directly. The Rust side already pushes the same
-                // changeset through the persister, so this loop is
-                // idempotent (same hash → same balance/nonce), but
-                // doing it here too keeps the @Query-bound
-                // PersistentPlatformAddress rows fresh even if the
-                // persister callback ordering ever changes.
-                //
-                // Mirrors PlatformWalletPersistenceHandler.persistAddressBalances:
-                // fetch each row by `walletId + addressHash`, update the
-                // volatile fields, stamp `lastUpdated`. Scope by `walletId`
-                // too (mirroring the dedicated transfer sheet): a hash-only
-                // predicate can match another wallet's row in a multi-wallet
-                // store. Every entry returned was touched by the transition,
-                // so `isUsed = true` unconditionally. Rows that aren't found
-                // are silently skipped — same defensive shape the BLAST
-                // handler uses.
-                let walletId = wallet.walletId
-                for entry in updated {
-                    let entryHash = entry.hash
-                    let descriptor = FetchDescriptor<PersistentPlatformAddress>(
-                        predicate: #Predicate {
-                            $0.walletId == walletId && $0.addressHash == entryHash
-                        }
-                    )
-                    guard let row = try? modelContext.fetch(descriptor).first else {
-                        continue
-                    }
-                    row.balance = entry.balance
-                    row.nonce = entry.nonce
-                    row.isUsed = true
-                    row.lastUpdated = Date()
-                }
-                // The transfer has ALREADY succeeded on-chain by this point,
-                // and a DIP-17 resync corrects balances regardless. So a
-                // local SwiftData `save()` failure must NOT be reported as
-                // the transfer having failed (that would make the user
-                // think credits didn't move when they did) — but it also
-                // must not be silently swallowed. Keep the SUCCESS message
-                // and append a non-fatal caveat noting balances will refresh
-                // on the next sync.
-                do {
-                    try modelContext.save()
-                    successMessage = "Platform transfer sent"
-                } catch {
-                    successMessage = "Platform transfer sent. Local balances "
-                        + "couldn't be updated — they'll refresh on the next "
-                        + "sync: \(error.localizedDescription)"
-                }
+                successMessage = "Platform transfer sent"
 
             case .shieldedToShielded:
                 // Shielded → Shielded: spend notes from this

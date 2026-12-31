@@ -26,6 +26,10 @@ use dpp::{
 };
 
 use super::*;
+use crate::write_evidence::test_waits::{metadata, waited_at};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::Result as WaitAnswer;
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::{
@@ -198,12 +202,7 @@ fn serving(credits: Credits) -> Answers {
 }
 
 fn transfer_kind() -> IdentitySpendKind {
-    IdentitySpendKind {
-        operation: TOKEN_TRANSFER_OPERATION,
-        max_notes: max_transfer_notes,
-        evidence: SpendEvidence::SpentNullifiers,
-        admit: None,
-    }
+    IdentitySpendKind::transfer()
 }
 
 async fn refused_spend(
@@ -468,6 +467,80 @@ async fn should_release_the_notes_when_the_pool_does_not_record_their_root() {
     })
     .await;
     assert_eq!(watched, 1);
+}
+
+/// A node that takes the spend's broadcast and answers its wait at `height` with `proved`,
+/// read as the state the spend affects.
+async fn sdk_confirming(proved: StateTransitionProofResult, height: u64) -> dash_sdk::Sdk {
+    let mut sdk = fixtures::latest_sdk();
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitAnswer::Proof(Default::default())),
+        metadata: Some(metadata(height)),
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(
+            &transfer_batch(),
+            answer.into(),
+            Some(StateTransitionProofOutcome::affected_state(proved)),
+        )
+        .await
+        .unwrap();
+    sdk
+}
+
+/// An accepted identity-paid spend is `Submitted` with what its wait established, under the
+/// step of its own kind: a transfer, an unshield to an identity and a burn each name theirs.
+/// The wait shows the state the spend affects, not that it executed, and the record and the
+/// notes stay for the scan.
+#[tokio::test]
+async fn should_hand_back_the_wait_of_an_accepted_spend_under_the_step_of_its_kind() {
+    let recipient = Identifier::from([0x5E; 32]);
+    let spent = || StateTransitionProofResult::VerifiedShieldedNullifiers(vec![]);
+    let kinds = [
+        (
+            IdentitySpendKind::transfer(),
+            WriteStep::TokenShieldedTransfer,
+            spent(),
+        ),
+        (
+            IdentitySpendKind::unshield(recipient),
+            WriteStep::TokenUnshield,
+            StateTransitionProofResult::VerifiedTokenBalance(recipient, 40),
+        ),
+        (
+            IdentitySpendKind::burn(),
+            WriteStep::TokenBurnFromPool,
+            spent(),
+        ),
+    ];
+    for (height, (kind, step, proved)) in (60u64..).zip(kinds) {
+        let store = TestTables::new();
+        insert_notes(&store, &[note(0, 10)]).await;
+        let reservation = reserve(&store, 10).await;
+
+        let accepted = dispatch_recorded_spend(
+            &Arc::new(sdk_confirming(proved, height).await),
+            &store,
+            None,
+            &spender(),
+            reservation,
+            &built(ANCHOR_HEIGHT),
+            &kind,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}: {error:?}", kind.operation));
+
+        assert_eq!(accepted.value, ShieldedTokenSpendOutcome::Submitted);
+        assert_eq!(
+            accepted.evidence,
+            WriteEvidence::waited(step, waited_at(metadata(height))),
+            "{}",
+            kind.operation
+        );
+        assert_eq!(records(&store).await.len(), 1, "{}", kind.operation);
+        assert_eq!(held_notes(&store).await, 1, "{}", kind.operation);
+    }
 }
 
 #[tokio::test]
