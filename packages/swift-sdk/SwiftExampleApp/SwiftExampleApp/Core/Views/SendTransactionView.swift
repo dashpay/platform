@@ -9,7 +9,8 @@ struct SendTransactionView: View {
     let wallet: PersistentWallet
 
     @StateObject private var viewModel: SendViewModel
-    @ObservedObject private var shieldedTransfers = ShieldedTransfers.shared
+    /// Followed so that the form shows the wallet's hold as soon as it is read.
+    @ObservedObject private var shieldedTransferHolds = ShieldedTransferHolds.shared
 
     /// Drives the camera QR scanner sheet launched from the recipient row.
     @State private var showQRScanner = false
@@ -124,6 +125,7 @@ struct SendTransactionView: View {
             .disabled(viewModel.isSending)
             .overlay { sendingOverlay }
             .modifier(SendResultAlerts(viewModel: viewModel, onDone: { dismiss() }))
+            .readsShieldedTransferHold(of: wallet.walletId)
     }
 
     /// The form with the hooks that keep Rust's Platform preflights current:
@@ -222,12 +224,14 @@ struct SendTransactionView: View {
 
     // MARK: - Form sections
 
-    /// Why no shielded transfer is offered, at the top of the form, also when it was
-    /// opened again since.
+    /// What holds the wallet's shielded transfers, as the wallet reports it, at the top
+    /// of the form whatever its route: a shielded transfer is off meanwhile, and the
+    /// wallet refuses a payment into the pool for the same recipient, unless that is
+    /// the wallet itself.
     @ViewBuilder
     private var heldShieldedTransferSection: some View {
         if viewModel.showsShieldedTransfer {
-            Section { ShieldedTransferHoldRows(walletId: wallet.walletId) }
+            Section { ShieldedTransferHoldRows(walletId: wallet.walletId, network: network) }
         }
     }
 
@@ -1381,46 +1385,5 @@ private struct BalanceInfoRow: View {
             return "\(formatted) DASH"
         }
         return String(format: "%.8f DASH", dash)
-    }
-}
-
-/// The shielded transfer of `walletId` that runs or may have gone through, and
-/// its confirmed release. Nothing where there is none.
-struct ShieldedTransferHoldRows: View {
-    let walletId: Data
-    @ObservedObject private var transfers = ShieldedTransfers.shared
-
-    var body: some View {
-        if let failure = transfers.failure(of: walletId) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label(failure.title, systemImage: failure.mark.icon)
-                    .font(.headline)
-                    .foregroundColor(failure.mark.tint)
-                if let transfer = transfers.heldTransfer(of: walletId) {
-                    Text(transfer.title)
-                        .font(.callout)
-                    Text(transfer.details)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                Text(failure.message)
-                    .font(.callout)
-                    .foregroundColor(.secondary)
-                Text("Check it in Shielded Activity. Shielded transfers from this wallet stay off until you "
-                    + "release this one here.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("send.shieldedTransfer.held")
-            ReleasePaymentHoldButton(failure: failure) { transfers.release(walletId) }
-        } else if transfers.isRunning(walletId) {
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("Another shielded transfer from this wallet is being sent. Wait until it ended.")
-                    .font(.callout)
-                    .accessibilityIdentifier("send.shieldedTransfer.running")
-            }
-        }
     }
 }

@@ -18,6 +18,7 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::{ClientPersistentCommitmentTree, Position, Retention};
 use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
@@ -26,17 +27,19 @@ use super::shown_contact_codes;
 use super::store::{
     ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
     PrivatePaymentEntry, PrivatePaymentRecord, ShieldedNote, ShieldedOutgoingNote, ShieldedStore,
-    SpendContext, StalePendingSpend, SubwalletId, SubwalletState, TipStage,
+    SpendContext, StalePendingSpend, SubwalletId, SubwalletState, TipStage, RELEASED_ATTEMPTS,
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use super::untold_rotations;
 use crate::error::PlatformWalletError;
+use crate::util::now_ms;
 use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
 use platform_encryption::AUTO_ACCEPT_LEN;
 
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
+const SHIELDED_TRANSFER_KIND: &str = "shielded transfer";
 
 type JournalRow = ([u8; 32], Vec<u8>);
 
@@ -167,6 +170,9 @@ pub struct FileBackedShieldedStore {
     unloaded_private_contact_payments: BTreeSet<Option<WalletId>>,
     unloaded_key_exchange_requests: BTreeSet<Option<WalletId>>,
     unloaded_note_spends: BTreeSet<Option<WalletId>>,
+    /// The signed bytes of each of [`Self::unloaded_note_spends`]' rows that is a shielded
+    /// transfer, with its wallet when that reads: they hold their wallet (`transfer_hold`).
+    damaged_transfers: Vec<(Option<WalletId>, Vec<u8>)>,
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
     private_payment_journals: BTreeSet<WalletId>,
     unreadable_private_payment_journal: BTreeSet<Option<WalletId>>,
@@ -346,10 +352,19 @@ impl FileBackedShieldedStore {
                 })?),
                 None => None,
             };
+            // A record saved again replaces what it says and keeps when it was first saved and
+            // whether it outlived its wallet's removal.
             tx.execute(
-                "INSERT OR REPLACE INTO shielded_pending_spends \
-                 (wallet_id, account_index, activity_id, anchor, nullifiers, st_bytes, attempts, identity_nonce_finalized, identity_user_abandoned, private_contact_payment, anchor_height, spend_context) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO shielded_pending_spends \
+                 (wallet_id, account_index, activity_id, anchor, nullifiers, st_bytes, attempts, identity_nonce_finalized, identity_user_abandoned, private_contact_payment, anchor_height, spend_context, started_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                 ON CONFLICT (wallet_id, account_index, activity_id) DO UPDATE SET \
+                 anchor = excluded.anchor, nullifiers = excluded.nullifiers, \
+                 st_bytes = excluded.st_bytes, attempts = excluded.attempts, \
+                 identity_nonce_finalized = excluded.identity_nonce_finalized, \
+                 identity_user_abandoned = excluded.identity_user_abandoned, \
+                 private_contact_payment = excluded.private_contact_payment, \
+                 anchor_height = excluded.anchor_height, spend_context = excluded.spend_context",
                 rusqlite::params![
                     id.wallet_id.as_slice(),
                     id.account_index,
@@ -365,6 +380,7 @@ impl FileBackedShieldedStore {
                         .anchor_height
                         .and_then(|height| i64::try_from(height).ok()),
                     spend_context,
+                    i64::try_from(now_ms()).ok(),
                 ],
             )
             .map_err(|e| FileShieldedStoreError::Storage(format!("persist redrive: {e}")))?;
@@ -718,6 +734,193 @@ impl FileBackedShieldedStore {
             || self.unloaded_note_spends.contains(&None)
     }
 
+    /// When the record of `id`'s spend `activity_id` was first saved, in milliseconds since the
+    /// epoch. `None` when there is no such record, or it was saved by a build that kept no time.
+    pub(crate) fn redrive_started_at_ms(
+        &self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Option<u64> {
+        let conn = Self::lock_recovery(&self.pending_conn).ok()?;
+        conn.query_row(
+            "SELECT started_at_ms FROM shielded_pending_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice()
+            ],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .flatten()
+        .and_then(|started| u64::try_from(started).ok())
+    }
+
+    /// Mark `id`'s record `activity_id` as released by the user, durably
+    /// ([`PendingRedrive::is_released`]). Returns whether there is such a record.
+    pub(crate) fn release_transfer(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<bool, FileShieldedStoreError> {
+        let changed =
+            Self::release_row(&*Self::lock_recovery(&self.pending_conn)?, id, activity_id)?;
+        if let Some(state) = self.subwallets.get_mut(&id) {
+            state.release_record(activity_id);
+        }
+        Ok(changed)
+    }
+
+    fn release_row(
+        conn: &rusqlite::Connection,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<bool, FileShieldedStoreError> {
+        conn.execute(
+            "UPDATE shielded_pending_spends SET attempts = ?4 \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice(),
+                RELEASED_ATTEMPTS,
+            ],
+        )
+        .map(|changed| changed > 0)
+        .map_err(|e| FileShieldedStoreError::Storage(format!("release a transfer: {e}")))
+    }
+
+    /// The key a user's release of the damaged transfer `st_bytes` is kept under. A row whose
+    /// wallet does not read holds every wallet, so each wallet releases it for itself.
+    fn damaged_release_key(wallet_id: WalletId, st_bytes: &[u8]) -> String {
+        format!(
+            "damaged_transfer_released:{}:{}",
+            hex::encode(wallet_id),
+            hex::encode(Sha256::digest(st_bytes))
+        )
+    }
+
+    /// The rows that hold `wallet_id` as damaged transfers and that the user has not released
+    /// for it. One whose release cannot be read is among them: it holds.
+    fn damaged_transfers_of(&self, wallet_id: WalletId) -> Vec<&(Option<WalletId>, Vec<u8>)> {
+        self.damaged_transfers
+            .iter()
+            .filter(|(owner, _)| owner.is_none_or(|owner| owner == wallet_id))
+            .filter(|(_, st_bytes)| {
+                let released = Self::lock_recovery(&self.pending_conn).is_ok_and(|conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = ?1)",
+                        rusqlite::params![Self::damaged_release_key(wallet_id, st_bytes)],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+                });
+                !released
+            })
+            .collect()
+    }
+
+    /// The records of `wallet_id` that hold it because they do not read back, by account.
+    fn unreadable_transfers(&self, wallet_id: WalletId) -> Vec<(SubwalletId, [u8; 32])> {
+        self.subwallets
+            .iter()
+            .filter(|(id, _)| id.wallet_id == wallet_id)
+            .flat_map(|(id, state)| {
+                state
+                    .unreadable_transfers()
+                    .into_iter()
+                    .map(|activity_id| (*id, activity_id))
+            })
+            .collect()
+    }
+
+    /// Whether a saved record of `wallet_id` that may be a shielded transfer does not read back,
+    /// and the user has not released it ([`Self::release_unreadable_transfers`]).
+    pub(crate) fn has_unreadable_transfers(&self, wallet_id: WalletId) -> bool {
+        !self.unreadable_transfers(wallet_id).is_empty()
+            || !self.damaged_transfers_of(wallet_id).is_empty()
+    }
+
+    /// Release, durably and in one write, the records that hold `wallet_id` now because they do
+    /// not read back. One that stops reading back later holds it again.
+    pub(crate) fn release_unreadable_transfers(
+        &mut self,
+        wallet_id: WalletId,
+    ) -> Result<(), FileShieldedStoreError> {
+        let records = self.unreadable_transfers(wallet_id);
+        let damaged: Vec<String> = self
+            .damaged_transfers_of(wallet_id)
+            .into_iter()
+            .map(|(_, st_bytes)| Self::damaged_release_key(wallet_id, st_bytes))
+            .collect();
+        {
+            let failed = |e| FileShieldedStoreError::Storage(format!("release unreadable: {e}"));
+            let mut conn = Self::lock_recovery(&self.pending_conn)?;
+            let tx = conn.transaction().map_err(failed)?;
+            for (id, activity_id) in &records {
+                Self::release_row(&tx, *id, activity_id)?;
+            }
+            for key in &damaged {
+                tx.execute(
+                    "INSERT OR REPLACE INTO shielded_store_meta (key, value) VALUES (?1, 1)",
+                    rusqlite::params![key],
+                )
+                .map_err(failed)?;
+            }
+            tx.commit().map_err(failed)?;
+        }
+        for (id, activity_id) in &records {
+            if let Some(state) = self.subwallets.get_mut(id) {
+                state.release_record(activity_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// The records that outlived the removal of their wallet ([`ShieldedStore::purge_wallet`]),
+    /// by account and activity id. A record stays marked after its wallet is added again. A
+    /// damaged row that names neither is left out: it holds its wallet, and nothing here can
+    /// settle it.
+    pub(crate) fn transfers_of_removed_wallets(
+        &self,
+    ) -> Result<BTreeSet<(SubwalletId, [u8; 32])>, FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        let mut statement = conn
+            .prepare(
+                "SELECT wallet_id, account_index, activity_id FROM shielded_pending_spends \
+                 WHERE wallet_removed = 1",
+            )
+            .map_err(|e| FileShieldedStoreError::Storage(format!("prepare kept transfers: {e}")))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0).ok(),
+                    row.get::<_, u32>(1).ok(),
+                    row.get::<_, Vec<u8>>(2).ok(),
+                ))
+            })
+            .map_err(|e| FileShieldedStoreError::Storage(format!("query kept transfers: {e}")))?;
+        let mut kept = BTreeSet::new();
+        for row in rows {
+            let (Some(wallet_id), Some(account_index), Some(activity_id)) = row.map_err(|e| {
+                FileShieldedStoreError::Storage(format!("read a kept transfer: {e}"))
+            })?
+            else {
+                continue;
+            };
+            if let (Ok(wallet_id), Ok(activity_id)) = (
+                <[u8; 32]>::try_from(wallet_id.as_slice()),
+                <[u8; 32]>::try_from(activity_id.as_slice()),
+            ) {
+                kept.insert((SubwalletId::new(wallet_id, account_index), activity_id));
+            }
+        }
+        Ok(kept)
+    }
+
     /// The signal this store raises on every change to what [`Self::local_account_balance`] returns
     /// (see [`SignalledSubwallets`]). The coordinator takes it before it wraps the store in its
     /// lock, so watching it never needs the store lock.
@@ -998,6 +1201,30 @@ impl FileBackedShieldedStore {
                     FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
                 })?;
         }
+        // When the record was first saved, and whether it outlived the removal of its wallet
+        // ([`ShieldedStore::purge_wallet`]). Neither is part of [`PendingRedrive`]: a record
+        // saved again keeps both.
+        if !columns.iter().any(|existing| existing == "started_at_ms") {
+            pending_conn
+                .execute(
+                    "ALTER TABLE shielded_pending_spends ADD COLUMN started_at_ms INTEGER",
+                    [],
+                )
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
+                })?;
+        }
+        if !columns.iter().any(|existing| existing == "wallet_removed") {
+            pending_conn
+                .execute(
+                    "ALTER TABLE shielded_pending_spends \
+                     ADD COLUMN wallet_removed INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
+                })?;
+        }
         if !columns
             .iter()
             .any(|existing| existing == "private_contact_payment")
@@ -1057,6 +1284,7 @@ impl FileBackedShieldedStore {
             unloaded_private_contact_payments: BTreeSet::new(),
             unloaded_key_exchange_requests: BTreeSet::new(),
             unloaded_note_spends: BTreeSet::new(),
+            damaged_transfers: Vec::new(),
             private_payment_journal: BTreeMap::new(),
             private_payment_journals: BTreeSet::new(),
             unreadable_private_payment_journal: BTreeSet::new(),
@@ -1236,6 +1464,11 @@ impl FileBackedShieldedStore {
                             "retaining but skipping a damaged shielded note-spend recovery row"
                         );
                         self.unloaded_note_spends.insert(readable_wallet_id);
+                        if kind == SHIELDED_TRANSFER_KIND {
+                            self.damaged_transfers.extend(
+                                classifiable_st_bytes.map(|bytes| (readable_wallet_id, bytes)),
+                            );
+                        }
                         if through_key_exchange {
                             self.unloaded_key_exchange_requests
                                 .insert(readable_wallet_id);
@@ -1327,6 +1560,11 @@ impl FileBackedShieldedStore {
                             "retaining but skipping a damaged shielded note-spend recovery row"
                         );
                         self.unloaded_note_spends.insert(readable_wallet_id);
+                        if kind == SHIELDED_TRANSFER_KIND {
+                            self.damaged_transfers.extend(
+                                classifiable_st_bytes.map(|bytes| (readable_wallet_id, bytes)),
+                            );
+                        }
                         if through_key_exchange {
                             self.unloaded_key_exchange_requests
                                 .insert(readable_wallet_id);
@@ -1388,7 +1626,7 @@ impl FileBackedShieldedStore {
             return None;
         }
         match state_transition {
-            StateTransition::ShieldedTransfer(_) => Some("shielded transfer"),
+            StateTransition::ShieldedTransfer(_) => Some(SHIELDED_TRANSFER_KIND),
             StateTransition::Unshield(_) => Some("unshield"),
             StateTransition::ShieldedWithdrawal(_) => Some("shielded withdrawal"),
             StateTransition::IdentityCreateFromShieldedPool(_) => {
@@ -2290,18 +2528,82 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
+        // Removing the wallet does not cancel a transfer that may have been sent.
+        let kept: Vec<(SubwalletId, SubwalletState)> = self
+            .subwallets
+            .iter()
+            .filter(|(id, _)| id.wallet_id == wallet_id)
+            .filter_map(|(id, state)| Some((*id, state.kept_through_removal()?)))
+            .collect();
+        let kept_damaged: Vec<(Option<WalletId>, Vec<u8>)> = self
+            .damaged_transfers_of(wallet_id)
+            .into_iter()
+            .filter(|(owner, _)| owner.is_some())
+            .cloned()
+            .collect();
         {
             let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
             let tx = conn
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin wallet purge: {e}")))?;
+            // Mark the rows that stay, delete every other row of the wallet, then leave the
+            // mark that says they outlived their wallet.
+            for (id, state) in &kept {
+                for activity_id in state
+                    .redrives
+                    .keys()
+                    .chain(state.quarantined_redrives.keys())
+                {
+                    tx.execute(
+                        "UPDATE shielded_pending_spends SET wallet_removed = 2 \
+                         WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+                        rusqlite::params![
+                            wallet_id.as_slice(),
+                            id.account_index,
+                            activity_id.as_slice()
+                        ],
+                    )
+                    .map_err(|e| {
+                        FileShieldedStoreError::Storage(format!("keep an open transfer: {e}"))
+                    })?;
+                }
+            }
+            for (_, st_bytes) in &kept_damaged {
+                tx.execute(
+                    "UPDATE shielded_pending_spends SET wallet_removed = 2 \
+                     WHERE wallet_id = ?1 AND st_bytes = ?2",
+                    rusqlite::params![wallet_id.as_slice(), st_bytes],
+                )
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("keep a damaged transfer: {e}"))
+                })?;
+            }
             tx.execute(
-                "DELETE FROM shielded_pending_spends WHERE wallet_id = ?1",
+                "DELETE FROM shielded_pending_spends WHERE wallet_id = ?1 AND wallet_removed != 2",
                 rusqlite::params![wallet_id.as_slice()],
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending spends for wallet: {e}"))
             })?;
+            tx.execute(
+                "UPDATE shielded_pending_spends SET wallet_removed = 1 WHERE wallet_id = ?1",
+                rusqlite::params![wallet_id.as_slice()],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("mark the kept open transfers: {e}"))
+            })?;
+            // The rows these releases were given for are deleted above.
+            for (owner, st_bytes) in &self.damaged_transfers {
+                if *owner == Some(wallet_id) {
+                    tx.execute(
+                        "DELETE FROM shielded_store_meta WHERE key = ?1",
+                        rusqlite::params![Self::damaged_release_key(wallet_id, st_bytes)],
+                    )
+                    .map_err(|e| {
+                        FileShieldedStoreError::Storage(format!("forget a release: {e}"))
+                    })?;
+                }
+            }
             tx.execute(
                 "DELETE FROM shielded_store_meta WHERE key = ?1",
                 [key_exchange_settled_key(wallet_id)],
@@ -2334,12 +2636,18 @@ impl ShieldedStore for FileBackedShieldedStore {
             })?;
         }
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
+        self.subwallets.extend(kept);
         self.paid_contact_requests
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         self.unloaded_private_contact_payments
             .remove(&Some(wallet_id));
         self.unloaded_key_exchange_requests.remove(&Some(wallet_id));
-        self.unloaded_note_spends.remove(&Some(wallet_id));
+        if kept_damaged.is_empty() {
+            self.unloaded_note_spends.remove(&Some(wallet_id));
+        }
+        self.damaged_transfers
+            .retain(|(owner, _)| *owner != Some(wallet_id));
+        self.damaged_transfers.extend(kept_damaged);
         Ok(())
     }
 

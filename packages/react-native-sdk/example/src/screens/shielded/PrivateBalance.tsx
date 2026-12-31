@@ -2,14 +2,15 @@
  * What the session identity was paid privately, as a tip or by a contact, and
  * the way to make it part of the wallet's shielded balance, as the identity's
  * page of the reference apps offers it (`PrivateBalanceSection`). Both are read
- * by a button, as this app makes no call by itself.
+ * by a button. What holds the wallet is read by the screen it stands on.
  *
  * testIDs: `identity.privateBalance`, `identity.privateBalance.reserved`,
  * `identity.privateBalance.belowFee`,
  * `privateBalance.move.amount`, `privateBalance.move.rest`, and the flows
  * `identity.privateBalance.read` and `identity.privateBalance.move`. While a move
- * runs: `identity.privateBalance.moving`. While one may have been sent:
- * `identity.privateBalance.held` with `identity.privateBalance.release-button`.
+ * runs: `identity.privateBalance.moving`. While the wallet is held by an earlier
+ * shielded transfer: those of `ShieldedTransferHoldNotice` under
+ * `identity.privateBalance`.
  */
 import React from 'react';
 import {
@@ -21,7 +22,7 @@ import type {
   ReceivedShieldedPayments,
   ShieldedIdentityBalance,
 } from '@dashevo/react-native-sdk';
-import { Button, Section } from '../../components/fields';
+import { Section } from '../../components/fields';
 import { IdText } from '../../components/identified';
 import { useScopedRead } from '../../scoped';
 import { usePalette } from '../../theme';
@@ -30,11 +31,14 @@ import {
   balanceText,
   belowFeeText,
   creditsToDash,
+  moveFailureNote,
   movePrivateBalance,
-  releaseMove,
   reservedText,
   useMoves,
 } from './receivedPayments';
+import { ShieldedTransferHoldNotice } from './ShieldedTransferHoldNotice';
+import { isHeld } from './shieldedTransferHolds';
+import type { WalletHold } from './shieldedTransferHolds';
 
 interface Read {
   balance: ShieldedIdentityBalance;
@@ -47,15 +51,17 @@ export function PrivateBalance({
   managerId,
   walletId,
   identityId,
+  walletHold,
 }: {
   managerId: string;
   walletId: string;
   identityId: string;
+  walletHold: WalletHold;
 }) {
   const palette = usePalette();
-  const { current: move, generation } = useMoves(walletId);
-  // A move drops what was read before it, and so does a release: the next one
-  // sends what the wallet says after it.
+  const { running, generation } = useMoves(walletId);
+  // A move drops what was read before it: the next one sends what the wallet says
+  // after it.
   const [read, startRead] = useScopedRead<Read>(
     `${managerId}\n${walletId}\n${identityId}\n${generation}`,
   );
@@ -146,44 +152,28 @@ export function PrivateBalance({
         </>
       )}
       <Flow name="identity.privateBalance.read" title="Read" run={readAgain} />
-      {move?.kind === 'running' ? (
+      {running === null ? null : (
         <IdText
           testID="identity.privateBalance.moving"
           style={{ color: palette.running }}
         >
           {`A private payment of ${creditsToDash(
-            move.amount,
+            running,
           )} to the wallet's shielded balance is being sent.`}
         </IdText>
-      ) : null}
-      {move?.kind === 'held' ? (
-        <>
-          <IdText
-            testID="identity.privateBalance.held"
-            style={{ color: palette.error }}
-          >
-            {`The private payment of ${creditsToDash(
-              move.amount,
-            )} to the wallet's shielded balance${
-              move.refusal === null
-                ? ' may have gone through.'
-                : `: ${move.refusal}`
-            } (${
-              move.message
-            }) Check the shielded activity after a sync: no other move starts until this one is released.`}
-          </IdText>
-          <Button
-            testID="identity.privateBalance.release-button"
-            title="Payment checked in history, release"
-            onPress={() => releaseMove(walletId)}
-          />
-        </>
-      ) : null}
+      )}
+      <ShieldedTransferHoldNotice
+        name="identity.privateBalance"
+        managerId={managerId}
+        walletId={walletId}
+        walletHold={walletHold}
+      />
       <Flow
         name="identity.privateBalance.move"
         title="Move to the wallet's shielded balance"
         pays
-        disabled={movable === null || move !== null}
+        disabled={movable === null || running !== null || isHeld(walletHold)}
+        noteOfError={moveFailureNote}
         run={async () => {
           if (movable === null) {
             throw new Error('Nothing to move was read.');

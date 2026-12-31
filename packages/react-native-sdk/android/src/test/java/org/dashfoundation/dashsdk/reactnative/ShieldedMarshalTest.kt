@@ -28,6 +28,8 @@ import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPurchaseAvailability
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenSpendPreview
+import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
+import org.dashfoundation.dashsdk.wallet.UnresolvedShieldedTransfer
 import org.dashfoundation.dashsdk.wallet.WalletDrainLockListing
 import org.dashfoundation.dashsdk.wallet.WalletDrainOutcome
 import org.dashfoundation.dashsdk.wallet.WalletDrainOutpoint
@@ -266,6 +268,53 @@ class ShieldedMarshalTest {
         assertNull(unreadable["nonce"])
         assertNull(unreadable["amount"])
         assertEquals("unknown", unreadable["status"])
+    }
+
+    @Test
+    fun shouldWriteATransferHoldWithEveryUnsignedValueWholeAndWhatIsNotReadNull() {
+        val hold = ShieldedMarshal.transferHold(
+            ShieldedTransferHold(
+                listOf(
+                    UnresolvedShieldedTransfer(
+                        4_294_967_295u, ByteArray(32) { 0xab.toByte() }, ByteArray(43) { 0x0d },
+                        18_446_744_073_709_551_615uL, 150_000_000uL, 9_223_372_036_854_775_808uL, 4_294_967_295u,
+                    ),
+                    UnresolvedShieldedTransfer(0u, ByteArray(32), null, null, null, null, 0u),
+                ),
+                unreadable = true,
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "transfers" to listOf(
+                    mapOf(
+                        "account" to 4_294_967_295.0,
+                        "activityId" to "ab".repeat(32),
+                        "recipient" to "0d".repeat(43),
+                        "amount" to "18446744073709551615",
+                        "fee" to "150000000",
+                        "startedAtMs" to "9223372036854775808",
+                        "rebroadcasts" to 4_294_967_295.0,
+                    ),
+                    // Each absent value is a key with null, as iOS sends it
+                    mapOf(
+                        "account" to 0.0,
+                        "activityId" to "00".repeat(32),
+                        "recipient" to null,
+                        "amount" to null,
+                        "fee" to null,
+                        "startedAtMs" to null,
+                        "rebroadcasts" to 0.0,
+                    ),
+                ),
+                "unreadable" to true,
+            ),
+            hold,
+        )
+        assertEquals(
+            mapOf("transfers" to emptyList<Any>(), "unreadable" to false),
+            ShieldedMarshal.transferHold(ShieldedTransferHold(emptyList(), unreadable = false)),
+        )
     }
 
     @Test

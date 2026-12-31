@@ -329,6 +329,64 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    // MARK: - The wallet's hold after a shielded transfer of unknown outcome
+
+    @objc(shieldedTransferHold:walletId:resolve:reject:)
+    public func shieldedTransferHold(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let hold = try await DashSdkCalls.entry(input.manager).manager.shieldedTransferHold(
+                walletId: input.wallet)
+            return DashSdkShieldedMarshal.transferHold(hold)
+        }
+    }
+
+    @objc(releaseShieldedTransferHold:args:resolve:reject:)
+    public func releaseShieldedTransferHold(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let (manager, given) = try Self.managerAndArgs(managerId, args)
+            return (
+                manager: manager,
+                wallet: try given.id("walletId"),
+                account: try given.number("account"),
+                activity: try given.id("activityId"),
+                acknowledged: try given.bool("acknowledgePossibleExecution"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await DashSdkCalls.entry(input.manager).manager.releaseShieldedTransferHold(
+                walletId: input.wallet,
+                accountIndex: input.account,
+                activityId: input.activity,
+                acknowledgePossibleExecution: input.acknowledged)
+            return nil
+        }
+    }
+
+    @objc(releaseUnreadableShieldedTransferHold:args:resolve:reject:)
+    public func releaseUnreadableShieldedTransferHold(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let (manager, given) = try Self.managerAndArgs(managerId, args)
+            return (
+                manager: manager,
+                wallet: try given.id("walletId"),
+                acknowledged: try given.bool("acknowledgePossibleExecution"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await DashSdkCalls.entry(input.manager).manager.releaseUnreadableShieldedTransferHold(
+                walletId: input.wallet,
+                acknowledgePossibleExecution: input.acknowledged)
+            return nil
+        }
+    }
+
     // MARK: - Funding the pool from Core
 
     /// The arguments of `shieldedFundFromAssetLock` and its `...WithWaitResult` sibling.

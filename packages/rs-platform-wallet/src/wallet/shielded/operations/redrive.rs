@@ -844,8 +844,13 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
     id: SubwalletId,
     redrive: &PendingRedrive,
     proven_height: u64,
+    may_send: &(dyn Fn() -> bool + Sync),
 ) -> Option<u32> {
     let mut store = store.write().await;
+    if !may_send() {
+        debug!("redrive: the account was removed or a transfer of it released; not re-broadcast");
+        return None;
+    }
     let live = store.pending_redrives(id).ok().and_then(|current| {
         current.into_iter().find_map(|record| {
             if record.activity_id != redrive.activity_id || record.st_bytes != redrive.st_bytes {
@@ -1020,6 +1025,13 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
 /// With a host hook set (`dispatch`), each re-broadcast first awaits [`ShieldedDispatch::admit`],
 /// with no store guard held, before its attempt is claimed. A refusal skips the record for this
 /// pass: it stays saved, its attempt count is unchanged and its notes stay reserved.
+///
+/// `may_send` says whether the pass may still send for the account ([`EpochWatch::may_send_again`]).
+/// It is asked when an attempt is claimed and right before every sending, so once a removal or a
+/// release has returned no sending starts.
+///
+/// [`EpochWatch::may_send_again`]: super::super::sync::EpochWatch::may_send_again
+#[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -1027,6 +1039,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
     id: SubwalletId,
     recorded: &std::collections::HashSet<[u8; 32]>,
     proven_height: u64,
+    may_send: &(dyn Fn() -> bool + Sync),
     cancel: &CancellationToken,
 ) {
     use dpp::serialization::PlatformDeserializableTrusted;
@@ -1047,6 +1060,11 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             return;
         }
         if redrive.nullifiers.is_empty() {
+            continue;
+        }
+        // The user released its hold and may have paid again: it is kept for a proof to settle,
+        // and not sent again.
+        if redrive.is_released() {
             continue;
         }
         if !recorded.contains(&redrive.anchor)
@@ -1122,11 +1140,16 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                 ReBroadcastAnswer::Stopped => return,
             }
         }
-        let Some(attempts) = claim_redrive_attempt(sdk, store, id, &redrive, proven_height).await
+        let Some(attempts) =
+            claim_redrive_attempt(sdk, store, id, &redrive, proven_height, may_send).await
         else {
             continue;
         };
         let broadcast_result = match broadcast_tracking_delivery_checked(sdk, &st, None, || {
+            // A removal or a release that returned since the claim: nothing more is sent.
+            if !may_send() {
+                return Err(());
+            }
             match &redrive.spend_context {
                 Some(context)
                     if !recovery_context_holds(
@@ -1152,9 +1175,10 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                 warn!(
                     saved = ?redrive.spend_context,
                     may_have_been_delivered = stopped.may_have_been_delivered,
-                    "redrive: the context the spend was priced in stopped holding before a \
-                     dispatch; not sending it again, keeping the record and its notes (an \
-                     earlier dispatch, if any, may have been delivered)"
+                    "redrive: the account was removed, a transfer of it released, or the context \
+                     the spend was priced in stopped holding before a dispatch; not sending it \
+                     again, keeping the record and its notes (an earlier dispatch, if any, may \
+                     have been delivered)"
                 );
                 continue;
             }

@@ -3146,6 +3146,88 @@ class PlatformWalletManager(
         }
     }
 
+    /**
+     * What holds the shielded transfers of [walletId]: every shielded transfer
+     * from it whose outcome is not known, read from the records Rust saved
+     * before sending them. Rust refuses another shielded transfer while one is
+     * listed, and a payment into the pool for the recipient of one
+     * ([DashSdkError.PlatformWallet.ShieldedTransferUnresolved]). An entry
+     * leaves the list when a shielded sync sees its transfer executed or
+     * proves that it can never execute, or when the user releases it
+     * ([releaseShieldedTransferHold]). Read it again after a shielded sync
+     * and after every send, and keep no record of it. Removing the wallet
+     * does not end the hold: a wallet added again under the same id is held
+     * by the same transfer, so read this before a wallet is deleted.
+     * ← Swift `PlatformWalletManager.shieldedTransferHold`.
+     */
+    suspend fun shieldedTransferHold(walletId: ByteArray): ShieldedTransferHold = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            ShieldedTransferHold.fromNative(
+                FundingNative.shieldedTransferHold(managerHandle, walletId),
+            )
+        }
+    }
+
+    /**
+     * Release the hold of the shielded transfer `(walletId, accountIndex,
+     * activityId)`, one of [ShieldedTransferHold.transfers], on the user's
+     * word. Rust's own proof ends the hold by itself; this is for the user
+     * who checked and does not wait for it.
+     *
+     * This DOES NOT cancel the transfer: it may have executed, or may still,
+     * so a payment made after the release can pay a second time.
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so, following a shielded sync (a sync may settle the
+     * transfer with no risk). After a release Rust keeps the record and the
+     * notes it reserves until a proof settles it, sends it no more, and shows
+     * its history row as unknown until then.
+     * ← Swift `PlatformWalletManager.releaseShieldedTransferHold`.
+     */
+    suspend fun releaseShieldedTransferHold(
+        walletId: ByteArray,
+        accountIndex: UInt,
+        activityId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        require(activityId.size == 32) { "activityId must be exactly 32 bytes, got ${activityId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseShieldedTransferHold(
+                managerHandle,
+                walletId,
+                accountIndex.toInt(),
+                activityId,
+                acknowledgePossibleExecution,
+            )
+        }
+    }
+
+    /**
+     * Release the hold that the saved shielded spends of [walletId] that do
+     * not read back put on it ([ShieldedTransferHold.unreadable]), on the
+     * user's word. No sync can settle a record it cannot read, so this is the
+     * one way out of that hold. What such a record pays is not known, so a
+     * payment made after the release can pay a second time:
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so. It releases the records that hold the wallet now:
+     * one that stops reading back later holds it again.
+     * ← Swift `PlatformWalletManager.releaseUnreadableShieldedTransferHold`.
+     */
+    suspend fun releaseUnreadableShieldedTransferHold(
+        walletId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseUnreadableShieldedTransferHold(
+                managerHandle,
+                walletId,
+                acknowledgePossibleExecution,
+            )
+        }
+    }
+
     /** List active and archived durable identity-funded shields for this manager's wallet. */
     suspend fun shieldedIdentityDebitRecoveryRecords(
         walletId: ByteArray,

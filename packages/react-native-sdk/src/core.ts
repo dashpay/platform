@@ -598,7 +598,10 @@ export function sendShieldedTipWithWaitResult(
 
 /**
  * Pays a shielded address from one of the wallet's shielded accounts. Reads
- * the stored mnemonic.
+ * the stored mnemonic. Refused with wallet code 133
+ * (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`) and nothing sent while an
+ * earlier shielded transfer from the wallet is not settled:
+ * {@link shieldedTransferHold} lists what holds the wallet.
  * iOS: `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:)`.
  * Android: `shieldedTransfer(walletId, recipientRaw43, amount, account, memo)`.
  */

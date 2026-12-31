@@ -9390,9 +9390,15 @@ extension ManagedPlatformWallet {
 
     /// ``resumeTopUpToRecordedRecipient(outPointTxid:outPointVout:)`` with the
     /// evidence of its waits (``WalletWriteEvidence``) beside the paid
-    /// identity and its balance: a resume that took over the result of an
-    /// earlier call says so (``WalletWriteAbsentWait/earlierResultAdopted``).
-    /// Refuses, fails and succeeds exactly as the plain call does.
+    /// identity and its balance. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityTopUp``, holds what the wait
+    /// for the top-up established. A resume takes over no earlier result: a
+    /// lock that is already consumed is refused with
+    /// `PlatformWalletError.assetLockAlreadyConsumed` and hands out no
+    /// evidence, so the step never carries
+    /// ``WalletWriteAbsentWait/earlierResultAdopted``.
     public func resumeTopUpToRecordedRecipientWithWaitResult(
         outPointTxid: Data,
         outPointVout: UInt32

@@ -23,7 +23,13 @@ of screens. The screens so far, by tab:
   `prepareShieldedIdentityAddress`, `shieldedIdentityBalance`,
   `receivedShieldedPayments`,
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
-  `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
+  `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`. While
+  an earlier shielded transfer of unknown outcome holds the wallet, the screen
+  shows it (`ShieldedTransferHoldNotice.tsx`) with its release, and the shielded
+  transfers are off. The hold is the wallet's (`shieldedTransferHold`): the app
+  reads it when the screen opens, after every shielded sync and after every
+  send, and keeps none of its own. Fund from Core and, above `deleteWallet`,
+  Manager and wallets show it too, and turn nothing off.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
   `syncContactRequests`, `syncContactRequestsReporting`,
   `syncPrivateContactRequests`, `syncKeyExchangeContactRequests`,

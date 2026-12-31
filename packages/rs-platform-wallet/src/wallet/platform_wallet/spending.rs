@@ -38,6 +38,11 @@ impl PlatformWallet {
     /// lock for its binding check, so a caller must hold neither: a removal queued in between would
     /// deadlock it.
     ///
+    /// Refused with [`PlatformWalletError::ShieldedTransferUnresolved`], before the seed is used
+    /// or anything is selected, built or sent, while an earlier shielded transfer from this wallet
+    /// has no known outcome or another one is being sent
+    /// ([`shielded_transfer_hold`](Self::shielded_transfer_hold)).
+    ///
     /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_transfer_to<P: dpp::shielded::builder::OrchardProver>(
@@ -255,6 +260,12 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
     ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
+        // The amount is looked at first: a zero transfer does not wait for the store, and is
+        // not told that another transfer holds the wallet.
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+        let _in_flight = self
+            .admit_shielded_transfer(coordinator, recipient_raw_43)
+            .await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
             coordinator,
@@ -299,6 +310,12 @@ impl PlatformWallet {
         prover: P,
     ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
+        // The amount is looked at first: a zero transfer does not wait for the store, and is
+        // not told that another transfer holds the wallet.
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+        let _in_flight = self
+            .admit_shielded_transfer(coordinator, recipient_raw_43)
+            .await?;
         self.check_spend_keyset(keyset, account).await?;
         self.shielded_transfer_once_claimed(
             coordinator,

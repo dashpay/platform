@@ -16,6 +16,8 @@ import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPoolSpendKind
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenPurchaseAvailability
 import org.dashfoundation.dashsdk.wallet.ShieldedTokenSpendPreview
+import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
+import org.dashfoundation.dashsdk.wallet.UnresolvedShieldedTransfer
 import org.dashfoundation.dashsdk.wallet.WalletDrainLockListing
 import org.dashfoundation.dashsdk.wallet.WalletDrainOutcome
 import org.dashfoundation.dashsdk.wallet.WalletDrainPreview
@@ -218,6 +220,21 @@ internal object ShieldedMarshal {
             ShieldedIdentityDebitRecoveryStatus.PARKED -> "parked"
             ShieldedIdentityDebitRecoveryStatus.UNKNOWN -> "unknown"
         },
+    )
+
+    fun transferHold(hold: ShieldedTransferHold): Map<String, Any?> = mapOf(
+        "transfers" to hold.transfers.map(::unresolvedTransfer),
+        "unreadable" to hold.unreadable,
+    )
+
+    fun unresolvedTransfer(transfer: UnresolvedShieldedTransfer): Map<String, Any?> = mapOf(
+        "account" to transfer.accountIndex.toLong().toDouble(),
+        "activityId" to Marshal.hex(transfer.activityId),
+        "recipient" to transfer.recipient?.let(Marshal::hex),
+        "amount" to transfer.amount?.toString(),
+        "fee" to transfer.fee?.toString(),
+        "startedAtMs" to transfer.startedAtMs?.toString(),
+        "rebroadcasts" to transfer.rebroadcasts.toLong().toDouble(),
     )
 
     /** `ShieldedAssetLock`: one stored asset-lock row, its values unchanged. */

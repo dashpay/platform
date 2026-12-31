@@ -1492,6 +1492,42 @@ and credit transitions and the emergency switch vote on `SDK`, and the
 writes of `Addresses`) are not wallet writes; of those this package bridges
 the three votes above.
 
+## The hold after a shielded transfer
+
+A `shieldedTransfer` that rejected with `maybeSent` (code 18) holds its wallet
+until it is settled. The wallet keeps this hold itself, from the record it
+saved before sending, so an app shows it and keeps no record of its own.
+
+- **Read it** with `shieldedTransferHold(managerId, walletId)`: `transfers`,
+  each open transfer with its `account`, `activityId` (its `entryId` in
+  `shieldedActivity`), `recipient`, `amount`, `fee`, `startedAtMs` and
+  `rebroadcasts`, and `unreadable`, which is `true` when a saved shielded spend
+  does not read back. `recipient`, `amount`, `fee` and `startedAtMs` are `null`
+  on both platforms where the wallet cannot read them. `rebroadcasts` is `0`
+  until a shielded sync claimed the first re-broadcast, and it is not a number
+  of sendings: a sync after a long absence sends once and moves it past every
+  sending it missed. Read the hold when a screen opens, after every shielded
+  sync (the `shieldedSyncCompleted` event) and after every send.
+- **What is refused** while `transfers` is not empty or `unreadable` is `true`:
+  another shielded transfer, whoever it pays, and a payment into the pool for
+  the recipient of a listed transfer (for anyone, when that recipient is `null`
+  or `unreadable` is `true`). Both reject with wallet code 133
+  (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`), `notSent` and not `retryable`:
+  show it as not sent, never as a payment that may have gone through. A payment
+  into the pool for an address of the wallet itself goes through.
+- **What ends it:** a shielded sync that sees the transfer executed or proves
+  that it never can, with nothing to call. The user can also release it:
+  `releaseShieldedTransferHold` for a listed transfer, and
+  `releaseUnreadableShieldedTransferHold` for what does not read back, which no
+  sync can settle. That one covers the records that hold the wallet at that
+  moment. Ask the user first, after a sync: a release cancels nothing, so a
+  payment made after it can pay twice. `acknowledgePossibleExecution` is
+  required, has no default, and Rust refuses `false`. Both are refused while a
+  shielded transfer or a tip from the wallet is being sent.
+- **What does not end it:** a balance, a restart, or `deleteWallet`. A wallet
+  added again from its phrase is still held, so read the hold before a wallet
+  is deleted and tell the user.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -1588,6 +1624,11 @@ account do not cover it, and others are held by an earlier payment that is not
 settled yet. The held amount is not gone. `shieldedBalance` gives it as
 `ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
 settles the earlier payment. Never offer to pay that one again.
+
+Code 133 (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`), `notSent` too, refuses a
+shielded transfer or a payment into the pool because an earlier shielded
+transfer from the wallet is not settled: see
+[The hold after a shielded transfer](#the-hold-after-a-shielded-transfer).
 
 `sendPrivateContactRequest` gives code 131 with `notSent` when a public request
 to the recipient was awaiting its outcome (code 76) and the wallet now finds it

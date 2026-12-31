@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::registry::Owner;
 use crate::session::{
     self, confirmation_refused, delivery_error, spend_refused, Addresses, Poll, ProposalQuote,
-    SessionError, SessionResult, Spend,
+    SessionError, SessionResult, Spend, TransferHold,
 };
 
 /// Stack of the library's threads, the size `platform-wallet-ffi` runs the wallet on: proof
@@ -268,6 +268,40 @@ pub fn create_transfer(
         arguments,
         |owner, (alias, proposal_id, mnemonic_seed)| {
             session::create_transfer(owner, alias, proposal_id, mnemonic_seed)
+        },
+    )
+}
+
+pub fn transfer_hold(host: u64, alias: Arguments<String>) -> SessionResult<TransferHold> {
+    on_wallet(Stake::Nothing, host, alias, session::transfer_hold)
+}
+
+/// Arguments: alias, account, txid, the user's acknowledgement.
+pub fn release_transfer_hold(
+    host: u64,
+    arguments: Arguments<(String, u32, String, bool)>,
+) -> SessionResult<()> {
+    on_wallet(
+        Stake::Nothing,
+        host,
+        arguments,
+        |owner, (alias, account, txid, acknowledged)| {
+            session::release_transfer_hold(owner, alias, account, txid, acknowledged)
+        },
+    )
+}
+
+/// Arguments: alias, the user's acknowledgement.
+pub fn release_unreadable_transfer_hold(
+    host: u64,
+    arguments: Arguments<(String, bool)>,
+) -> SessionResult<()> {
+    on_wallet(
+        Stake::Nothing,
+        host,
+        arguments,
+        |owner, (alias, acknowledged)| {
+            session::release_unreadable_transfer_hold(owner, alias, acknowledged)
         },
     )
 }

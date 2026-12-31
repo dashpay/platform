@@ -55,6 +55,8 @@ import {
   spentText,
 } from './receivedPayments';
 import { Rows, rowsOf, short } from './Rows';
+import { ShieldedTransferHoldNotice } from './ShieldedTransferHoldNotice';
+import { isHeld, thenReadHold, useWalletHold } from './shieldedTransferHolds';
 
 /**
  * An activity entry's line: status, direction and kind as the SDK numbers them,
@@ -77,6 +79,10 @@ const SOURCE_KINDS = ['account', 'identity'] as const;
 
 export function ShieldedScreen() {
   const { managerId, walletId, identityId } = useSession();
+  const walletHold = useWalletHold(managerId, walletId);
+  /** Makes a call that can change what holds the wallet, or what the wallet can say of it. */
+  const thenRead = <T,>(call: () => Promise<T>) =>
+    thenReadHold(managerId, walletId, call);
 
   const [bindAccounts, setBindAccounts] = useState('');
   const [syncSeconds, setSyncSeconds] = useState('');
@@ -185,7 +191,9 @@ export function ShieldedScreen() {
         call="bindShielded"
         note="Uses managerId and walletId. Reads the stored mnemonic."
         run={() =>
-          bindShielded(managerId, walletId, numberListArg(bindAccounts))
+          thenRead(() =>
+            bindShielded(managerId, walletId, numberListArg(bindAccounts)),
+          )
         }
       >
         <TextField
@@ -224,7 +232,9 @@ export function ShieldedScreen() {
       <Action
         call="syncShieldedNow"
         note="Uses managerId. Resolves when the pass ends."
-        run={() => thenAskShown(() => syncShieldedNow(managerId))}
+        run={() =>
+          thenRead(() => thenAskShown(() => syncShieldedNow(managerId)))
+        }
       />
 
       <Section
@@ -308,6 +318,7 @@ export function ShieldedScreen() {
         managerId={managerId}
         walletId={walletId}
         identityId={identityId}
+        walletHold={walletHold}
       />
 
       <Section
@@ -370,7 +381,7 @@ export function ShieldedScreen() {
         call="sendShieldedTip"
         note="Uses managerId and walletId, and identityId for the source identity. Reads the stored mnemonic. A maybeSent rejection may still execute: do not send it again. Wallet code 85 sent nothing."
         run={() =>
-          sendShieldedTip(managerId, tipArgs())
+          thenRead(() => sendShieldedTip(managerId, tipArgs()))
         }
       >
         <ChoiceField
@@ -423,20 +434,28 @@ export function ShieldedScreen() {
       <Action
         call="sendShieldedTipWithWaitResult"
         note="The same tip with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a tip of its own and pays again: press one of the two. A maybeSent rejection may still execute and keeps its notes reserved: never send it again."
-        run={() => sendShieldedTipWithWaitResult(managerId, tipArgs())}
+        run={() =>
+          thenRead(() => sendShieldedTipWithWaitResult(managerId, tipArgs()))
+        }
       />
 
       <Section
         title="Transfers and shielding"
-        note="Amounts are credits as decimal strings: 10^11 credits are one DASH."
-      />
+        note="Amounts are credits as decimal strings: 10^11 credits are one DASH. While an earlier shielded transfer holds the wallet, it stands here, and the two buttons of a shielded transfer are off. Press syncShieldedNow to settle it."
+      >
+        <ShieldedTransferHoldNotice
+          name="shieldedTransfer"
+          managerId={managerId}
+          walletId={walletId}
+          walletHold={walletHold}
+        />
+      </Section>
 
       <Action
         call="shieldedTransfer"
         note="Uses managerId and walletId. Reads the stored mnemonic."
-        run={() =>
-          shieldedTransfer(managerId, transferArgs())
-        }
+        disabled={isHeld(walletHold)}
+        run={() => thenRead(() => shieldedTransfer(managerId, transferArgs()))}
       >
         <TextField
           testID="shieldedTransfer-account-input"
@@ -467,21 +486,26 @@ export function ShieldedScreen() {
       <Action
         call="shieldedTransferWithWaitResult"
         note="The same transfer with the fields above, returning the evidence of its wait (one step, shielded_transfer). It is a transfer of its own: press one of the two."
-        run={() => shieldedTransferWithWaitResult(managerId, transferArgs())}
+        disabled={isHeld(walletHold)}
+        run={() =>
+          thenRead(() => shieldedTransferWithWaitResult(managerId, transferArgs()))
+        }
       />
 
       <Action
         call="shieldFromPlatformAddress"
         note="Uses managerId and walletId. Rust picks the account's Platform addresses, post-quantum ones included."
         run={() =>
-          shieldFromPlatformAddress(
-            managerId,
-            withoutOmitted({
-              walletId,
-              shieldedAccount: requiredNumberArg(platformShieldedAccount),
-              paymentAccount: requiredNumberArg(platformPaymentAccount),
-              amount: platformAmount,
-            }),
+          thenRead(() =>
+            shieldFromPlatformAddress(
+              managerId,
+              withoutOmitted({
+                walletId,
+                shieldedAccount: requiredNumberArg(platformShieldedAccount),
+                paymentAccount: requiredNumberArg(platformPaymentAccount),
+                amount: platformAmount,
+              }),
+            ),
           )
         }
       >
@@ -509,7 +533,7 @@ export function ShieldedScreen() {
         call="shieldFromIdentity"
         note="Uses managerId, walletId and identityId (the identity debited)."
         run={() =>
-          shieldFromIdentity(managerId, shieldFromIdentityArgs())
+          thenRead(() => shieldFromIdentity(managerId, shieldFromIdentityArgs()))
         }
       >
         <TextField
@@ -529,7 +553,11 @@ export function ShieldedScreen() {
       <Action
         call="shieldFromIdentityWithWaitResult"
         note="The same shield with the fields above, returning the identity's balance with the evidence of its wait (one step, shield_from_identity: waited, or absent with provedByLaterRead or effectProvedByLaterRead when its wait returned nothing and a proved block holds the shield, or only its nonce and nullifiers show it). It debits the identity again: press one of the two. One that may have been sent leaves a debit to reconcile (Identity debit recovery)."
-        run={() => shieldFromIdentityWithWaitResult(managerId, shieldFromIdentityArgs())}
+        run={() =>
+          thenRead(() =>
+            shieldFromIdentityWithWaitResult(managerId, shieldFromIdentityArgs()),
+          )
+        }
       />
     </>
   );

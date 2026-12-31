@@ -149,14 +149,16 @@ pending preorder about to expire was deleted first), `dpnsPreorder` and
 position. A Platform address transfer, withdrawal or funding has one step,
 `addressFundsTransfer`, `addressCreditWithdrawal` or
 `addressFundingFromAssetLock`, and a funding submitted again with a ChainLock
-proof holds the wait of that submission. A shielded write has one step too:
-`shield` (to the wallet or to a recipient), `shieldFromIdentity`,
-`shieldedTransfer` (a tip included), `unshield`, `shieldedWithdrawal`,
-`identityCreateFromShieldedPool` or `identityTopUpFromShieldedPool`. Each holds
-what its wait established, except that a shield (`shield` and
-`shieldFromIdentity`) and an identity create from the pool can succeed though
-the wait returned nothing. The step then carries a reason a later read gave
-instead of a wait, as the table below lists for each write.
+proof holds the wait of that submission. A transfer or a withdrawal can succeed
+though the wait returned nothing: its step then carries `.provedByLaterRead`
+instead of a wait. A shielded write has one step too: `shield` (to the wallet
+or to a recipient), `shieldFromIdentity`, `shieldedTransfer` (a tip included),
+`unshield`, `shieldedWithdrawal`, `identityCreateFromShieldedPool` or
+`identityTopUpFromShieldedPool`. Each holds what its wait established, except
+that a shield (`shield` and `shieldFromIdentity`) and an identity create from
+the pool can succeed though the wait returned nothing. The step then carries a
+reason a later read gave instead of a wait. The table below lists the reasons
+for each write.
 
 A token pool write has one step too (`tokenPurchaseFromShieldedPool`,
 `tokenShieldedTransferWithShieldedFee`, `tokenUnshieldWithShieldedFee`,
@@ -237,7 +239,7 @@ those reads showed and not by which write it is:
 
 | Write | Reasons it can carry | What the read shows |
 | --- | --- | --- |
-| Submit of an app transition, identity credit transfer, transfer and withdrawal from Platform addresses (P2PQKH ones included) | `.provedByLaterRead` only | A proved block holds its transition with result code 0; no read of state stands in for it |
+| Submit of an app transition, identity credit transfer (to an identity or to Platform addresses), transfer and withdrawal from Platform addresses (P2PQKH ones included) | `.provedByLaterRead` only | A proved block holds its transition with result code 0; no read of state stands in for it |
 | Identity credit withdrawal | `.provedByLaterRead` or `.effectProvedByLaterRead` | The block, or the nonce it signed used and a withdrawal document with its amount and script stored |
 | Shield from an identity, shield from Platform addresses (P2PQKH ones included), to the wallet or to a recipient | `.provedByLaterRead` or `.effectProvedByLaterRead` | The block, or the nonces it signed used and the nullifiers of its bundle recorded as spent |
 | Registration paid by an asset lock, and its resume | `.provedByLaterRead` or `.effectProvedByLaterRead`; the resume (an invitation taken back through it included) also `.earlierResultAdopted`, where an earlier attempt registered the identity and this call sent nothing, and the fresh registration never does | The block, or an identity at the lock's id that holds a key this call signed |
@@ -320,6 +322,48 @@ claim as `.maybeSent` with guidance to read the invitation's claim status
 before claiming again. One inside a DashPay write paid from the shielded pool
 comes back as `.shieldedSpendUnconfirmed`, not retryable; never as one that
 sent nothing.
+
+### After a shielded transfer of unknown outcome, the wallet holds itself
+
+A shielded transfer that ended `.shieldedSpendUnconfirmed` holds its wallet
+until it is settled. The wallet keeps this hold itself, from the record it
+saved before sending, so an app shows it and keeps no record of its own.
+
+- **Read it** with `PlatformWalletManager.shieldedTransferHold(walletId:)`. It
+  returns a `ShieldedTransferHold`: each open transfer
+  (`UnresolvedShieldedTransfer`) with its account, history id, recipient,
+  amount, fee and start time, each `nil` where the wallet cannot read it, and
+  `unreadable`, which is true when a saved shielded spend does not read back.
+  A transfer's `rebroadcasts` says how far its re-broadcasts have come: 0
+  until a shielded sync claimed the first one. It is not a number of sendings:
+  a sync after a long absence sends once and moves it past every sending it
+  missed, so show whether it is above 0, not the number. Read the hold when a
+  screen appears, after every shielded sync (`lastShieldedSyncEvent`) and
+  after every send.
+- **What is refused** while it lists a transfer or `unreadable` is true:
+  another shielded transfer, whoever it pays, and a shield to a recipient or a
+  funding from an asset lock that pays the recipient of a listed transfer.
+  Both throw `PlatformWalletError.shieldedTransferUnresolved` (code 133),
+  classed `.notSent` and not retryable: nothing was sent, and the same call is
+  refused again until the earlier transfer settles. Such a payment into the
+  pool goes through when it pays an address of the wallet itself; a shielded
+  transfer to one is refused like any other.
+- **What ends it:** a shielded sync that sees the transfer executed or proves
+  that it never can, with nothing to call. The user can also release it:
+  `releaseShieldedTransferHold(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`
+  for a listed transfer, and
+  `releaseUnreadableShieldedTransferHold(walletId:acknowledgePossibleExecution:)`
+  for a saved spend that does not read back, which no sync can settle. That
+  one releases the records that hold the wallet at that moment: a record that
+  stops reading back later holds it again. Ask the user first, after a sync:
+  a release cancels nothing, so a payment made after it can pay twice. The
+  acknowledgement has no default, and `false` is refused. Both are refused as
+  an invalid parameter while a shielded transfer or a tip from the wallet is
+  being sent.
+- **What does not end it:** a balance, a restart, or deleting the wallet. A
+  wallet deleted and added again from its phrase is still held, by a listed
+  transfer and by an unreadable record alike, so read the hold before a wallet
+  is deleted and tell the user.
 
 ## Schema changes
 

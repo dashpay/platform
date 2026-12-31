@@ -125,6 +125,37 @@ RCT_EXPORT_MODULE(DashShielded)
   [_impl createTransfer:alias proposalId:proposalId mnemonicSeed:mnemonicSeed resolve:resolve reject:reject];
 }
 
+- (void)transferHold:(NSString *)alias resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferHold:alias resolve:resolve reject:reject];
+}
+
+- (void)releaseTransferHold:(NSString *)alias
+                    account:(double)account
+                       txid:(NSString *)txid
+acknowledgePossibleExecution:(BOOL)acknowledgePossibleExecution
+                    resolve:(RCTPromiseResolveBlock)resolve
+                     reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl releaseTransferHold:alias
+                         account:account
+                            txid:txid
+    acknowledgePossibleExecution:acknowledgePossibleExecution
+                         resolve:resolve
+                          reject:reject];
+}
+
+- (void)releaseUnreadableTransferHold:(NSString *)alias
+         acknowledgePossibleExecution:(BOOL)acknowledgePossibleExecution
+                              resolve:(RCTPromiseResolveBlock)resolve
+                               reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl releaseUnreadableTransferHold:alias
+          acknowledgePossibleExecution:acknowledgePossibleExecution
+                               resolve:resolve
+                                reject:reject];
+}
+
 - (void)unshield:(NSString *)alias
        toAddress:(NSString *)toAddress
    amountCredits:(NSString *)amountCredits

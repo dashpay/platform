@@ -1549,6 +1549,34 @@ pub enum PlatformWalletFFIResultCode {
     /// order of the list, as `OutPoint`'s `Display` writes it, the txid in
     /// display order). Swift mirror: `PlatformWalletError.unfinishedAssetLocks`.
     ErrorUnfinishedAssetLocks = 132,
+
+    /// Maps `PlatformWalletError::ShieldedTransferUnresolved`: a shielded
+    /// transfer, or a payment into the pool for the recipient of one, was
+    /// refused before anything was selected, built or sent. An earlier
+    /// shielded transfer from this wallet is not settled: it is being sent, or
+    /// it may have been sent and its outcome is not known, or a saved shielded
+    /// spend of the wallet does not read. This call sent nothing
+    /// (`payment_delivery` is `NotSent`), and the same call is refused again
+    /// until the earlier transfer settles.
+    ///
+    /// The hold is the wallet's own, read from the records it saved before
+    /// sending: `platform_wallet_manager_shielded_transfer_hold` lists what
+    /// holds the wallet, and a host keeps no record of its own. It ends when a
+    /// shielded sync sees the earlier transfer executed or proves that it can
+    /// never execute, or when the user releases it
+    /// (`platform_wallet_manager_release_shielded_transfer_hold`). Not the "may
+    /// have left the wallet" code
+    /// ([`Self::ErrorShieldedSpendUnconfirmed`], 18): that one is what the
+    /// earlier transfer returned.
+    ///
+    /// Returned by `platform_wallet_manager_shielded_transfer` and
+    /// `..._with_plan` (whoever they pay), and, only when they pay the address
+    /// an unsettled transfer pays, by
+    /// `platform_wallet_manager_shielded_shield_to_recipient`,
+    /// `platform_wallet_manager_shielded_shield_from_identity_to_recipient` and
+    /// `platform_wallet_manager_shielded_fund_from_asset_lock`, with their
+    /// `_with_wait_result` forms.
+    ErrorShieldedTransferUnresolved = 133,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2665,6 +2693,12 @@ impl PlatformWalletFFIResult {
             // not unconfirmed.
             PlatformWalletError::ShieldedTipPending => {
                 PlatformWalletFFIResultCode::ErrorShieldedTipPending
+            }
+            // A shielded transfer, or a payment into the pool for the
+            // recipient of one, refused with nothing sent while an earlier
+            // shielded transfer of the wallet is not settled.
+            PlatformWalletError::ShieldedTransferUnresolved => {
+                PlatformWalletFFIResultCode::ErrorShieldedTransferUnresolved
             }
             // A shielded tip refused, nothing sent, because the name belongs
             // to another identity than the contact it was started from, or a
@@ -6343,7 +6377,7 @@ mod private_contact_request_error_tests {
         assert!(!result.retryable);
     }
     #[cfg(feature = "shielded")]
-    use crate::shielded_send::map_spend_result;
+    use crate::shielded_send::{map_asset_lock_funding_result, map_spend_result};
     use dpp::prelude::Identifier;
 
     /// A token read the network does not serve yet (the token history
@@ -6605,6 +6639,50 @@ mod private_contact_request_error_tests {
                     as u32,
                 85
             );
+        }
+    }
+
+    /// A payment refused while an earlier shielded transfer of the wallet is
+    /// not settled reaches the host by its own code and as not sent, through
+    /// the blanket conversion, the spend contract and the asset lock funding
+    /// contract alike, also when the wallet wrapped it as refused before or
+    /// after a dispatch.
+    #[test]
+    fn should_report_an_unresolved_shielded_transfer_by_its_own_code() {
+        let mut result =
+            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedTransferUnresolved);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedTransferUnresolved
+        );
+        assert_eq!(result.code as u32, 133);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        #[cfg(feature = "shielded")]
+        {
+            let mut spend = map_spend_result(
+                Err(PlatformWalletError::ShieldedTransferUnresolved),
+                "shielded transfer",
+            );
+            assert_eq!(spend.code as u32, 133);
+            assert_eq!(
+                spend.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            unsafe { platform_wallet_ffi_result_free(&mut spend) };
+            let mut funding = map_asset_lock_funding_result(
+                Err(PlatformWalletError::ShieldedTransferUnresolved),
+                "shielded fund-from-asset-lock",
+            );
+            assert_eq!(funding.code as u32, 133);
+            assert_eq!(
+                funding.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            unsafe { platform_wallet_ffi_result_free(&mut funding) };
         }
     }
 
