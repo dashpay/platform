@@ -91,6 +91,8 @@ struct Case {
     payer: Payer,
     /// The minimum fee of the kind at a fee increase of 0
     minimum: Credits,
+    /// The same at a fee increase of 100, from protocol version 16
+    raised: Credits,
     /// What the payer holds beside the credits the transition moves
     available: Credits,
     moved: Credits,
@@ -105,15 +107,18 @@ enum Payer {
 /// What a payer holds beside the credits it moves
 #[derive(Clone, Copy, Debug)]
 enum Funds {
-    /// So many percent of the minimum fee, less so many credits
-    OfMinimum(u64, u64),
+    /// The plain minimum fee, less so many credits
+    Minimum(Credits),
+    /// The minimum fee raised by an increase of 100, less so many credits
+    RaisedMinimum(Credits),
     Exactly(Credits),
 }
 
 impl Funds {
-    fn credits(self, minimum: Credits) -> Credits {
+    fn credits(self, minimum: Credits, raised: Credits) -> Credits {
         match self {
-            Funds::OfMinimum(percent, less) => minimum * percent / 100 - less,
+            Funds::Minimum(less) => minimum - less,
+            Funds::RaisedMinimum(less) => raised - less,
             Funds::Exactly(credits) => credits,
         }
     }
@@ -161,6 +166,15 @@ fn minimum(kind: Kind, pv: &PlatformVersion) -> Credits {
                     * locks
                         .required_asset_lock_duff_balance_for_processing_start_for_address_funding
         }
+    }
+}
+
+/// The part of the minimum that no fee increase raises: the registration fee of a contract.
+fn not_raised(kind: Kind, pv: &PlatformVersion) -> Credits {
+    match kind {
+        ContractCreate => dpns_contract([0; 32].into(), pv).1,
+        ContractUpdate => updated_note_contract([0; 32].into(), pv).1,
+        _ => 0,
     }
 }
 
@@ -234,7 +248,8 @@ impl Case {
         pv: &PlatformVersion,
     ) -> Self {
         let minimum = minimum(kind, pv);
-        let available = funds.credits(minimum);
+        let raised = 2 * minimum - not_raised(kind, pv);
+        let available = funds.credits(minimum, raised);
         let mut platform = platform_at(pv);
         let (raw, payer, moved) = if IDENTITY_PAID.contains(&kind) {
             let moved = match kind {
@@ -265,6 +280,7 @@ impl Case {
             raw,
             payer,
             minimum,
+            raised,
             available,
             moved,
         }
@@ -670,9 +686,9 @@ async fn assert_raised_minimum(kinds: &[Kind]) {
         } else {
             1
         };
-        let short = Funds::OfMinimum(200, step);
+        let short = Funds::RaisedMinimum(step);
         let case = Case::new(kind, short, 100, latest).await;
-        let raised = 2 * case.minimum;
+        let raised = case.raised;
         assert!(case.available >= case.minimum && case.available < raised);
         let before = state_root(&case.platform);
         let mut levels = vec![CheckTxLevel::FirstTimeCheck];
@@ -696,7 +712,7 @@ async fn assert_raised_minimum(kinds: &[Kind]) {
         assert_eq!(state_root(&case.platform), before, "{kind:?}");
 
         // The payer that has just enough passes the pre-check
-        let enough = Case::new(kind, Funds::OfMinimum(200, 0), 100, latest).await;
+        let enough = Case::new(kind, Funds::RaisedMinimum(0), 100, latest).await;
         for error in enough.check(CheckTxLevel::FirstTimeCheck, latest) {
             assert_ne!(enough.required(&error), Some(raised), "{kind:?}: {error:?}");
         }
@@ -712,7 +728,7 @@ async fn assert_raised_minimum(kinds: &[Kind]) {
         if let UnpaidConsensusError(error) = case.execute(shipped) {
             assert_ne!(case.required(&error), Some(raised), "{kind:?}: {error:?}");
         }
-        let case = Case::new(kind, Funds::OfMinimum(100, step), 100, shipped).await;
+        let case = Case::new(kind, Funds::Minimum(step), 100, shipped).await;
         let errors = case.check(CheckTxLevel::FirstTimeCheck, shipped);
         assert_eq!(errors.len(), 1, "{kind:?} {errors:?}");
         assert_eq!(
@@ -810,9 +826,9 @@ async fn should_charge_the_real_fee_once_the_raised_minimum_is_covered() {
 async fn should_refuse_a_withdrawal_whose_payer_covers_the_raised_fee_but_not_the_raised_minimum() {
     let latest = PlatformVersion::latest();
     let shipped = PlatformVersion::get(15).unwrap();
-    let enough = Funds::OfMinimum(200, 0);
+    let enough = Funds::RaisedMinimum(0);
     let fee = charged(Withdrawal, enough, 100).await.total_base_fee();
-    let short = Funds::OfMinimum(200, 1);
+    let short = Funds::RaisedMinimum(1);
 
     let case = Case::new(Withdrawal, short, 100, latest).await;
     assert!(fee < case.available, "{fee}");
@@ -821,4 +837,16 @@ async fn should_refuse_a_withdrawal_whose_payer_covers_the_raised_fee_but_not_th
     let case = Case::new(Withdrawal, short, 100, shipped).await;
     assert_eq!(case.check(CheckTxLevel::FirstTimeCheck, shipped), vec![]);
     assert_matches!(case.execute(shipped), SuccessfulExecution { .. });
+}
+
+/// A contract create moves nothing and pays its registration fee once, so an increase asks its
+/// owner for no second one.
+#[tokio::test]
+async fn should_not_ask_for_the_registration_fee_twice() {
+    let latest = PlatformVersion::latest();
+    let registration = not_raised(ContractCreate, latest);
+    let fee = charged(ContractCreate, Funds::Exactly(dash_to_credits!(5.0)), 100).await;
+    let enough = Funds::Exactly(registration + registration / 2);
+    assert!(fee.total_base_fee() < enough.credits(0, 0));
+    charged(ContractCreate, enough, 100).await;
 }

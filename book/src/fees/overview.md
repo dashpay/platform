@@ -230,6 +230,10 @@ check adds to them:
   increase of 100 needs 680,000,000 credits beside its amount, and pays about
   315,000,000.
 - A transfer or a withdrawal must also cover its amount, which is not raised.
+- A data contract create or update must also cover the
+  [registration fees](#data-contract-registration-fees-protocol-version-9) of
+  its contract, which are not raised: they are charged once, whatever the
+  increase.
 - A batch must also cover the compute fee of the shielded bundles it carries,
   which is raised with the base amount, and two amounts that are not raised: the
   credits it spends (document purchases and the collateral of contested creates)
