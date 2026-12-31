@@ -1,12 +1,15 @@
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::validation::state_transition::state_transitions::batch::list_reads_bound;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters,
 };
-use dpp::data_contract::document_type::property_constraints::AggregateRead;
+use dpp::data_contract::document_type::property_constraints::{
+    most_condition_list_reads, AggregateRead,
+};
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::platform_value::Identifier;
@@ -32,7 +35,9 @@ use std::collections::BTreeSet;
 /// granting the replace read their totals after it, those granting a price update before it,
 /// so a total is reserved once for each of the two that reads it. Each is a bound: a block
 /// reads a leaf and fetches a contract once for a decision, and stops at the first rule that
-/// permits. The price update's rules are reserved whether or not the stored document is
+/// permits. For the `when` of each rule granting each of those actions it also reserves the
+/// charge for the longest list each `contains` may look through (`most_condition_list_reads`).
+/// The price update's rules are reserved whether or not the stored document is
 /// listed, as every reservation is made from the contract and the transition alone.
 #[inline(always)]
 pub(super) fn permission_reservation_v0(
@@ -81,16 +86,24 @@ pub(super) fn permission_reservation_v0(
         // each pass whose rules name it
         let mut roles: BTreeSet<&str> = BTreeSet::new();
         let mut reads = 0;
+        // The list elements the `when` conditions may look through: a rule's is judged at most
+        // once by each pass whose action it grants
+        let mut elements = 0u64;
         for action in actions {
             let mut totals: BTreeSet<&AggregateRead> = BTreeSet::new();
             for (_, rule) in permissions.rules_granting(*action) {
                 roles.extend(rule.roles());
                 if let Some(when) = &rule.when {
                     totals.extend(when.aggregate_reads());
+                    elements =
+                        elements.saturating_add(most_condition_list_reads(when, platform_version)?);
                 }
             }
             reads += totals.len();
         }
+        reservation
+            .bounds
+            .extend(list_reads_bound(elements, platform_version));
         let mut other_contracts: BTreeSet<Identifier> = BTreeSet::new();
         for role in roles {
             let Some(target) = permissions.roles.get(role) else {

@@ -253,9 +253,14 @@ The array is the document's own, that of the version it replaces (read through
   each `immutable` entry a replace changes the property of, and a
   `retractedWhen` judged on the replace of a barred owner;
 - on a transfer, a purchase and a price update, the rules of
-  `propertyConstraints` the action can break: those reading the owner, or a time
-  or height the action sets;
-- on a delete, the rules of `deleteConstraints`;
+  `propertyConstraints` the action can break: those reading the owner on a
+  transfer or a purchase, a time or height the action sets, `$revision`, or
+  `$actorId` (the table under
+  [The stored version](../contract-keywords/property-constraints.md#the-stored-version-old)
+  lists them for every write);
+- on a delete, the rules of `deleteConstraints`, and on a delete of an
+  index-only document, which carries its values, the rules of
+  `propertyConstraints`;
 - on any action a document type's `permissions` decide, the `when` of each rule
   the decision judges;
 - on a moderator's change of a document's fields and on a restore, the rules
@@ -266,10 +271,16 @@ nodes each in `propertyConstraints`, a `contains` takes three nodes, and an
 array holds at most 1,024 elements, so those rules charge one document for
 163,840 elements at most, 16,384,000 credits.
 
-Check tx does not read the state a rule is judged against once the write's
-references and stored document are read, so for each `contains` of such a rule
-it holds the payer's balance to the charge for an array of 1,024 elements. The
-block charges for the elements the array holds.
+An array longer than 1,024 elements counts as 1,024 where the rules are judged
+after the schema check, which refuses the document. A `retractedWhen` is judged
+before it, so every element counts there.
+
+Some rules are judged only once the write's references and stored document are
+read: those reading a referenced document, `deleteConstraints`, the `when` of an
+`immutable` entry and of a permission rule. Check tx does not read that state,
+so for each `contains` of such a rule that may judge the write it holds the
+payer's balance to the charge for an array of 1,024 elements. The block charges
+for the elements the array holds.
 
 ## Minimum Fees
 

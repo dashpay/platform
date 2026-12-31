@@ -6,8 +6,8 @@ use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
 use crate::data_contract::document_type::property_constraints::{
-    condition_list_reads, DocumentSystemValues, StoredDocument, StoredSystemValues, StoredVersion,
-    SystemChange,
+    condition_list_reads, most_condition_list_reads, DocumentSystemValues, StoredDocument,
+    StoredSystemValues, StoredVersion, SystemChange,
 };
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
@@ -303,6 +303,19 @@ fn should_count_a_condition_judged_on_its_own() {
     assert_eq!(
         condition_list_reads(rule, &data, platform_version).expect("the count"),
         12
+    );
+    // A condition may be judged before the schema is checked, so every element counts, also
+    // of a list longer than a typed array may be
+    let most = usize::from(platform_version.system_limits.max_typed_array_items);
+    assert_eq!(
+        condition_list_reads(rule, &Value::from(group(0, 2 * most, 0)), platform_version)
+            .expect("the count"),
+        4 * most as u64
+    );
+    // What is reserved for it without its document: the longest list for each `contains`
+    assert_eq!(
+        most_condition_list_reads(rule, platform_version).expect("the most"),
+        2 * most as u64
     );
     // Anything but an array where the rule looks holds no element
     let not_a_list = Value::Map(vec![(text("labels"), text("used"))]);

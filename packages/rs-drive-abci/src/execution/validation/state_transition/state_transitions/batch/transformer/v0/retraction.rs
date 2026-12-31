@@ -35,7 +35,9 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 /// a bar, exist only from protocol version 14.
 ///
 /// The replace is charged for the list elements the condition may look through, before it is
-/// judged (`charge_list_reads`), from protocol version 16: the count is 0 before it.
+/// judged (`charge_list_reads`), from protocol version 16: the count is 0 before it. The schema
+/// of the document it writes is not checked yet, so every element of a list counts, also past
+/// what its type allows.
 pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn judge_barred_replace(
     contract: &DataContract,
     result: &ConsensusValidationResult<BatchedTransitionAction>,

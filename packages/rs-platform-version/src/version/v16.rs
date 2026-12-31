@@ -1661,8 +1661,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       entry (replace state validation 1), a `retractedWhen` (the batch transformer), the
 ///       `when` of a permission rule (the permission resolver), and the rules a moderator's
 ///       change of fields or restore is judged against (contract user moderation state 0).
-///       Check tx, which does not validate that state, reserves for each `contains` of those
-///       rules the charge for the longest array a typed array may be.
+///       Check tx, which does not validate that state, reserves for each `contains` of the
+///       rules that may judge the write there the charge for the longest array a typed array
+///       may be, those of a permission rule only for the actions it grants
+///       (`permission_reservation` 0). A `retractedWhen` is judged before the schema check,
+///       so every element of its arrays counts.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58); the document_validation group is read: a document write pays for matching its texts against patterns (note 65); an identity credit withdrawal must cover 340,000,000 credits beside its amount (note 63)

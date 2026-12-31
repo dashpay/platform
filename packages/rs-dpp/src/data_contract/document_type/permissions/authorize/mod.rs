@@ -71,7 +71,7 @@ impl DocumentPermissions {
             .methods
             .authorize_document_action
         {
-            Some(0) => self.authorize_v0(request, resolver),
+            Some(0) => self.authorize_v0(request, resolver, platform_version),
             None => Err(ProtocolError::UnknownVersionError(
                 "DocumentPermissions::authorize is not active at a protocol version without document \
                  permissions"

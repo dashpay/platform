@@ -1,9 +1,9 @@
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::property_constraints::{
-    DocumentSystemValues, PropertyConstraint, StoredVersion, SystemChange,
+    most_condition_list_reads, DocumentSystemValues, PropertyConstraint, StoredVersion,
+    SystemChange,
 };
 use dpp::document::property_names::CREATED_AT;
 use dpp::document::DocumentV0Getters;
@@ -180,39 +180,41 @@ pub(in crate::execution) fn charge_rule_list_reads(
     Ok(())
 }
 
+/// The bound check tx reserves for a write that may be charged for `elements` list elements
+/// once its state is read, none for a write that may be charged for none.
+pub(in crate::execution::validation::state_transition::state_transitions::batch) fn list_reads_bound(
+    elements: u64,
+    platform_version: &PlatformVersion,
+) -> Option<ValidationOperation> {
+    (elements > 0).then(|| {
+        ValidationOperation::PrecalculatedOperation(FeeResult::new_from_processing_fee(
+            list_reads_fee(elements, platform_version),
+        ))
+    })
+}
+
 /// What check tx reserves, as bounds, for the list elements the rules judged once the state
 /// is read may look through, where it does not validate the state of `action`: for each
-/// `contains` of such a rule, the most elements an array may hold (`max_typed_array_items`).
-/// A block charges each for the elements its list holds, known only once the state is read
-/// for a list of a referenced document or of the stored document.
+/// `contains` of such a rule, the most elements an array may hold
+/// (`most_condition_list_reads`). A block charges each for the elements its list holds, known
+/// only once the state is read for a list of a referenced document or of the stored document.
 ///
 /// Counted for a create and a replace, the rules of `propertyConstraints` reading a
-/// referenced document; for a replace also the conditions of its type's `immutable`
-/// entries; for a delete, the rules of `deleteConstraints`; and for every action a document
-/// type's permissions decide, the `when` of each of its rules. Fee validation holds the payer
-/// to them; none is billed.
+/// referenced document; for a replace also the conditions of the `immutable` entries over the
+/// properties it changes; and for a delete, the rules of `deleteConstraints`. The conditions
+/// of a permission rule are reserved with the other reads of the decision
+/// (`permission_reservation`). Fee validation holds the payer to the bounds; none is billed.
 ///
 /// Mempool admission only. Reserves nothing before protocol version 16, where nothing is
 /// charged for a list.
 pub(in crate::execution) fn rule_list_read_reservation(
     action: &StateTransitionAction,
     platform_version: &PlatformVersion,
-) -> CheckTxReservation {
+) -> Result<CheckTxReservation, Error> {
     let mut reservation = CheckTxReservation::default();
-    if platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .methods
-        .property_constraint_list_reads
-        .is_none()
-    {
-        return reservation;
-    }
     let StateTransitionAction::BatchAction(batch) = action else {
-        return reservation;
+        return Ok(reservation);
     };
-    let most_elements = u64::from(platform_version.system_limits.max_typed_array_items);
     for transition in batch.transitions() {
         let BatchedTransitionAction::DocumentAction(document_action) = transition else {
             continue;
@@ -224,56 +226,42 @@ pub(in crate::execution) fn rule_list_read_reservation(
         else {
             continue;
         };
-        let lists = |rules: &mut dyn Iterator<Item = &PropertyConstraint>| {
-            rules.fold(0u64, |lists, rule| {
-                lists.saturating_add(rule.contains_count())
-            })
-        };
-        let referencing = || {
-            lists(
-                &mut document_type
+        let judged: Vec<&PropertyConstraint> = match document_action {
+            DocumentTransitionAction::CreateAction(_) => document_type
+                .property_constraints()
+                .values()
+                .filter(|rule| rule.reads_referenced())
+                .collect(),
+            DocumentTransitionAction::ReplaceAction(replace) => {
+                let conditions = document_type.immutable_field_conditions();
+                document_type
                     .property_constraints()
                     .values()
-                    .filter(|rule| rule.reads_referenced()),
-            )
-        };
-        let mut judged = match document_action {
-            DocumentTransitionAction::CreateAction(_) => referencing(),
-            DocumentTransitionAction::ReplaceAction(_) => referencing().saturating_add(lists(
-                &mut document_type.immutable_field_conditions().values(),
-            )),
+                    .filter(|rule| rule.reads_referenced())
+                    .chain(
+                        replace
+                            .changed_data_fields()
+                            .iter()
+                            .filter_map(|property| conditions.get(property)),
+                    )
+                    .collect()
+            }
             DocumentTransitionAction::DeleteAction(_) => {
-                lists(&mut document_type.delete_constraints().values())
+                document_type.delete_constraints().values().collect()
             }
             DocumentTransitionAction::EraseAction(_)
             | DocumentTransitionAction::TransferAction(_)
             | DocumentTransitionAction::UpdatePriceAction(_)
             | DocumentTransitionAction::PurchaseAction(_)
-            | DocumentTransitionAction::IndexOnlyDeleteAction(_) => 0,
+            | DocumentTransitionAction::IndexOnlyDeleteAction(_) => continue,
         };
-        // Every `when` of the type's permissions, whichever action it grants: a decision
-        // judges those of the rules granting the action, in one pass or two
-        if let Some(permissions) = document_type.permissions() {
-            judged = judged.saturating_add(
-                lists(
-                    &mut permissions
-                        .rules
-                        .values()
-                        .filter_map(|rule| rule.when.as_ref()),
-                )
-                .saturating_mul(2),
-            );
+        let mut elements = 0u64;
+        for rule in judged {
+            elements = elements.saturating_add(most_condition_list_reads(rule, platform_version)?);
         }
-        if judged > 0 {
-            reservation
-                .bounds
-                .push(ValidationOperation::PrecalculatedOperation(
-                    FeeResult::new_from_processing_fee(list_reads_fee(
-                        judged.saturating_mul(most_elements),
-                        platform_version,
-                    )),
-                ));
-        }
+        reservation
+            .bounds
+            .extend(list_reads_bound(elements, platform_version));
     }
-    reservation
+    Ok(reservation)
 }

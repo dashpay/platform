@@ -151,6 +151,60 @@ mod rule_list_fee_tests {
         })
     }
 
+    /// A `card` with two lists of labels, whose `tier` freezes once the stored `ruled` list
+    /// holds a label: the condition of its `immutable` entry looks in that list once.
+    fn card_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "ruled": labels(0),
+                "free": labels(1),
+                "tier": { "type": "integer", "minimum": 0, "maximum": 9, "position": 2 },
+                "note": { "type": "integer", "minimum": 0, "maximum": 9, "position": 3 }
+            },
+            "required": ["ruled", "free", "tier"],
+            "immutable": [
+                { "property": "tier", "when": { "contains": ["$old.ruled", { "const": "used" }] } }
+            ],
+            "additionalProperties": false
+        })
+    }
+
+    /// A `pass` with two lists of labels, whose permissions (protocol version 16) let anyone
+    /// create one unless its `ruled` list holds a label, looking in that list once, and let
+    /// the contract's owner delete one by a condition looking in it twice.
+    fn pass_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": { "ruled": labels(0), "free": labels(1) },
+            "required": ["ruled", "free"],
+            "permissions": {
+                "anyoneCreates": {
+                    "roles": "$authenticated",
+                    "actions": ["create"],
+                    "fields": ["*"],
+                    "when": { "not": { "contains": ["ruled", { "const": "used" }] } }
+                },
+                "contractOwnerDeletes": {
+                    "roles": "$contractOwner",
+                    "actions": ["delete"],
+                    "when": {
+                        "not": {
+                            "anyOf": [
+                                { "contains": ["ruled", { "const": "pins" }] },
+                                { "contains": ["ruled", { "const": "aged" }] }
+                            ]
+                        }
+                    }
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
     /// `count` labels of four bytes, none of which a rule looks for.
     fn plain_labels(count: usize) -> Value {
         Value::Array(
@@ -205,11 +259,17 @@ mod rule_list_fee_tests {
                 platform_version.protocol_version,
             )
             .data_contract_owned();
-            for (name, schema) in [
+            let mut schemas = vec![
                 ("group", group_schema()),
                 ("poll", poll_schema()),
                 ("vote", vote_schema()),
-            ] {
+                ("card", card_schema()),
+            ];
+            // Permissions exist from protocol version 16
+            if platform_version.protocol_version >= 16 {
+                schemas.push(("pass", pass_schema()));
+            }
+            for (name, schema) in schemas {
                 contract
                     .set_document_schema(name, schema, true, &mut Vec::new(), platform_version)
                     .unwrap_or_else(|e| panic!("expected to add the {name} document type: {e}"));
@@ -332,6 +392,16 @@ mod rule_list_fee_tests {
 
         /// A replace of `document`, a stored group, setting its `tier`.
         async fn replace_transition(&mut self, document: &Document, tier: u8) -> StateTransition {
+            self.replace_transition_of("group", document, tier).await
+        }
+
+        /// A replace of `document`, a stored document of `type_name`, setting its `tier`.
+        async fn replace_transition_of(
+            &mut self,
+            type_name: &str,
+            document: &Document,
+            tier: u8,
+        ) -> StateTransition {
             let mut replacement = document.clone();
             replacement.set("tier", Value::U8(tier));
             replacement
@@ -340,7 +410,7 @@ mod rule_list_fee_tests {
             let transition = BatchTransition::new_document_replacement_transition_from_document(
                 replacement,
                 self.contract
-                    .document_type_for_name("group")
+                    .document_type_for_name(type_name)
                     .expect("expected the group type"),
                 &self.key,
                 self.next_nonce,
@@ -384,10 +454,19 @@ mod rule_list_fee_tests {
 
         /// A delete of `document`, a stored group.
         async fn delete_transition(&mut self, document: &Document) -> StateTransition {
+            self.delete_transition_of("group", document).await
+        }
+
+        /// A delete of `document`, a stored document of `type_name`.
+        async fn delete_transition_of(
+            &mut self,
+            type_name: &str,
+            document: &Document,
+        ) -> StateTransition {
             let transition = BatchTransition::new_document_deletion_transition_from_document(
                 document.clone(),
                 self.contract
-                    .document_type_for_name("group")
+                    .document_type_for_name(type_name)
                     .expect("expected the group type"),
                 &self.key,
                 self.next_nonce,
@@ -866,5 +945,109 @@ mod rule_list_fee_tests {
             fees.push(paid);
         }
         assert_eq!(fees[0], fees[1]);
+    }
+
+    /// The condition of an `immutable` entry is judged when a replace changes its property,
+    /// and charged for the list it looks through in the stored document; a replace that
+    /// leaves the property alone judges no condition. Nothing is charged at protocol
+    /// version 15.
+    #[tokio::test]
+    async fn should_charge_a_replace_for_the_list_of_an_immutable_condition() {
+        let replace_fees = async |platform_version, ruled: usize, free: usize, tier: u8| {
+            let mut fixture = Fixture::with_balance(platform_version, dash_to_credits!(2));
+            let card = platform_value!({
+                "ruled": plain_labels(ruled),
+                "free": plain_labels(free),
+                "tier": 1u8,
+            });
+            let stored = fixture.stored("card", card, 1).await;
+            let mut changed = stored.clone();
+            changed.set("note", Value::U8(3));
+            let replace = fixture.replace_transition_of("card", &changed, tier).await;
+            paid_fees(fixture.process(&replace))
+        };
+        let latest = PlatformVersion::latest();
+        let long = replace_fees(latest, 60, 3, 2).await;
+        let short = replace_fees(latest, 3, 60, 2).await;
+        assert_eq!(long.processing_fee - short.processing_fee, 57 * ELEMENT);
+
+        // `tier` stays 1
+        let long = replace_fees(latest, 60, 3, 1).await;
+        let short = replace_fees(latest, 3, 60, 1).await;
+        assert_eq!(long.processing_fee, short.processing_fee);
+
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let long = replace_fees(version_15, 60, 3, 2).await;
+        let short = replace_fees(version_15, 3, 60, 2).await;
+        assert_eq!(long, short);
+    }
+
+    /// The `when` of a permission rule is charged for the list it looks through each time a
+    /// decision judges it: once on a create, and by the rule granting a delete, whose `when`
+    /// holds two `contains`, twice on a delete.
+    #[tokio::test]
+    async fn should_charge_a_write_for_the_lists_of_the_permission_conditions_judging_it() {
+        let mut created = Vec::new();
+        let mut deleted = Vec::new();
+        for (ruled, free) in [(60, 3), (3, 60)] {
+            let mut fixture = Fixture::new();
+            let pass = platform_value!({
+                "ruled": plain_labels(ruled),
+                "free": plain_labels(free),
+            });
+            let (document, create) = fixture.create_transition("pass", pass, 1).await;
+            created.push(paid_fees(fixture.process(&create)));
+            let delete = fixture.delete_transition_of("pass", &document).await;
+            deleted.push(paid_fees(fixture.process(&delete)));
+        }
+        assert_eq!(
+            created[0].processing_fee - created[1].processing_fee,
+            57 * ELEMENT
+        );
+        assert_eq!(
+            deleted[0].processing_fee - deleted[1].processing_fee,
+            2 * 57 * ELEMENT
+        );
+    }
+
+    /// Check tx reserves for the permission conditions of the rules granting the action
+    /// alone: a create of a pass reserves the longest list for its one `contains`, and a
+    /// delete for its two. A replace of a card reserves for the condition freezing `tier`
+    /// only when it changes `tier`.
+    #[tokio::test]
+    async fn should_reserve_only_for_the_conditions_that_may_judge_the_write() {
+        let latest = PlatformVersion::latest();
+        let longest = u64::from(latest.system_limits.max_typed_array_items);
+        let lists = |count: u64| {
+            ValidationOperation::PrecalculatedOperation(FeeResult::new_from_processing_fee(
+                count * longest * ELEMENT,
+            ))
+        };
+        let reserved = |bounds: &[ValidationOperation]| {
+            (1..=6)
+                .filter(|count| bounds.contains(&lists(*count)))
+                .collect::<Vec<u64>>()
+        };
+        let mut fixture = Fixture::new();
+        let pass = platform_value!({ "ruled": plain_labels(3), "free": plain_labels(3) });
+        let (document, create) = fixture.create_transition("pass", pass, 1).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&create)), vec![1]);
+        paid_fees(fixture.process(&create));
+        let delete = fixture.delete_transition_of("pass", &document).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&delete)), vec![2]);
+
+        let card = platform_value!({
+            "ruled": plain_labels(3), "free": plain_labels(3), "tier": 1u8,
+        });
+        let stored = fixture.stored("card", card, 3).await;
+        let changes_tier = fixture.replace_transition_of("card", &stored, 2).await;
+        assert_eq!(reserved(&fixture.reserved_bounds(&changes_tier)), vec![1]);
+        let mut noted = stored.clone();
+        noted.set("note", Value::U8(3));
+        let keeps_tier = fixture.replace_transition_of("card", &noted, 1).await;
+        assert_eq!(
+            reserved(&fixture.reserved_bounds(&keeps_tier)),
+            Vec::<u64>::new()
+        );
     }
 }

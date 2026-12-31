@@ -80,8 +80,12 @@ before each insert.
   And, for a type whose rules hold a `contains`, looking through the document's
   lists for them (`ruleLists`); see
   [Looking through a document's lists for its rules](overview.md#looking-through-a-documents-lists-for-its-rules).
-  It is exact for the lists of the document priced. A list of a document one of
-  its references points at is not counted: its length is that document's.
+  It counts the lists of the document priced, for the rules of
+  `propertyConstraints` and for the `when` of every permission rule granting a
+  create. It is exact unless a rule also looks through a list of a document one
+  of its references points at, which is not counted (its length is that
+  document's), or a permission rule has such a `when`, since who signs the
+  create decides which of those are judged.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

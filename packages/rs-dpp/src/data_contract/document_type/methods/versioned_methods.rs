@@ -1065,11 +1065,7 @@ pub trait DocumentTypeV0MethodsVersioned:
         self.property_constraints()
             .iter()
             .filter(move |(_, constraint)| {
-                constraint.is_judged_with(system)
-                    && system
-                        .changed_fields
-                        .as_ref()
-                        .is_none_or(|fields| constraint.reads_changed_fields(fields))
+                judged_on_a_write(constraint, system)
                     && !unknown
                         .iter()
                         .any(|(path, _)| constraint.reads_property_at(path))
@@ -1079,8 +1075,8 @@ pub trait DocumentTypeV0MethodsVersioned:
     /// `property_constraint_list_reads` version 0: the list elements the rules
     /// [`Self::validate_property_constraints_v0`] judges may look through
     /// ([`list_reads_of`]), a rule reading the stored version's properties counted with them
-    /// under `$old` as it is judged with them. The data is copied only when a rule of the
-    /// type holds a `contains`.
+    /// under `$old` as it is judged with them. The data is copied only when a rule judged
+    /// with `system` holds a `contains`.
     fn property_constraint_list_reads_v0(
         &self,
         data: &BTreeMap<String, Value>,
@@ -1090,14 +1086,12 @@ pub trait DocumentTypeV0MethodsVersioned:
     where
         Self: DocumentTypeV2Getters,
     {
-        if !self
-            .property_constraints()
-            .values()
-            .any(PropertyConstraint::looks_through_a_list)
-        {
+        if !self.property_constraints().values().any(|constraint| {
+            judged_on_a_write(constraint, system) && constraint.looks_through_a_list()
+        }) {
             return 0;
         }
-        let data = Value::from(data.clone());
+        let data = Value::from(data);
         list_reads_of(
             self.property_constraints_judging_a_write(&data, system),
             &data,
@@ -1330,7 +1324,7 @@ pub trait DocumentTypeV0MethodsVersioned:
         if rules.peek().is_none() {
             return 0;
         }
-        let data = Value::from(data.clone());
+        let data = Value::from(data);
         list_reads_of(
             rules,
             &data,
@@ -1392,6 +1386,18 @@ impl DocumentTypeV0MethodsVersioned for DocumentTypeV2 {}
 impl DocumentTypeV0MethodsVersioned for DocumentType {}
 
 impl DocumentTypeV0MethodsVersioned for DocumentTypeRef<'_> {}
+
+/// Whether a write judged with `system` is judged against `constraint`, before what a client
+/// does not know of the document is considered: the rule is judged with those values at all
+/// ([`PropertyConstraint::is_judged_with`]), and, for a write changing only some fields of a
+/// stored document, it reads what the write changes.
+fn judged_on_a_write(constraint: &PropertyConstraint, system: &DocumentSystemValues) -> bool {
+    constraint.is_judged_with(system)
+        && system
+            .changed_fields
+            .as_ref()
+            .is_none_or(|fields| constraint.reads_changed_fields(fields))
+}
 
 /// The list elements the `contains` conditions of `rules` may look through
 /// ([`PropertyConstraint::list_elements_read`]) when they are judged against `data`, a rule

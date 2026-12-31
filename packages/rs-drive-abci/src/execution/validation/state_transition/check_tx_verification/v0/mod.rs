@@ -1484,7 +1484,7 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     // active there
     reserved.extend(share_transition_reservation(action, platform_version)?);
     // Reserves nothing before protocol version 16, where a rule's lists are not charged
-    reserved.extend(rule_list_read_reservation(action, platform_version));
+    reserved.extend(rule_list_read_reservation(action, platform_version)?);
     Ok(reserved)
 }
 

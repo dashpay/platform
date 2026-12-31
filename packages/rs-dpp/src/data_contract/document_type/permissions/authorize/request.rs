@@ -83,8 +83,7 @@ pub trait SubjectResolver {
     ) -> Result<BTreeMap<AggregateRead, i128>, Self::Error>;
 
     /// Told, before the `when` of a rule is judged, how many list elements its `contains`
-    /// conditions may look through (`PropertyConstraint::list_elements_read`), 0 for a `when`
-    /// holding none: the caller charges the decision for them. Told once for each time a
+    /// conditions may look through (`condition_list_reads`), 0 for a `when` holding none: the caller charges the decision for them. Told once for each time a
     /// `when` is judged.
     fn list_elements_read(&mut self, elements: u64) -> Result<(), Self::Error>;
 }

@@ -375,7 +375,7 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         Scenarios::default(),
         0,
         0,
-        0,
+        RuleListFee::default(),
         &assumptions,
         version,
     )
@@ -604,6 +604,123 @@ fn should_price_the_lists_the_rules_look_through_from_protocol_version_16() {
     assert_eq!(lists(&quote(0, 3, latest)), None);
     let version_15 = PlatformVersion::get(15).expect("protocol version 15");
     assert_eq!(lists(&quote(60, 3, version_15)), None);
+}
+
+/// The estimate counts the document's own lists for every rule that may judge a create: one
+/// that also reads a referenced document, whose own list is not counted, and the `when` of a
+/// permission rule granting a create, not of one granting another action. A part that leaves
+/// a list out, or counts a condition a create may not be judged by, is not exact.
+#[test]
+fn should_price_the_lists_of_referencing_rules_and_permission_conditions() {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position
+        })
+    };
+    let reference = platform_value!({
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": { "type": "permanentDocument", "documentType": "topic" },
+        "position": 1
+    });
+    let contract = contract_with(platform_value!({
+        "topic": {
+            "type": "object",
+            "canBeDeleted": false,
+            "documentsMutable": false,
+            "properties": {
+                "open": { "type": "boolean", "position": 0 },
+                "banned": labels(1)
+            },
+            "required": ["open", "banned"],
+            "additionalProperties": false
+        },
+        // Looks through its own list beside a value of the topic
+        "reply": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference.clone() },
+            "propertyConstraints": {
+                "openOrPlain": {
+                    "anyOf": [
+                        { "equal": [{ "referenced": ["topicId", "open"] }, 1] },
+                        { "not": { "contains": ["ruled", { "const": "used" }] } }
+                    ]
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        // Looks through its own list and the topic's
+        "report": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "topicId": reference },
+            "propertyConstraints": {
+                "plain": {
+                    "not": {
+                        "anyOf": [
+                            { "contains": ["ruled", { "const": "used" }] },
+                            { "contains": [
+                                { "referenced": ["topicId", "banned"] },
+                                { "const": "used" }
+                            ] }
+                        ]
+                    }
+                }
+            },
+            "required": ["ruled", "topicId"],
+            "additionalProperties": false
+        },
+        "pass": {
+            "type": "object",
+            "canBeDeleted": true,
+            "properties": { "ruled": labels(0) },
+            "permissions": {
+                "anyoneCreates": {
+                    "roles": "$authenticated",
+                    "actions": ["create"],
+                    "fields": ["*"],
+                    "when": { "not": { "contains": ["ruled", { "const": "used" }] } }
+                },
+                "contractOwnerDeletes": {
+                    "roles": "$contractOwner",
+                    "actions": ["delete"],
+                    "when": { "not": { "contains": ["ruled", { "const": "pins" }] } }
+                }
+            },
+            "required": ["ruled"],
+            "additionalProperties": false
+        }
+    }));
+    let latest = PlatformVersion::latest();
+    for (name, exact) in [("reply", true), ("report", false), ("pass", false)] {
+        let cost = document_type_create_cost(
+            &contract,
+            contract.document_type_for_name(name).expect("the type"),
+            &BTreeMap::from([(
+                "ruled".to_string(),
+                FieldChoice {
+                    length: Some(60),
+                    ..Default::default()
+                },
+            )]),
+            &CostAssumptions::new(latest),
+            latest,
+        )
+        .expect("document create quote");
+        let lists = cost
+            .processing
+            .iter()
+            .find(|part| part.code == "ruleLists")
+            .unwrap_or_else(|| panic!("{name}: the lists"));
+        assert_eq!(lists.credits.new_values, 60 * 100, "{name}");
+        assert_eq!(lists.exact, exact, "{name}");
+    }
 }
 
 /// A create pays for matching its texts against patterns from protocol version 16, whether

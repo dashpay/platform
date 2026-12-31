@@ -400,6 +400,10 @@ fn contained_elements<'a>(data: &'a Value, array: &'a str) -> &'a [Value] {
 /// type's `retractedWhen`. Versioned with the counts of the rules a write is
 /// judged against (`DocumentTypeV0Methods::property_constraint_list_reads`):
 /// 0 wherever no write is charged for them, at every protocol version before 16.
+///
+/// Every element of an array counts, however many it holds: a `retractedWhen` is
+/// judged before the schema of the document it reads is checked, so the array
+/// may hold more than a typed array may.
 pub fn condition_list_reads(
     condition: &PropertyConstraint,
     data: &Value,
@@ -413,12 +417,38 @@ pub fn condition_list_reads(
         .property_constraint_list_reads
     {
         None => Ok(0),
-        Some(0) => Ok(condition.list_elements_read(
-            data,
-            u64::from(platform_version.system_limits.max_typed_array_items),
-        )),
+        Some(0) => Ok(condition.list_elements_read(data, u64::MAX)),
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "condition_list_reads".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// The most list elements judging `condition` may look through on a document
+/// that is stored or passed its schema check, whatever it holds: for every
+/// `contains`, the most elements a typed array may hold
+/// (`SystemLimits::max_typed_array_items`). What check tx reserves for a
+/// condition judged on state it does not read. Versioned with
+/// [`condition_list_reads`], and 0 wherever that is.
+pub fn most_condition_list_reads(
+    condition: &PropertyConstraint,
+    platform_version: &PlatformVersion,
+) -> Result<u64, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .methods
+        .property_constraint_list_reads
+    {
+        None => Ok(0),
+        Some(0) => Ok(condition.contains_count().saturating_mul(u64::from(
+            platform_version.system_limits.max_typed_array_items,
+        ))),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "most_condition_list_reads".to_string(),
             known_versions: vec![0],
             received: version,
         }),
@@ -2377,11 +2407,12 @@ impl PropertyConstraint {
     /// does. What a document write is charged for
     /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`).
     ///
-    /// An array counts at most `most_in_a_list` elements, the most a typed array
-    /// may hold (`SystemLimits::max_typed_array_items`): a write is charged
-    /// before its schema is checked, and a longer array is refused by that
-    /// check, so no rule looks through it. For a document that passed the check
-    /// or is stored, no array is longer and the count is exact.
+    /// An array counts at most `most_in_a_list` elements. Where a write is
+    /// charged before its schema is checked and the rule judged after it, that
+    /// is the most a typed array may hold
+    /// (`SystemLimits::max_typed_array_items`): a longer array is refused by the
+    /// check, so the rule never looks through it. Where the rule is judged
+    /// without that check before it, every element has to count (`u64::MAX`).
     pub fn list_elements_read(&self, data: &Value, most_in_a_list: u64) -> u64 {
         let mut elements = 0u64;
         self.visit_contained_arrays(&mut |array| {
@@ -2404,6 +2435,16 @@ impl PropertyConstraint {
     /// ([`Self::list_elements_read`]).
     pub fn looks_through_a_list(&self) -> bool {
         self.contains_count() > 0
+    }
+
+    /// Whether a `contains` of the rule looks through a list of a document a
+    /// reference of the type points at.
+    pub fn looks_through_a_referenced_list(&self) -> bool {
+        let mut referenced = false;
+        self.visit_contained_arrays(&mut |array| {
+            referenced |= array.starts_with(REFERENCED_DOCUMENT_PREFIX);
+        });
+        referenced
     }
 
     /// Visits the array each `contains` of the rule looks in, by its dotted

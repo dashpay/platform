@@ -4,12 +4,13 @@ use crate::data_contract::document_type::permissions::{
     PermissionRule, PermissionSubject, PriceEffect, SubjectResolver, TotalsMoment,
 };
 use crate::data_contract::document_type::property_constraints::{
-    data_with_stored_properties, DocumentSystemValues, PropertyConstraint, StoredSystemValues,
-    StoredVersion, STORED_DOCUMENT_KEY,
+    condition_list_reads, data_with_stored_properties, DocumentSystemValues, PropertyConstraint,
+    StoredSystemValues, StoredVersion, STORED_DOCUMENT_KEY,
 };
 use crate::document::{property_names, Document, DocumentV0Getters};
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
+use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Who the decision judges and what a rule's `when` reads, for one of its passes.
@@ -29,6 +30,7 @@ impl DocumentPermissions {
         &self,
         request: &AuthorizationRequest<'_>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<AuthorizationDecision, R::Error>
     where
         R: SubjectResolver,
@@ -62,7 +64,7 @@ impl DocumentPermissions {
                 .change_set
                 .is_some_and(|change_set| change_set.moderator_fields_only)
         {
-            let price = self.price_effect_v0(request, &mut roles, resolver)?;
+            let price = self.price_effect_v0(request, &mut roles, resolver, platform_version)?;
             return Ok(AuthorizationDecision::ModeratorFieldsOnly { price });
         }
         let judged = Judged {
@@ -83,10 +85,10 @@ impl DocumentPermissions {
             Ok(candidates) => candidates,
             Err(refusal) => return Ok(AuthorizationDecision::Refused(refusal)),
         };
-        match self.first_permitting(&candidates, &judged, &mut roles, resolver)? {
+        match self.first_permitting(&candidates, &judged, &mut roles, resolver, platform_version)? {
             Some(rule) => {
                 let price = if request.action == DocumentAction::Replace {
-                    self.price_effect_v0(request, &mut roles, resolver)?
+                    self.price_effect_v0(request, &mut roles, resolver, platform_version)?
                 } else {
                     PriceEffect::NotListed
                 };
@@ -176,6 +178,7 @@ impl DocumentPermissions {
         judged: &Judged<'_>,
         roles: &mut BTreeMap<String, bool>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<Option<&'r String>, R::Error>
     where
         R: SubjectResolver,
@@ -193,7 +196,7 @@ impl DocumentPermissions {
                 PermissionSubject::Role(_) => false,
             });
             named_in_the_first_pass.push(named);
-            if named && when_holds(name, rule, judged, resolver)? {
+            if named && when_holds(name, rule, judged, resolver, platform_version)? {
                 return Ok(Some(name));
             }
         }
@@ -208,7 +211,7 @@ impl DocumentPermissions {
                     break;
                 }
             }
-            if held && when_holds(name, rule, judged, resolver)? {
+            if held && when_holds(name, rule, judged, resolver, platform_version)? {
                 return Ok(Some(name));
             }
         }
@@ -259,6 +262,7 @@ impl DocumentPermissions {
         request: &AuthorizationRequest<'_>,
         roles: &mut BTreeMap<String, bool>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<PriceEffect, R::Error>
     where
         R: SubjectResolver,
@@ -305,7 +309,7 @@ impl DocumentPermissions {
             moment: TotalsMoment::BeforeTheReplace,
         };
         Ok(
-            match self.first_permitting(&candidates, &judged, roles, resolver)? {
+            match self.first_permitting(&candidates, &judged, roles, resolver, platform_version)? {
                 Some(_) => PriceEffect::Dropped,
                 None => PriceEffect::Kept,
             },
@@ -375,9 +379,11 @@ fn when_holds<R>(
     rule: &PermissionRule,
     judged: &Judged<'_>,
     resolver: &mut R,
+    platform_version: &PlatformVersion,
 ) -> Result<bool, R::Error>
 where
     R: SubjectResolver,
+    R::Error: From<ProtocolError>,
 {
     let Some(when) = &rule.when else {
         return Ok(true);
@@ -394,9 +400,7 @@ where
     if !reads_every_input(when, judged.data, &system) {
         return Ok(false);
     }
-    // The acted-on document is stored or passed its schema check: no list of it is longer
-    // than its type allows, so every element counts
-    resolver.list_elements_read(when.list_elements_read(judged.data, u64::MAX))?;
+    resolver.list_elements_read(condition_list_reads(when, judged.data, platform_version)?)?;
     Ok(when.holds(judged.data, &system).unwrap_or(false))
 }
 
