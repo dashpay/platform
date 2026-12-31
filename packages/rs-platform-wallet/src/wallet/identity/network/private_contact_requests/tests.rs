@@ -10740,6 +10740,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
                 no_payment,
             )
             .await
+            .map(reply_paid_from_the_pool)
         }
     });
     let first = async {
@@ -10757,7 +10758,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
     };
     let (second, first) = tokio::join!(second, first);
     let first = first.unwrap();
-    let second = second.unwrap();
+    let second = second.unwrap().value;
     assert_eq!(
         second.contact.outgoing_request,
         first.contact.outgoing_request
@@ -15255,6 +15256,55 @@ async fn should_say_a_public_request_found_on_platform_was_adopted_from_an_earli
     assert_matches!(&settled.value, ContactRequestOutcome::AlreadySent(sent)
         if sent.account_reference == reference);
     assert_eq!(settled.evidence, adopted_request_evidence());
+}
+
+/// A first request to a contact who has one from another device: the read of the sender's
+/// requests that the send starts with finds it on Platform, and the send says that it was adopted
+/// from there. The next send reads nothing new and answers from the wallet's record, with no step.
+#[tokio::test]
+async fn should_say_a_request_its_own_read_of_the_senders_requests_found_was_adopted() {
+    use dash_sdk::drive::query::{WhereClause, WhereOperator};
+
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let reference = 7 | (2 << 28);
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    expect_sent_requests(
+        &wallet,
+        &alice,
+        vec![sent_request_document(&alice, &bob, reference)],
+    )
+    .await;
+    // The second call reads again from ten minutes before the one it knows, and finds nothing
+    let mut later = sent_requests_query(&alice);
+    later.where_clauses.push(WhereClause {
+        field: "$createdAt".to_string(),
+        operator: WhereOperator::GreaterThan,
+        value: Value::U64(BLOCK_TIME_MS - 600_000),
+    });
+    (*wallet.identity().core.sdk)
+        .clone()
+        .mock()
+        .expect_fetch_many::<Identifier, Document, _, Documents>(later, Some(Documents::new()))
+        .await
+        .unwrap();
+    let view = wallet.test_dashpay();
+    let first = ContactRequestIntent::First;
+
+    let read_now = view
+        .send_public_with_evidence(&alice, &bob, first, &alice_signer, &alice_crypto)
+        .await
+        .unwrap();
+    assert_matches!(&read_now.value, ContactRequestOutcome::AlreadySent(sent)
+        if sent.account_reference == reference);
+    assert_eq!(read_now.evidence, adopted_request_evidence());
+
+    let tracked = view
+        .send_public_with_evidence(&alice, &bob, first, &alice_signer, &alice_crypto)
+        .await
+        .unwrap();
+    assert_matches!(&tracked.value, ContactRequestOutcome::AlreadySent(sent)
+        if sent.account_reference == reference);
+    assert_eq!(tracked.evidence, WriteEvidence::none());
 }
 
 /// A send answered from what the wallet tracks as sent holds no result of a wait, and its

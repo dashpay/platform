@@ -656,12 +656,15 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// A claim is one state transition, the identity create the voucher pays for, `identity_create`,
-/// and the evidence is what the SDK's claim returned for it: what the wait established, for the
-/// submission that created the identity. Where the SDK adopted a claim that had landed earlier
-/// (Platform refused this one because the voucher is spent, and the identity at the
-/// invitation's id carries exactly the keys submitted), the step holds the result of a proved
-/// read of that identity instead: the read's metadata, no receipt and no state before a block.
+/// A claim is one state transition, the identity create the voucher pays for, `identity_create`.
+/// Where a submission of this call created the identity, the evidence is what the wait for it
+/// established. Where the wallet adopted a claim that had landed already (Platform refused this
+/// one because the voucher is spent, and a proved read found, at the invitation's id, an
+/// identity carrying exactly the keys submitted), nothing was waited for, and the step carries
+/// the reason instead: `earlier_result_adopted` where this call's one submission was refused
+/// outright, and `proved_by_later_read` where the refusal came after a submission of this call
+/// whose result is not known. Either read shows that such an identity exists, and not which
+/// state transition created it.
 ///
 /// # Safety
 /// - As for the plain form.

@@ -252,10 +252,10 @@ mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
 pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
-#[cfg(feature = "shielded")]
-pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::{reply_paid_from_the_pool, ReplyOutcome};
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,

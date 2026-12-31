@@ -122,9 +122,9 @@ use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
-        dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment, KeyExchangeRequestClaim, KeyExchangeRequestVerdict,
-        KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+        dashpay_contract, reply_paid_from_the_pool, restore_journaled_private_payments,
+        seed_verified_key_ids, JournaledPrivatePayment, KeyExchangeRequestClaim,
+        KeyExchangeRequestVerdict, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
         PrivateContactRequestV2Source, ReplyOutcome, RequestAskedFor, RequestEvidence,
         RequestPlace, SavedKeyExchangeRequest, POST_SEND_READ_BACK_ATTEMPTS,
         POST_SEND_READ_BACK_RETRY_DELAY,

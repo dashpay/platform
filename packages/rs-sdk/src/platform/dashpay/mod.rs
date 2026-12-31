@@ -30,8 +30,9 @@ pub use contact_request::{
 pub use contact_request_queries::{ContactRequestDocuments, ResumableContactRequests};
 pub use invitation::{
     encode_invitation_uri, parse_invitation_uri, voucher_credit_output, voucher_output_index,
-    wif_network_matches, InvitationClaimStatus, InvitationError, InviterInfo, ParsedInvitation,
-    PreparedInvitationClaim, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    wif_network_matches, AdoptedInvitationClaim, InvitationClaimStatus, InvitationClaimed,
+    InvitationError, InviterInfo, ParsedInvitation, PreparedInvitationClaim, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 pub use private_contact_request::{
     contact_request_key_bounds_are_valid, private_contact_request_identities,

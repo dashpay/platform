@@ -936,7 +936,8 @@ async fn should_stop_waiting_for_a_refresh_that_hangs() {
 #[tokio::test]
 async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
     use crate::write_evidence::test_waits::full_wait;
-    use crate::write_evidence::{WriteEvidence, WriteStep};
+    use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
+    use dash_sdk::platform::dashpay::{AdoptedInvitationClaim, InvitationClaimed};
 
     let (iw, id, _backend) = fixture(None).await;
     let dashpay = iw.dashpay();
@@ -988,7 +989,7 @@ async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
         ),
         (
             WriteStep::IdentityCreate,
-            iw.record_claimed_identity(1, full_wait(claimed))
+            iw.record_claimed_identity(1, InvitationClaimed::Created(full_wait(claimed.clone())))
                 .await
                 .evidence,
         ),
@@ -1000,6 +1001,31 @@ async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
             evidence,
             WriteEvidence::waited(step, full_wait(())),
             "{step:?}: one transition, and nothing beside its wait"
+        );
+    }
+
+    // A claim the SDK adopted from a read was not waited for: its step says why, and holds no
+    // wait. Refused outright it was an earlier call's; refused after a submission of this call
+    // whose result is not known, the read is what showed it.
+    for (own_submission_may_have_landed, reason) in [
+        (false, AbsentWait::EarlierResultAdopted),
+        (true, AbsentWait::ProvedByLaterRead),
+    ] {
+        let adopted = iw
+            .record_claimed_identity(
+                2,
+                InvitationClaimed::Adopted(AdoptedInvitationClaim {
+                    identity: claimed.clone(),
+                    metadata: document_proof_metadata(10),
+                    own_submission_may_have_landed,
+                }),
+            )
+            .await;
+        assert_eq!(adopted.value, claimed);
+        assert_eq!(adopted.evidence.wait_of(WriteStep::IdentityCreate), None);
+        assert_eq!(
+            adopted.evidence,
+            WriteEvidence::absent(WriteStep::IdentityCreate, reason)
         );
     }
 }
