@@ -8,9 +8,12 @@ import org.dashfoundation.dashsdk.identity.RegistrationKeySet
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
+import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchangeWithWaitResult
 import org.dashfoundation.dashsdk.wallet.latestContactRequests
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCode
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestFromCodeWithWaitResult
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequestWithWaitResult
 
 /**
  * The DashPay area's module, `DashSdkDashPay`: the codegen spec of
@@ -380,6 +383,30 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         args: ReadableMap?,
         promise: Promise,
     ) = calls.runPaying(promise) { onPaying ->
+        sendKeyExchangeRequest(managerId, walletId, args, onPaying, wantWaitResult = false)
+    }
+
+    /**
+     * [sendKeyExchangeContactRequest] with
+     * `PlatformWalletManager.sendKeyExchangeContactRequestWithWaitResult`: `WalletWriteResult`.
+     */
+    override fun sendKeyExchangeContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.runPaying(promise) { onPaying ->
+        sendKeyExchangeRequest(managerId, walletId, args, onPaying, wantWaitResult = true)
+    }
+
+    /** `sendKeyExchangeContactRequest`, or its `...WithWaitResult` form. */
+    private suspend fun ModuleCalls.sendKeyExchangeRequest(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        onPaying: () -> Unit,
+        wantWaitResult: Boolean,
+    ): Any? {
         val request = Args.of(args, "args")
         val account = request.count("account")
         val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
@@ -387,7 +414,21 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         val intent = DashPayMarshal.keyExchangeRequestIntent(request.string("intent"), "args.intent")
         val label = request.optString("accountLabel")
         val wallet = walletIdBytes(walletId)
-        val sent = entry(managerId).manager.sendKeyExchangeContactRequest(
+        if (!wantWaitResult) {
+            val sent = entry(managerId).manager.sendKeyExchangeContactRequest(
+                walletId = wallet,
+                senderIdentityId = sender,
+                recipientIdentityId = recipient,
+                intent = intent,
+                accountLabel = label,
+                account = account,
+                onPaying = onPaying,
+            )
+            return takingPaidResult(sent, ::logFailure) {
+                DashPayMarshal.keyExchangeRequestOutcome(it.outcome)
+            }
+        }
+        val written = entry(managerId).manager.sendKeyExchangeContactRequestWithWaitResult(
             walletId = wallet,
             senderIdentityId = sender,
             recipientIdentityId = recipient,
@@ -396,8 +437,13 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             account = account,
             onPaying = onPaying,
         )
-        takingPaidResult(sent, ::logFailure) {
-            DashPayMarshal.keyExchangeRequestOutcome(it.outcome)
+        return takingPaidResult(written.value, ::logFailure) {
+            map(
+                BatchMarshal.walletWriteResult(
+                    DashPayMarshal.keyExchangeRequestOutcome(it.outcome),
+                    written.evidence,
+                ),
+            )
         }
     }
 
@@ -412,13 +458,53 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         args: ReadableMap?,
         promise: Promise,
     ) = calls.runPaying(promise) { onPaying ->
+        sendKeyExchangeRequestFromCode(managerId, walletId, args, onPaying, wantWaitResult = false)
+    }
+
+    /**
+     * [sendKeyExchangeContactRequestFromCode] with
+     * `PlatformWalletManager.sendKeyExchangeContactRequestFromCodeWithWaitResult`: `WalletWriteResult`.
+     */
+    override fun sendKeyExchangeContactRequestFromCodeWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.runPaying(promise) { onPaying ->
+        sendKeyExchangeRequestFromCode(managerId, walletId, args, onPaying, wantWaitResult = true)
+    }
+
+    /** `sendKeyExchangeContactRequestFromCode`, or its `...WithWaitResult` form. */
+    private suspend fun ModuleCalls.sendKeyExchangeRequestFromCode(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        onPaying: () -> Unit,
+        wantWaitResult: Boolean,
+    ): Any? {
         val request = Args.of(args, "args")
         val account = request.count("account")
         val sender = request.hex("senderId", ByteLength.IDENTITY_ID)
         val recipient = request.hex("recipientId", ByteLength.IDENTITY_ID)
         val code = request.string("code")
         val wallet = walletIdBytes(walletId)
-        val sent = entry(managerId).manager.sendKeyExchangeContactRequestFromCode(
+        if (!wantWaitResult) {
+            val sent = entry(managerId).manager.sendKeyExchangeContactRequestFromCode(
+                walletId = wallet,
+                senderIdentityId = sender,
+                recipientIdentityId = recipient,
+                code = code,
+                account = account,
+                onPaying = onPaying,
+            )
+            return takingPaidResult(sent, ::logFailure) {
+                val hasProof = orNullReporting("Could not read the proof of a contact request", ::logFailure) {
+                    it.request.hasContactCodeProof()
+                }
+                map(DashPayMarshal.keyExchangeRequestFromCode(it.outcome, hasProof))
+            }
+        }
+        val written = entry(managerId).manager.sendKeyExchangeContactRequestFromCodeWithWaitResult(
             walletId = wallet,
             senderIdentityId = sender,
             recipientIdentityId = recipient,
@@ -426,11 +512,11 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             account = account,
             onPaying = onPaying,
         )
-        takingPaidResult(sent, ::logFailure) {
+        return takingPaidResult(written.value, ::logFailure) {
             val hasProof = orNullReporting("Could not read the proof of a contact request", ::logFailure) {
                 it.request.hasContactCodeProof()
             }
-            map(DashPayMarshal.keyExchangeRequestFromCode(it.outcome, hasProof))
+            map(BatchMarshal.walletWriteResult(DashPayMarshal.keyExchangeRequestFromCode(it.outcome, hasProof), written.evidence))
         }
     }
 
@@ -448,6 +534,40 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         account: Double?,
         promise: Promise,
     ) = calls.runPaying(promise) { onPaying ->
+        acceptThroughKeyExchange(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, onPaying, wantWaitResult = false,
+        )
+    }
+
+    /**
+     * [acceptContactRequestThroughKeyExchange] with
+     * `PlatformWalletManager.acceptContactRequestThroughKeyExchangeWithWaitResult`: the evidence
+     * alone (`WalletWriteEvidenceResult`), as the plain form resolves with nothing.
+     */
+    override fun acceptContactRequestThroughKeyExchangeWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        account: Double?,
+        promise: Promise,
+    ) = calls.runPaying(promise) { onPaying ->
+        acceptThroughKeyExchange(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, onPaying, wantWaitResult = true,
+        )
+    }
+
+    /** `acceptContactRequestThroughKeyExchange`, or its `...WithWaitResult` form. */
+    @Suppress("LongParameterList")
+    private suspend fun ModuleCalls.acceptThroughKeyExchange(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        account: Double?,
+        onPaying: () -> Unit,
+        wantWaitResult: Boolean,
+    ): Any? {
         val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val accountNumber = Marshal.count(account, "account")
@@ -457,14 +577,23 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
                 "sync contact requests first",
         )
-        payingWith(request, ::logFailure) {
-            val contact = entry.manager.acceptContactRequestThroughKeyExchange(
+        return payingWith(request, ::logFailure) {
+            if (!wantWaitResult) {
+                val contact = entry.manager.acceptContactRequestThroughKeyExchange(
+                    wallet.walletId,
+                    it,
+                    accountNumber,
+                    onPaying = onPaying,
+                )
+                return@payingWith takingPaidResult(contact, ::logFailure) { null }
+            }
+            val written = entry.manager.acceptContactRequestThroughKeyExchangeWithWaitResult(
                 wallet.walletId,
                 it,
                 accountNumber,
                 onPaying = onPaying,
             )
-            takingPaidResult(contact, ::logFailure) { null }
+            takingPaidResult(written.value, ::logFailure) { map(BatchMarshal.walletWriteEvidence(written.evidence)) }
         }
     }
 
@@ -516,6 +645,40 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         shieldedAddress: String?,
         promise: Promise,
     ) = calls.run(promise) {
+        acceptPrivate(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, shieldedAddress, wantWaitResult = false,
+        )
+    }
+
+    /**
+     * [acceptPrivateContactRequest] with
+     * `PlatformWalletManager.acceptPrivateContactRequestWithWaitResult`: `WalletWriteResult`.
+     */
+    override fun acceptPrivateContactRequestWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        account: Double?,
+        shieldedAddress: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        acceptPrivate(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, shieldedAddress, wantWaitResult = true,
+        )
+    }
+
+    /** `acceptPrivateContactRequest`, or its `...WithWaitResult` form. */
+    @Suppress("LongParameterList")
+    private suspend fun ModuleCalls.acceptPrivate(
+        managerId: String?,
+        walletId: String?,
+        ourIdentityId: String?,
+        senderIdentityId: String?,
+        account: Double?,
+        shieldedAddress: String?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val ours = identityIdBytes(ourIdentityId, "ourIdentityId")
         val sender = identityIdBytes(senderIdentityId, "senderIdentityId")
         val accountNumber = Marshal.count(account, "account")
@@ -526,10 +689,26 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             "The wallet holds no incoming contact request from senderIdentityId to ourIdentityId; " +
                 "sync contact requests first",
         )
-        request.use {
-            val accepted = entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber, choice)
-            takingPaidResult(accepted, ::logFailure) { result ->
-                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+        return request.use {
+            if (!wantWaitResult) {
+                val accepted = entry.manager.acceptPrivateContactRequest(wallet.walletId, it, accountNumber, choice)
+                return@use takingPaidResult(accepted, ::logFailure) { result ->
+                    map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+                }
+            }
+            val written = entry.manager.acceptPrivateContactRequestWithWaitResult(
+                wallet.walletId,
+                it,
+                accountNumber,
+                choice,
+            )
+            takingPaidResult(written.value, ::logFailure) { result ->
+                map(
+                    BatchMarshal.walletWriteResult(
+                        DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress),
+                        written.evidence,
+                    ),
+                )
             }
         }
     }

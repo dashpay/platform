@@ -124,8 +124,34 @@ data class WaitEvidence(
     val stateBeforeBlock: StateBeforeBlockVerification,
 )
 
-/** A typed write's value with the evidence of its wait, as Rust's `TypedWaitResult` returns it. */
-data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidence)
+/**
+ * What a typed write's `...WithWaitResult` call (the votes of [org.dashfoundation.dashsdk.Sdk])
+ * handed back of its evidence: the [WaitEvidence], or why there is none to read. Its two reasons
+ * are the wallet writes' own, [WalletWriteEvidenceResult.NotWritten] and
+ * [WalletWriteEvidenceResult.Unreadable], so both families of writes report a missing or broken
+ * evidence the same way; only the evidence differs (one wait here, a list of steps there).
+ *
+ * It never fails the write: the call's result code alone says that the write succeeded, and
+ * nothing about its evidence takes that back. Match it with all three cases (or an `else`):
+ *
+ * ```kotlin
+ * when (val evidence = sdk.decisionProposals.castVoteWithWaitResult(id, choice, proTxHash, key)) {
+ *     is WaitEvidenceResult.Available -> show(evidence.evidence)
+ *     WalletWriteEvidenceResult.NotWritten -> log("the vote went through; no evidence came back")
+ *     is WalletWriteEvidenceResult.Unreadable -> log("the vote went through; ${evidence.reason}")
+ * }
+ * ```
+ */
+sealed interface WaitEvidenceResult {
+    /** The evidence the call wrote. */
+    data class Available(val evidence: WaitEvidence) : WaitEvidenceResult
+}
+
+/**
+ * A typed write's value with the evidence of its wait, or why there is none, as Rust's
+ * `TypedWaitResult` returns it when the evidence reads.
+ */
+data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidenceResult)
 
 /**
  * The response metadata of a proof. The quorum signature binds its height,

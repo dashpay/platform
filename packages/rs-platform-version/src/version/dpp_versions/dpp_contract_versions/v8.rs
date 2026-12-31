@@ -129,6 +129,17 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   group of the fee schedule). A transition whose documents pass
 ///   `max_state_transition_pattern_match_fee` together is refused
 ///   (`DocumentPatternMatchFeeLimitExceededError`, 10436).
+/// - `methods.validate_document` 3 judges a document's `maxBytes`, `generatedFrom` and
+///   `propertyConstraints` once its schema check has passed, where it computed them before
+///   that check and reported them after it. Every document gets the same verdict and,
+///   refused, the same error; no array a rule reads then holds more than its `maxItems`.
+/// - `document_type_versions.methods.property_constraint_list_reads`, `Some(0)` rather than
+///   `None`: the list elements the `contains` conditions of the rules a write is judged
+///   against may look through are counted, and the write is charged for them
+///   (`rule_list_credits_per_element` in the `document_validation` group of the fee
+///   schedule): a rule of `propertyConstraints` or `deleteConstraints`, the `when` of an
+///   `immutable` entry or of a permission rule, and a `retractedWhen`, over a list of the
+///   document, of the version it replaces or of a document one of its references points at.
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -184,6 +195,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         methods: DocumentTypeMethodVersions {
             authorize_document_action: Some(0), // decides a document action under permissions
             fill_generated_properties: Some(1), // changed: holds what the platform writes into one document to `max_document_generated_bytes`
+            property_constraint_list_reads: Some(0), // a document write is charged for the list elements its rules look through
             ..CONTRACT_VERSIONS_V7.document_type_versions.methods
         },
         ..CONTRACT_VERSIONS_V7.document_type_versions

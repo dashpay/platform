@@ -2112,6 +2112,11 @@ extension SDK {
 
     /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingPrivateKey:)``
     /// with the evidence of its wait: what Rust verified about the vote.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
     public nonisolated func castContestedResourceVoteWithWaitResult(
         dataContractId: String,
         documentTypeName: String,
@@ -2120,7 +2125,7 @@ extension SDK {
         choice: ContestedResourceVoteChoice,
         proTxHash: Data,
         votingPrivateKey: Data
-    ) async throws -> WaitEvidence {
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await castContestedResourceVote(
             dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
             indexValues: indexValues, choice: choice, proTxHash: proTxHash,
@@ -2184,7 +2189,7 @@ extension SDK {
                 }
             }
             try Self.processVoidResult(result)
-            return try waitEvidence.read(waitEvidenceJSON)
+            return waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -2237,6 +2242,11 @@ extension SDK {
 
     /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)``
     /// with the evidence of its wait: what Rust verified about the vote.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
     public nonisolated func castContestedResourceVoteWithWaitResult(
         dataContractId: String,
         documentTypeName: String,
@@ -2246,7 +2256,7 @@ extension SDK {
         proTxHash: Data,
         votingAddress: Data,
         signer: KeychainSigner
-    ) async throws -> WaitEvidence {
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await castContestedResourceVote(
             dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
             indexValues: indexValues, choice: choice, proTxHash: proTxHash,
@@ -2317,7 +2327,7 @@ extension SDK {
             }
             // Keeps the Rust error code (e.g. InvalidParameter); no data on success.
             try DecisionProposalFFI.throwIfFailed(result)
-            return try waitEvidence.read(waitEvidenceJSON)
+            return waitEvidence.read(waitEvidenceJSON)
         }
     }
 

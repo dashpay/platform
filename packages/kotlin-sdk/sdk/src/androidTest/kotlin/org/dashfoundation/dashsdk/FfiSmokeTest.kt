@@ -4,6 +4,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.batch.TransitionPair
+import org.dashfoundation.dashsdk.batch.WaitEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.evidenceOrThrow
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
@@ -427,6 +430,27 @@ class FfiSmokeTest {
         assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
         assertFalse(failure.retryable)
         assertFalse("a handback failure carries no consensus code", failure.platformRefusal)
+    }
+
+    /**
+     * A typed write's evidence that is missing or unreadable, turned into a failure with
+     * [evidenceOrThrow], throws Rust's handback failure, as the votes' `...WithWaitResult` forms
+     * did before they returned a [WaitEvidenceResult]: possibly sent, not retryable, not
+     * Platform's refusal. No vote is sent; only the native library is needed.
+     */
+    @Test
+    fun evidenceOrThrowThrowsTheHandbackFailure() {
+        NativeLoader.ensureLoaded()
+        for (none in listOf<WaitEvidenceResult>(
+            WalletWriteEvidenceResult.NotWritten,
+            WalletWriteEvidenceResult.Unreadable("broken"),
+        )) {
+            val failure = assertThrows("$none", DashSdkError::class.java) { none.evidenceOrThrow() }
+            assertEquals("$none", PaymentDelivery.MAYBE_SENT, failure.delivery)
+            assertFalse("$none", failure.isRetryable)
+            assertFalse("$none", failure.isPlatformRefusal)
+            assertTrue("$none: ${failure.message}", failure.message.orEmpty().contains("wait evidence"))
+        }
     }
 
     /**

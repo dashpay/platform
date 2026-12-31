@@ -132,12 +132,12 @@ pub enum PendingOperationStatus {
     Unreadable,
 }
 
-/// The block result of an attempt that failed and paid for it.
+/// An attempt that failed in a block and paid for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailedAttempt {
-    /// The height of the block.
+    /// The height it is known to have failed by.
     pub height: u64,
-    /// The code of the error.
+    /// The code of the error, 0 while it is not known.
     pub code: u32,
 }
 

@@ -26,4 +26,8 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     value: { outcome: 'sent', missingShieldedAddress: null },
     evidence: written('dashpay_contact_request'),
   },
+  sendPrivateContactRequestWithWaitResult: {
+    value: { outcome: 'sent', missingShieldedAddress: null },
+    evidence: written('dashpay_private_contact_request'),
+  },
 };

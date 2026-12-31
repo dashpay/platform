@@ -278,11 +278,21 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  sendKeyExchangeContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   sendKeyExchangeContactRequestFromCode(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeKeyExchangeRequestFromCode>;
+  sendKeyExchangeContactRequestFromCodeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   acceptContactRequestThroughKeyExchange(
     managerId: string,
     walletId: string,
@@ -290,6 +300,13 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     account: number | null,
   ): Promise<void>;
+  acceptContactRequestThroughKeyExchangeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
   keyExchangeRequestPending(
     managerId: string,
     walletId: string,
@@ -311,6 +328,14 @@ export interface Spec extends TurboModule {
     account: number | null,
     shieldedAddress: string | null,
   ): Promise<NativeAcceptedContactRequest>;
+  acceptPrivateContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+    shieldedAddress: string | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
   acceptPublicContactRequest(
     managerId: string,
     walletId: string,

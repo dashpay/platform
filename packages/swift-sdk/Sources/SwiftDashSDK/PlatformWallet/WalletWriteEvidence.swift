@@ -75,26 +75,15 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     static func read(
         _ pointer: UnsafeMutablePointer<CChar>?
     ) -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
-        guard let pointer else { return .failure(.notWritten) }
-        do {
-            return .success(try decode(json: String(cString: pointer)))
-        } catch {
-            return .failure(.unreadable(String(describing: error)))
-        }
+        WaitEvidenceError.read(pointer, decode: decode(json:))
     }
 }
 
-/// Why a wallet write that succeeded hands out no ``WalletWriteEvidence``. The
-/// write's value stands either way: Rust reported success, and that is never
-/// taken back for its evidence.
-public enum WalletWriteEvidenceError: Error, Sendable, Equatable {
-    /// The call succeeded and wrote no evidence. Rust writes it for every
-    /// successful write, so this is a bug on the Rust side, which logs it.
-    case notWritten
-    /// The call succeeded and wrote evidence this SDK version cannot read: not
-    /// the object the contract describes. What did not read, and where.
-    case unreadable(String)
-}
+/// Why a wallet write that succeeded hands out no ``WalletWriteEvidence``:
+/// the same type, and the same two cases, as an SDK write's
+/// (``WaitEvidenceError``). The write's value stands either way: Rust reported
+/// success, and that is never taken back for its evidence.
+public typealias WalletWriteEvidenceError = WaitEvidenceError
 
 /// The evidence of one state transition of a wallet write (Rust's
 /// `platform_wallet::StepEvidence`).
@@ -577,6 +566,6 @@ extension WaitEvidenceRequest {
         let result = try passing(&json, call)
         try result.check()
         let value = try value()
-        return (value, try read(json))
+        return (value, read(json))
     }
 }

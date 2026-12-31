@@ -55,31 +55,66 @@ public struct WaitEvidence: Sendable, Equatable {
         try WaitEvidence(BatchJSONObject(BatchJSONValue(json: json), path: "wait_result"))
     }
 
-    /// Reads the evidence a successful `dash_sdk_*_with_wait_result` call
-    /// wrote to its output. The caller still owns `pointer` and frees it with
-    /// `dash_sdk_string_free`. A successful call always writes it, so a null
-    /// output is an answer this SDK cannot read.
-    static func read(_ pointer: UnsafeMutablePointer<CChar>?) throws -> WaitEvidence {
-        guard let pointer else {
-            throw SDKError.serializationError("the call succeeded but wrote no wait evidence")
-        }
+    /// The evidence a successful `dash_sdk_*_with_wait_result` call wrote to
+    /// its output, or why there is none to read
+    /// (``WaitEvidenceError/read(_:decode:)``). Never throws: the call's result
+    /// alone says that the write succeeded. The caller still owns `pointer`
+    /// and frees it with `dash_sdk_string_free`.
+    static func read(_ pointer: UnsafeMutablePointer<CChar>?) -> Result<WaitEvidence, WaitEvidenceError> {
+        WaitEvidenceError.read(pointer, decode: decode(json:))
+    }
+}
+
+/// Why a write that succeeded hands out no evidence of its wait: an SDK write
+/// (``TypedWaitResult``) or a wallet write (`WalletWriteResult`, whose name for
+/// this type is `WalletWriteEvidenceError`). The write's value stands either
+/// way: the call's result reported success, and that is never taken back for
+/// its evidence. Both cases are a fault of this SDK or of Rust, not of the
+/// write.
+public enum WaitEvidenceError: Error, Sendable, Equatable {
+    /// The call succeeded and wrote no evidence. Rust writes it for every
+    /// successful write, so this is a bug on the Rust side, which logs it.
+    case notWritten
+    /// The call succeeded and wrote evidence this SDK version cannot read: not
+    /// the object the contract describes. What did not read, and where.
+    case unreadable(String)
+
+    /// The one reader of the evidence a successful `*_with_wait_result` call
+    /// wrote to `pointer`, for SDK and wallet writes alike: `decode` of its
+    /// text, `.notWritten` for a null `pointer`, `.unreadable` with `decode`'s
+    /// error for text `decode` refuses. Never throws, so reading the evidence
+    /// cannot fail the write. `pointer` is not freed.
+    static func read<Evidence>(
+        _ pointer: UnsafeMutablePointer<CChar>?,
+        decode: (String) throws -> Evidence
+    ) -> Result<Evidence, WaitEvidenceError> {
+        guard let pointer else { return .failure(.notWritten) }
         do {
-            return try decode(json: String(cString: pointer))
+            return .success(try decode(String(cString: pointer)))
         } catch {
-            throw SDKError.serializationError("the wait evidence could not be read: \(error)")
+            return .failure(.unreadable(String(describing: error)))
         }
     }
 }
 
-/// A typed write's value with the evidence of its wait, as Rust's
-/// `TypedWaitResult` returns it. Each `...WithWaitResult` write returns one.
+/// A typed write's value with the evidence of its wait (Rust's
+/// `TypedWaitResult`). Each SDK `...WithWaitResult` write whose plain form
+/// returns a value returns one; one whose plain form returns nothing returns
+/// its `evidence` alone.
+///
+/// A returned result means the write succeeded, and `value` is what the plain
+/// form returns. The evidence is read apart from it: `.success` holds what
+/// Rust verified, and `.failure` says why there is none to read
+/// (``WaitEvidenceError``: not written, or unreadable with what did not read).
+/// The value stands either way, so a failure here is no reason to send the
+/// write again. A thrown error is the plain form's.
 public struct TypedWaitResult<Value> {
     /// What the write's plain form returns.
     public let value: Value
-    /// What Rust verified beside it.
-    public let evidence: WaitEvidence
+    /// What Rust verified beside it, or why the call handed out none.
+    public let evidence: Result<WaitEvidence, WaitEvidenceError>
 
-    public init(value: Value, evidence: WaitEvidence) {
+    public init(value: Value, evidence: Result<WaitEvidence, WaitEvidenceError>) {
         self.value = value
         self.evidence = evidence
     }

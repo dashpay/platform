@@ -301,11 +301,21 @@ fn compare(contracts: &[(String, DataContract)], per_type: usize, seed: u64) -> 
                 let as_values =
                     contract.validate_document_properties_v3(name, value.clone(), &system, latest);
                 let expected = format!("{through_json:?}");
-                assert_eq!(
-                    format!("{as_values:?}"),
-                    expected,
-                    "{origin} {name}: {value:?}"
-                );
+                match (&through_json, &as_values) {
+                    // The sequence through JSON judges the rules before the schema check, so
+                    // a rule with no verdict stops it on any document; generation 3 judges
+                    // them after it, and refuses a document the schema refuses instead. It
+                    // never accepts such a document
+                    (Err(_), Ok(refused)) => assert!(
+                        !refused.is_valid(),
+                        "{origin} {name}: accepted with no verdict through JSON: {value:?}"
+                    ),
+                    _ => assert_eq!(
+                        format!("{as_values:?}"),
+                        expected,
+                        "{origin} {name}: {value:?}"
+                    ),
+                }
                 compared.documents += 1;
                 match through_json {
                     Ok(result) if result.is_valid() => compared.accepted += 1,
@@ -323,7 +333,7 @@ fn compare(contracts: &[(String, DataContract)], per_type: usize, seed: u64) -> 
                         *compared.refused.entry(kind).or_default() += 1;
                     }
                     // A rule that reads a total consensus reads from state, which these
-                    // system values do not hold: no verdict either way, and the same none
+                    // system values do not hold: no verdict through JSON
                     Err(_) => {
                         *compared
                             .refused
