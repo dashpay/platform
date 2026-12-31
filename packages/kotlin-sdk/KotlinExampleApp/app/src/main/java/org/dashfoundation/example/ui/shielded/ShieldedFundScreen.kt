@@ -58,6 +58,8 @@ import org.dashfoundation.example.ui.funding.canFundIdentity
 import org.dashfoundation.example.ui.funding.parseOutPoint
 import org.dashfoundation.example.ui.funding.shortOutPointDisplay
 import org.dashfoundation.example.ui.funding.statusLabel
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldSection
+import org.dashfoundation.example.ui.wallet.rememberShieldedTransferHold
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -104,6 +106,11 @@ import java.util.UUID
  * are Rust's rules ([WalletDrainRules]). An unfinished Max is recovered
  * from the wallet screen ([UnfinishedWalletDrainsList]), not from here.
  *
+ * A shielded transfer of the wallet whose outcome is not known is shown first
+ * ([ShieldedTransferHoldSection]): the wallet refuses a shield that pays its
+ * recipient, with nothing built or sent, and the progress view reports that
+ * refusal as not sent. A shield to the wallet's own address goes through.
+ *
  * This is the resume path for `fundingTypeRaw == 5`
  * (AssetLockShieldedAddressTopUp) rows on the "Pending Platform Top Ups"
  * surface. Before it existed those rows had nowhere to go: the surface only
@@ -144,6 +151,10 @@ fun ShieldedFundScreen(
             runCatching { WalletDrainRules.startOffered(network) }.getOrDefault(false)
         }
         val isMax = !isResume && drainMax && maxOffered
+        // What holds the wallet after a shielded transfer that may have been
+        // sent, as the wallet says it: read on open, on resume and after a
+        // shielded sync.
+        val transferHold = rememberShieldedTransferHold(manager, walletId)
 
         // In resume mode, load the tracked lock so we can show its amount +
         // status. Keyed by `outPointHex` (primary key); a null result means
@@ -255,6 +266,11 @@ fun ShieldedFundScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                // The wallet refuses a shield for the recipient of a shielded
+                // transfer whose outcome is not known. First, so that it is
+                // seen before a recipient is typed.
+                ShieldedTransferHoldSection(transferHold, network, forPoolPayment = true)
+
                 FormSection(title = "Prover") {
                     LabeledContent(
                         "Halo 2 prover",

@@ -604,6 +604,34 @@ is what a shielded transfer of the whole account would deliver: plan it with
 `shieldedTransfer` to the wallet's own `shieldedDefaultAddress`. The read is
 local and is given the same 100 ms, with the same `ShieldedBalanceBusy`.
 
+### After a shielded transfer of unknown outcome
+
+A shielded transfer that may have been sent (`ShieldedSpendUnconfirmed`) holds
+its wallet, and the hold is the wallet's own: it reads it from the record it
+saved before sending. Keep no record of it in the app.
+
+- While it is on, the wallet refuses another shielded transfer, whoever it
+  pays, and a payment into the shielded pool (from Platform addresses, an
+  identity or a Core asset lock) that pays the same recipient. Both fail with
+  `DashSdkError.PlatformWallet.ShieldedTransferUnresolved` (code 133), with
+  nothing sent. A payment to an address of the wallet itself goes through.
+- Read it with `manager.shieldedTransferHold(walletId)`: each open transfer
+  with its account, history id, recipient, amount, fee and start time, as far
+  as the wallet knows them, and `unreadable` when a saved spend does not read
+  back. Read it when a screen opens, on resume, after every shielded sync and
+  after every send, and before a wallet is deleted.
+- It ends by the wallet's proof, by itself: a shielded sync sees the transfer
+  executed, or proves that it never can. It does not end by a balance, a
+  restart or the wallet's deletion: a wallet added again from its phrase is
+  still held.
+- The user can release it:
+  `manager.releaseShieldedTransferHold(walletId, accountIndex, activityId, acknowledgePossibleExecution = true)`,
+  and for a saved spend that does not read back
+  `manager.releaseUnreadableShieldedTransferHold(walletId, acknowledgePossibleExecution = true)`.
+  A release cancels nothing: the transfer may have executed, or may still, so
+  a payment made after it can pay twice. Ask the user to sync first, and pass
+  `true` only after they were told so.
+
 ## Tracked masternodes
 
 A tracked masternode is one the user follows without a wallet that owns it.
