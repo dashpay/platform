@@ -2520,10 +2520,8 @@ fn resume_typed_evidence_ffi_for(
     }
 }
 
-/// Where a funding export hands the evidence of its wait: nowhere (the
-/// export calls the plain C form), or into a Kotlin `waitResultOut` slot,
-/// read before anything is sent. Only the exports over typed recipients take
-/// a slot.
+/// Where a typed funding export hands the evidence of its wait: a Kotlin
+/// `waitResultOut` slot, read before anything is sent.
 struct FundingEvidence<'a, 'local> {
     wait_result_out: &'a JObjectArray<'local>,
     wanted: jboolean,
@@ -2547,41 +2545,53 @@ fn funding_evidence<'a, 'local>(
     }
 }
 
-/// The row format of a funding export's recipient BLOB.
+/// The row format of a funding export's recipient BLOB, and where its
+/// evidence goes. Only the typed rows can carry an evidence slot: the fixed
+/// rows name P2PKH addresses only and their exports call the plain C forms,
+/// so a fixed funding has no slot for the helpers to ignore.
 #[derive(Clone, Copy)]
-enum RecipientRows {
+enum RecipientRows<'a, 'local> {
     /// [`decode_funding_recipients`]: a type byte and a 20-byte hash per
     /// row, P2PKH only.
     Fixed,
     /// [`parse_destination_funding_rows`]: each address's storage bytes
-    /// with their length, any address type.
-    Typed,
+    /// with their length, any address type; with the export's
+    /// `waitResultOut`, or `None` for an export that hands out no evidence.
+    Typed(Option<&'a JObjectArray<'local>>),
 }
 
-/// A recipient BLOB decoded per its [`RecipientRows`] format.
-enum DecodedRecipients {
+/// A recipient BLOB decoded per its [`RecipientRows`] format; typed rows keep
+/// their evidence slot, read.
+enum DecodedRecipients<'a, 'local> {
     Fixed(Vec<platform_wallet_ffi::FundingAddressEntryFFI>),
-    Typed(Vec<DestinationFundingRow>),
+    Typed(
+        Vec<DestinationFundingRow>,
+        Option<FundingEvidence<'a, 'local>>,
+    ),
 }
 
-/// Decode `recipients_blob` as `rows` says; throws and returns `None` on a
-/// malformed BLOB.
-fn decode_recipients(
+/// Decode `recipients_blob` as `rows` says, reading a typed funding's
+/// evidence slot first; throws and returns `None` on a malformed BLOB or a
+/// slot that is not a single element. Runs before anything is sent.
+fn decode_recipients<'a, 'local>(
     env: &mut JNIEnv,
-    rows: RecipientRows,
+    rows: RecipientRows<'a, 'local>,
     recipients_blob: &JByteArray,
-) -> Option<DecodedRecipients> {
+) -> Option<DecodedRecipients<'a, 'local>> {
     match rows {
         RecipientRows::Fixed => {
             decode_funding_recipients(env, recipients_blob).map(DecodedRecipients::Fixed)
         }
-        RecipientRows::Typed => decode_rows(
-            env,
-            recipients_blob,
-            "recipients blob",
-            parse_destination_funding_rows,
-        )
-        .map(DecodedRecipients::Typed),
+        RecipientRows::Typed(wait_result_out) => {
+            let evidence = funding_evidence(env, wait_result_out).ok()?;
+            let rows = decode_rows(
+                env,
+                recipients_blob,
+                "recipients blob",
+                parse_destination_funding_rows,
+            )?;
+            Some(DecodedRecipients::Typed(rows, evidence))
+        }
     }
 }
 
@@ -2723,11 +2733,7 @@ fn fund_from_asset_lock(
     signer_handle: jlong,
     core_signer_handle: jlong,
     on_built: &JObject,
-    wait_result_out: Option<&JObjectArray>,
 ) -> jbyteArray {
-    let Ok(evidence) = funding_evidence(env, wait_result_out) else {
-        return ptr::null_mut();
-    };
     // Reject sign errors at the boundary — negatives would otherwise
     // bit-cast to huge unsigned values on the FFI call.
     if amount_duffs <= 0 {
@@ -2806,10 +2812,10 @@ fn fund_from_asset_lock(
                 )
             })
         }
-        DecodedRecipients::Typed(rows) => {
+        DecodedRecipients::Typed(rows, evidence) => {
             // Borrows `rows`, which outlive the blocking call below.
             let entries = funding_destinations(rows);
-            match &evidence {
+            match evidence {
                 None => {
                     let ffi = fund_typed_ffi_for(scope);
                     run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
@@ -2907,11 +2913,7 @@ fn resume_fund_from_asset_lock(
     recipients_blob: &JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
-    wait_result_out: Option<&JObjectArray>,
 ) -> jbyteArray {
-    let Ok(evidence) = funding_evidence(env, wait_result_out) else {
-        return ptr::null_mut();
-    };
     let Some(out_point) = read_out_point(env, out_point_txid, out_point_vout) else {
         return ptr::null_mut();
     };
@@ -2944,10 +2946,10 @@ fn resume_fund_from_asset_lock(
                 )
             })
         }
-        DecodedRecipients::Typed(rows) => {
+        DecodedRecipients::Typed(rows, evidence) => {
             // Borrows `rows`, which outlive the blocking call below.
             let entries = funding_destinations(rows);
-            match &evidence {
+            match evidence {
                 None => {
                     let ffi = resume_typed_ffi_for(scope);
                     run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
@@ -3042,7 +3044,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             signer_handle,
             core_signer_handle,
             &JObject::null(),
-            None,
         )
     })
 }
@@ -3078,7 +3079,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &recipients_blob,
             signer_handle,
             core_signer_handle,
-            None,
         )
     })
 }
@@ -3132,7 +3132,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             signer_handle,
             core_signer_handle,
             &on_asset_lock_built,
-            None,
         )
     })
 }
@@ -3167,7 +3166,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &recipients_blob,
             signer_handle,
             core_signer_handle,
-            None,
         )
     })
 }
@@ -3211,12 +3209,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             max_fee_duffs,
             account_index,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(Some(&wait_result_out)),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
             &JObject::null(),
-            Some(&wait_result_out),
         )
     })
 }
@@ -3248,11 +3245,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(Some(&wait_result_out)),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
-            Some(&wait_result_out),
         )
     })
 }
@@ -3287,12 +3283,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             max_fee_duffs,
             account_index,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(None),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
             &on_asset_lock_built,
-            None,
         )
     })
 }
@@ -3321,11 +3316,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(None),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
-            None,
         )
     })
 }
@@ -7273,6 +7267,43 @@ mod tests {
         );
         assert_eq!(
             resume_typed_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    /// The evidence forms of the two scopes have the same pointer type, so a swapped arm would
+    /// compile and fund under the other recipient rule: hold each scope to its own function.
+    #[test]
+    fn should_route_each_typed_fund_scope_to_its_own_evidence_ffi() {
+        let owned: FundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result;
+        let external: FundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer_typed_with_wait_result;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            fund_typed_evidence_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            fund_typed_evidence_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    /// [`should_route_each_typed_fund_scope_to_its_own_evidence_ffi`] for the resume.
+    #[test]
+    fn should_route_each_typed_resume_scope_to_its_own_evidence_ffi() {
+        let owned: ResumeFundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result;
+        let external: ResumeFundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed_with_wait_result;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            resume_typed_evidence_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            resume_typed_evidence_ffi_for(FundRecipientScope::External) as usize,
             external as usize
         );
     }

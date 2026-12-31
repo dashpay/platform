@@ -748,7 +748,7 @@ internal object WalletManagerNative {
 
     /**
      * [walletFundFromAssetLock] to recipients of any address type; binds
-     * `platform_address_wallet_fund_from_asset_lock_signer_typed`. The
+     * `platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result`. The
      * fixed-row siblings above name P2PKH addresses only, which protocol
      * version 16 no longer credits.
      *
@@ -776,7 +776,7 @@ internal object WalletManagerNative {
     /**
      * [walletResumeFundFromAssetLock] to recipients of any address type,
      * with the recipient blob of [walletFundFromAssetLockTyped]; binds
-     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result`.
      * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
      * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
@@ -840,7 +840,7 @@ internal object WalletManagerNative {
     /**
      * Resume an external Platform-address funding to the recipients its
      * tracked lock recorded, without naming them; binds
-     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`.
+     * `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer_with_wait_result`.
      * Same changeset blob return as [walletResumeFundFromAssetLock].
      * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
      * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
@@ -869,7 +869,7 @@ internal object WalletManagerNative {
     /**
      * Take back an external Platform-address funding that can no longer be
      * paid; binds
-     * `platform_address_wallet_refund_unpayable_external_funding_signer`.
+     * `platform_address_wallet_refund_unpayable_external_funding_signer_with_wait_result`.
      * [confirmedRecipientsBlob] is the recipient blob of
      * [walletFundFromAssetLockTyped]. Same changeset blob return as
      * [walletResumeFundFromAssetLock], which lists P2PKH addresses only and
