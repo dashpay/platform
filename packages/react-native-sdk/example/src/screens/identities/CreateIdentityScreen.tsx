@@ -345,7 +345,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="resumeIdentityWithAssetLockWithWaitResult"
-        note="The same resume with the fields above, returning the new identity's id with the evidence of its wait (absent, earlierResultAdopted, when an earlier attempt with this lock had registered the identity: this call took it in and sent nothing; absent, provedByLaterRead or effectProvedByLaterRead, when its wait returned nothing and a proved block holds its registration, or only an identity at the lock's id holds a key it signed)."
+        note="The same resume with the fields above, returning the new identity's id with the evidence of its wait (absent, earlierResultAdopted, when an earlier attempt with this lock had registered the identity: this call took it in and sent nothing; when its wait returned nothing, absent, provedByLaterRead, when a proved block holds its registration, or effectProvedByLaterRead, when only an identity at the lock's id holds a key it signed, or when it signed an open registration again, whose proved block can hold an earlier call's attempt)."
         run={() => {
           const at = under();
           const slot = requiredNumberArg(keySetIndex);
