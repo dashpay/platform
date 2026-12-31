@@ -13,9 +13,9 @@
  * with a `kind` string and every variant's fields optional. A method name is
  * unique across all the specs, and the function `voting.ts` exports for it
  * has the same name. A `...WithWaitResult` method resolves with a
- * `WaitEvidence` (a vote of `Sdk`) or a `WalletWriteResult` (a wallet write)
- * of `tokens.ts`; the second is a union codegen cannot declare, so both
- * results are an `UnsafeObject`.
+ * `WaitEvidenceResult` (a vote of `Sdk`) or a `WalletWriteResult` (a wallet
+ * write) of `tokens.ts`. Both hold tagged unions codegen cannot declare, so
+ * both results are an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
