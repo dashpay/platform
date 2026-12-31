@@ -459,7 +459,7 @@ fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutco
 /// has no step: this call sent nothing and holds no result of a wait. It does not say that
 /// nothing was sent, as the request is on Platform; whether a read of this call or an earlier
 /// one brought it into the wallet is not known where the wallet's record answers.
-fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
+pub(super) fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
         evidence: WriteEvidence::none(),

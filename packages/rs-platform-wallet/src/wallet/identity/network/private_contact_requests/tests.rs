@@ -49,8 +49,8 @@ use crate::wallet::shielded::{
     PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
     SubwalletId,
 };
-use crate::write_evidence::test_waits::full_wait;
-use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
+use crate::write_evidence::test_waits::{full_wait, waited_at};
+use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::EstablishedContact;
 use crate::{
     contact_code_kind, contact_code_username, ClassicalDashPayKeySlot, ContactCodeKind,
@@ -61,6 +61,7 @@ use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
     wallet::identity::network::contacts::RegisterExternalError,
 };
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
@@ -175,7 +176,7 @@ impl DashPayView<'_> {
     ) -> WalletResult<ContactRequest>
     where
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
+        Fut: Future<Output = WalletResult<WaitResult>> + Send,
     {
         self.send_private_contact_request(
             &from.id(),
@@ -189,7 +190,7 @@ impl DashPayView<'_> {
             pay,
         )
         .await
-        .map(ContactRequestOutcome::into_request)
+        .map(|sent| sent.value.into_request())
     }
 }
 
@@ -1471,9 +1472,9 @@ async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
         move |_: BinaryData, _: PaymentStarted| {
             let unresolved = last_marker(&persistence.stored.lock().unwrap(), &alice_id);
             marked.store(unresolved == Some(true), Ordering::SeqCst);
-            std::future::ready(Err::<ResponseMetadata, _>(
-                PlatformWalletError::InvalidParameter("no notes to pay with".to_string()),
-            ))
+            std::future::ready(Err::<WaitResult, _>(PlatformWalletError::InvalidParameter(
+                "no notes to pay with".to_string(),
+            )))
         }
     };
     let refused = alice_wallet
@@ -1569,7 +1570,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
             let marker = last_marker(&persistence.stored.lock().unwrap(), &alice_id);
             durable.store(marker == Some(true), Ordering::SeqCst);
             started.mark();
-            std::future::ready(Err::<ResponseMetadata, _>(
+            std::future::ready(Err::<WaitResult, _>(
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the process ends here".to_string(),
@@ -1623,7 +1624,7 @@ async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
     let view = alice_wallet.test_dashpay();
     let delivered = |_: BinaryData, started: PaymentStarted| {
         started.mark();
-        std::future::ready(Err::<ResponseMetadata, _>(
+        std::future::ready(Err::<WaitResult, _>(
             PlatformWalletError::ShieldedBroadcastMaybeDelivered("status: Unavailable".to_string()),
         ))
     };
@@ -1763,7 +1764,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                     0,
                 )
                 .await?;
-                Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
+                Err::<WaitResult, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the result wait timed out".to_string(),
                     refusal: None,
@@ -1915,7 +1916,7 @@ fn append_entry(
 ) -> impl FnOnce(
     BinaryData,
     PaymentStarted,
-) -> std::pin::Pin<Box<dyn Future<Output = WalletResult<ResponseMetadata>> + Send>>
+) -> std::pin::Pin<Box<dyn Future<Output = WalletResult<WaitResult>> + Send>>
        + Send {
     let wallet = Arc::clone(wallet);
     let kept = Arc::clone(kept);
@@ -1926,26 +1927,26 @@ fn append_entry(
             entries.push(entry.to_vec());
             publish(&wallet, start, entries).await;
             kept.lock().unwrap().push(entry);
-            Ok(ResponseMetadata {
+            Ok(waited_at(ResponseMetadata {
                 time_ms: BLOCK_TIME_MS,
                 ..Default::default()
-            })
+            }))
         })
     }
 }
 
 fn keep_entry(
     kept: &Arc<Mutex<Vec<BinaryData>>>,
-) -> impl FnOnce(BinaryData, PaymentStarted) -> std::future::Ready<WalletResult<ResponseMetadata>> + Send
+) -> impl FnOnce(BinaryData, PaymentStarted) -> std::future::Ready<WalletResult<WaitResult>> + Send
 {
     let kept = Arc::clone(kept);
     move |entry, started| {
         started.mark();
         kept.lock().unwrap().push(entry);
-        std::future::ready(Ok(ResponseMetadata {
+        std::future::ready(Ok(waited_at(ResponseMetadata {
             time_ms: BLOCK_TIME_MS,
             ..Default::default()
-        }))
+        })))
     }
 }
 
@@ -1990,7 +1991,8 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     drop(given);
     let ContactRequestOutcome::Sent {
         request: sent,
@@ -2099,7 +2101,8 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&bob_wallet, 1, vec![], &reply),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(accepted.missing_shielded_address, Some(NO_ADDRESS));
     let established = accepted.contact;
     assert_eq!(established.contact_identity_id, alice.id());
@@ -2204,7 +2207,8 @@ async fn should_accept_a_public_request_replying_in_kind() {
             keep_entry(&paid),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(established.contact.contact_identity_id, alice.id());
     // The reply was sent before, and this call knows nothing of it
     assert_eq!(established.missing_shielded_address, None);
@@ -3561,10 +3565,10 @@ async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replace
             manager.remove_wallet(&wallet_id).await.unwrap();
             let again = create_holding(manager, ALICE_PHRASE, alice).await;
             assert_eq!(again.wallet_id(), wallet_id);
-            Ok(ResponseMetadata {
+            Ok(waited_at(ResponseMetadata {
                 time_ms: BLOCK_TIME_MS,
                 ..Default::default()
-            })
+            }))
         }
     };
     let sent = first
@@ -4074,7 +4078,7 @@ impl DashPayView<'_> {
     ) -> WalletResult<ContactRequestOutcome>
     where
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
+        Fut: Future<Output = WalletResult<WaitResult>> + Send,
     {
         self.send_private_contact_request(
             &from.id(),
@@ -4088,6 +4092,7 @@ impl DashPayView<'_> {
             pay,
         )
         .await
+        .map(|sent| sent.value)
     }
 }
 
@@ -4651,7 +4656,8 @@ async fn should_send_and_accept_privately_without_an_address_that_is_not_wanted(
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_matches!(
         sent,
         ContactRequestOutcome::Sent {
@@ -4679,7 +4685,8 @@ async fn should_send_and_accept_privately_without_an_address_that_is_not_wanted(
             append_entry(&bob_wallet, 1, vec![], &reply),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(
         accepted.missing_shielded_address,
         Some(MissingShieldedAddress::NotWanted)
@@ -5745,11 +5752,11 @@ async fn send_paid_at_block(
             async move {
                 serve_store_after_payment(&wallet, entry.to_vec(), store(0)).await;
                 *paid.lock().unwrap() = Some(entry.to_vec());
-                Ok(ResponseMetadata {
+                Ok(waited_at(ResponseMetadata {
                     height: PAID_AT,
                     time_ms: BLOCK_TIME_MS,
                     ..Default::default()
-                })
+                }))
             }
         }
     };
@@ -6065,7 +6072,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
                     }
                     started.mark();
                     paid.lock().unwrap().push(entry);
-                    Ok(ResponseMetadata::default())
+                    Ok(waited_at(ResponseMetadata::default()))
                 }
             },
         )
@@ -6103,6 +6110,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         )
         .await
         .unwrap()
+        .value
         .into_request();
     assert_eq!(account_reference_version(v0.account_reference), 0);
     let v0_entry = kept.lock().unwrap().remove(0);
@@ -6111,7 +6119,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         move |entry: BinaryData, started: PaymentStarted| {
             started.mark();
             kept.lock().unwrap().push(entry);
-            std::future::ready(Err::<ResponseMetadata, _>(
+            std::future::ready(Err::<WaitResult, _>(
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the proof fetch timed out".to_string(),
@@ -6217,7 +6225,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
                     }
                     started.mark();
                     paid.lock().unwrap().push(entry);
-                    Ok(ResponseMetadata::default())
+                    Ok(waited_at(ResponseMetadata::default()))
                 }
             },
         )
@@ -6939,6 +6947,7 @@ async fn should_carry_the_derived_shielded_address_in_a_private_contact_request(
         )
         .await
         .unwrap()
+        .value
         .into_request();
     let entry = kept.lock().unwrap().remove(0).to_vec();
 
@@ -8047,7 +8056,8 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
             no_payment,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(adopted.contact.contact_identity_id, alice.id());
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed
@@ -8585,7 +8595,7 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
                 0,
             )
             .await?;
-            Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
+            Err::<WaitResult, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create from shielded pool",
                 reason: "the endpoint answered with a consensus verdict".to_string(),
                 refusal: None,
@@ -8666,7 +8676,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
                 0,
             )
             .await?;
-            Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
+            Err::<WaitResult, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create from shielded pool",
                 reason: "the result wait timed out".to_string(),
                 refusal: None,
@@ -8974,7 +8984,7 @@ impl ExpiryFixture {
                     anchor_height,
                 )
                 .await?;
-                Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
+                Err::<WaitResult, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create from shielded pool",
                     reason: "the result wait timed out".to_string(),
                     refusal: None,
@@ -9036,7 +9046,7 @@ impl ExpiryFixture {
     async fn send_again<F, Fut>(&self, pay: F) -> WalletResult<ContactRequest>
     where
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
+        Fut: Future<Output = WalletResult<WaitResult>> + Send,
     {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
@@ -9409,7 +9419,7 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
                             &signer,
                             &crypto,
                             |_: BinaryData, _: PaymentStarted| {
-                                std::future::ready(Err::<ResponseMetadata, _>(
+                                std::future::ready(Err::<WaitResult, _>(
                                     PlatformWalletError::ShieldedBroadcastFailed(
                                         "not paid in this test".to_string(),
                                     ),
@@ -10604,7 +10614,7 @@ async fn should_keep_a_pair_pending_once_its_payment_may_have_reached_the_networ
             if never_left {
                 started.note_never_delivered();
             }
-            std::future::ready(Err::<ResponseMetadata, _>(
+            std::future::ready(Err::<WaitResult, _>(
                 PlatformWalletError::ShieldedBroadcastFailed("rejected on its merits".to_string()),
             ))
         };
@@ -10682,7 +10692,7 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
             )
             .await?;
             std::future::pending::<()>().await;
-            Ok(ResponseMetadata::default())
+            Ok(waited_at(ResponseMetadata::default()))
         }
     };
     let exited = tokio::time::timeout(
@@ -10740,6 +10750,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
                 no_payment,
             )
             .await
+            .map(|replied| replied.value)
         }
     });
     let first = async {
@@ -10756,7 +10767,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
         accepted
     };
     let (second, first) = tokio::join!(second, first);
-    let first = first.unwrap();
+    let first = first.unwrap().value;
     let second = second.unwrap();
     assert_eq!(
         second.contact.outgoing_request,
@@ -10766,10 +10777,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
     assert!(!pending_to(&bob_wallet, BOB, &alice).await);
 }
 
-fn no_payment(
-    _: BinaryData,
-    _: PaymentStarted,
-) -> std::future::Ready<WalletResult<ResponseMetadata>> {
+fn no_payment(_: BinaryData, _: PaymentStarted) -> std::future::Ready<WalletResult<WaitResult>> {
     panic!("nothing is paid")
 }
 
@@ -10860,7 +10868,8 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
             no_payment,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(established.contact.contact_identity_id, alice.id());
     assert_eq!(established.contact.incoming_request, received);
     assert!(established.contact.outgoing_request.came_privately());
@@ -10932,7 +10941,8 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
             no_payment,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .value;
     assert_eq!(established.contact.contact_identity_id, alice.id());
     assert_eq!(established.contact.incoming_request, incoming);
     assert!(established.contact.outgoing_request.came_privately());
@@ -11056,7 +11066,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
                 0,
             )
             .await?;
-            Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
+            Err::<WaitResult, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create",
                 reason: "the result wait timed out".to_string(),
                 refusal: None,
@@ -11511,10 +11521,10 @@ async fn should_read_the_private_store_before_every_private_send() {
             let wallet = &alice_wallet;
             async move {
                 read_when_paid.store(store_read(wallet, ALICE).await, Ordering::SeqCst);
-                Ok(ResponseMetadata {
+                Ok(waited_at(ResponseMetadata {
                     time_ms: BLOCK_TIME_MS,
                     ..Default::default()
-                })
+                }))
             }
         },
     )
@@ -11580,9 +11590,7 @@ async fn should_refuse_a_request_once_every_rotation_version_is_used() {
             &bob,
             &alice_signer,
             &alice_crypto,
-            |_: BinaryData,
-             _: PaymentStarted|
-             -> std::future::Ready<WalletResult<ResponseMetadata>> {
+            |_: BinaryData, _: PaymentStarted| -> std::future::Ready<WalletResult<WaitResult>> {
                 panic!("a request that repeats the tracked one is not paid for")
             },
         )
@@ -13769,7 +13777,8 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
-        .await;
+        .await
+        .map(|sent| sent.value);
     assert!(refused(&private), "{private:?}");
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
     assert!(kept.lock().unwrap().is_empty());
@@ -13939,7 +13948,7 @@ async fn should_pay_for_a_private_contact_request_on_the_latest_dashpay() {
         let paid = Arc::clone(&paid);
         move |_entry: BinaryData, _started: PaymentStarted| {
             paid.store(true, Ordering::SeqCst);
-            std::future::ready(Ok(ResponseMetadata::default()))
+            std::future::ready(Ok(waited_at(ResponseMetadata::default())))
         }
     };
 
@@ -13994,7 +14003,7 @@ async fn should_refuse_a_private_contact_request_before_signing_or_paying_where_
             let paid = Arc::clone(&paid);
             move |_entry: BinaryData, _started: PaymentStarted| {
                 paid.store(true, Ordering::SeqCst);
-                std::future::ready(Ok(ResponseMetadata::default()))
+                std::future::ready(Ok(waited_at(ResponseMetadata::default())))
             }
         };
         let sent = alice_wallet
@@ -14073,7 +14082,7 @@ async fn should_read_the_closed_type_from_the_network_and_not_from_a_provider_le
     let private = alice_wallet
         .test_dashpay()
         .send_private(&alice, &bob, &signer, &alice_crypto, |_entry, _started| {
-            std::future::ready(Ok(ResponseMetadata::default()))
+            std::future::ready(Ok(waited_at(ResponseMetadata::default())))
         })
         .await;
     assert_closed_to_new_documents(&private, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);

@@ -33,7 +33,9 @@ use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
-use crate::write_evidence::{split_typed_wait, split_wait, WriteEvidence, WriteStep, Written};
+use crate::write_evidence::{
+    split_typed_wait, split_wait, WaitResult, WriteEvidence, WriteStep, Written,
+};
 use crate::AbsentWait;
 use crate::WalletResult;
 use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;

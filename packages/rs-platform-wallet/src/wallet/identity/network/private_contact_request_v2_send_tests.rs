@@ -34,6 +34,8 @@ use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{
     shielded_identity_account_index, NetworkShieldedCoordinator, ShieldedStore,
 };
+use crate::write_evidence::test_waits::{metadata, waited_at};
+use crate::write_evidence::Written;
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
     ContactRequest, EstablishedContact, KeyExchangeReadDisposition, KeyExchangeRequestIntent,
@@ -174,10 +176,10 @@ async fn bind_identity_account(
 }
 
 /// A payment step no send may reach.
-async fn nothing_paid(
+async fn nothing_paid<Settled>(
     _: Vec<PrivateDocumentEntriesTarget>,
     _: PaymentStarted,
-) -> Result<u64, PlatformWalletError> {
+) -> Result<Settled, PlatformWalletError> {
     panic!("nothing is paid for")
 }
 
@@ -439,7 +441,9 @@ impl Sender {
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
         let request = self.to(recipient, intent).await?;
-        self.send_admitted(chain, writes, request, pay).await
+        self.send_admitted(chain, writes, request, pay)
+            .await
+            .map(|sent| sent.value)
     }
 
     async fn send_admitted<Paid>(
@@ -448,10 +452,17 @@ impl Sender {
         writes: &LiveWrites<'_>,
         request: ContactRequestToSend<'_>,
         pay: impl FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
-    ) -> Result<KeyExchangeRequestOutcome, PlatformWalletError>
+    ) -> Result<Written<KeyExchangeRequestOutcome>, PlatformWalletError>
     where
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
+        // A test's payment says the block it settled at: the wait a real payment hands back is
+        // one of that block.
+        let pay = |targets, started| async move {
+            pay(targets, started)
+                .await
+                .map(|settled_at_height| waited_at(metadata(settled_at_height)))
+        };
         self.wallet
             .send_contact_request_through(
                 &self.coordinator,
@@ -565,11 +576,12 @@ impl Sender {
             .wallet
             .accept_sending(received, reply, &self.crypto, |reply| async {
                 let outcome = self.send_admitted(chain, &writes, reply, pay).await?;
-                let paid = matches!(outcome, KeyExchangeRequestOutcome::Sent(_));
+                let paid = matches!(outcome.value, KeyExchangeRequestOutcome::Sent(_));
                 replied.store(paid, Ordering::SeqCst);
                 Ok(outcome)
             })
-            .await?;
+            .await?
+            .value;
         Ok((contact, replied.into_inner()))
     }
 
@@ -4559,7 +4571,10 @@ async fn should_pay_beside_another_device_only_where_no_count_or_request_shows_i
             nothing_paid,
         );
         assert!(
-            matches!(found.await, Ok(KeyExchangeRequestOutcome::AlreadySent(_))),
+            matches!(
+                found.await.map(|sent| sent.value),
+                Ok(KeyExchangeRequestOutcome::AlreadySent(_))
+            ),
             "{shown:03b}"
         );
     }

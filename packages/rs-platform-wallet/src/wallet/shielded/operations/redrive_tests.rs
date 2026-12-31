@@ -1231,7 +1231,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             &selected,
             Some(&[commitment]),
             &started,
-            Err(failure(outcome)),
+            Err::<WaitResult, _>(failure(outcome)),
         )
         .await;
         assert!(settled.is_err(), "{outcome}: {settled:?}");
@@ -1350,7 +1350,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let started = PaymentStarted::default();
 
     let held = store.write().await;
-    let mut spend = Box::pin(private_document_create_from_pool_with_metadata(
+    let mut spend = Box::pin(private_document_create_from_pool_waited(
         &sdk,
         &store,
         None,
@@ -1533,7 +1533,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
 
     let paid = tokio::time::timeout(
         Duration::from_millis(500),
-        private_document_create_from_pool_with_metadata(
+        private_document_create_from_pool_waited(
             &sdk,
             &store,
             None,
@@ -4246,7 +4246,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                     "the row reaches the host, after its record, before the broadcast"
                 );
                 std::future::pending::<
-                    Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>,
+                    Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
                 >()
             },
         ));

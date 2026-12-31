@@ -272,6 +272,17 @@ pub enum WriteStep {
     DashPayProfileCreate,
     /// The replace of an identity's DashPay profile.
     DashPayProfileReplace,
+    /// The private document create, paid from the shielded pool, that appends a private DashPay
+    /// contact request: a request to an identity, or the reply that accepts its request.
+    DashPayPrivateContactRequest,
+    /// The private document create, paid from the shielded pool, that appends a DashPay contact
+    /// request through a key exchange, with the key exchange where the request starts one.
+    DashPayKeyExchangeContactRequest,
+    /// The private document create, paid from the shielded pool, that appends a key exchange.
+    KeyExchange,
+    /// The private document create, paid from the shielded pool, that appends an entry to a
+    /// contract's private document type.
+    PrivateDocumentCreate,
 }
 
 impl WriteStep {
@@ -336,6 +347,10 @@ impl WriteStep {
             Self::DashPayContactInfoReplace => "dashpay_contact_info_replace",
             Self::DashPayProfileCreate => "dashpay_profile_create",
             Self::DashPayProfileReplace => "dashpay_profile_replace",
+            Self::DashPayPrivateContactRequest => "dashpay_private_contact_request",
+            Self::DashPayKeyExchangeContactRequest => "dashpay_key_exchange_contact_request",
+            Self::KeyExchange => "key_exchange",
+            Self::PrivateDocumentCreate => "private_document_create",
         }
     }
 }
@@ -513,6 +528,10 @@ pub(crate) mod test_steps {
             WriteStep::DashPayContactInfoReplace,
             WriteStep::DashPayProfileCreate,
             WriteStep::DashPayProfileReplace,
+            WriteStep::DashPayPrivateContactRequest,
+            WriteStep::DashPayKeyExchangeContactRequest,
+            WriteStep::KeyExchange,
+            WriteStep::PrivateDocumentCreate,
         ];
         for step in &all {
             match step {
@@ -573,7 +592,11 @@ pub(crate) mod test_steps {
                 | WriteStep::DashPayContactInfoCreate
                 | WriteStep::DashPayContactInfoReplace
                 | WriteStep::DashPayProfileCreate
-                | WriteStep::DashPayProfileReplace => {}
+                | WriteStep::DashPayProfileReplace
+                | WriteStep::DashPayPrivateContactRequest
+                | WriteStep::DashPayKeyExchangeContactRequest
+                | WriteStep::KeyExchange
+                | WriteStep::PrivateDocumentCreate => {}
             }
         }
         all

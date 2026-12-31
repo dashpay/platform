@@ -100,10 +100,10 @@ use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 #[cfg(feature = "shielded")]
+use crate::write_evidence::WaitResult;
+#[cfg(feature = "shielded")]
 use crate::BlockTime;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
-#[cfg(feature = "shielded")]
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -130,7 +130,7 @@ use {
         POST_SEND_READ_BACK_RETRY_DELAY,
     },
     super::shielded::operations::{
-        discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
+        discharge_read_back_private_payments, private_document_create_from_pool_waited,
         token_pool_spend, token_purchase_from_pool_dispatched, PrivateDocumentAppend,
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
         TokenPoolSpendTarget,

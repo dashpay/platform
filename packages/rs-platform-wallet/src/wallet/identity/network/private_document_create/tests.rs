@@ -357,6 +357,7 @@ mod create {
                 UnreachableProver,
             )
             .await
+            .map(|created| created.value)
     }
 
     async fn records_nothing(

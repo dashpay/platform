@@ -16,6 +16,7 @@ use crate::wallet::identity::network::key_exchange_send::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeToSend, KeyExchangeWriteSource,
     KeyExchangeWriterCryptoProvider, KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
+use crate::write_evidence::test_waits::{metadata, waited_at};
 use crate::{BlockTime, PaymentDelivery};
 
 // Sending a contact request under an exchange, with the same parties, signer and bound wallet.
@@ -2676,7 +2677,7 @@ mod whole_send {
                     let paid = &paid;
                     async move {
                         paid.lock().await.push((bucket, entry));
-                        Ok(1_000)
+                        Ok(waited_at(metadata(1_000)))
                     }
                 },
             )
@@ -2685,7 +2686,7 @@ mod whole_send {
         let (bucket, entry) = paid.lock().await.pop().expect("the payment took the entry");
         assert_eq!(bucket, key_exchange_bucket(alice.row(), bob.column()));
         assert_eq!(entry.len(), KEY_EXCHANGE_ENTRY_LEN);
-        let KeyExchangeSendOutcome::NotYetProved(sent) = outcome else {
+        let KeyExchangeSendOutcome::NotYetProved(sent) = outcome.value else {
             panic!("the entry is not in its bucket yet: {outcome:?}");
         };
         assert_eq!(
@@ -2737,13 +2738,13 @@ mod whole_send {
                     let source = &source;
                     async move {
                         source.0.lock().await.append(bucket, entry);
-                        Ok(COUNTED_AT_HEIGHT + 1)
+                        Ok(waited_at(metadata(COUNTED_AT_HEIGHT + 1)))
                     }
                 },
             )
             .await
             .expect("paid for");
-        let KeyExchangeSendOutcome::Proved(to_carol_sent) = outcome else {
+        let KeyExchangeSendOutcome::Proved(to_carol_sent) = outcome.value else {
             panic!("the entry is in its bucket: {outcome:?}");
         };
         assert_eq!(
@@ -2870,7 +2871,7 @@ mod whole_send {
                 &crypto,
                 &source,
                 &to_carol,
-                |_, _| async { Ok(COUNTED_AT_HEIGHT + 1) },
+                |_, _| async { Ok(waited_at(metadata(COUNTED_AT_HEIGHT + 1))) },
             )
             .await
             .expect("paid for");

@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
+use dash_sdk::platform::transition::broadcast::StateBeforeBlockVerification;
 use dpp::{
     shielded::SerializedAction,
     state_transition::private_document_create_from_shielded_pool_transition::{
@@ -178,6 +179,20 @@ fn snapshot(inputs: &[[u8; 32]]) -> (StateTransitionProofResult, ResponseMetadat
     )
 }
 
+/// [`snapshot`] as a wait hands it in: the proof shows the state the spend affected, and the
+/// wait established nothing else.
+fn waited_snapshot(inputs: &[[u8; 32]]) -> TypedWaitResult<StateTransitionProofResult> {
+    let (value, metadata) = snapshot(inputs);
+    TypedWaitResult {
+        value,
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata,
+        receipt: None,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
+}
+
 #[tokio::test]
 async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_proved_it_failed() {
     let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -209,7 +224,7 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
             scan_a_competing_spend(&store, &subwallets, inputs[0]).await;
             assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
             assert_eq!(unspent(&store, id).await, vec![inputs[1]]);
-            Ok(snapshot(&inputs))
+            Ok(waited_snapshot(&inputs))
         },
     )
     .await;
