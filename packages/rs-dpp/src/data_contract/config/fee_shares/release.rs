@@ -27,6 +27,17 @@ impl FeeShareReleaseRule {
         }
     }
 
+    /// The times the rule names, each with its key in the declaration.
+    pub(super) fn times(&self) -> [(&'static str, TimestampMillis); 3] {
+        match self {
+            FeeShareReleaseRule::Gradual(gradual) => [
+                ("start", gradual.start),
+                ("firstRelease", gradual.first_release),
+                ("end", gradual.end),
+            ],
+        }
+    }
+
     /// Why the rule is refused, `None` for one that is well formed.
     pub(super) fn validation_error(&self) -> Option<String> {
         match self {

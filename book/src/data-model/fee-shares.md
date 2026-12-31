@@ -87,12 +87,13 @@ The rules a declaration must keep:
 - There are 1 to 64 allocations, each of at least one share, and no identity appears twice.
 - The allocations add up to `total` exactly. Every share has a holder from the start.
 - A release rule has `start <= firstRelease <= end`.
+- Every time (`lockedUntil`, `start`, `firstRelease` and `end`) is from 1,000,000,000,000 (9 September 2001) to 9,999,999,999,999 (20 November 2286).
 
 A declaration that breaks one of them is refused without a fee (`InvalidContractFeeSharesError`, 10906). Its message says which rule. Every identity an allocation names must exist, or the block refuses the contract with a fee (`ContractFeeShareIdentityNotFoundError`, 41125). The owner signed the transition and is not looked up.
 
 A client library that reads a declaration from JSON refuses a key it does not know. A misspelled `lockedUntil` or `release` therefore cannot leave the contract without its lock.
 
-**Every time is in milliseconds, and no rule checks that a time is sensible.** A time written in seconds lies in January 1970, so it locks nothing. A time far in the future locks the shares until then. Neither can be corrected afterwards, so check `lockedUntil`, `start`, `firstRelease` and `end` before registering.
+**Every time is in milliseconds.** The range above is there to catch another unit: a time of today written in seconds, microseconds or nanoseconds lies outside it, and the declaration is refused. It does not catch a wrong date. A lock in the past locks nothing, and one in the wrong year locks the shares until then. Neither can be corrected afterwards, so check the four times before registering.
 
 **A declaration is made once and never changed.** A contract declares its fee shares when it is created, or one update adds them to a contract that has none. After that every update has to carry the same declaration, written the same way: the same allocations in another order count as a change. An update that changes or removes it is refused with a fee (`DataContractConfigUpdateError`, 40002). Nothing creates or destroys a share later, so no holder is ever diluted.
 
@@ -434,6 +435,7 @@ A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
 |---|---|---|
 | Shares of a contract | 1,000,000 | `total`, and the `shares` of a transfer, an offer and a purchase (`SystemLimits::max_contract_fee_shares`) |
 | Allocations of a declaration | 64 | `allocations` (`SystemLimits::max_contract_fee_share_allocations`) |
+| A time of a declaration, in milliseconds | 1,000,000,000,000 to 9,999,999,999,999 | `lockedUntil`, `start`, `firstRelease`, `end` (`SystemLimits::min_contract_fee_share_time_ms`, `max_contract_fee_share_time_ms`) |
 | Offers of one identity per contract | 1 | a new offer replaces the old one |
 | Price per share | at least 1 credit | `pricePerShare` |
 | Price of a whole offer, and an agreed total | at most 9,223,372,036,854,775,807 credits | `shares * pricePerShare`, `totalAgreedPrice` |
