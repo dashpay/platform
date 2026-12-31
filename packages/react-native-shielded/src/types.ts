@@ -53,6 +53,27 @@ export interface SpendSuccess {
   toAddress: string;
 }
 
+/** A shielded transfer whose outcome is not known. A field the wallet cannot read is absent. */
+export interface UnresolvedTransfer {
+  account: number;
+  /** The id the history lists the transfer under. */
+  txid: string;
+  toAddress?: string;
+  amountCredits?: string;
+  feeCredits?: string;
+  startedAtSeconds?: number;
+}
+
+/**
+ * What holds the wallet's transfers. While `transfers` is not empty or `unreadable` is true,
+ * `createTransfer` rejects with `NOT_SENT`.
+ */
+export interface TransferHold {
+  transfers: UnresolvedTransfer[];
+  /** A saved transfer does not read back, so what it pays is not known. */
+  unreadable: boolean;
+}
+
 export interface BalanceEvent {
   availableCredits: string;
   totalCredits: string;

@@ -217,6 +217,49 @@ pub unsafe extern "C" fn dash_shielded_create_transfer(
 /// # Safety
 /// Every string is null or a NUL-terminated string that outlives the call.
 #[no_mangle]
+pub unsafe extern "C" fn dash_shielded_transfer_hold(
+    host: u64,
+    alias: *const c_char,
+) -> DashShieldedAnswer {
+    api::transfer_hold(host, text(alias)).into()
+}
+
+/// # Safety
+/// Every string is null or a NUL-terminated string that outlives the call.
+#[no_mangle]
+pub unsafe extern "C" fn dash_shielded_release_transfer_hold(
+    host: u64,
+    alias: *const c_char,
+    account: u32,
+    txid: *const c_char,
+    acknowledge_possible_execution: bool,
+) -> DashShieldedAnswer {
+    let arguments = read(|| {
+        Ok((
+            text(alias)?,
+            account,
+            text(txid)?,
+            acknowledge_possible_execution,
+        ))
+    });
+    api::release_transfer_hold(host, arguments).into()
+}
+
+/// # Safety
+/// Every string is null or a NUL-terminated string that outlives the call.
+#[no_mangle]
+pub unsafe extern "C" fn dash_shielded_release_unreadable_transfer_hold(
+    host: u64,
+    alias: *const c_char,
+    acknowledge_possible_execution: bool,
+) -> DashShieldedAnswer {
+    let arguments = read(|| Ok((text(alias)?, acknowledge_possible_execution)));
+    api::release_unreadable_transfer_hold(host, arguments).into()
+}
+
+/// # Safety
+/// Every string is null or a NUL-terminated string that outlives the call.
+#[no_mangle]
 pub unsafe extern "C" fn dash_shielded_unshield(
     host: u64,
     alias: *const c_char,

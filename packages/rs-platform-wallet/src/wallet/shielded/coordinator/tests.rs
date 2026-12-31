@@ -4363,6 +4363,7 @@ async fn should_hold_a_never_admitted_spend_until_its_anchor_is_pruned() {
                 id,
                 &recorded,
                 10,
+                &|| true,
                 &CancellationToken::new(),
             )
             .await;

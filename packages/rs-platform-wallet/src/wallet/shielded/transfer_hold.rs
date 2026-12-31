@@ -59,7 +59,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::StateTransition;
 
 use super::activity::compute_activity_id;
@@ -67,7 +66,7 @@ use super::activity_recorder::visible_outputs;
 use super::file_store::FileBackedShieldedStore;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
-use super::store::{PendingRedrive, ShieldedStore, SubwalletId};
+use super::store::{PendingRedrive, SavedTransfer, ShieldedStore, SubwalletId};
 use super::NetworkShieldedCoordinator;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 use crate::{PlatformWalletError, WalletResult};
@@ -204,37 +203,21 @@ pub(crate) fn transfer_hold(
 ) -> WalletResult<ShieldedTransferHold> {
     let mut hold = ShieldedTransferHold {
         transfers: Vec::new(),
-        unreadable: store.has_unloaded_note_spends(wallet_id)
-            || store.has_quarantined_note_spends(wallet_id),
+        unreadable: store.has_unreadable_transfers(wallet_id),
     };
     let records = store
         .pending_redrives_for_wallet(wallet_id)
         .map_err(|error| PlatformWalletError::from(error).before_dispatch())?;
     for (id, record) in records {
-        // A record that does not decode may be a transfer: what it pays is not known.
-        let Ok(transition) = StateTransition::deserialize_from_bytes_trusted(&record.st_bytes)
-        else {
-            hold.unreadable = true;
-            continue;
-        };
-        if !matches!(transition, StateTransition::ShieldedTransfer(_)) {
-            continue;
-        }
-        // A transfer spends notes. One saved with none is damaged, and nothing would ever
-        // settle it by its notes: it holds, as a record that does not read.
-        if record.nullifiers.is_empty() {
-            hold.unreadable = true;
-            continue;
-        }
         // One the user released holds no more. Its record stays for a proof to settle.
-        if store.is_transfer_released(id, &record.activity_id) {
+        if record.is_released() {
             continue;
         }
-        hold.transfers
-            .push(unresolved_transfer(store, id, &record, &transition, keys));
+        if let SavedTransfer::Open(transition) = record.saved_transfer() {
+            hold.transfers
+                .push(unresolved_transfer(store, id, &record, &transition, keys));
+        }
     }
-    // The user released what does not read back.
-    hold.unreadable = hold.unreadable && !store.unreadable_spends_released(wallet_id);
     hold.transfers
         .sort_by_key(|transfer| (transfer.account_index, transfer.activity_id));
     Ok(hold)
@@ -331,8 +314,9 @@ impl PlatformWallet {
     /// transfer and end the hold with no risk.
     ///
     /// After a release the transfer's record and the reservations of its notes stay until a
-    /// proof settles it, no sync sends it again, and its history row reads unknown until then.
-    /// Refused while a transfer from this wallet is being sent. A transfer that is settled
+    /// proof settles it, no sync starts sending it again once this has returned, and its history
+    /// row reads unknown until then. Refused while a transfer or a tip from this wallet is being
+    /// sent. A transfer that is settled
     /// already is no error.
     pub async fn release_shielded_transfer_hold(
         &self,
@@ -354,7 +338,8 @@ impl PlatformWallet {
     /// What such a record pays is not known: it may be a payment that executed, or one that
     /// still may, so a payment made after the release can pay a second time.
     /// `acknowledge_possible_execution` must be `true`, as for
-    /// [`Self::release_shielded_transfer_hold`]. The release lasts until the wallet is removed.
+    /// [`Self::release_shielded_transfer_hold`]. It releases the records that hold the wallet
+    /// now: one that stops reading back later holds it again.
     pub async fn release_unreadable_shielded_transfer_hold(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -374,7 +359,10 @@ impl PlatformWallet {
                     .to_owned(),
             ));
         }
-        if self.shielded().transfer_in_flight.recipient().is_some() {
+        // A tip does not take the transfer's slot, and its record is listed while it is sent.
+        if self.shielded().transfer_in_flight.recipient().is_some()
+            || self.shielded().tip_send.try_lock().is_err()
+        {
             return Err(PlatformWalletError::InvalidParameter(
                 "a shielded transfer from this wallet is being sent; its hold can be released \
                  once that call has returned"

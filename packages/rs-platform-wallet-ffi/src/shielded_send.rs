@@ -6524,6 +6524,21 @@ unsafe fn platform_wallet_manager_shielded_seed_pool_notes_inner(
     kept_seed_pool_result(evidence, result)
 }
 
+/// [`catch_panic_to_code`] for the hold of a shielded transfer and its release, which send
+/// nothing: a panic there is a failed wallet operation with no payment class.
+fn catch_hold_panic(
+    operation: &str,
+    body: impl FnOnce() -> PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        operation,
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was sent. Read the hold again before doing anything else.",
+        body,
+    )
+}
+
 /// What holds the shielded transfers of a wallet: every shielded transfer from
 /// it whose outcome is not known (it is being sent, or it may have been sent
 /// and no proof of its outcome has arrived), read from the records the wallet
@@ -6580,24 +6595,27 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer_hold(
     check_ptr!(wallet_id_bytes);
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    let result = block_on_worker(async move { wallet.shielded_transfer_hold(&coordinator).await });
-    match result {
-        Ok(hold) => {
-            *out_unreadable = hold.unreadable;
-            let transfers: Box<[ShieldedUnresolvedTransferFFI]> =
-                hold.transfers.into_iter().map(Into::into).collect();
-            if !transfers.is_empty() {
-                *out_count = transfers.len();
-                *out_transfers = Box::into_raw(transfers).cast();
+    catch_hold_panic("shielded transfer hold", || {
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let result =
+            block_on_worker(async move { wallet.shielded_transfer_hold(&coordinator).await });
+        match result {
+            Ok(hold) => {
+                *out_unreadable = hold.unreadable;
+                let transfers: Box<[ShieldedUnresolvedTransferFFI]> =
+                    hold.transfers.into_iter().map(Into::into).collect();
+                if !transfers.is_empty() {
+                    *out_count = transfers.len();
+                    *out_transfers = Box::into_raw(transfers).cast();
+                }
+                PlatformWalletFFIResult::ok()
             }
-            PlatformWalletFFIResult::ok()
+            Err(error) => error.into(),
         }
-        Err(error) => error.into(),
-    }
+    })
 }
 
 /// Free a list returned by `platform_wallet_manager_shielded_transfer_hold`.
@@ -6632,10 +6650,10 @@ pub unsafe extern "C" fn platform_wallet_shielded_transfer_hold_free(
 /// hold with no risk.
 ///
 /// After a release the transfer's record and the reservations of its notes
-/// stay until a proof settles it, no sync sends it again, and its row in the
-/// shielded history reads unknown until then. Refused as an invalid parameter
-/// while a shielded transfer from this wallet is being sent. A transfer that
-/// is settled already is no error.
+/// stay until a proof settles it, no sync starts sending it again once this has
+/// returned, and its row in the shielded history reads unknown until then. Refused
+/// as an invalid parameter while a shielded transfer or a tip from this wallet is
+/// being sent. A transfer that is settled already is no error.
 ///
 /// # Safety
 /// Both id pointers must address 32 readable bytes for the duration of this call.
@@ -6653,23 +6671,25 @@ pub unsafe extern "C" fn platform_wallet_manager_release_shielded_transfer_hold(
     let mut activity_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
     std::ptr::copy_nonoverlapping(activity_id_bytes, activity_id.as_mut_ptr(), 32);
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    match block_on_worker(async move {
-        wallet
-            .release_shielded_transfer_hold(
-                &coordinator,
-                account_index,
-                activity_id,
-                acknowledge_possible_execution,
-            )
-            .await
-    }) {
-        Ok(()) => PlatformWalletFFIResult::ok(),
-        Err(error) => error.into(),
-    }
+    catch_hold_panic("release shielded transfer hold", || {
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        match block_on_worker(async move {
+            wallet
+                .release_shielded_transfer_hold(
+                    &coordinator,
+                    account_index,
+                    activity_id,
+                    acknowledge_possible_execution,
+                )
+                .await
+        }) {
+            Ok(()) => PlatformWalletFFIResult::ok(),
+            Err(error) => error.into(),
+        }
+    })
 }
 
 /// Release the hold that the wallet's saved shielded spends that do not read
@@ -6681,9 +6701,9 @@ pub unsafe extern "C" fn platform_wallet_manager_release_shielded_transfer_hold(
 /// What such a record pays is not known: it may be a payment that executed, or
 /// one that still may, so a payment made after the release can pay a second
 /// time. `acknowledge_possible_execution` is mandatory and must be true; false
-/// is an invalid parameter. The release lasts until the wallet is removed.
-/// Refused as an invalid parameter while a shielded transfer from this wallet
-/// is being sent.
+/// is an invalid parameter. It releases the records that hold the wallet now: one
+/// that stops reading back later holds it again. Refused as an invalid parameter
+/// while a shielded transfer or a tip from this wallet is being sent.
 ///
 /// # Safety
 /// `wallet_id_bytes` must address 32 readable bytes for the duration of this call.
@@ -6696,18 +6716,23 @@ pub unsafe extern "C" fn platform_wallet_manager_release_unreadable_shielded_tra
     check_ptr!(wallet_id_bytes);
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
-    match block_on_worker(async move {
-        wallet
-            .release_unreadable_shielded_transfer_hold(&coordinator, acknowledge_possible_execution)
-            .await
-    }) {
-        Ok(()) => PlatformWalletFFIResult::ok(),
-        Err(error) => error.into(),
-    }
+    catch_hold_panic("release unreadable shielded transfer hold", || {
+        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        match block_on_worker(async move {
+            wallet
+                .release_unreadable_shielded_transfer_hold(
+                    &coordinator,
+                    acknowledge_possible_execution,
+                )
+                .await
+        }) {
+            Ok(()) => PlatformWalletFFIResult::ok(),
+            Err(error) => error.into(),
+        }
+    })
 }
 
 /// List active and archived durable identity-funded shield recovery records.

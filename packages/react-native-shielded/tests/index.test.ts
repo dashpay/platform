@@ -176,6 +176,38 @@ describe('Synchronizer spends', () => {
     });
   });
 
+  it('should read what holds the wallet, without what the wallet cannot read', async () => {
+    nativeModule.transferHold.mockResolvedValue({
+      transfers: [
+        {
+          account: 0, txid: 'ab', toAddress: 'tdash1z', amountCredits: '5', feeCredits: '1', startedAtSeconds: 10,
+        },
+        {
+          account: 1, txid: 'cd', toAddress: null, amountCredits: null, feeCredits: null, startedAtSeconds: null,
+        },
+      ],
+      unreadable: true,
+    });
+
+    await expect(synchronizer.transferHold()).resolves.toStrictEqual({
+      transfers: [
+        {
+          account: 0, txid: 'ab', toAddress: 'tdash1z', amountCredits: '5', feeCredits: '1', startedAtSeconds: 10,
+        },
+        { account: 1, txid: 'cd' },
+      ],
+      unreadable: true,
+    });
+  });
+
+  it('should pass the acknowledgement of a release on as it was given', async () => {
+    await synchronizer.releaseTransferHold({ account: 1, txid: 'cd' }, false);
+    await synchronizer.releaseUnreadableTransferHold(true);
+
+    expect(nativeModule.releaseTransferHold).toHaveBeenCalledWith(synchronizer.alias, 1, 'cd', false);
+    expect(nativeModule.releaseUnreadableTransferHold).toHaveBeenCalledWith(synchronizer.alias, true);
+  });
+
   it('should reject with SHIELDED_ERROR when the rejection carries no known code', async () => {
     nativeModule.unshield.mockRejectedValue(Object.assign(new Error('boom'), { code: 'EUNSPECIFIED' }));
 

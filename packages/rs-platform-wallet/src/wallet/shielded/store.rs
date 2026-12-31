@@ -114,7 +114,8 @@ pub struct PendingRedrive {
     pub st_bytes: Vec<u8>,
     /// The re-broadcasts claimed so far, each counted durably before it is sent. A note spend's
     /// are paced (`rebroadcast_pace`): past the first ones, one claim takes every sending the
-    /// chain's height allowed by then, so this can exceed the number of re-broadcasts.
+    /// chain's height allowed by then, so this can exceed the number of re-broadcasts. The
+    /// highest value says that the user released the record ([`Self::is_released`]).
     pub attempts: u32,
     /// A proved height at which [`Self::anchor`] was in Platform's recorded anchor set: the height
     /// of the set the spend's anchor was read from, or of a later set seen holding it
@@ -133,17 +134,55 @@ pub struct PendingRedrive {
     pub spend_context: Option<SpendContext>,
 }
 
+/// The [`PendingRedrive::attempts`] of a record the user released: no pace ever allows another
+/// sending past it (`rebroadcast_pace`), in this build or an older one that reads the same file.
+pub(crate) const RELEASED_ATTEMPTS: u32 = u32::MAX;
+
+/// What a saved record is to the hold of a shielded transfer (`transfer_hold`).
+pub(crate) enum SavedTransfer {
+    /// The record of a shielded transfer that is still open.
+    Open(Box<StateTransition>),
+    /// The record may be one, and does not read back: its bytes do not decode, or it is a
+    /// transfer saved with none of the notes it spends. What it pays is not known.
+    Unreadable,
+    /// Another kind of payment.
+    Other,
+}
+
 impl PendingRedrive {
-    /// Whether this is the record of a shielded transfer that is still open: its saved bytes
-    /// decode as one, and it lists the notes it spends. The one kind of record a wallet removal
-    /// keeps ([`ShieldedStore::purge_wallet`]).
-    pub(crate) fn is_open_shielded_transfer(&self) -> bool {
-        !self.nullifiers.is_empty()
-            && matches!(
-                StateTransition::deserialize_from_bytes_trusted(&self.st_bytes),
-                Ok(StateTransition::ShieldedTransfer(_))
-            )
+    /// What this record is to the hold of a shielded transfer. The hold and what a wallet
+    /// removal keeps ([`ShieldedStore::purge_wallet`]) both read it here.
+    pub(crate) fn saved_transfer(&self) -> SavedTransfer {
+        match StateTransition::deserialize_from_bytes_trusted(&self.st_bytes) {
+            Ok(transition @ StateTransition::ShieldedTransfer(_))
+                if !self.nullifiers.is_empty() =>
+            {
+                SavedTransfer::Open(Box::new(transition))
+            }
+            Ok(StateTransition::ShieldedTransfer(_)) | Err(_) => SavedTransfer::Unreadable,
+            Ok(_) => SavedTransfer::Other,
+        }
     }
+
+    /// Whether the user released the hold this record puts on its wallet (`transfer_hold`). The
+    /// record and the reservations of its notes stay until a proof settles it, and no pass sends
+    /// it again. The release is the record's own count ([`RELEASED_ATTEMPTS`]), so whatever reads
+    /// the record to send it reads the release with it.
+    pub(crate) fn is_released(&self) -> bool {
+        self.attempts == RELEASED_ATTEMPTS
+    }
+}
+
+/// A saved spend held without being armed, because the context it was saved with does not read
+/// back ([`SubwalletState::quarantine_redrive`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantinedSpend {
+    /// The notes it spends.
+    pub nullifiers: Vec<[u8; 32]>,
+    /// Whether it may be a shielded transfer, which holds its wallet (`transfer_hold`).
+    pub(crate) holds_transfers: bool,
+    /// Whether the user released that hold.
+    pub(crate) released: bool,
 }
 
 /// The protocol context a note-consuming spend was selected, confirmed and built in, saved with its
@@ -845,14 +884,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
         attempts: u32,
     ) -> Result<bool, Self::Error>;
 
-    /// Whether the user released the hold of `id`'s shielded transfer `activity_id`
-    /// (`transfer_hold`): its record and the reservations of its notes stay until a proof settles
-    /// it, but no pass sends it again and it holds the wallet no more. A store that keeps no such
-    /// mark answers `false`.
-    fn is_transfer_released(&self, _id: SubwalletId, _activity_id: &[u8; 32]) -> bool {
-        false
-    }
-
     /// Drop the redrive record keyed by `activity_id`: the spend executed (it was seen on chain).
     /// A tip recipient staged with it is confirmed in the same write
     /// ([`Self::arm_tip_redrive`]). Implementations also drop the record implicitly when
@@ -987,9 +1018,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// Drop the per-subwallet state (decrypted notes, spent marks, `last_synced_note_index`,
     /// nullifier checkpoints, pending reservations, saved spends) of every subwallet belonging to
-    /// `wallet_id`, except the record of a shielded transfer that is still open
-    /// ([`PendingRedrive::is_open_shielded_transfer`]), which stays with the reservations of
-    /// the notes it spends. The shared commitment tree is left untouched — it's a chain-wide
+    /// `wallet_id`, except what a shielded transfer that is still open leaves on file
+    /// ([`PendingRedrive::saved_transfer`]): its record, or one that may be one and does not read
+    /// back and that the user has not released. Each stays with the reservations of the notes it
+    /// spends. The shared commitment tree is left untouched — it's a chain-wide
     /// structure, not per-wallet. Used when a wallet is removed, so a later re-bind syncs from
     /// index 0 rather than resuming behind the stale watermark.
     ///
@@ -1059,7 +1091,7 @@ pub(super) struct SubwalletState {
     /// nullifiers they carry. Their reservations are held like an armed record's, but they
     /// are never armed: no recovery pass can see them, so none re-broadcasts them. They go
     /// as an armed record does, when any of their nullifiers resolves.
-    pub quarantined_redrives: BTreeMap<[u8; 32], Vec<[u8; 32]>>,
+    pub quarantined_redrives: BTreeMap<[u8; 32], QuarantinedSpend>,
     /// Notes this subwallet SENT, recovered via OVK during the scan.
     /// Append-only send history in recording order.
     pub outgoing_notes: Vec<ShieldedOutgoingNote>,
@@ -1160,8 +1192,8 @@ impl SubwalletState {
             self.redrives.remove(id);
         }
         let mut dropped = dropped;
-        self.quarantined_redrives.retain(|id, nullifiers| {
-            let hit = nullifiers.contains(nullifier);
+        self.quarantined_redrives.retain(|id, spend| {
+            let hit = spend.nullifiers.contains(nullifier);
             if hit {
                 dropped.push(*id);
             }
@@ -1278,40 +1310,86 @@ impl SubwalletState {
                 redrive.anchor_height,
             );
         }
-        self.quarantined_redrives
-            .insert(redrive.activity_id, redrive.nullifiers.clone());
+        self.quarantined_redrives.insert(
+            redrive.activity_id,
+            QuarantinedSpend {
+                nullifiers: redrive.nullifiers.clone(),
+                holds_transfers: !matches!(redrive.saved_transfer(), SavedTransfer::Other),
+                released: redrive.is_released(),
+            },
+        );
     }
 
     pub(super) fn arm_redrive(&mut self, redrive: PendingRedrive) {
         self.redrives.insert(redrive.activity_id, redrive);
     }
 
-    /// What a wallet removal keeps of this account ([`ShieldedStore::purge_wallet`]): the
-    /// records of its shielded transfers that are still open, each with the reservations of the
-    /// notes it spends, and nothing else. `None` when it has none.
-    ///
-    /// A transfer whose record carries no anchor height (one an older build saved) goes with
-    /// the wallet, as every record did before: while the wallet is away only its anchor's
-    /// pruning ends a kept record, and without the height that is never proven.
+    /// What a wallet removal keeps of this account ([`ShieldedStore::purge_wallet`]), each with
+    /// the reservations of the notes it spends, and nothing else: the records of its shielded
+    /// transfers that are still open, and those that hold it because they do not read back and
+    /// the user has not released them. `None` when it has none.
     pub(super) fn kept_through_removal(&self) -> Option<Self> {
         let mut kept = Self::default();
-        for record in self
-            .redrives
-            .values()
-            .filter(|record| record.is_open_shielded_transfer() && record.anchor_height.is_some())
-        {
-            for nullifier in &record.nullifiers {
-                kept.mark_pending(nullifier);
-                kept.set_pending_spend(
-                    nullifier,
-                    record.anchor,
-                    record.activity_id,
-                    record.anchor_height,
-                );
+        for (activity_id, record) in &self.redrives {
+            let stays = match record.saved_transfer() {
+                SavedTransfer::Open(_) => true,
+                SavedTransfer::Unreadable => !record.is_released(),
+                SavedTransfer::Other => false,
+            };
+            if stays {
+                for nullifier in &record.nullifiers {
+                    kept.mark_pending(nullifier);
+                    kept.set_pending_spend(
+                        nullifier,
+                        record.anchor,
+                        record.activity_id,
+                        record.anchor_height,
+                    );
+                }
+                kept.redrives.insert(*activity_id, record.clone());
             }
-            kept.arm_redrive(record.clone());
         }
-        (!kept.redrives.is_empty()).then_some(kept)
+        for (activity_id, spend) in &self.quarantined_redrives {
+            if spend.holds_transfers && !spend.released {
+                for nullifier in &spend.nullifiers {
+                    if let Some(pending) = self.pending_nullifiers.get(nullifier) {
+                        kept.pending_nullifiers.insert(*nullifier, pending.clone());
+                    }
+                }
+                kept.quarantined_redrives
+                    .insert(*activity_id, spend.clone());
+            }
+        }
+        (!kept.redrives.is_empty() || !kept.quarantined_redrives.is_empty()).then_some(kept)
+    }
+
+    /// The ids of the records of this account that hold its wallet because they do not read back
+    /// (`transfer_hold`), and that the user has not released.
+    pub(super) fn unreadable_transfers(&self) -> Vec<[u8; 32]> {
+        self.redrives
+            .iter()
+            .filter(|(_, record)| {
+                !record.is_released()
+                    && matches!(record.saved_transfer(), SavedTransfer::Unreadable)
+            })
+            .map(|(activity_id, _)| *activity_id)
+            .chain(
+                self.quarantined_redrives
+                    .iter()
+                    .filter(|(_, spend)| spend.holds_transfers && !spend.released)
+                    .map(|(activity_id, _)| *activity_id),
+            )
+            .collect()
+    }
+
+    /// Mark the record `activity_id` released, armed or quarantined.
+    pub(super) fn release_record(&mut self, activity_id: &[u8; 32]) {
+        if let Some(record) = self.redrives.get_mut(activity_id) {
+            record.attempts = RELEASED_ATTEMPTS;
+        }
+        if let Some(spend) = self.quarantined_redrives.get_mut(activity_id) {
+            spend.released = true;
+        }
     }
 
     pub(super) fn pending_redrives(&self) -> Vec<PendingRedrive> {

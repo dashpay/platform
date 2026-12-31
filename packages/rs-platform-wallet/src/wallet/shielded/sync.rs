@@ -170,6 +170,8 @@ struct Generations {
     /// which fences delivery before the purge's outcome is known.
     removed: BTreeMap<SubwalletId, u64>,
     removed_wallets: BTreeMap<WalletId, u64>,
+    /// Bumped when the user releases a shielded transfer of the account (`transfer_hold`).
+    releases: BTreeMap<SubwalletId, u64>,
 }
 
 impl Generations {
@@ -179,6 +181,10 @@ impl Generations {
 
     fn purges(&self, id: &SubwalletId) -> u64 {
         self.purges.get(id).copied().unwrap_or(0)
+    }
+
+    fn releases(&self, id: &SubwalletId) -> u64 {
+        self.releases.get(id).copied().unwrap_or(0)
     }
 
     fn removed(&self, id: &SubwalletId) -> (u64, u64) {
@@ -223,6 +229,17 @@ impl StoreEpoch {
         for id in ids {
             *generations.purges.entry(id).or_default() += 1;
         }
+    }
+
+    /// Record that the user released a shielded transfer of `id`: a pass that watches since before
+    /// starts no further sending for the account ([`EpochWatch::may_send_again`]). Call it after
+    /// the release is saved, under the guard it was saved under.
+    pub(crate) fn bump_released<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        id: SubwalletId,
+    ) {
+        *self.lock().releases.entry(id).or_default() += 1;
     }
 
     /// Record that a purge removed the store state of `ids`. Call it only
@@ -289,6 +306,13 @@ impl EpochWatch<'_> {
 
     pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
         self.epoch.lock().purges(id) == self.observed.purges(id)
+    }
+
+    /// Whether a pass may still send a saved spend of `id` again: since this watch was taken the
+    /// account was not removed or re-keyed, and the user released no transfer of it. Reads no
+    /// store, so it is asked right before each sending.
+    pub(super) fn may_send_again(&self, id: &SubwalletId) -> bool {
+        self.not_purged(id) && self.epoch.lock().releases(id) == self.observed.releases(id)
     }
 
     /// Whether a purge removed `id`'s store state since this watch was

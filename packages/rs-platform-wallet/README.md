@@ -203,7 +203,8 @@ The contracts are on the types they bind. These rules span more than one type:
 - **Removing a wallet keeps its open shielded transfers.** A removal does not
   cancel a transfer that may have been sent, so its record stays in the shielded
   store under the wallet's id, with the reservations of the notes it spends;
-  every other shielded record of the wallet goes. A wallet added again under
+  so does one that may be such a transfer and does not read back, until the user
+  releases it. Every other shielded record of the wallet goes. A wallet added again under
   that id is held by it. Its first bind is not refused for the paying account,
   which it may not know yet; once that account is bound, a sync settles the
   transfer as any other. While the account is not registered, a sync pass,

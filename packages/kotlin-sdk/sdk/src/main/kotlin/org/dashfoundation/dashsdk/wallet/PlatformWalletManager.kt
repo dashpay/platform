@@ -3204,7 +3204,8 @@ class PlatformWalletManager(
      * one way out of that hold. What such a record pays is not known, so a
      * payment made after the release can pay a second time:
      * [acknowledgePossibleExecution] has no default and must be true after
-     * the user was told so. The release lasts until the wallet is removed.
+     * the user was told so. It releases the records that hold the wallet now:
+     * one that stops reading back later holds it again.
      * ← Swift `PlatformWalletManager.releaseUnreadableShieldedTransferHold`.
      */
     suspend fun releaseUnreadableShieldedTransferHold(

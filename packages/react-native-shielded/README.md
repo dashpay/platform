@@ -88,6 +88,22 @@ With `NOT_SENT`, `retryable` says whether the same call can still go through. A
 `createTransfer` that is not retryable needs a new proposal: usually the wallet's
 notes changed since the quote.
 
+### A transfer that may have been sent holds the wallet
+
+After a `createTransfer` that ended with `MAYBE_SENT`, the wallet refuses another one with
+`NOT_SENT` until a sync settles the first: it was paid, or it never can be. `transferHold` says
+what holds the wallet. A user who checked and does not want to wait can end it:
+
+```ts
+const { transfers, unreadable } = await wallet.transferHold();
+// After telling the user that the earlier transfer may still be paid, so another can pay twice:
+await wallet.releaseTransferHold(transfers[0], true);
+// Only for `unreadable`, a saved transfer no sync can settle:
+await wallet.releaseUnreadableTransferHold(true);
+```
+
+The wallet keeps the hold across a restart, so keep no record of it.
+
 ### After a spend
 
 For a few seconds after a spend the balance is lower than it will be: the
