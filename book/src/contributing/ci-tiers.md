@@ -8,7 +8,7 @@ run tests everything.
 | --- | --- | --- | --- |
 | Rust: format, clippy, dependency checks | whole workspace | whole workspace | whole workspace |
 | Rust tests and chain simulations | crates the change can affect; all for a dependency change | crates changed since the last green run, and what is built on them | all; coverage on the default branch, or by hand if asked for |
-| Rust shielded tests | if an affected crate has them and the change is about shielded code | if an affected crate has them | all |
+| Rust shielded tests | affected crates only, for a change about shielded code | affected crates only | all |
 | Rust on wasm32 | wasm crates and the browser transport; for other crates with wasm32 code, only that it compiles | – | all |
 | Swift SDK | Swift sources and the FFI crates | the same | all |
 | Kotlin SDK | Kotlin sources and the JNI crate | – | all |
@@ -89,7 +89,11 @@ TAG=v<version> GH_TOKEN="$(gh auth token)" python3 .github/scripts/check-release
 - `.github/scripts/rust-test-scope.py` works out the affected crates: the changed
   ones, every crate built on them, and every crate whose sources name a changed
   file of another package, such as a shared test fixture. A file it cannot place
-  makes the run a full one.
+  makes the run a full one. A change to such a file alone starts the Rust job
+  only if `rust-inputs` in `ci-tiers.yml` lists it, and a test checks that it
+  lists every one. The Kotlin SDK's sources are among them: the JNI crate's tests
+  hold each `external fun` to its export, so a Kotlin-only pull request runs
+  those tests and no other Rust tests.
 - `.github/scripts/js-packages.py` plans the JS jobs.
 
 Their tests are in `.github/scripts/tests` and run on every pull request.

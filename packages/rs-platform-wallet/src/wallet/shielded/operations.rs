@@ -2126,7 +2126,7 @@ pub(in crate::wallet) async fn withdraw_dispatched<S: ShieldedStore, P: OrchardP
 /// ([`WriteStep::IdentityCreateFromShieldedPool`]): what its wait established, or, when that
 /// wait returned no result and proved reads then found an identity at the id the create
 /// derives that holds every submitted key, the reason there is none
-/// ([`AbsentWait::ProvedByLaterRead`]). Those reads show that such an identity exists. They do
+/// ([`AbsentWait::EffectProvedByLaterRead`]). Those reads show that such an identity exists. They do
 /// not show which transition created it: the id commits to the spent notes, so another device
 /// with the same seed that spends the same notes for the same keys makes the same identity.
 #[allow(clippy::too_many_arguments)]
@@ -2684,12 +2684,13 @@ async fn read_created_identity(
                     }
                     // The wait returned no result. Proved reads made after it found an
                     // identity at the derived id; the caller keeps it only when it holds every
-                    // submitted key. The reads do not show which transition created it.
+                    // submitted key. The reads show the effect and do not show which transition
+                    // created it.
                     Ok(Written {
                         value: (identity.id(), identity),
                         evidence: WriteEvidence::absent(
                             WriteStep::IdentityCreateFromShieldedPool,
-                            AbsentWait::ProvedByLaterRead,
+                            AbsentWait::EffectProvedByLaterRead,
                         ),
                     })
                 }

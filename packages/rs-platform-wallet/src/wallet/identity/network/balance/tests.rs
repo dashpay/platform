@@ -635,15 +635,26 @@ fn document_proof_metadata(height: u64) -> ResponseMetadata {
     }
 }
 
+/// Stores `balance`, proved at `height`, and returns the balance to report.
+async fn record_proved_balance(
+    wallet: &IdentityWallet,
+    id: &Identifier,
+    balance: u64,
+    height: u64,
+) -> u64 {
+    let lifecycle = wallet.core.generation_payment_guard().await;
+    wallet
+        .record_proved_balance(id, balance, document_proof_metadata(height), &lifecycle)
+        .await
+        .0
+}
+
 #[tokio::test]
 async fn should_return_the_retained_credit_balance_without_recreating_missing_identities() {
     let (wallet, id, backend) = fixture(None).await;
     let snapshot = wallet.identity_snapshot(&id).await.unwrap();
     for (height, balance) in [(12, 300), (11, 100), (12, 200)] {
-        let retained = wallet
-            .record_credit_balance(&id, balance, document_proof_metadata(height))
-            .await
-            .unwrap();
+        let retained = record_proved_balance(&wallet, &id, balance, height).await;
         assert_eq!(retained, 300);
     }
     assert_eq!(snapshot.balance(), OLD_BALANCE);
@@ -651,11 +662,7 @@ async fn should_return_the_retained_credit_balance_without_recreating_missing_id
     assert_eq!(reload_balance(&backend, &id).0, 300);
 
     let missing = Identifier::from([0xBB; 32]);
-    let confirmed = wallet
-        .record_credit_balance(&missing, 500, document_proof_metadata(13))
-        .await
-        .unwrap();
-    assert_eq!(confirmed, 500);
+    assert_eq!(record_proved_balance(&wallet, &missing, 500, 13).await, 500);
     assert_matches!(wallet.identity_snapshot(&missing).await,
         Err(PlatformWalletError::IdentityNotFound(found)) if found == missing);
 }
@@ -675,12 +682,7 @@ async fn should_leave_a_replacement_wallets_balance_alone_through_an_old_handle(
         replaced.refresh_identity_balance(&id).await,
         Err(PlatformWalletError::WalletNotFound(_))
     );
-    assert_matches!(
-        replaced
-            .record_credit_balance(&id, 300, document_proof_metadata(12))
-            .await,
-        Err(PlatformWalletError::WalletNotFound(_))
-    );
+    assert_eq!(record_proved_balance(&replaced, &id, 300, 12).await, 300);
     assert_matches!(
         replaced.identity_snapshot(&id).await,
         Err(PlatformWalletError::WalletNotFound(_))
@@ -1006,10 +1008,11 @@ async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
 
     // A claim the SDK adopted from a read was not waited for: its step says why, and holds no
     // wait. Refused outright it was an earlier call's; refused after a submission of this call
-    // whose result is not known, the read is what showed it.
+    // whose result is not known, the read showed the identity and not which claim created
+    // it, which is the weaker reason.
     for (own_submission_may_have_landed, reason) in [
         (false, AbsentWait::EarlierResultAdopted),
-        (true, AbsentWait::ProvedByLaterRead),
+        (true, AbsentWait::EffectProvedByLaterRead),
     ] {
         let adopted = iw
             .record_claimed_identity(

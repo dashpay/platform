@@ -188,8 +188,10 @@ impl PlatformAddressWallet {
     /// changed comes with what its wait established
     /// ([`WriteStep::AddressCreditWithdrawal`](crate::write_evidence::WriteStep)), or with
     /// [`AbsentWait::ProvedByLaterRead`](crate::write_evidence::AbsentWait) and no change when
-    /// that wait returned no verified result: the balances are then in the wallet's state, or are
-    /// written there later, and the pending operation stays open until they are.
+    /// that wait returned no verified result: only a proved block that holds the withdrawal's own
+    /// transition, with result code 0, shows it executed, so the read pins this call's
+    /// transition. The balances are then in the wallet's state, or are written there later, and
+    /// the pending operation stays open until they are.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,

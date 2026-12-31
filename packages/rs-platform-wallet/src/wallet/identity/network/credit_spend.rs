@@ -1,6 +1,6 @@
 //! Signing and sending a transition that spends an identity's credits over its identity nonce, as
 //! a pending operation of the wallet: what a withdrawal to a Core address, a transfer to another
-//! identity and a shield into the shielded pool share.
+//! identity, a transfer to Platform addresses and a shield into the shielded pool share.
 
 use std::future::{ready, Future};
 
@@ -28,8 +28,10 @@ use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 #[cfg(feature = "shielded")]
 use crate::outbox::kind::IdentityShield;
-use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
-use crate::outbox::record::{IntentKey, OperationId};
+use crate::outbox::kind::{
+    IdentityCreditTransfer, IdentityCreditTransferToAddresses, IdentityWithdrawal, OperationKind,
+};
+use crate::outbox::record::{IntentKey, LandedBy, OperationId};
 use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
 use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
@@ -42,6 +44,8 @@ pub(crate) enum CreditSpend {
     Withdrawal(IdentityWithdrawal),
     /// To another identity.
     Transfer(IdentityCreditTransfer),
+    /// To Platform addresses.
+    TransferToAddresses(IdentityCreditTransferToAddresses),
     /// Into the shielded pool.
     #[cfg(feature = "shielded")]
     Shield(IdentityShield),
@@ -58,6 +62,7 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(withdrawal) => &withdrawal.identity_id,
             CreditSpend::Transfer(transfer) => &transfer.identity_id,
+            CreditSpend::TransferToAddresses(transfer) => &transfer.identity_id,
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(shield) => &shield.identity_id,
         }
@@ -73,6 +78,9 @@ impl CreditSpend {
             CreditSpend::Transfer(IdentityCreditTransfer { identity_id, .. }) => {
                 format!("identity-credit-transfer:{identity_id}")
             }
+            CreditSpend::TransferToAddresses(IdentityCreditTransferToAddresses { identity_id }) => {
+                format!("identity-credit-transfer-to-addresses:{identity_id}")
+            }
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(IdentityShield { identity_id }) => {
                 format!("identity-shield:{identity_id}")
@@ -86,6 +94,9 @@ impl CreditSpend {
                 OperationKind::IdentityCreditWithdrawal(withdrawal)
             }
             CreditSpend::Transfer(transfer) => OperationKind::IdentityCreditTransfer(transfer),
+            CreditSpend::TransferToAddresses(transfer) => {
+                OperationKind::IdentityCreditTransferToAddresses(transfer)
+            }
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(shield) => OperationKind::ShieldFromIdentity(shield),
         }
@@ -96,6 +107,7 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "withdrawal",
             CreditSpend::Transfer(_) => "credit transfer",
+            CreditSpend::TransferToAddresses(_) => "credit transfer to addresses",
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => "shield from identity",
         }
@@ -106,6 +118,7 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "a credit withdrawal",
             CreditSpend::Transfer(_) => "a credit transfer",
+            CreditSpend::TransferToAddresses(_) => "a credit transfer to addresses",
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => "a shield from an identity",
         }
@@ -116,6 +129,7 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => WriteStep::IdentityCreditWithdrawal,
             CreditSpend::Transfer(_) => WriteStep::IdentityCreditTransfer,
+            CreditSpend::TransferToAddresses(_) => WriteStep::IdentityCreditTransferToAddresses,
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => WriteStep::ShieldFromIdentity,
         }
@@ -125,7 +139,9 @@ impl CreditSpend {
     pub(crate) fn nothing_moved(&self) -> &'static str {
         match self {
             CreditSpend::Withdrawal(_) => "nothing was withdrawn",
-            CreditSpend::Transfer(_) => "nothing was transferred",
+            CreditSpend::Transfer(_) | CreditSpend::TransferToAddresses(_) => {
+                "nothing was transferred"
+            }
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => "nothing was shielded",
         }
@@ -142,6 +158,12 @@ impl CreditSpend {
             CreditSpend::Transfer(_) => {
                 PlatformWalletError::signed_write_failure("Failed to transfer credits")(error)
             }
+            CreditSpend::TransferToAddresses(_) => promote_identity_insufficient_balance_or(
+                error,
+                PlatformWalletError::signed_write_failure(
+                    "Failed to transfer credits to addresses",
+                ),
+            ),
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => preserve_platform_verdict_or(error, |error| {
                 PlatformWalletError::ShieldedBroadcastFailed(error.to_string())
@@ -153,7 +175,9 @@ impl CreditSpend {
     /// ([`SpendAnswer::RefusedOnArrival`]). Its record stays open.
     pub(crate) fn refused_on_arrival(&self, refusal: dash_sdk::Error) -> PlatformWalletError {
         match self {
-            CreditSpend::Withdrawal(_) | CreditSpend::Transfer(_) => self.failure(refusal),
+            CreditSpend::Withdrawal(_)
+            | CreditSpend::Transfer(_)
+            | CreditSpend::TransferToAddresses(_) => self.failure(refusal),
             // Like every shielded send a node refused: its host reads it as possibly sent, and
             // shows the refusal as the reason.
             #[cfg(feature = "shielded")]
@@ -166,7 +190,9 @@ impl CreditSpend {
     /// The error of a spend that was not signed because the identity's nonce could not be read.
     fn nonce_unread(&self, error: dash_sdk::Error) -> PlatformWalletError {
         match self {
-            CreditSpend::Withdrawal(_) | CreditSpend::Transfer(_) => self.failure(error),
+            CreditSpend::Withdrawal(_)
+            | CreditSpend::Transfer(_)
+            | CreditSpend::TransferToAddresses(_) => self.failure(error),
             #[cfg(feature = "shielded")]
             CreditSpend::Shield(_) => {
                 PlatformWalletError::ShieldedBuildError(format!("fetch identity nonce: {error}"))
@@ -255,13 +281,18 @@ pub(crate) enum SpendAnswer {
 
 impl SpendAnswer {
     /// The evidence a spend proved executed hands back: what its result wait established when it
-    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
-    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
-    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+    /// returned a verified result, and the reason there is none when it returned none (the wait
+    /// failed, or the node that refused the transition on arrival was not waited on).
+    ///
+    /// `by` is what showed that the spend executed, as its pending operation records it, and
+    /// the reason follows it ([`AbsentWait::of_sent_and_landed`]): a proved block that holds
+    /// the spend's own transition gives [`AbsentWait::ProvedByLaterRead`], its effect
+    /// recognised in proved state gives [`AbsentWait::EffectProvedByLaterRead`].
+    pub(crate) fn into_evidence(self, step: WriteStep, by: LandedBy) -> WriteEvidence {
         match self {
             SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
             SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
-                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+                WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(by))
             }
         }
     }
@@ -289,7 +320,10 @@ impl WaitedResult {
     pub(crate) fn payer_balance(&self) -> Option<Credits> {
         match &self.result {
             StateTransitionProofResult::VerifiedPartialIdentity(payer)
-            | StateTransitionProofResult::VerifiedBalanceTransfer(payer, _) => payer.balance,
+            | StateTransitionProofResult::VerifiedBalanceTransfer(payer, _)
+            | StateTransitionProofResult::VerifiedIdentityWithAddressInfos(payer, _) => {
+                payer.balance
+            }
             _ => None,
         }
     }

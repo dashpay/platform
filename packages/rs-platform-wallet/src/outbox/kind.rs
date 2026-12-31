@@ -36,6 +36,8 @@ pub enum OperationKind {
     IdentityCreateFromAssetLock(AssetLockIdentityCreate),
     /// A transfer of an identity's credits to another identity.
     IdentityCreditTransfer(IdentityCreditTransfer),
+    /// A transfer of an identity's credits to Platform addresses.
+    IdentityCreditTransferToAddresses(IdentityCreditTransferToAddresses),
     /// A transfer of credits from Platform addresses to other Platform
     /// addresses.
     AddressFundsTransfer(AddressFundsTransfer),
@@ -82,6 +84,7 @@ pub(super) const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
 pub(super) const KIND_IDENTITY_CREDIT_WITHDRAWAL: u16 = 2;
 pub(super) const KIND_IDENTITY_CREATE_FROM_ASSET_LOCK: u16 = 3;
 pub(super) const KIND_IDENTITY_CREDIT_TRANSFER: u16 = 16;
+pub(super) const KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES: u16 = 17;
 pub(super) const KIND_ADDRESS_FUNDS_TRANSFER: u16 = 19;
 pub(super) const KIND_ADDRESS_CREDIT_WITHDRAWAL: u16 = 20;
 pub(super) const KIND_SHIELD_FROM_ADDRESSES: u16 = 21;
@@ -313,6 +316,34 @@ impl IdentityCreditTransfer {
     }
 }
 
+/// A transfer of an identity's credits to Platform addresses.
+///
+/// Only the sender is kept here. Who it pays, the amounts and the nonce are
+/// read from the signed bytes the record stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityCreditTransferToAddresses {
+    /// The identity the credits are taken from.
+    pub identity_id: Identifier,
+}
+
+impl IdentityCreditTransferToAddresses {
+    /// The stored payload: version 1, then the sender.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, identity_id) = payload.split_first()? else {
+            return None;
+        };
+        Some(Self {
+            identity_id: Identifier::from(<[u8; 32]>::try_from(identity_id).ok()?),
+        })
+    }
+}
+
 /// A transfer of credits from Platform addresses of the wallet to other
 /// Platform addresses.
 ///
@@ -528,6 +559,9 @@ impl OperationKind {
             OperationKind::IdentityCreditWithdrawal(_) => KIND_IDENTITY_CREDIT_WITHDRAWAL,
             OperationKind::IdentityCreateFromAssetLock(_) => KIND_IDENTITY_CREATE_FROM_ASSET_LOCK,
             OperationKind::IdentityCreditTransfer(_) => KIND_IDENTITY_CREDIT_TRANSFER,
+            OperationKind::IdentityCreditTransferToAddresses(_) => {
+                KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES
+            }
             OperationKind::AddressFundsTransfer(_) => KIND_ADDRESS_FUNDS_TRANSFER,
             OperationKind::AddressCreditWithdrawal(_) => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             #[cfg(feature = "shielded")]
@@ -546,6 +580,7 @@ impl OperationKind {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal.payload(),
             OperationKind::IdentityCreateFromAssetLock(create) => create.payload(),
             OperationKind::IdentityCreditTransfer(transfer) => transfer.payload(),
+            OperationKind::IdentityCreditTransferToAddresses(transfer) => transfer.payload(),
             OperationKind::AddressFundsTransfer(AddressFundsTransfer { account_index })
             | OperationKind::AddressCreditWithdrawal(AddressCreditWithdrawal { account_index }) => {
                 account_payload(*account_index)
@@ -594,6 +629,10 @@ impl OperationKind {
                 .map(OperationKind::IdentityCreateFromAssetLock),
             KIND_IDENTITY_CREDIT_TRANSFER => {
                 IdentityCreditTransfer::decode(payload).map(OperationKind::IdentityCreditTransfer)
+            }
+            KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES => {
+                IdentityCreditTransferToAddresses::decode(payload)
+                    .map(OperationKind::IdentityCreditTransferToAddresses)
             }
             KIND_ADDRESS_FUNDS_TRANSFER => decode_account(payload).map(|account_index| {
                 OperationKind::AddressFundsTransfer(AddressFundsTransfer { account_index })
@@ -644,6 +683,7 @@ impl OperationKind {
             OperationKind::IdentityTopUpFromAddresses(_)
             | OperationKind::IdentityCreditWithdrawal(_)
             | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_)
             | OperationKind::AddressFundsTransfer(_)
             | OperationKind::AddressCreditWithdrawal(_) => None,
             #[cfg(feature = "shielded")]
@@ -676,6 +716,7 @@ impl OperationKind {
             // Its call signs one attempt.
             OperationKind::IdentityCreateFromAssetLock(_) => false,
             OperationKind::IdentityCreditTransfer(_) => false,
+            OperationKind::IdentityCreditTransferToAddresses(_) => false,
             OperationKind::AddressFundsTransfer(_) => false,
             OperationKind::AddressCreditWithdrawal(_) => false,
             #[cfg(feature = "shielded")]
@@ -709,7 +750,8 @@ impl OperationKind {
                 .wallet
                 .attribute_asset_lock_identity_create(create, record, evidence)
                 .await),
-            OperationKind::IdentityCreditTransfer(_) => context
+            OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_) => context
                 .wallet
                 .attribute_identity_credit_transfer(record, evidence),
             // Only a block result of its bytes shows that it executed. The nonces its inputs
@@ -771,10 +813,15 @@ impl OperationKind {
                     .apply_asset_lock_identity_create_outcome(create, record, outcome, lifecycle)
                     .await
             }
-            OperationKind::IdentityCreditTransfer(transfer) => {
+            OperationKind::IdentityCreditTransfer(IdentityCreditTransfer {
+                identity_id, ..
+            })
+            | OperationKind::IdentityCreditTransferToAddresses(
+                IdentityCreditTransferToAddresses { identity_id },
+            ) => {
                 context
                     .wallet
-                    .apply_identity_balance_outcome(&transfer.identity_id, outcome, lifecycle)
+                    .apply_identity_balance_outcome(identity_id, outcome, lifecycle)
                     .await
             }
             OperationKind::AddressFundsTransfer(_) | OperationKind::AddressCreditWithdrawal(_) => {

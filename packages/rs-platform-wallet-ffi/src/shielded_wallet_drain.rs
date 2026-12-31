@@ -249,10 +249,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
 ///
 /// - `earlier_result_adopted`: before anything was priced, proved or sent, Platform proved the
 ///   drain's lock consumed by an earlier attempt. This call sent nothing.
-/// - `proved_by_later_read`: this call submitted the transition, a node refused it as spending
-///   a lock that is already consumed, and a proved read made afterwards showed the lock
-///   consumed. That read proves the lock is consumed. It does not say which submission
-///   consumed it, this call's or an earlier attempt's.
+/// - `effect_proved_by_later_read`: this call submitted the transition, a node refused it as
+///   spending a lock that is already consumed, and a proved read made afterwards showed the
+///   lock consumed. That read proves the effect, the lock consumed. It does not say which
+///   submission consumed it, this call's or an earlier attempt's.
 ///
 /// # Safety
 /// - As for the plain form.

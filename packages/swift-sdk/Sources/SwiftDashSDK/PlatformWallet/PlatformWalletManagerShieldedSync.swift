@@ -1580,12 +1580,23 @@ extension PlatformWalletManager {
     /// Heavy CPU work (Halo 2 proof + per-input signing) runs on a
     /// detached task so the caller's actor isn't blocked.
     ///
-    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the
-    /// shield may have reached a node and its result is not proved (a
-    /// node's refusal or consensus verdict, stale nonce included): it may
-    /// already be on chain, so the caller must NOT retry (a retry signs a
-    /// second transition). Its activity row stays pending until the
-    /// shielded scan sees its note; nothing is reserved wallet-side.
+    /// Returns once the shield is proved to have executed. The wallet writes
+    /// the balances of the addresses it spent from itself, by then or, when
+    /// they could not be read or stored yet, later. The shield's note and the
+    /// status of its activity row come from the shielded sync.
+    ///
+    /// The shield is one of the wallet's pending operations
+    /// (`pendingOperations(walletId:)`), as a transfer from Platform addresses
+    /// is: it settles by itself, also after a restart.
+    /// `PlatformWalletError.shieldedSpendUnconfirmed` means it may have
+    /// reached a node and its result is not proved (a node's refusal
+    /// included): the caller must NOT shield again on its own. Until the
+    /// operation is resolved, a second shield from the same payment account,
+    /// whoever it pays, and any other spend from its addresses throw
+    /// `.pendingOperationInProgress` and nothing is signed; so does this
+    /// shield while another operation holds an address of the account.
+    /// `.earlierOperationExecuted` means an earlier shield from this account
+    /// turned out to have executed; calling again shields again.
     ///
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind a Core asset-lock funding in flight on the same
@@ -1618,12 +1629,16 @@ extension PlatformWalletManager {
     /// with the evidence of its wait (``WalletWriteEvidence``), or why the
     /// call handed out none (``WalletWriteEvidenceError``): returning at all
     /// means the shield succeeded. Refuses, fails and succeeds exactly as
-    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
-    /// which it must not be sent again.
+    /// the plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
-    /// established: a shield succeeds only once its wait returned, so this
-    /// write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shield``, holds what the wait
+    /// established. When the wait returned no verified result and proved reads
+    /// then showed that the shield executed, it holds
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` if a proved block holds this
+    /// shield, and ``WalletWriteAbsentWait/other(_:)`` with the
+    /// type `effect_proved_by_later_read` if only its nullifiers, spent in the pool,
+    /// showed it.
     public func shieldedShieldWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -2010,12 +2025,9 @@ extension PlatformWalletManager {
     /// or Rust rejects it. The 36-byte on-chain encoding is done on the
     /// Rust side.
     ///
-    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the
-    /// shield may have reached a node and its result is not proved (a
-    /// node's refusal or consensus verdict, stale nonce included): it may
-    /// already be on chain, so the caller must NOT retry (a retry signs a
-    /// second transition). Its activity row stays pending until the
-    /// shielded scan sees its note; nothing is reserved wallet-side.
+    /// Returns, throws and settles as [`shieldedShield`] does: it is a pending
+    /// operation of the same payment account, so either of the two is refused
+    /// while the other is open.
     ///
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind an asset-lock funding on the same wallet, with the
@@ -2042,12 +2054,16 @@ extension PlatformWalletManager {
     /// with the evidence of its wait (``WalletWriteEvidence``), or why the
     /// call handed out none (``WalletWriteEvidenceError``): returning at all
     /// means the shield succeeded. Refuses, fails and succeeds exactly as
-    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
-    /// which it must not be sent again.
+    /// the plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
-    /// established: a shield succeeds only once its wait returned, so this
-    /// write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shield``, holds what the wait
+    /// established. When the wait returned no verified result and proved reads
+    /// then showed that the shield executed, it holds
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` if a proved block holds this
+    /// shield, and ``WalletWriteAbsentWait/other(_:)`` with the
+    /// type `effect_proved_by_later_read` if only its nullifiers, spent in the pool,
+    /// showed it.
     public func shieldedShieldToRecipientWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,

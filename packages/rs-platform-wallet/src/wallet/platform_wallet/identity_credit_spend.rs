@@ -1,9 +1,10 @@
 //! A spend of an identity's credits, sent as a pending operation: the composite a withdrawal to
-//! a Core address, a transfer to another identity and a shield into the shielded pool share, and
-//! the write of its outcome.
+//! a Core address, a transfer to another identity, a transfer to Platform addresses and a shield
+//! into the shielded pool share, and the write of its outcome.
 
 use std::future::Future;
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::error::StaleNodeError;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
@@ -29,7 +30,9 @@ impl PlatformWallet {
     ///
     /// A spend succeeds once it is proved executed, by the receipt of its result wait or by
     /// proved reads; the proof of that wait decides nothing. The evidence it hands back
-    /// under [`CreditSpend::step`] is that of [`SpendAnswer::into_evidence`].
+    /// under [`CreditSpend::step`] is that of [`SpendAnswer::into_evidence`], which names what
+    /// showed the spend executed as its record keeps it: a proved block that holds its own
+    /// transition, or only its effect in proved state.
     pub(super) async fn spend_identity_credits_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
@@ -57,10 +60,10 @@ impl PlatformWallet {
             )
             .await?;
         let (answer, nonce_proved_unused) = match sent {
-            SentSpend::Executed(answer) => {
+            SentSpend::Executed { answer, by } => {
                 return Ok(Written {
                     value: (),
-                    evidence: answer.into_evidence(spend.step()),
+                    evidence: answer.into_evidence(spend.step(), by),
                 });
             }
             SentSpend::Open {
@@ -105,6 +108,39 @@ impl PlatformWallet {
             // node may hold the spend.
             SpendAnswer::Waited(Err(error)) => Err(unconfirmed(error)),
         }
+    }
+
+    /// The balance to report of an identity once a spend of its credits is proved to have
+    /// executed: the newest one the wallet holds, `proved` by the result wait among them. For a
+    /// wallet removed since, the one from `before`.
+    pub(super) async fn balance_after_spend(
+        &self,
+        identity_id: &Identifier,
+        before: Credits,
+        proved: Option<(Credits, ResponseMetadata)>,
+    ) -> Credits {
+        let lifecycle = self.core().generation_payment_guard().await;
+        if let Some((balance, metadata)) = proved {
+            if !self.core().is_current_generation().await {
+                return balance;
+            }
+            let (newest, _) = self
+                .identity()
+                .record_proved_balance(identity_id, balance, metadata, &lifecycle)
+                .await;
+            return newest;
+        }
+        self.held_credit_balance(identity_id)
+            .await
+            .unwrap_or(before)
+    }
+
+    /// The balance this wallet holds of the identity `identity_id`, when it manages it.
+    pub(super) async fn held_credit_balance(&self, identity_id: &Identifier) -> Option<Credits> {
+        let info = self.ledger().read().await.ok()?;
+        info.identity_manager
+            .identity(identity_id)
+            .map(|managed| managed.identity.balance())
     }
 
     /// Write the outcome of a transition that spends credits of `identity_id` to the wallet's

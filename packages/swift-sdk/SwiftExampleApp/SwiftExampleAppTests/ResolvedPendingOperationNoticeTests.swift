@@ -70,10 +70,26 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         XCTAssertTrue(notice.contains("can be sent again"), notice)
     }
 
+    func testShouldNameTheSenderOfACreditTransferToAddressesInItsNotice() throws {
+        let sender = Data(repeating: 5, count: 32)
+        let transfer = PendingOperationKind.identityCreditTransferToAddresses(identityId: sender)
+
+        let label = PendingOperationsView.kindLabel(transfer)
+        XCTAssertEqual(
+            label,
+            "Identity credit transfer to Platform address ← "
+                + "\(sender.toBase58String().prefix(8))…")
+        let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.cannotLand, kind: transfer)))
+        XCTAssertTrue(notice.hasPrefix(label), notice)
+        XCTAssertTrue(notice.contains("can be sent again"), notice)
+    }
+
     func testShouldNameASpendFromPlatformAddressesInItsNotice() throws {
         let names: [(PendingOperationKind, String)] = [
             (.platformAddressTransfer, "Platform address transfer"),
             (.platformAddressWithdrawal, "Platform address withdrawal to Core"),
+            (.shieldFromAddresses, "Shield from Platform addresses"),
         ]
         for (kind, name) in names {
             let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(

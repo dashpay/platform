@@ -205,12 +205,13 @@ fn should_write_a_step_of_each_shielded_write_under_its_own_name() {
 }
 
 /// An identity create whose wait returned nothing and whose identity a later read found says
-/// so: its step carries the reason and no wait.
+/// so: its step carries the reason and no wait. The read shows the identity, not which create
+/// made it, so the reason is the one for an effect that is proved and not attributed.
 #[test]
 fn should_write_the_reason_an_identity_create_confirmed_by_a_read_has_no_wait() {
     let evidence = WriteEvidence::absent(
         WriteStep::IdentityCreateFromShieldedPool,
-        AbsentWait::ProvedByLaterRead,
+        AbsentWait::EffectProvedByLaterRead,
     );
 
     assert_eq!(
@@ -218,7 +219,7 @@ fn should_write_the_reason_an_identity_create_confirmed_by_a_read_has_no_wait() 
         json!({"steps": [{
             "step": "identity_create_from_shielded_pool",
             "wait_result": null,
-            "absent": {"type": "proved_by_later_read", "tag": 1},
+            "absent": {"type": "effect_proved_by_later_read", "tag": 2},
         }]})
     );
 }
@@ -503,7 +504,8 @@ fn should_hand_out_the_evidence_from_every_shared_success_exit() {
 
 /// A wallet drain that completed with no wait of this call says why, in both of the ways it
 /// can: nothing was sent and an earlier attempt's result was taken over, or this call's
-/// submission was refused and a read then proved the lock consumed.
+/// submission was refused and a read then proved the lock consumed, which is the effect and
+/// not which submission consumed it.
 #[test]
 fn should_write_the_reason_a_drain_completed_without_a_wait() {
     for (reason, written) in [
@@ -512,8 +514,8 @@ fn should_write_the_reason_a_drain_completed_without_a_wait() {
             json!({"type": "earlier_result_adopted", "tag": 0}),
         ),
         (
-            AbsentWait::ProvedByLaterRead,
-            json!({"type": "proved_by_later_read", "tag": 1}),
+            AbsentWait::EffectProvedByLaterRead,
+            json!({"type": "effect_proved_by_later_read", "tag": 2}),
         ),
     ] {
         assert_eq!(

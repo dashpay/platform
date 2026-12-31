@@ -1,5 +1,6 @@
 //! A transfer of an identity's credits to another identity, sent as a pending operation: the
-//! composite a host calls, and what tells the transfer's own outcome.
+//! composite a host calls. Also what tells the outcome of a credit transfer, whether it is to an
+//! identity or to Platform addresses.
 
 use super::*;
 use crate::outbox::kind::{Attribution, Evidence, IdentityCreditTransfer};
@@ -47,7 +48,8 @@ impl PlatformWallet {
     /// ([`WriteStep::IdentityCreditTransfer`](crate::WriteStep::IdentityCreditTransfer)) is what
     /// that wait established when it returned a verified result, and
     /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it
-    /// returned none.
+    /// returned none: only a proved block that holds the transfer's own transition, with
+    /// result code 0, shows a transfer executed, so the read pins this call's transition.
     ///
     /// [`IdentityWallet::unadmitted_nonce`]: crate::IdentityWallet::unadmitted_nonce
     pub async fn transfer_identity_credits<S>(
@@ -76,12 +78,14 @@ impl PlatformWallet {
         .await
     }
 
-    /// Whether `evidence` shows that the transfer `record` holds executed.
+    /// Whether `evidence` shows that the transfer `record` holds, to another identity or to
+    /// Platform addresses, executed.
     ///
-    /// A transfer leaves nothing on Platform that names it: what executed is told by its hash,
-    /// which the engine looks up itself, or has from the receipt of the result wait. When
-    /// neither gives an answer, what is left is the nonce. Another operation of this wallet
-    /// proved to have used it leaves this one none.
+    /// A transfer leaves nothing on Platform that names it, and a balance it raised can have been
+    /// raised by another payment. What executed is told by its hash, which the engine looks up
+    /// itself, or has from the receipt of the result wait. When neither gives an answer, what is
+    /// left is the nonce. Another operation of this wallet proved to have used it leaves this one
+    /// none.
     /// Without such an operation the nonce may have been used by this transfer or by a
     /// transition the wallet keeps no record of, and nothing tells which.
     ///

@@ -3866,9 +3866,9 @@ async fn should_not_take_an_identity_another_create_of_the_same_notes_made() {
                 created.evidence,
                 WriteEvidence::absent(
                     WriteStep::IdentityCreateFromShieldedPool,
-                    AbsentWait::ProvedByLaterRead
+                    AbsentWait::EffectProvedByLaterRead
                 ),
-                "{what}: confirmed by the read made after the wait returned nothing"
+                "{what}: its effect proved by the read made after the wait returned nothing"
             );
             continue;
         }

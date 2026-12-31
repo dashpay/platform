@@ -181,10 +181,15 @@ struct PendingOperationsView: View {
         case .identityCreditTransfer(let identityId, let recipientId):
             return "Identity credit transfer → \(recipientId.toBase58String().prefix(8))… "
                 + "(from \(identityId.toBase58String().prefix(8))…)"
+        case .identityCreditTransferToAddresses(let identityId):
+            return "Identity credit transfer to Platform address ← "
+                + "\(identityId.toBase58String().prefix(8))…"
         case .platformAddressTransfer:
             return "Platform address transfer"
         case .platformAddressWithdrawal:
             return "Platform address withdrawal to Core"
+        case .shieldFromAddresses:
+            return "Shield from Platform addresses"
         case .shieldFromIdentity(let identityId):
             return "Shield from identity ← \(identityId.toBase58String().prefix(8))…"
         case .unknown(let tag):
