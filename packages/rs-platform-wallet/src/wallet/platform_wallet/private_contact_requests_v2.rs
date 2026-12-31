@@ -90,7 +90,7 @@ impl Drop for RunningContactRequest {
 /// sent none and `read`, the proved reads of public requests this call made before it, returned
 /// the very reply the contact now has. A reply the wallet only tracked keeps its evidence
 /// without a step, and a reply this call paid for keeps its payment's wait.
-fn adopted_if_read(
+pub(crate) fn adopted_if_read(
     accepted: Written<EstablishedContact>,
     read: &SentRequestsRead,
 ) -> Written<EstablishedContact> {

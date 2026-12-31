@@ -19,6 +19,8 @@ mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
 mod recorded_spend;
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) use private_contact_requests_v2::adopted_if_read;
 #[cfg(feature = "shielded")]
 use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]

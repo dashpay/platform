@@ -15572,3 +15572,186 @@ async fn should_hold_no_step_for_a_private_request_the_wallet_tracked_as_sent() 
         }
     );
 }
+
+/// The seed provider of these tests holds no key of a key exchange. An accept through a key
+/// exchange that adopts a reply sent before never asks for one: it pays for nothing, so nothing
+/// is sealed, signed or routed.
+#[cfg(feature = "shielded")]
+#[async_trait::async_trait]
+impl crate::KeyExchangeCryptoProvider for SeedCryptoProvider {
+    async fn contact_request_v2_keys(
+        &self,
+        _identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, PlatformWalletError> {
+        panic!("no request is made")
+    }
+
+    async fn contact_request_v2_address_roots(
+        &self,
+        _account: u32,
+        _own_id: &Identifier,
+        _contact_id: &Identifier,
+        _version: u32,
+    ) -> Result<[[u8; 32]; 16], PlatformWalletError> {
+        panic!("no request is made")
+    }
+
+    async fn key_exchange_row(
+        &self,
+        _identity_index: u32,
+        _identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
+        panic!("nothing is routed")
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        _identity_index: u32,
+        _entry: &[u8],
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, PlatformWalletError> {
+        panic!("nothing is opened")
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        _identity_index: u32,
+        _key: &IdentityPublicKey,
+        _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<crate::KeyExchangeDecapsulation, PlatformWalletError> {
+        panic!("nothing is decapsulated")
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<crate::KeyExchangeWrappingKey, PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        _key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+}
+
+#[cfg(feature = "shielded")]
+#[async_trait::async_trait]
+impl crate::KeyExchangeWriterCryptoProvider for SeedCryptoProvider {
+    async fn seal_key_exchange_recovery(
+        &self,
+        _identity_index: u32,
+        _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        _shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<[u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN], PlatformWalletError> {
+        panic!("nothing is sealed")
+    }
+
+    async fn sign_key_exchange(
+        &self,
+        _identity_index: u32,
+        _key: &IdentityPublicKey,
+        _message: &[u8; 32],
+    ) -> Result<crate::KeyExchangeSignature, PlatformWalletError> {
+        panic!("nothing is signed")
+    }
+}
+
+/// The parts of an accept through a key exchange that an accept which pays for nothing never
+/// uses: a coordinator with an empty store, and a prover that proves nothing.
+#[cfg(feature = "shielded")]
+mod accept_through_a_key_exchange {
+    use super::*;
+    use dpp::shielded::builder::OrchardProver;
+    use grovedb_commitment_tree::ProvingKey;
+
+    struct NoProver;
+    impl OrchardProver for NoProver {
+        fn proving_key(&self) -> &ProvingKey {
+            panic!("nothing is proved: the accept pays for nothing")
+        }
+    }
+
+    /// Bob's wallet, restored from its seed, holding the request Alice sent him and none of
+    /// his own public requests yet, with what [`accept`] needs beside it.
+    async fn restored_bob() -> (
+        PlatformWalletManager<NoPersistence>,
+        Arc<PlatformWallet>,
+        Identity,
+        Identity,
+        ContactRequest,
+    ) {
+        let (alice, bob) = participants();
+        let (entry, received) = alice_to_bob([0x55; 43]).await;
+        let (manager, restored) = bob_with(&alice, &bob, vec![entry]).await;
+        restored
+            .test_dashpay()
+            .scan_four(&crypto_for(BOB_PHRASE))
+            .await;
+        (manager, restored, alice, bob, received)
+    }
+
+    /// `PlatformWallet::accept_contact_request_v2` for `received`, on a coordinator that is
+    /// never paid from.
+    async fn accept(
+        wallet: &PlatformWallet,
+        received: &ContactRequest,
+    ) -> WalletResult<Written<EstablishedContact>> {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tree.sqlite");
+        let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+            fixtures::mock_sdk(),
+            Network::Testnet,
+            db_path.clone(),
+            fixtures::open_store(&db_path),
+        ));
+        wallet
+            .accept_contact_request_v2(
+                &coordinator,
+                &seed(BOB_PHRASE),
+                0,
+                received,
+                &crypto_for(BOB_PHRASE),
+                NoProver,
+            )
+            .await
+    }
+
+    /// Bob answered Alice in public from another device, and this wallet has not read his
+    /// public requests yet. The accept reads them before it would pay for a reply, finds that
+    /// one, and adopts it: its evidence names the public request's step and says that it was
+    /// adopted from Platform, because this call's own read returned it. Nothing is paid.
+    #[tokio::test]
+    async fn should_say_a_public_reply_its_own_read_returned_was_adopted() {
+        let (_manager, restored, alice, bob, received) = restored_bob().await;
+        expect_sent_requests(
+            &restored,
+            &bob,
+            vec![sent_request_document(&bob, &alice, 7)],
+        )
+        .await;
+
+        let accepted = accept(&restored, &received).await.expect("accepted");
+
+        assert_eq!(accepted.value.contact_identity_id, alice.id());
+        assert_eq!(accepted.value.outgoing_request.account_reference, 7);
+        assert!(!accepted.value.outgoing_request.came_privately());
+        assert_eq!(accepted.evidence, adopted_request_evidence());
+    }
+
+    /// The same reply, which the wallet tracked before the call: this call's read of Bob's
+    /// public requests returns nothing new, so the accept adopts what it tracks and holds no
+    /// step. Nothing is paid.
+    #[tokio::test]
+    async fn should_hold_no_step_for_a_reply_the_wallet_tracked_before_the_accept() {
+        let (_manager, restored, alice, bob, received) = restored_bob().await;
+        track_sent(&restored, public_request(&bob, &alice, 7)).await;
+        expect_sent_requests(&restored, &bob, vec![]).await;
+
+        let accepted = accept(&restored, &received).await.expect("accepted");
+
+        assert_eq!(accepted.value.contact_identity_id, alice.id());
+        assert_eq!(accepted.value.outgoing_request.account_reference, 7);
+        assert_eq!(accepted.evidence, WriteEvidence::none());
+    }
+}
