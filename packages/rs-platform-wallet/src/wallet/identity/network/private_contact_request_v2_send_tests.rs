@@ -37,7 +37,7 @@ use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{
     shielded_identity_account_index, NetworkShieldedCoordinator, ShieldedStore,
 };
-use crate::write_evidence::test_waits::{metadata, waited_at};
+use crate::write_evidence::test_waits::{full_wait_in, metadata};
 use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
@@ -460,11 +460,11 @@ impl Sender {
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
         // A test's payment says the block it settled at: the wait a real payment hands back is
-        // one of that block.
+        // one of that block, with everything a wait can carry.
         let pay = |targets, started| async move {
             pay(targets, started)
                 .await
-                .map(|settled_at_height| waited_at(metadata(settled_at_height)))
+                .map(|settled_at_height| full_wait_in((), metadata(settled_at_height)))
         };
         self.wallet
             .send_contact_request_through(
@@ -4613,11 +4613,11 @@ async fn should_hand_back_the_wait_of_a_paid_request_and_no_step_for_one_sent_be
     assert!(matches!(paid.value, KeyExchangeRequestOutcome::Sent(_)));
     assert_eq!(
         paid.evidence.wait_of(step),
-        Some(&waited_at(metadata(settled_at)))
+        Some(&full_wait_in((), metadata(settled_at)))
     );
     assert_eq!(
         paid.evidence,
-        WriteEvidence::waited(step, waited_at(metadata(settled_at)))
+        WriteEvidence::waited(step, full_wait_in((), metadata(settled_at)))
     );
 
     let request = sender.to(&bob, First).await.expect("admitted");
@@ -4677,10 +4677,10 @@ async fn should_keep_the_wait_of_a_reply_the_accept_paid_for() {
 
     let settled_at = settled_at.into_inner().expect("the reply was paid for");
     let step = WriteStep::DashPayKeyExchangeContactRequest;
-    let paid = WriteEvidence::waited(step, waited_at(metadata(settled_at)));
+    let paid = WriteEvidence::waited(step, full_wait_in((), metadata(settled_at)));
     assert_eq!(
         accepted.evidence.wait_of(step),
-        Some(&waited_at(metadata(settled_at)))
+        Some(&full_wait_in((), metadata(settled_at)))
     );
     assert_eq!(accepted.evidence, paid);
 

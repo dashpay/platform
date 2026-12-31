@@ -49,7 +49,7 @@ use crate::wallet::shielded::{
     PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
     SubwalletId,
 };
-use crate::write_evidence::test_waits::{full_wait, waited_at};
+use crate::write_evidence::test_waits::{full_wait, full_wait_in, waited_at};
 use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep, Written};
 use crate::EstablishedContact;
 use crate::{
@@ -1927,20 +1927,21 @@ fn append_entry(
             entries.push(entry.to_vec());
             publish(&wallet, start, entries).await;
             kept.lock().unwrap().push(entry);
-            Ok(waited_at(ResponseMetadata {
-                time_ms: BLOCK_TIME_MS,
-                ..Default::default()
-            }))
+            Ok(paid_wait())
         })
     }
 }
 
-/// The wait [`append_entry`] and [`keep_entry`] hand back for a payment.
+/// The wait [`append_entry`] and [`keep_entry`] hand back for a payment: one with everything a
+/// wait can carry, so that a send which kept only its metadata does not compare equal.
 fn paid_wait() -> WaitResult {
-    waited_at(ResponseMetadata {
-        time_ms: BLOCK_TIME_MS,
-        ..Default::default()
-    })
+    full_wait_in(
+        (),
+        ResponseMetadata {
+            time_ms: BLOCK_TIME_MS,
+            ..Default::default()
+        },
+    )
 }
 
 /// The evidence of a private request, or reply, that [`append_entry`] paid for.
@@ -1956,10 +1957,7 @@ fn keep_entry(
     move |entry, started| {
         started.mark();
         kept.lock().unwrap().push(entry);
-        std::future::ready(Ok(waited_at(ResponseMetadata {
-            time_ms: BLOCK_TIME_MS,
-            ..Default::default()
-        })))
+        std::future::ready(Ok(paid_wait()))
     }
 }
 

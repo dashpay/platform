@@ -480,13 +480,21 @@ pub(crate) mod test_waits {
     /// balance, the receipt of the transition in block [`EXECUTED_AT`] and the verified state
     /// of the block before it.
     pub(crate) fn full_wait<T>(value: T) -> TypedWaitResult<T> {
+        full_wait_in(value, metadata(EXECUTED_AT))
+    }
+
+    /// [`full_wait`] for a transition that executed in the block `executed` is of. A test whose
+    /// write must settle in a block of its own compares against this one, so that a write
+    /// which kept the metadata alone fails it.
+    pub(crate) fn full_wait_in<T>(value: T, executed: ResponseMetadata) -> TypedWaitResult<T> {
+        let height = executed.height;
         TypedWaitResult {
             value,
             guarantee: StateTransitionProofGuarantee::AffectedState,
             owner_balance: Some(1_000),
-            metadata: metadata(EXECUTED_AT),
+            metadata: executed,
             receipt: Some(VerifiedTransactionReceipt {
-                block_height: EXECUTED_AT,
+                block_height: height,
                 code: 0,
                 gas_used: 123,
             }),
@@ -494,7 +502,7 @@ pub(crate) mod test_waits {
                 StateBeforeBlock {
                     state: identity_with_balance(900),
                     owner_balance: Some(900),
-                    metadata: metadata(EXECUTED_AT - 1),
+                    metadata: metadata(height.saturating_sub(1)),
                     proof: Proof::default(),
                 },
             )),
