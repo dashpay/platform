@@ -492,20 +492,23 @@ class Dashpay internal constructor(private val walletHandle: Long,
         waitResultOut: Array<String?>?,
         decode: (LongArray?) -> T,
     ): T? = mapNativeErrors {
-        val identityHandle = managedIdentityHandleOrZero(ourIdentityId)
+        // As managedIdentityHandleOrZero, through the writes' seam.
+        val identityHandle = translateManagedIdentityNotFoundToZero {
+            writes.managedIdentity(walletHandle, ourIdentityId)
+        }
         if (identityHandle == 0L) return@mapNativeErrors null
         try {
-            val requestHandle = TokensNative.getIncomingContactRequest(identityHandle, senderId)
+            val requestHandle = writes.incomingContactRequest(identityHandle, senderId)
             if (requestHandle == 0L) return@mapNativeErrors null
             try {
                 decode(
                     acceptContactRequestNative(requestHandle, signerHandle, coreSignerHandle, shieldedAddress, waitResultOut),
                 )
             } finally {
-                TokensNative.contactRequestDestroy(requestHandle)
+                writes.contactRequestDestroy(requestHandle)
             }
         } finally {
-            TokensNative.managedIdentityDestroy(identityHandle)
+            writes.managedIdentityDestroy(identityHandle)
         }
     }
 

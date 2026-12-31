@@ -1603,7 +1603,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactR
     })
 }
 
-/// Release a `ContactRequest` handle from [`sendContactRequest`]. Safe on 0.
+/// Release a `ContactRequest` handle from `TokensNative.sendContactRequestV2`. Safe on 0.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactRequestDestroy(
     mut env: JNIEnv,
@@ -1621,7 +1621,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_contactR
     })
 }
 
-/// Release an `EstablishedContact` handle from [`acceptContactRequest`].
+/// Release an `EstablishedContact` handle from `TokensNative.acceptContactRequestV2`.
 /// Safe on 0.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_establishedContactDestroy(
@@ -1889,7 +1889,7 @@ pub(crate) fn profile_to_json(profile: &DashPayProfileFFI) -> String {
 // network, (2) snapshot the managed identity, (3) read three flat
 // `IdentifierArray`s (incoming sender ids / sent recipient ids /
 // established contact ids), then (4) Accept via the already-bridged
-// `acceptContactRequest`, feeding it the incoming request handle looked up
+// `acceptContactRequestV2`, feeding it the incoming request handle looked up
 // by sender id. These exports bridge exactly that minimal surface; every
 // handle / array is freed with its paired destroy call, copying the ids
 // into a flat Kotlin `byte[]` before returning.
@@ -2317,7 +2317,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_managedI
 
 /// Look up the incoming `ContactRequest` handle for `senderId` on the managed
 /// identity (bridges `managed_identity_get_incoming_contact_request`) — the
-/// handle fed into [`acceptContactRequest`]. Returns the handle as a jlong,
+/// handle fed into `TokensNative.acceptContactRequestV2`. Returns the handle as a jlong,
 /// or 0 when the request isn't in local state (`NotFound` is not thrown).
 /// Release with [`contactRequestDestroy`].
 #[no_mangle]

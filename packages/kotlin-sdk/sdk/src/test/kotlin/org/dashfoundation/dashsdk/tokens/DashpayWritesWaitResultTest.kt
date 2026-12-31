@@ -14,9 +14,12 @@ import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.WalletWriteResult
 import org.dashfoundation.dashsdk.batch.WriteStep
 import org.dashfoundation.dashsdk.batch.resultReachingACancelledCaller
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -33,7 +36,10 @@ class DashpayWritesWaitResultTest {
     private val id = ByteArray(32) { 3 }
     private val other = ByteArray(32) { 4 }
 
-    /** A stand-in for every DashPay write export: the slot it was handed, and the text it puts there. */
+    /**
+     * A stand-in for every DashPay write export: the slot it was handed, and the text it puts there;
+     * and for the handles an incoming accept looks up and releases.
+     */
     private class FakeDashpayWrites(
         private val text: String?,
         private val outcome: Long = SENT,
@@ -41,6 +47,18 @@ class DashpayWritesWaitResultTest {
     ) : DashpayWritesNative {
         val slots = mutableListOf<Array<String?>?>()
         var block: () -> Unit = {}
+
+        /** The managed identity's handle, or what the lookup throws. */
+        var identity: () -> Long = { IDENTITY }
+
+        /** The incoming request's handle: 0 when it is not in local state. */
+        var incoming: Long = INCOMING
+
+        /** What the accept throws, before it sends anything. */
+        var acceptRefusal: DashSDKException? = null
+        val acceptedRequests = mutableListOf<Long>()
+        val destroyedRequests = mutableListOf<Long>()
+        val destroyedIdentities = mutableListOf<Long>()
 
         private fun <T> answer(out: Array<String?>?, value: T): T {
             block()
@@ -64,7 +82,11 @@ class DashpayWritesWaitResultTest {
         override fun acceptContactRequest(
             walletHandle: Long, requestHandle: Long, leaveOutShieldedAddress: Boolean, signerHandle: Long,
             coreSignerHandle: Long, waitResultOut: Array<String?>?,
-        ): LongArray? = answer(waitResultOut, longArrayOf(CONTACT, NETWORK_DOES_NOT_CARRY_IT, 1))
+        ): LongArray? {
+            acceptedRequests += requestHandle
+            acceptRefusal?.let { throw it }
+            return answer(waitResultOut, longArrayOf(CONTACT, NETWORK_DOES_NOT_CARRY_IT, 1))
+        }
 
         override fun setContactInfo(
             walletHandle: Long, identityId: ByteArray, contactId: ByteArray, alias: String?, note: String?,
@@ -77,6 +99,21 @@ class DashpayWritesWaitResultTest {
             platformAddressAction: Int, platformAddressBytes: ByteArray?, shieldedAddressAction: Int,
             shieldedAddressBytes: ByteArray?, doCreate: Boolean, signerHandle: Long, waitResultOut: Array<String?>?,
         ): String? = answer(waitResultOut, PROFILE)
+
+        override fun managedIdentity(walletHandle: Long, identityId: ByteArray): Long = identity()
+
+        override fun incomingContactRequest(identityHandle: Long, senderId: ByteArray): Long {
+            assertEquals(IDENTITY, identityHandle)
+            return incoming
+        }
+
+        override fun contactRequestDestroy(handle: Long) {
+            destroyedRequests += handle
+        }
+
+        override fun managedIdentityDestroy(handle: Long) {
+            destroyedIdentities += handle
+        }
 
         /** The plain forms passed no slot, the twins one of one element, in turn. */
         fun assertSlotsPlainThenAsked(writes: Int) {
@@ -137,6 +174,76 @@ class DashpayWritesWaitResultTest {
                 case.expect(it.evidence)
             }
             native.assertSlotsPlainThenAsked(1)
+        }
+    }
+
+    /**
+     * The accept of an incoming request, plain form and twin: it accepts the request the lookup
+     * found and returns the contact (with the evidence, in the twin), and releases the request's
+     * handle and the managed identity's.
+     */
+    @Test
+    fun `an incoming accept returns the contact with the evidence and releases both handles`() = runTest {
+        for (case in cases) {
+            val native = FakeDashpayWrites(case.text)
+            val dashpay = dashpay(native)
+
+            val plain = checkNotNull(dashpay.acceptIncomingRequest(id, other, 2, 3))
+            assertEquals(CONTACT, plain.contact.value)
+            assertEquals(missing, plain.missingShieldedAddress)
+            val twin = checkNotNull(dashpay.acceptIncomingRequestWithWaitResult(id, other, 2, 3))
+            assertEquals(CONTACT, twin.value.contact.value)
+            assertEquals(missing, twin.value.missingShieldedAddress)
+            case.expect(twin.evidence)
+
+            native.assertSlotsPlainThenAsked(1)
+            assertEquals(listOf(INCOMING, INCOMING), native.acceptedRequests)
+            assertEquals(listOf(INCOMING, INCOMING), native.destroyedRequests)
+            assertEquals(listOf(IDENTITY, IDENTITY), native.destroyedIdentities)
+        }
+    }
+
+    /**
+     * No managed identity (the wallet reports NotFound) or no such incoming request: both forms
+     * return null and send nothing, and the identity handle that was taken is released.
+     */
+    @Test
+    fun `an incoming accept with no identity or no request returns null and sends nothing`() = runTest {
+        val noIdentity = FakeDashpayWrites(WalletWriteEvidenceFixtures.WAITED).apply {
+            identity = { throw nativeError(DashSdkError.PLATFORM_WALLET_NOT_FOUND_CODE) }
+        }
+        assertNull(dashpay(noIdentity).acceptIncomingRequest(id, other, 2, 3))
+        assertNull(dashpay(noIdentity).acceptIncomingRequestWithWaitResult(id, other, 2, 3))
+        assertEquals(emptyList<Long>(), noIdentity.acceptedRequests)
+        assertEquals(emptyList<Long>(), noIdentity.destroyedRequests)
+        assertEquals(emptyList<Long>(), noIdentity.destroyedIdentities)
+
+        val noRequest = FakeDashpayWrites(WalletWriteEvidenceFixtures.WAITED).apply { incoming = 0 }
+        assertNull(dashpay(noRequest).acceptIncomingRequest(id, other, 2, 3))
+        assertNull(dashpay(noRequest).acceptIncomingRequestWithWaitResult(id, other, 2, 3))
+        assertEquals(emptyList<Long>(), noRequest.acceptedRequests)
+        assertEquals(emptyList<Long>(), noRequest.destroyedRequests)
+        assertEquals(listOf(IDENTITY, IDENTITY), noRequest.destroyedIdentities)
+    }
+
+    /** An accept that throws still releases both handles, in either form, and its error is the call's. */
+    @Test
+    fun `an incoming accept that throws releases both handles`() = runTest {
+        for (twin in listOf(false, true)) {
+            val native = FakeDashpayWrites(WalletWriteEvidenceFixtures.WAITED).apply {
+                acceptRefusal = nativeError(WALLET_OPERATION)
+            }
+            val dashpay = dashpay(native)
+            val failure = runCatching {
+                if (twin) {
+                    dashpay.acceptIncomingRequestWithWaitResult(id, other, 2, 3)
+                } else {
+                    dashpay.acceptIncomingRequest(id, other, 2, 3)
+                }
+            }.exceptionOrNull()
+            assertTrue("$failure", failure is DashSdkError.PlatformWallet.WalletOperation)
+            assertEquals(listOf(INCOMING), native.destroyedRequests)
+            assertEquals(listOf(IDENTITY), native.destroyedIdentities)
         }
     }
 
@@ -257,9 +364,20 @@ class DashpayWritesWaitResultTest {
         }
     }
 
+    private fun nativeError(walletCode: Int) = DashSDKException(
+        code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + walletCode,
+        message = "refused",
+        consensusError = null,
+    )
+
     private companion object {
         const val REQUEST = 41L
         const val CONTACT = 42L
+        const val IDENTITY = 43L
+        const val INCOMING = 44L
+
+        /** `ErrorWalletOperation`. */
+        const val WALLET_OPERATION = 6
         const val SENT = 0L
         const val ALREADY_SENT = 1L
         const val NETWORK_DOES_NOT_CARRY_IT = 1L

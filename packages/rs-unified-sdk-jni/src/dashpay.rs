@@ -1216,7 +1216,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contact
 /// `platform_wallet_send_contact_request_from_qr_with_wait_result`). Whether it carries a proof
 /// that it came from the code is
 /// `TokensNative.contactRequestHasContactCodeProof`. Blocking (network).
-/// Takes `intent` and returns its longs as `TokensNative.sendContactRequest`
+/// Takes `intent` and returns its longs as `TokensNative.sendContactRequestV2`
 /// does.
 ///
 /// Calls `platform_wallet_send_contact_request_from_qr_with_wait_result`: `waitResultOut` is null,
@@ -2107,11 +2107,11 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 /// (bridges `platform_wallet_manager_send_private_contact_request`).
 /// `resolverHandle` supplies the Orchard spend authority and the DashPay
 /// keys; `signerHandle` is the identity signer (`SignerHandle`) the public
-/// [`crate::tokens`] `sendContactRequest` takes, and signs the request.
+/// [`crate::tokens`] `sendContactRequestV2` takes, and signs the request.
 /// `accountLabel` and `autoAcceptProof` may be null. The wallet derives the
 /// Orchard address the request carries, one for this contact alone. Blocks
 /// for the Halo 2 proof. Takes `intent` and returns its longs as
-/// `TokensNative.sendContactRequest` does.
+/// `TokensNative.sendContactRequestV2` does.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
