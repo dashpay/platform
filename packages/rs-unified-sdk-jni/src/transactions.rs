@@ -19,10 +19,11 @@
 //!   * may a key be disabled -> `platform_wallet_identity_key_disable_refusal`
 //!     (`KeyDisableGate` -> `wallet.identityKeyDisableRefusal(...)`),
 //!   * document purchase / set-price ->
-//!     `platform_wallet_document_purchase` / `platform_wallet_document_set_price`
+//!     `platform_wallet_document_purchase_with_wait_result` /
+//!     `platform_wallet_document_set_price_with_wait_result`
 //!     (`ManagedPlatformWallet.purchaseDocument`),
-//!   * cast vote -> `dash_sdk_contested_resource_cast_vote`, or
-//!     `dash_sdk_contested_resource_cast_vote_with_signer` for a voting key
+//!   * cast vote -> `dash_sdk_contested_resource_cast_vote_with_wait_result`, or
+//!     `dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result` for a voting key
 //!     the host's signer holds (`SDK.castContestedResourceVote` behind
 //!     `ContestDetailView`).
 //!
@@ -413,8 +414,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
 // ── Document purchase / set-price ─────────────────────────────────────
 
 /// Shared purchase/set-price marshaling. `purchase == true` routes to
-/// `platform_wallet_document_purchase` (buyer = `actorId`); `false` routes
-/// to `platform_wallet_document_set_price` (owner = `actorId`). Both FFIs
+/// `platform_wallet_document_purchase_with_wait_result` (buyer = `actorId`); `false` routes
+/// to `platform_wallet_document_set_price_with_wait_result` (owner = `actorId`). Both FFIs
 /// have an identical parameter shape and write the confirmed document's
 /// 32-byte id + canonical JSON via out-params. Neither takes a key id: the
 /// Rust side selects the actor's AUTHENTICATION key that the document
@@ -592,7 +593,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
 /// Create + broadcast a new document on `contractId`'s `documentType`,
 /// owned by `ownerId`, signed via `signerHandle` — the JNI bridge over
-/// `platform_wallet_create_document_with_signer` (Swift
+/// `platform_wallet_create_document_with_signer_with_wait_result` (Swift
 /// `ManagedPlatformWallet.createDocument`, behind `CreateDocumentView`).
 ///
 /// Like every document write here, the create FFI takes no key id:
@@ -690,7 +691,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// Replace + broadcast the full property set of `documentId` on
 /// `contractId`'s `documentType`, owned by `ownerId`, signed via
 /// `signerHandle` — the JNI bridge over
-/// `platform_wallet_document_replace` (Swift
+/// `platform_wallet_document_replace_with_wait_result` (Swift
 /// `ManagedPlatformWallet.replaceDocument`, behind the DOC-03 menu).
 ///
 /// The revision is bumped on the Rust side — the caller does NOT pass a
@@ -777,7 +778,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
 /// Delete + broadcast `documentId` on `contractId`'s `documentType`,
 /// owned by `ownerId`, signed via `signerHandle` with an owner key the
-/// Rust side selects — the JNI bridge over `platform_wallet_document_delete` (Swift
+/// Rust side selects — the JNI bridge over
+/// `platform_wallet_document_delete_with_wait_result` (Swift
 /// `ManagedPlatformWallet.deleteDocument`, behind the DOC-04 menu).
 ///
 /// Delete returns no document body (there is no canonical JSON), so this
@@ -1035,8 +1037,9 @@ fn erase_outcome_to_json(
 
 /// Transfer + broadcast `documentId` on `contractId`'s `documentType`,
 /// from `ownerId` to `recipientId`, signed via `signerHandle` with an
-/// owner key the Rust side selects — the JNI bridge over `platform_wallet_document_transfer`
-/// (Swift `ManagedPlatformWallet.transferDocument`, behind the DOC-05
+/// owner key the Rust side selects — the JNI bridge over
+/// `platform_wallet_document_transfer_with_wait_result` (Swift
+/// `ManagedPlatformWallet.transferDocument`, behind the DOC-05
 /// menu). Only valid for document types whose schema is `transferable`
 /// (gated by the caller).
 ///
@@ -1121,7 +1124,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 // ── Contested-resource vote ───────────────────────────────────────────
 
 /// Cast a masternode contested-resource vote and wait for the response —
-/// the JNI bridge over `dash_sdk_contested_resource_cast_vote` (Swift
+/// the JNI bridge over `dash_sdk_contested_resource_cast_vote_with_wait_result` (Swift
 /// `SDK.castContestedResourceVote`, behind `ContestDetailView`).
 ///
 /// Builds a `ResourceVote` over the vote poll `(contractId, documentType,
@@ -1237,7 +1240,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
 
 /// Cast a masternode contested-resource vote with the host's signer and wait
 /// for the response: the JNI bridge over
-/// `dash_sdk_contested_resource_cast_vote_with_signer` (Swift
+/// `dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result` (Swift
 /// `SDK.castContestedResourceVote(..., votingAddress:, signer:)` in
 /// `PlatformQueryExtensions.swift`).
 ///

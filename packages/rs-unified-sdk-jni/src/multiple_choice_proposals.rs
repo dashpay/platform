@@ -641,7 +641,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
 // ── Vote ─────────────────────────────────────────────────────────────────
 
 /// Vote among a multiple choice proposal's choices for a masternode and wait for the
-/// response (`dash_sdk_multiple_choice_proposal_cast_vote`).
+/// response (`dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result`).
 ///
 /// * `voteChoice` - `0` for the choice `choiceId` names, `1` none of the choices, `2`
 ///   abstain; rs-sdk-ffi refuses any other value. A value outside `u8` is refused here
@@ -708,8 +708,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
 }
 
 /// Vote among a multiple choice proposal's choices for a masternode with the host's signer
-/// and wait for the response (`dash_sdk_multiple_choice_proposal_cast_vote_with_signer`):
-/// the vote of `castVote`, signed by `signerHandle` with the voting key Rust builds from
+/// and wait for the response
+/// (`dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result`): the vote of
+/// `castVote`, signed by `signerHandle` with the voting key Rust builds from
 /// `votingAddress`.
 ///
 /// * `voteChoice` / `choiceId` - as for `castVote`.

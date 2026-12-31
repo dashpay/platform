@@ -167,7 +167,7 @@ internal object MultipleChoiceProposalsNative {
 
     /**
      * Vote among [proposalId]'s choices for a masternode and wait for the response. Bridges
-     * `dash_sdk_multiple_choice_proposal_cast_vote`.
+     * `dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result`.
      *
      * @param voteChoice `0` for the choice [choiceId] names, `1` none of the choices, `2`
      *   abstain.
@@ -190,9 +190,10 @@ internal object MultipleChoiceProposalsNative {
 
     /**
      * Vote among [proposalId]'s choices for a masternode with a host signer and wait for the
-     * response. Bridges `dash_sdk_multiple_choice_proposal_cast_vote_with_signer`: Rust
-     * builds the ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to
-     * sign with it.
+     * response. Bridges
+     * `dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result`: Rust builds
+     * the ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to sign with
+     * it.
      *
      * @param voteChoice `0` for the choice [choiceId] names, `1` none of the choices, `2`
      *   abstain.
