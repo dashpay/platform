@@ -25,7 +25,7 @@ describe('getConfiguredDockerImagesFactory', () => {
       getAllConfigs: () => [config, otherConfig],
     };
     getImages = getConfiguredDockerImagesFactory(
-      configFile,
+      { read: () => configFile },
       generateEnvsFactory(configFile, homeDir, getConfigProfilesFactory()),
       { imageState: (selected) => ({ pins: selected === config ? pins : {} }) },
     );

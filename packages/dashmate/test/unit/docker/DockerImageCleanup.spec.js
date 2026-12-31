@@ -240,6 +240,23 @@ describe('DockerImageCleanup', () => {
     expect((await run()).deleted).to.deep.equal([]);
   });
 
+  it('should keep an image another command configures while the cleanup runs', async () => {
+    addImage('oldest', 10);
+    addImage('chosen', 20);
+    addImage('previous', 30);
+    addImage('current', 40);
+    const { getImage } = docker;
+    docker.getImage = (reference) => ({
+      ...getImage(reference),
+      remove: async (options) => {
+        await getImage(reference).remove(options);
+        configured = new Set([...configured, 'dashpay/drive:chosen']);
+      },
+    });
+
+    expect((await run()).deleted).to.deep.equal(['oldest']);
+  });
+
   it('should report images Docker refuses to remove and go on', async () => {
     addImage('conflict', 10);
     addImage('gone', 15);

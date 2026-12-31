@@ -8,12 +8,20 @@ import { imageEnvs, serviceKey } from '../update/images/services.js';
  * Collect protection references, not cleanup candidates. Include disabled
  * profiles, local builds and generated Compose overrides in every config.
  *
- * @param {ConfigFile} configFile
+ * The saved configuration is read on every call: an update releases the config
+ * lock before it restarts the node, so another command can change an image
+ * while this one still holds the configuration it started with.
+ *
+ * @param {ConfigFileJsonRepository} configFileRepository
  * @param {generateEnvs} generateEnvs
  * @param {DockerCompose} dockerCompose
  * @returns {getConfiguredDockerImages}
  */
-export default function getConfiguredDockerImagesFactory(configFile, generateEnvs, dockerCompose) {
+export default function getConfiguredDockerImagesFactory(
+  configFileRepository,
+  generateEnvs,
+  dockerCompose,
+) {
   /**
    * @typedef {function} getConfiguredDockerImages
    * @returns {Set<string>}
@@ -24,7 +32,7 @@ export default function getConfiguredDockerImagesFactory(configFile, generateEnv
       .filter((name) => /^docker-compose(?:\..+)?\.yml$/.test(name))
       .map((name) => path.join(PACKAGE_ROOT_DIR, name));
 
-    for (const config of configFile.getAllConfigs()) {
+    for (const config of configFileRepository.read().getAllConfigs()) {
       // A prepared service runs its pinned image. The tag it was resolved from
       // is not updated with it and can still name a much older image.
       const { pins } = dockerCompose.imageState(config);

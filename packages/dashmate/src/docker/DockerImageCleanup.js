@@ -213,8 +213,7 @@ export default class DockerImageCleanup {
 
     // Everything to keep is known before anything is removed. A reference that
     // Docker does not have needs no protection; any other error ends the run.
-    const references = this.getConfiguredDockerImages();
-    const configuredIds = await this.#getImageIds(references, signal);
+    const configuredIds = await this.#getImageIds(this.getConfiguredDockerImages(), signal);
     const usedIds = await this.#getUsedImageIds(signal);
 
     const imagesByService = new Map();
@@ -237,11 +236,12 @@ export default class DockerImageCleanup {
       });
 
       for (const id of superseded) {
-        // Another Docker client can move a tag while this runs, so look again
-        // at the image and at what is configured just before removing it.
+        // Another Docker client can move a tag and another command can save a
+        // different image while this runs, so look again at the image and at
+        // what is configured just before removing it.
         const image = await this.#inspect(id, signal);
         if (!image || getImageService(image, image.Config?.Labels) !== service
-          || (await this.#getImageIds(references, signal)).has(id)) {
+          || (await this.#getImageIds(this.getConfiguredDockerImages(), signal)).has(id)) {
           continue;
         }
 

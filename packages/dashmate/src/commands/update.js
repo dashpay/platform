@@ -634,7 +634,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       docker,
       updateNode,
       checkGatewayCertificate,
-      // These capture the config file when they are resolved.
+      // The task captures the config file when it is resolved.
       gatewayCertificateTask: this.container.resolve('gatewayCertificateTask'),
       dockerImageCleanup: this.container.resolve('dockerImageCleanup'),
       dockerCompose,
