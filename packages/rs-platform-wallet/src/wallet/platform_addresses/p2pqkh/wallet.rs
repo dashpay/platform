@@ -460,8 +460,7 @@ impl PlatformAddressWallet {
     /// Derives, from the wallet's BIP39 `seed`, the `P2pqkh` addresses of `key_type` the
     /// wallet should hold and does not, records them and returns them: in each platform
     /// payment account, every address up to the gap limit past the highest used one. A branch
-    /// of another key type is completed too when the wallet already uses addresses of it, or a
-    /// search found one used.
+    /// of another key type is completed too when the wallet already uses addresses of it.
     ///
     /// The wallet keeps no seed once it is registered, and these addresses derive from the seed
     /// alone, so this is how it comes by more of them. An address derived here has no proven state
@@ -971,8 +970,8 @@ impl PlatformAddressWallet {
     }
 
     /// The branches of `accounts` the wallet holds addresses in or should: the one of
-    /// `key_type` in each account, every branch `book` holds addresses of to use them, and every
-    /// branch a look found in use. For a caller that reads more of `book` under the same hold.
+    /// `key_type` in each account, and every branch `book` holds addresses of to use them. For a
+    /// caller that reads more of `book` under the same hold.
     pub(super) fn p2pqkh_branches_of(
         book: &P2pqkhAddressBook,
         key_type: KeyType,
@@ -982,15 +981,11 @@ impl PlatformAddressWallet {
             .iter()
             .map(|(account_index, _)| P2pqkhAddressBranch::new(*account_index, key_type))
             .collect();
-        branches.extend(
-            book.branches_held()
-                .chain(book.found_in_use())
-                .filter(|branch| {
-                    accounts
-                        .iter()
-                        .any(|(account_index, _)| *account_index == branch.account_index)
-                }),
-        );
+        branches.extend(book.branches_held().filter(|branch| {
+            accounts
+                .iter()
+                .any(|(account_index, _)| *account_index == branch.account_index)
+        }));
         branches.into_iter().collect()
     }
 }

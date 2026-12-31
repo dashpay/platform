@@ -160,7 +160,8 @@ pub enum P2pqkhDiscoveryEnd {
 pub struct P2pqkhDiscovery {
     /// How the search ended.
     pub end: P2pqkhDiscoveryEnd,
-    /// How many addresses the search derived and stored.
+    /// How many addresses the search derived and stored to complete the key types the wallet
+    /// uses. The first ones of a key type it found in use, or keeps to watch, are not counted.
     pub derived: usize,
     /// How many balance passes the search ran.
     pub passes: u32,

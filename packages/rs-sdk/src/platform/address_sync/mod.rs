@@ -972,6 +972,7 @@ async fn incremental_catch_up<P: AddressProvider>(
     // exist in the tree. When the recent tree is empty (no address activity),
     // this stays at 0 and the next sync falls back to RangeFrom (inclusive).
     result.last_known_recent_block = highest_recent_block;
+    result.caught_up = true;
     Ok(())
 }
 
@@ -2331,6 +2332,48 @@ mod tests {
                 .any(|(t, a, f)| *t == 7 && *a == late && f.balance == 42_000),
             "on_address_found must fire for the recovered post-snapshot address"
         );
+    }
+
+    /// The query for the recent changes fails (this mock answers none). The
+    /// pass goes on, and its result says that changes may be missing.
+    #[tokio::test]
+    async fn should_not_read_as_caught_up_when_the_recent_changes_query_failed() {
+        struct EmptyProvider;
+
+        #[async_trait::async_trait]
+        impl AddressProvider for EmptyProvider {
+            type Tag = u32;
+            type Address = PlatformAddress;
+
+            fn gap_limit(&self) -> AddressIndex {
+                0
+            }
+            fn pending_addresses(&self) -> impl Iterator<Item = (u32, PlatformAddress)> + '_ {
+                std::iter::empty()
+            }
+            async fn on_address_found(&mut self, _: u32, _: &PlatformAddress, _: AddressFunds) {}
+            async fn on_address_absent(&mut self, _: u32, _: &PlatformAddress) {}
+            fn current_balances(
+                &self,
+            ) -> impl Iterator<Item = (u32, PlatformAddress, AddressFunds)> + '_ {
+                std::iter::empty()
+            }
+        }
+
+        let sdk = crate::SdkBuilder::new_mock().build().expect("mock sdk");
+        let mut result = AddressSyncResult::new();
+        incremental_catch_up(
+            &sdk,
+            &HashMap::new(),
+            10,
+            0,
+            &mut EmptyProvider,
+            &mut result,
+            RequestSettings::default(),
+        )
+        .await
+        .expect("the pass goes on");
+        assert!(!result.caught_up);
     }
 
     /// A known address proven absent by the tree scan but re-discovered

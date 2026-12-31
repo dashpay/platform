@@ -385,7 +385,7 @@ async fn pass_over(
             .max(chain.tip)
             .max(last_changed.map_or(0, |height| height + 1));
         result.new_sync_timestamp = now;
-        result.metrics.recent_queries = 1;
+        result.caught_up = true;
         result.last_known_recent_block = last_changed.unwrap_or(0);
     }
     let used: Vec<_> = result

@@ -225,6 +225,13 @@ pub struct AddressSyncResult<Tag, Address> {
     /// incremental-only pass and for a pass that had nothing pending.
     pub scanned: bool,
 
+    /// Whether the pass read and applied every balance change up to
+    /// [`new_sync_height`](Self::new_sync_height). `false` when the query for
+    /// the recent changes failed, which does not fail the pass: its balances
+    /// are then those of the scan or of the provider, and a change since is
+    /// missing. Also `false` for a pass that had nothing pending.
+    pub caught_up: bool,
+
     /// The pending addresses of the provider that a pass which scanned has no
     /// proven state for: the tree scan was asked for them and could neither
     /// find them nor prove them absent (a branch query kept failing, or the
@@ -273,6 +280,7 @@ where
             last_known_recent_block: 0,
             recent_proof: Vec::new(),
             scanned: false,
+            caught_up: false,
             unresolved: BTreeSet::new(),
             seen_used: BTreeSet::new(),
         }

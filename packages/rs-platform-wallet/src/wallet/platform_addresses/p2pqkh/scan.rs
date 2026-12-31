@@ -159,7 +159,7 @@ pub(crate) fn split(
         checkpoint_height: result.checkpoint_height,
         cursor_height: result.new_sync_height,
         complete: result.new_sync_timestamp > 0,
-        caught_up: result.metrics.recent_queries > 0,
+        caught_up: result.caught_up,
         ..Default::default()
     };
     for (key, funds) in result.found {
@@ -207,5 +207,6 @@ pub(crate) fn split(
     p2pkh.last_known_recent_block = result.last_known_recent_block;
     p2pkh.recent_proof = result.recent_proof;
     p2pkh.scanned = result.scanned;
+    p2pkh.caught_up = result.caught_up;
     (p2pkh, p2pqkh)
 }

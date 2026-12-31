@@ -974,6 +974,76 @@ async fn should_find_credits_at_every_key_type_of_a_restored_wallet() {
     assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
 }
 
+/// What a pass proves of a key type it finds in use is the wallet's at once: a search that ends
+/// there, and a restart, lose none of the credits.
+#[tokio::test]
+async fn should_keep_and_store_what_the_look_found_when_the_search_stops_after_it() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let [slh_dsa, _] = OTHER_KEY_TYPES;
+    let mut chain = chain_with_used(0);
+    pay(&mut chain, address_of(slh_dsa, 3), CREDITS);
+
+    let stop = P2pqkhDiscoveryStop::new();
+    let found = platform
+        .discover_p2pqkh_addresses_with(
+            KEY_TYPE,
+            &|| Ok(Zeroizing::new(seed())),
+            ends(&stop),
+            P2PQKH_DISCOVERY_PASS_LIMIT,
+            async || {
+                let ran = pass(&wallet, &chain, Plan::default()).await;
+                stop.stop();
+                ran
+            },
+        )
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Stopped);
+    assert_eq!(platform.p2pqkh_balance().proven, CREDITS);
+    assert_eq!(platform.p2pqkh_addresses().len(), 2 * GAP);
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+
+    restart(&wallet, &store.stored()).await;
+    pay(&mut chain, address_of(slh_dsa, 4), CREDITS);
+    pass(&wallet, &chain, Plan::default())
+        .await
+        .expect("a pass with no search and no seed");
+    assert_eq!(platform.p2pqkh_balance().proven, 2 * CREDITS);
+}
+
+/// Addresses the store did not take are not the wallet's: it offers none of them, and looks
+/// again.
+#[tokio::test]
+async fn should_look_again_when_the_store_refused_what_the_look_found() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let [slh_dsa, _] = OTHER_KEY_TYPES;
+    let mut chain = chain_with_used(0);
+    pay(&mut chain, address_of(slh_dsa, 0), CREDITS);
+    let branches = OTHER_KEY_TYPES.map(|key_type| P2pqkhAddressBranch::new(0, key_type));
+    platform
+        .look_at_p2pqkh_branches(&seed(), &branches)
+        .await
+        .expect("the look");
+    store.refuse_next_write.store(true, Ordering::SeqCst);
+    pass(&wallet, &chain, Plan::default())
+        .await
+        .expect("the pass");
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+    assert_eq!(platform.p2pqkh_addresses_awaiting_storage().len(), GAP);
+    assert!(platform.p2pqkh_receive_address(0, slh_dsa).await.is_err());
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_balance().proven, CREDITS);
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+}
+
 /// Key types nobody used cost the wallet one look: it keeps the first address of each, which it
 /// neither lists nor counts nor offers, and reads no seed for them again, also after a restart.
 #[tokio::test]

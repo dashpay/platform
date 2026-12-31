@@ -160,9 +160,6 @@ pub struct P2pqkhAddressBook {
     /// The first addresses of branches the wallet does not hold, for the next pass to look at:
     /// see [`Self::look_at`]. Not the wallet's addresses, and never stored.
     looking_at: BTreeMap<P2pqkhAddressBranch, BranchAddresses>,
-    /// The branches a look found a used address in. The wallet should hold them, and derives
-    /// their addresses when it is next handed its seed.
-    found_in_use: BTreeSet<P2pqkhAddressBranch>,
 }
 
 impl PartialEq for P2pqkhAddressBook {
@@ -278,38 +275,47 @@ impl P2pqkhAddressBook {
         covered
     }
 
-    /// Settles the branches `pass` looked at. Called before [`Self::apply_pass`], which records
-    /// what the pass proved of the addresses kept here.
+    /// Settles the branches `pass` looked at, and returns the ones the wallet holds from now on.
+    /// Called before [`Self::apply_pass`], which records what the pass proved of their addresses.
+    /// The caller stores every address of them, and gives them back ([`Self::look_again`]) when
+    /// the store does not take them.
     ///
-    /// A branch with a used address is one the wallet should hold from now on
-    /// ([`Self::found_in_use`]). A branch counts as unused only after a pass that resolved every
-    /// address and read the changes since its scan, and its first address is then kept
-    /// ([`Self::is_only_watched`]); after any other pass the next one looks again.
-    pub(crate) fn settle_looks(&mut self, pass: &P2pqkhPass) {
+    /// A branch with a used address is held whole. A branch counts as unused only after a pass
+    /// that resolved every address and read the changes since its scan, and its first address
+    /// alone is then held ([`Self::is_only_watched`]); after any other pass the next one looks
+    /// again.
+    pub(crate) fn settle_looks(&mut self, pass: &P2pqkhPass) -> Vec<P2pqkhAddressBranch> {
         let is_used = |hash: &P2pqkhAddressHash| {
             pass.seen_used.contains(hash)
                 || pass.found.get(hash).is_some_and(|funds| shows_use(*funds))
         };
         let is_resolved =
             |hash: &P2pqkhAddressHash| pass.found.contains_key(hash) || pass.absent.contains(hash);
+        let mut held = Vec::new();
         for (branch, mut addresses) in std::mem::take(&mut self.looking_at) {
             let hashes = &addresses.addresses;
-            if hashes.right_values().any(is_used) {
-                self.found_in_use.insert(branch);
-            } else if pass.complete && pass.caught_up && hashes.right_values().all(is_resolved) {
+            if !hashes.right_values().any(is_used) {
+                if !(pass.complete && pass.caught_up && hashes.right_values().all(is_resolved)) {
+                    self.looking_at.insert(branch, addresses);
+                    continue;
+                }
                 addresses
                     .addresses
                     .retain(|&address_index, _| address_index == 0);
-                self.branches.entry(branch).or_insert(addresses);
-            } else {
-                self.looking_at.insert(branch, addresses);
             }
+            self.branches.insert(branch, addresses);
+            held.push(branch);
         }
+        held
     }
 
-    /// The branches a look found a used address in, held by the wallet already or not.
-    pub(crate) fn found_in_use(&self) -> impl Iterator<Item = P2pqkhAddressBranch> + '_ {
-        self.found_in_use.iter().copied()
+    /// Takes `branches`, which [`Self::settle_looks`] returned, out of the wallet's again: their
+    /// addresses did not reach the store, and an address must not be offered while a restarted
+    /// wallet would not watch it. The next search derives and looks at them again.
+    pub(crate) fn look_again(&mut self, branches: &[P2pqkhAddressBranch]) {
+        for branch in branches {
+            self.branches.remove(branch);
+        }
     }
 
     /// The branches the book holds addresses of.
