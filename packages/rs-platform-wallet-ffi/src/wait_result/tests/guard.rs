@@ -287,6 +287,55 @@ fn rust_sources(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// The C interface names no reason a step has no wait: it writes the name and the tag the
+/// reason gives itself (`AbsentWait::name` and `tag`), so it can neither pick one nor claim
+/// the strong one. Outside its tests, no source of this crate writes either of the two reasons
+/// of a step the call sent, or the wallet's function that builds the strong one.
+///
+/// The names are matched bare, as whole words, on every line that is not a comment, so an
+/// import, an alias or a call split over lines is seen. Only a macro that puts a name together
+/// from pieces would write it nowhere.
+#[test]
+fn should_name_no_reason_of_a_sent_step_in_the_c_interface() {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut sources = Vec::new();
+    rust_sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut sources,
+    );
+    let mut read = 0;
+    for path in sources {
+        let is_test = path.components().any(|part| part.as_os_str() == "tests")
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"));
+        if is_test {
+            continue;
+        }
+        read += 1;
+        let source = fs::read_to_string(&path).expect("a source file is readable");
+        for name in [
+            "ProvedByLaterRead",
+            "EffectProvedByLaterRead",
+            "of_sent_and_landed",
+        ] {
+            for line in source
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+            {
+                let written = line.match_indices(name).any(|(at, _)| {
+                    let before = line[..at].chars().next_back();
+                    let after = line[at + name.len()..].chars().next();
+                    !before.is_some_and(is_word) && !after.is_some_and(is_word)
+                });
+                assert!(!written, "{} writes {name}: {line}", path.display());
+            }
+        }
+    }
+    assert!(read > 50, "the crate's sources were read");
+}
+
 /// The body of every exported function of `source`, by its name: from the end of its
 /// signature to the brace that closes it. The lines of `source` end as its checkout wrote
 /// them, with a line feed or with a carriage return before it, and a body is the same either

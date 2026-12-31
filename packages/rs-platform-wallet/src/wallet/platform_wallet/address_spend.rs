@@ -9,11 +9,11 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::shield_transition::ShieldTransition;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 
 use super::recorded_spend::SentSpend;
 use super::*;
-use crate::error::promote_address_nonce_error_or_sdk;
 use crate::outbox::admission::{Admission, Arrival};
 use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::{OperationId, OperationState, PendingOperation};
@@ -35,6 +35,12 @@ pub(in crate::wallet) struct BegunAddressSpend {
 }
 
 impl BegunAddressSpend {
+    /// The spend that was begun.
+    #[cfg(feature = "shielded")]
+    pub(in crate::wallet) fn spend(&self) -> AddressSpend {
+        self.spend
+    }
+
     /// The payment account the spend is of.
     pub(in crate::wallet) fn account_index(&self) -> u32 {
         self.spend.account_index()
@@ -91,7 +97,7 @@ impl PlatformWallet {
     /// settled as failed may have used the nonces read before it. Neither step runs under the
     /// lifecycle gate: `sign` may await the host, and `send` and the resolution take the gate
     /// themselves.
-    async fn spend_from_addresses_with<T, Signed>(
+    pub(super) async fn spend_from_addresses_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
         begun: BegunAddressSpend,
@@ -132,13 +138,13 @@ impl PlatformWallet {
                 answer,
                 noun,
                 spend.nothing_moved(),
-                promote_address_nonce_error_or_sdk,
+                |error| spend.failure(error),
             )
             .await?;
         match sent {
-            SentSpend::Executed(answer) => Ok(Written {
+            SentSpend::Executed { answer, by } => Ok(Written {
                 value: shown,
-                evidence: answer.into_evidence(spend.step()),
+                evidence: answer.into_evidence(spend.step(), by),
             }),
             // The node answered the wait, and no proved read shows the transition yet (a node
             // behind the block, or one that keeps no result to look it up by).
@@ -152,7 +158,7 @@ impl PlatformWallet {
             SentSpend::Open {
                 answer: SpendAnswer::RefusedOnArrival(refusal),
                 ..
-            } => Err(promote_address_nonce_error_or_sdk(refusal)),
+            } => Err(spend.refused_on_arrival(refusal)),
             // A refusal the wait reported is unconfirmed like any other failed wait: another
             // node may hold the spend.
             SentSpend::Open {
@@ -164,7 +170,7 @@ impl PlatformWallet {
 
     /// Send a signed spend through the wallet's pending operations and wait for its result
     /// ([`Self::send_recorded_and_wait`]).
-    async fn send_signed_address_spend(
+    pub(super) async fn send_signed_address_spend(
         &self,
         spend: AddressSpend,
         signed: SignedAddressSpend,
@@ -179,7 +185,7 @@ impl PlatformWallet {
             &raw,
             None,
             spend.noun(),
-            promote_address_nonce_error_or_sdk,
+            |error| spend.failure(error),
             version,
         )
         .await
@@ -301,6 +307,9 @@ fn addresses_of(record: &PendingOperation) -> Option<BTreeSet<PlatformAddress>> 
                 .chain(withdrawal.output().map(|(change, _)| *change))
                 .collect(),
         ),
+        (_, StateTransition::Shield(ShieldTransition::V0(shield)), _) => {
+            Some(shield.inputs.keys().copied().collect())
+        }
         _ => None,
     }
 }

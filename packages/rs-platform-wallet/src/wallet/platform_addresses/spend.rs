@@ -12,9 +12,13 @@ use dpp::ProtocolError;
 use super::transfer::p2pqkh_addresses_of_account;
 use super::wallet::NotRegistered;
 use super::{InputSelection, PlatformAddressWallet};
+#[cfg(feature = "shielded")]
+use crate::error::preserve_platform_verdict_or;
 use crate::error::{promote_address_nonce_error_or_sdk, PlatformWalletError};
 use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
+#[cfg(feature = "shielded")]
+use crate::outbox::kind::AddressShield;
 use crate::outbox::kind::{AddressCreditWithdrawal, AddressFundsTransfer, OperationKind};
 use crate::outbox::record::{Gate, IntentKey};
 use crate::outbox::Reservation;
@@ -29,7 +33,15 @@ pub(crate) enum AddressSpend {
     Transfer(AddressFundsTransfer),
     /// To Core.
     Withdrawal(AddressCreditWithdrawal),
+    /// Into the shielded pool.
+    #[cfg(feature = "shielded")]
+    Shield(AddressShield),
 }
+
+/// What [`PlatformWalletError::ShieldedSpendUnconfirmed`] calls a shield from Platform addresses,
+/// after its "Shielded".
+#[cfg(feature = "shielded")]
+pub(crate) const SHIELD_FROM_ADDRESSES: &str = "deposit from Platform addresses";
 
 impl AddressSpend {
     /// The intent key of the spend: of each sort, one spend of an account is in flight per wallet
@@ -43,6 +55,10 @@ impl AddressSpend {
             AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }) => {
                 format!("address-withdrawal:{account_index}")
             }
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(AddressShield { account_index }) => {
+                format!("address-shield:{account_index}")
+            }
         })
     }
 
@@ -51,6 +67,8 @@ impl AddressSpend {
         match self {
             AddressSpend::Transfer(AddressFundsTransfer { account_index })
             | AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }) => *account_index,
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(AddressShield { account_index }) => *account_index,
         }
     }
 
@@ -60,6 +78,8 @@ impl AddressSpend {
             AddressSpend::Withdrawal(withdrawal) => {
                 OperationKind::AddressCreditWithdrawal(withdrawal)
             }
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(shield) => OperationKind::ShieldFromAddresses(shield),
         }
     }
 
@@ -68,6 +88,8 @@ impl AddressSpend {
         match self {
             AddressSpend::Transfer(_) => WriteStep::AddressFundsTransfer,
             AddressSpend::Withdrawal(_) => WriteStep::AddressCreditWithdrawal,
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => WriteStep::Shield,
         }
     }
 
@@ -76,6 +98,8 @@ impl AddressSpend {
         match self {
             AddressSpend::Transfer(_) => "address transfer",
             AddressSpend::Withdrawal(_) => "address withdrawal",
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => "address shield",
         }
     }
 
@@ -84,6 +108,37 @@ impl AddressSpend {
         match self {
             AddressSpend::Transfer(_) => "nothing was transferred",
             AddressSpend::Withdrawal(_) => "nothing was withdrawn",
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => "nothing was shielded",
+        }
+    }
+
+    /// The error an SDK failure of the spend ends with, when it was not sent or is proved not to
+    /// have executed.
+    pub(crate) fn failure(&self, error: dash_sdk::Error) -> PlatformWalletError {
+        match self {
+            AddressSpend::Transfer(_) | AddressSpend::Withdrawal(_) => {
+                promote_address_nonce_error_or_sdk(error)
+            }
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => preserve_platform_verdict_or(error, |error| {
+                PlatformWalletError::ShieldedBroadcastFailed(error.to_string())
+            }),
+        }
+    }
+
+    /// The error of a spend the first node it reached refused with `refusal`
+    /// ([`SpendAnswer::RefusedOnArrival`](crate::wallet::identity::network::SpendAnswer)). Its
+    /// record stays open.
+    pub(crate) fn refused_on_arrival(&self, refusal: dash_sdk::Error) -> PlatformWalletError {
+        match self {
+            AddressSpend::Transfer(_) | AddressSpend::Withdrawal(_) => self.failure(refusal),
+            // Like every shielded send a node refused: its host reads it as possibly sent, and
+            // shows the refusal as the reason.
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => {
+                PlatformWalletError::shielded_refused_on_arrival(SHIELD_FROM_ADDRESSES, &refusal)
+            }
         }
     }
 }
@@ -162,7 +217,7 @@ impl PlatformAddressWallet {
     /// the signer is asked: a removal purges the wallet's records under its teardown gate, and a
     /// record inserted after that purge would hold the addresses of a wallet re-created under
     /// the same id.
-    async fn reserve_address_spend(
+    pub(in crate::wallet) async fn reserve_address_spend(
         &self,
         admission: Admission,
         spend: AddressSpend,
@@ -181,7 +236,9 @@ impl PlatformAddressWallet {
 }
 
 /// One gate for each of `addresses`.
-pub(super) fn gates_of<'a>(addresses: impl IntoIterator<Item = &'a PlatformAddress>) -> Vec<Gate> {
+pub(in crate::wallet) fn gates_of<'a>(
+    addresses: impl IntoIterator<Item = &'a PlatformAddress>,
+) -> Vec<Gate> {
     addresses
         .into_iter()
         .map(|address| Gate::PlatformAddress(*address))
