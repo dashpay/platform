@@ -566,7 +566,7 @@ final class ShieldedSettlingPassTests: XCTestCase {
 
     func testShouldSayThatThePassDidNotEnd() async {
         let syncs = Syncs()
-        syncs.left = ShieldedSettlingPass.polls * 2
+        syncs.left = syncPolls * 2
         let running = await syncs.pass.run()
         XCTAssertEqual(running, ShieldedSettlingPass.stillRunningMessage)
         XCTAssertEqual(syncs.begun, 0)

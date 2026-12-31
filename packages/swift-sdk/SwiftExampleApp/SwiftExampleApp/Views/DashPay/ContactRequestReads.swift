@@ -317,10 +317,7 @@ struct ContactRequestReadCalls {
 struct ShieldedSettlingPass {
     let isSyncing: @MainActor () throws -> Bool
     let sync: @MainActor () async throws -> Void
-    var pause: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
-
-    /// How often it is asked whether a pass still runs: for a minute.
-    static let polls = 120
+    var pause: @MainActor () async -> Void = pauseBetweenPolls
 
     static let stillRunningMessage = "The shielded sync is still running. What this contact waits for can only "
         + "clear once it has ended."
@@ -338,13 +335,26 @@ struct ShieldedSettlingPass {
     }
 
     @MainActor
-    private func isIdle() async throws -> Bool {
-        for _ in 0..<Self.polls {
-            guard try isSyncing() else { return true }
-            await pause()
-        }
-        return try !isSyncing()
+    private func isIdle() async throws -> Bool { try await isSyncIdle(isSyncing, pause: pause) }
+}
+
+/// How often it is asked whether a pass of a sync still runs: for a minute.
+let syncPolls = 120
+
+@MainActor
+func pauseBetweenPolls() async { try? await Task.sleep(for: .milliseconds(500)) }
+
+/// Waits for the pass of a sync that runs, and says whether none does any more. `isSyncing`
+/// asks the wallet: the manager's published flags are polled and can miss a pass.
+@MainActor
+func isSyncIdle(
+    _ isSyncing: @MainActor () throws -> Bool, pause: @MainActor () async -> Void = pauseBetweenPolls
+) async throws -> Bool {
+    for _ in 0..<syncPolls {
+        guard try isSyncing() else { return true }
+        await pause()
     }
+    return try !isSyncing()
 }
 
 /// Reads what Requests and Contacts show, for every identity of `identity`'s

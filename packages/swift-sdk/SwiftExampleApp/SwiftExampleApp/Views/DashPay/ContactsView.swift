@@ -218,12 +218,18 @@ func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
     await runDashPaySync(walletManager)
 }
 
-/// One DashPay sync, or nothing where one runs. Every screen asks the wallet again after it:
-/// a quick one ends before `dashPaySyncIsSyncing`, which is polled, shows it.
+/// One DashPay sync, or nothing where one runs. Every screen asks the wallet again once the
+/// one that ran has ended: a quick one ends before `dashPaySyncIsSyncing`, which is polled,
+/// shows it. A caller does not wait for a pass that it did not start.
 @MainActor
 func runDashPaySync(_ walletManager: PlatformWalletManager) async {
-    _ = try? await walletManager.dashPaySyncNow()
-    ContactRequestActivity.shared.noteSync()
+    let summary = try? await walletManager.dashPaySyncNow()
+    Task { @MainActor in
+        if summary?.syncUnixSeconds == 0 {
+            _ = try? await isSyncIdle { try walletManager.isDashPaySyncing() }
+        }
+        ContactRequestActivity.shared.noteSync()
+    }
 }
 
 /// Fire-and-forget kick of a DashPay sync pass after a local mutation
