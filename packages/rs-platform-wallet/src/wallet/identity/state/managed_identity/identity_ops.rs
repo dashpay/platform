@@ -108,6 +108,10 @@ impl ManagedIdentity {
     /// removed one, and the snapshot alone does not say so. That holds for an observed identity
     /// as well, whose stored profile comes back once the wallet has taken it in.
     ///
+    /// This says nothing of the block the profile was proved at, so a sync that was reading before
+    /// it can still replace it. For a write confirmed at a known height use
+    /// [`Self::take_written_dashpay_profile`].
+    ///
     /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
     /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
     /// the happy path; once evo-tool's `platform_wallet_cache.rs` migrates off the direct setter,
@@ -149,9 +153,9 @@ impl ManagedIdentity {
         }
     }
 
-    /// Take the profile the wallet just wrote, proved at `height`, unless a sync has already read a
-    /// later one.
-    pub(crate) fn take_written_dashpay_profile(
+    /// Take a profile that was just written, confirmed by a proof at block `height`, unless a sync
+    /// has already read a later one. An older answer of a sync cannot replace it from then on.
+    pub fn take_written_dashpay_profile(
         &mut self,
         profile: Option<crate::wallet::identity::DashPayProfile>,
         height: u64,

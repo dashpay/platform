@@ -424,6 +424,29 @@ final class DashPayContactPersistenceTests: XCTestCase {
         try withRestoredOwner { XCTAssertNil($0.dashpay_profile) }
     }
 
+    /// A removal deletes the row beside the handler's own context, which must
+    /// not go on writing to the deleted row: a profile published again is
+    /// stored whole, and a later failed round rolls back cleanly.
+    func testShouldStoreAProfilePublishedAgainAfterItsRowWasDeleted() throws {
+        try insertRestorableWallet()
+        for _ in 0..<2 {
+            try persistOwner {
+                $0.dashpay_profile_present = true
+                $0.dashpay_profile_avatar_fingerprint_present = true
+                $0.dashpay_profile_shielded_address_present = true
+            }
+            try persistOwner(success: false) { _ in }
+            let reader = ModelContext(container)
+            let profile = try XCTUnwrap(reader.fetch(FetchDescriptor<PersistentDashpayProfile>()).first)
+            XCTAssertEqual(profile.avatarFingerprint, Data(count: 8))
+            XCTAssertEqual(profile.shieldedAddress, Data(count: 43))
+
+            try persistOwner { $0.dashpay_profile_removed = true }
+            try persistOwner(success: false) { $0.dashpay_profile_removed = true }
+            XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentDashpayProfile>()), 0)
+        }
+    }
+
     /// Stored bytes that do not fit the restore buffer are handed back as no
     /// address, not cut to fit; the rest of the profile still restores.
     func testOversizedStoredPlatformAddressRestoresAsAbsent() throws {

@@ -4293,23 +4293,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     }
 
     /// Delete the profile rows the round emptied, when it committed. A failure
-    /// leaves the empty row, which reads as no profile. Must be called on
-    /// `serialQueue` with `inChangeset` already cleared.
+    /// leaves the empty row, which reads as no profile. The deletes are staged
+    /// in a context of their own, dropped with them when the save fails: they
+    /// must never be pending in `backgroundContext`, whose next `rollback()`
+    /// would end the app. Must be called on `serialQueue` with `inChangeset`
+    /// already cleared.
     private func drainDeferredProfileRowDeletes(walletId: Data, committed: Bool) {
         let pending = deferredProfileRowDeletes
         deferredProfileRowDeletes.removeAll()
         guard committed, !pending.isEmpty else { return }
+        let context = ModelContext(modelContainer)
+        context.autosaveEnabled = false
         do {
             for identityId in pending {
                 let descriptor = FetchDescriptor<PersistentIdentity>(
                     predicate: #Predicate { $0.identityId == identityId })
                 // Not one that was written again later in the round.
-                if let profile = try backgroundContext.fetch(descriptor).first?.dashpayProfile,
+                if let profile = try modelFetcher.fetch(descriptor, in: context).first?.dashpayProfile,
                    profile.hasNoFields, profile.publishesNoAddress {
-                    backgroundContext.delete(profile)
+                    context.delete(profile)
                 }
             }
-            try backgroundContext.save()
+            try context.save()
         } catch {
             SDKLogger.event(
                 "persistence_profile_row_delete_failed",
@@ -4318,7 +4323,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 fields: ["wallet_reference": .reference(walletId)],
                 error: error
             )
-            backgroundContext.rollback()
         }
     }
 
