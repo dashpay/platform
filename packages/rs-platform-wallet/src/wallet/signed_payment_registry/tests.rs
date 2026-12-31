@@ -19,7 +19,8 @@ use super::{RegisterWrongGeneration, ReservationToken, SignedPaymentError, Signe
 use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
     test_support::{
-        funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+        funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
+        UnansweredBroadcaster, WalletSigner,
     },
     wallet::{
         core::{CoreWallet, SignedCoreTransaction},
@@ -750,4 +751,32 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
     );
 
     drop(retaken);
+}
+
+#[tokio::test]
+async fn should_free_the_coin_of_a_deferred_payment_that_was_superseded() {
+    let winner = Txid::from_byte_array([0xee; 32]);
+    let broadcaster = Arc::new(UnansweredBroadcaster::default());
+    let (core, signer, outputs) =
+        funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
+    broadcaster.sweep_meanwhile(core.generation(), winner);
+    let registry = SignedPaymentRegistry::new();
+    let bip44 = [AccountTypePreference::BIP44];
+    let payment = core
+        .finalize_transaction(payment_builder(&outputs), &bip44, 0, &signer)
+        .await
+        .unwrap();
+    let token = registry.register(core.clone(), payment).unwrap();
+
+    let sent = registry.broadcast(token, &core).await;
+
+    assert_matches!(
+        sent,
+        Err(SignedPaymentError::Broadcast(
+            PlatformWalletError::TransactionSuperseded { by, .. }
+        )) if by == winner
+    );
+    core.finalize_transaction(payment_builder(&outputs), &bip44, 0, &signer)
+        .await
+        .unwrap();
 }

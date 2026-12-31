@@ -17,7 +17,14 @@ internal object ShieldP2pqkhNative {
      */
     external fun preflight(managerHandle: Long, walletId: ByteArray, paymentAccount: Int): String
 
-    /** [maxFeeCredits] speaks only when [hasMaxFeeCredits] is set. */
+    /**
+     * [maxFeeCredits] speaks only when [hasMaxFeeCredits] is set. With a fee limit the
+     * export calls `platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result`
+     * and returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise. Without one it calls
+     * `platform_wallet_manager_shielded_shield_with_mnemonic_resolver`, whose evidence form waits
+     * on the bridging rule, and refuses [wantWaitResult] (code 1) before anything is signed.
+     */
     external fun shield(
         managerHandle: Long,
         walletId: ByteArray,
@@ -28,5 +35,6 @@ internal object ShieldP2pqkhNative {
         maxFeeCredits: Long,
         signerHandle: Long,
         resolverHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

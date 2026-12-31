@@ -1623,12 +1623,14 @@ class FfiSmokeTest {
         val shortId = ByteArray(31)
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
 
-        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, shortId, 1L, 1L) })
-        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 0L, 1L) })
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, shortId, 1L, 1L, null) })
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 0L, 1L, null) })
+        // An evidence slot that is not one element is refused before anything is signed.
+        assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 1L, 1L, arrayOfNulls(2)) })
         assertEquals(1, code { FundingNative.shieldedIdentityDebitRecoveryRecords(1L, shortId) })
         assertEquals(1, code { FundingNative.abandonShieldedIdentityDebit(1L, id, 0, shortId, true) })
-        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L) })
-        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L) })
+        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L, false) })
+        assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L, false) })
 
         // Valid arguments on an unknown manager reach Rust, which refuses them.
         code { FundingNative.shieldedIdentityDebitRecoveryRecords(Long.MAX_VALUE, id) }
@@ -1683,24 +1685,25 @@ class FfiSmokeTest {
         // A contact identity of the wrong size is refused at the boundary too.
         assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, ByteArray(42), null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, ByteArray(42), null, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, shortId, 0, "alice", id, address, null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, shortId, 0, "alice", id, address, null, 1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, null, -1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, null, -1L, null, false)
         })
         assertEquals(1, code {
-            FundingNative.sendShieldedTip(1L, id, 1L, null, -1, "alice", id, address, null, 1L, null)
+            FundingNative.sendShieldedTip(1L, id, 1L, null, -1, "alice", id, address, null, 1L, null, false)
         })
         // A memo that cannot cross intact is refused, not sent rewritten or dropped.
         assertEquals(1, code {
             FundingNative.sendShieldedTip(
                 1L, id, 1L, null, 0, "alice", id, address, null, 1L, "\uD83D\uDE00\u0000",
+                false,
             )
         })
 
@@ -1713,6 +1716,7 @@ class FfiSmokeTest {
         assertTrue(code {
             FundingNative.sendShieldedTip(
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",
+                false,
             )
         } >= 1000)
     }

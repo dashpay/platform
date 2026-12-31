@@ -193,6 +193,7 @@ class ShieldedSpendPlanBindingTest {
                 throwing {
                     FundingNative.shieldedTransferWithPlan(
                         DEAD_HANDLE, WALLET, NO_RESOLVER, 0, ByteArray(43), 1_000L, null, digest,
+                        false,
                     )
                 },
                 "planDigest",
@@ -230,6 +231,7 @@ class ShieldedSpendPlanBindingTest {
             throwing {
                 FundingNative.shieldedTransferWithPlan(
                     DEAD_HANDLE, WALLET, NO_RESOLVER, 0, ByteArray(42), 1_000L, null, DIGEST,
+                    false,
                 )
             },
             "recipientRaw43",
@@ -267,6 +269,7 @@ class ShieldedSpendPlanBindingTest {
             throwing {
                 FundingNative.shieldedTransfer(
                     DEAD_HANDLE, WALLET, NO_RESOLVER, 0, ByteArray(43), 0L, null,
+                    false,
                 )
             },
             "amount",
@@ -275,6 +278,7 @@ class ShieldedSpendPlanBindingTest {
             throwing {
                 FundingNative.shieldedWithdraw(
                     DEAD_HANDLE, WALLET, NO_RESOLVER, 0, "yXaddr", 1_000L, 0,
+                    false,
                 )
             },
             "coreFeePerByte",
@@ -285,6 +289,7 @@ class ShieldedSpendPlanBindingTest {
             "transfer, zero amount" to {
                 FundingNative.shieldedTransferWithPlan(
                     DEAD_HANDLE, WALLET, NO_RESOLVER, 0, ByteArray(43), 0L, null, DIGEST,
+                    false,
                 )
             },
             "unshield, zero amount" to {
@@ -324,6 +329,7 @@ class ShieldedSpendPlanBindingTest {
             "transfer" to {
                 FundingNative.shieldedTransferWithPlan(
                     DEAD_HANDLE, WALLET, NO_RESOLVER, 0, ByteArray(43), 1_000L, null, DIGEST,
+                    false,
                 )
             },
             "unshield" to {

@@ -6,9 +6,11 @@ use super::{
 use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
+use crate::execution::validation::state_transition::processor::process_state_transition;
 use crate::execution::validation::state_transition::tests::setup_masternode_owner_identity_with_keys;
+use crate::platform_types::block_proposal::BlockTransactions;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
-    self, InternalError, PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
+    self, PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
 };
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
@@ -17,24 +19,30 @@ use assert_matches::assert_matches;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::{state::state_error::StateError, ConsensusError};
 use dpp::dash_to_credits;
+use dpp::dashcore::Network;
 use dpp::document::DocumentV0Getters;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::fee_result::FeeResult;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::identity::signer::Signer;
+use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::{GetDataContractSecurityLevelRequirementFn, StateTransition};
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::withdrawal::{min_withdrawal_amount_with_core_fee, Pooling};
 use drive::grovedb::{Transaction, TransactionArg};
 use drive::state_transition_action::StateTransitionAction;
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::slice;
 use std::time::Instant;
+use tenderdash_abci::proto::types::PartSetHeader;
 
 #[derive(Clone, Copy, Debug)]
 enum Keys {
@@ -53,6 +61,29 @@ fn limit() -> u32 {
         .max_transfer_keys_read_for_withdrawal
         .expect("withdrawal limit")
         .into()
+}
+
+fn platform_at(version: &PlatformVersion) -> TempPlatform<MockCoreRPCLike> {
+    let mut platform = TestPlatformBuilder::new()
+        .with_initial_protocol_version(version.protocol_version)
+        .build_with_mock_rpc()
+        .set_genesis_state();
+    fast_forward_to_block(&platform, 1_200_000_000, 900, 42, 1, false);
+    let mut rpc = MockCoreRPCLike::new();
+    rpc.expect_get_credit_pool_balance()
+        .returning(|_| Ok(5_000_000_000_000));
+    rpc.expect_get_coinbase_payload_version()
+        .returning(|_| Ok(Some(3)));
+    platform.core_rpc = rpc;
+    platform
+}
+
+fn block() -> BlockInfo {
+    BlockInfo {
+        height: 901,
+        core_height: 10_000,
+        ..BlockInfo::default_with_time(1_200_001_000)
+    }
 }
 
 struct Withdrawal {
@@ -76,17 +107,7 @@ impl Withdrawal {
         user_fee_increase: u16,
         version: &'static PlatformVersion,
     ) -> Self {
-        let mut platform = TestPlatformBuilder::new()
-            .with_initial_protocol_version(version.protocol_version)
-            .build_with_mock_rpc()
-            .set_genesis_state();
-        fast_forward_to_block(&platform, 1_200_000_000, 900, 42, 1, false);
-        let mut rpc = MockCoreRPCLike::new();
-        rpc.expect_get_credit_pool_balance()
-            .returning(|_| Ok(5_000_000_000_000));
-        rpc.expect_get_coinbase_payload_version()
-            .returning(|_| Ok(Some(3)));
-        platform.core_rpc = rpc;
+        let mut platform = platform_at(version);
         let mut rng = StdRng::seed_from_u64(55);
         // Use two-byte TRANSFER ids in both fee fixtures so the GroveDB root key
         // has the same encoded length with one key and with the full set.
@@ -174,11 +195,7 @@ impl Withdrawal {
             transition,
             version,
             payout: CoreScript::new_p2pkh(transfer.public_key_hash().unwrap()).to_bytes(),
-            block: BlockInfo {
-                height: 901,
-                core_height: 10_000,
-                ..BlockInfo::default_with_time(1_200_001_000)
-            },
+            block: block(),
         }
     }
 
@@ -428,45 +445,296 @@ async fn should_refuse_before_reading_keys_an_identity_that_cannot_cover_the_min
     }
 }
 
-/// Wallets offer to withdraw everything but this reserve, so it has to cover the fee of a
-/// withdrawal, the largest TRANSFER key read included.
-#[tokio::test]
-async fn should_withdraw_all_but_the_minimum_fee() {
-    let version = PlatformVersion::latest();
-    let balance = version
-        .fee_version
-        .state_transition_min_fees
-        .credit_withdrawal
-        + min_withdrawal_amount_with_core_fee(1, version);
-    for keys in [Keys::Enabled(1), Keys::Enabled(limit()), Keys::Explicit(1)] {
-        let w = Withdrawal::funded(keys, balance, 0, version).await;
-        let tx = w.platform.drive.grove.start_transaction();
-        assert_matches!(w.execute(&tx), SuccessfulExecution { .. }, "{keys:?}");
-    }
+/// Where a withdrawal signed by a TRANSFER key takes its address from.
+#[derive(Clone, Copy, Debug)]
+enum Destination {
+    /// The payout key, on an identity whose only other TRANSFER key is the signing key.
+    PayoutKey,
+    /// The payout key, on an identity with as many TRANSFER keys as a withdrawal may read. All
+    /// but the payout key and the signing key are of the largest type a TRANSFER key can have.
+    PayoutKeyAmongTheMost,
+    /// The output script the withdrawal names, so no TRANSFER key is read for it.
+    Script,
 }
 
+/// The key types that can sign a withdrawal as a TRANSFER key. The classical ones but
+/// ECDSA_SECP256K1 are keys an identity holds from before protocol version 16. An ECDSA_P384 key
+/// can only authenticate.
+fn transfer_signing_types() -> impl Iterator<Item = KeyType> {
+    KeyType::all_key_types()
+        .into_iter()
+        .filter(|kind| kind.signs_state_transitions() && *kind != KeyType::ECDSA_P384)
+}
+
+/// Withdraws the smallest amount from an identity that holds it and `minimum`, in the legacy form
+/// and in the split form, and fails unless both are executed. Returns what the legacy form, the
+/// dearer one, needs beside its amount (the fee estimated before execution) and what it is charged.
+///
+/// Every id is 5 bytes long, the longest a key id is stored and signed in.
+async fn withdraw_all_but(
+    minimum: u64,
+    signing_type: KeyType,
+    destination: Destination,
+    version: &PlatformVersion,
+) -> (u64, u64) {
+    let mut platform = platform_at(version);
+    let mut rng = StdRng::seed_from_u64(56);
+    let others = match destination {
+        Destination::PayoutKeyAmongTheMost => limit() - 2,
+        Destination::PayoutKey | Destination::Script => 0,
+    };
+    let largest_type = transfer_signing_types()
+        .max_by_key(KeyType::default_size)
+        .unwrap();
+    let transfer_key = |id, key_type, data: Vec<u8>, enabled: bool| -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::TRANSFER,
+            key_type,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            read_only: false,
+            data: data.into(),
+            disabled_at: (!enabled).then_some(1_200_000_000),
+        }
+        .into()
+    };
+    // Nearly every string of the right size is a private key: the loop runs once or twice.
+    let (private_key, data) = loop {
+        let mut private_key = vec![0; signing_type.private_key_size()];
+        rng.fill(&mut private_key[..]);
+        if let Ok(data) =
+            signing_type.public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+        {
+            break (private_key, data);
+        }
+    };
+    // The payout key has the highest id, so it is the one enabled key the withdrawal pays.
+    let payout_id = KeyID::MAX;
+    let signing_key = transfer_key(payout_id - others - 1, signing_type, data, true);
+    let amount = min_withdrawal_amount_with_core_fee(1, version);
+    let (identity, mut signer, _, payout) = setup_masternode_owner_identity_with_keys(
+        &mut platform,
+        529,
+        minimum + amount,
+        payout_id,
+        None,
+        |keys| {
+            keys.insert(signing_key.id(), signing_key.clone());
+            for index in 1..=others {
+                let data = largest_type
+                    .random_public_key_data(&mut rng, version)
+                    .unwrap();
+                let id = payout_id - index;
+                keys.insert(id, transfer_key(id, largest_type, data, false));
+            }
+        },
+        version,
+    );
+    signer.add_identity_public_key(signing_key.clone(), private_key);
+    let payout = CoreScript::new_p2pkh(payout.public_key_hash().unwrap());
+    let mut legacy = StateTransition::from(IdentityCreditWithdrawalTransitionV1 {
+        identity_id: identity.id(),
+        nonce: 1,
+        amount,
+        core_fee_per_byte: 1,
+        pooling: Pooling::Never,
+        output_script: matches!(destination, Destination::Script).then(|| payout.clone()),
+        ..Default::default()
+    });
+    legacy
+        .sign_external(
+            &signing_key,
+            &signer,
+            None::<GetDataContractSecurityLevelRequirementFn>,
+        )
+        .await
+        .unwrap();
+    let state = platform.state.load();
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: &state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let archive_bytes = ArchiveBytes::legacy(legacy.serialize_to_bytes().unwrap().len() as u64);
+    // Read through a transaction, as a block does: the reads cost a little more without one.
+    let tx = platform.drive.grove.start_transaction();
+    let event = process_state_transition(
+        &platform_ref,
+        &block(),
+        legacy.clone(),
+        archive_bytes,
+        Some(&tx),
+    )
+    .unwrap()
+    .into_data()
+    .unwrap();
+    let needed = platform
+        .platform
+        .validate_fees_of_event(&event, &block(), Some(&tx), version)
+        .unwrap()
+        .into_data()
+        .unwrap()
+        .total_base_fee();
+    let mut split = legacy.clone();
+    let message = slot_message(&split_signed_part(&split, version).unwrap(), 0).unwrap();
+    split.set_signature(signer.sign(&signing_key, &message).await.unwrap());
+    let split = RawStateTransition::split(&split, Some(signing_type), version).unwrap();
+    let legacy = RawStateTransition {
+        transaction: legacy.serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    let [charged, _] = [legacy, split].map(|raw| {
+        let case = format!("{signing_type}, {destination:?}, {:?}", raw.form());
+        let witnesses: Vec<_> = raw.witness.into_iter().collect();
+        let header = (!witnesses.is_empty()).then(|| PartSetHeader {
+            total: 1,
+            hash: vec![0; 32],
+        });
+        let tx = platform.drive.grove.start_transaction();
+        let result = platform
+            .platform
+            .process_raw_state_transitions(
+                BlockTransactions {
+                    txs: slice::from_ref(&raw.transaction),
+                    witnesses: Some(&witnesses),
+                    header: header.as_ref(),
+                    budget: 0,
+                },
+                &platform.state.load(),
+                &block(),
+                &tx,
+                version,
+                false,
+                None,
+            )
+            .unwrap();
+        let [SuccessfulExecution { fee_result, .. }] = result.execution_results().as_slice() else {
+            panic!("{case}: {:?}", result.execution_results())
+        };
+        let total = fee_result.checked_total_fee().unwrap();
+        let left = platform
+            .drive
+            .fetch_identity_balance(identity.id().to_buffer(), Some(&tx), version)
+            .unwrap();
+        assert_eq!(left, Some(minimum - total), "{case}");
+        let documents = platform
+            .drive
+            .fetch_oldest_withdrawal_documents(Some(&tx), version)
+            .unwrap();
+        let scripts: Vec<_> = documents
+            .values()
+            .flatten()
+            .map(|document| document.properties().get_bytes("outputScript").unwrap())
+            .collect();
+        assert_eq!(scripts, [payout.to_bytes()], "{case}");
+        total
+    });
+    (needed, charged)
+}
+
+/// Wallets offer to withdraw everything but this reserve, so it has to cover what the dearest
+/// withdrawal an identity can make needs, which is more than the fee it is charged: signed by any
+/// key type that can sign as a TRANSFER key, with any destination, in either form.
 #[tokio::test]
-async fn should_leave_balance_and_nonce_unchanged_if_the_increased_bump_fee_is_unaffordable() {
+async fn should_withdraw_all_but_the_minimum_fee() {
     let version = PlatformVersion::latest();
     let minimum = version
         .fee_version
         .state_transition_min_fees
-        .credit_withdrawal
-        + min_withdrawal_amount_with_core_fee(1, version);
-    // The 400M credit reserve covers the worst read with a zero fee increase.
-    // The bump keeps the bid, so a larger bid can still fail fee settlement.
+        .credit_withdrawal;
+    let mut dearest = (0, 0);
+    for signing_type in transfer_signing_types() {
+        for destination in [
+            Destination::PayoutKey,
+            Destination::PayoutKeyAmongTheMost,
+            Destination::Script,
+        ] {
+            let fees = withdraw_all_but(minimum, signing_type, destination, version).await;
+            let case = format!("{signing_type}, {destination:?}: {fees:?}");
+            assert!(fees.0 <= minimum, "{case}");
+            dearest = dearest.max(fees);
+            // The book states these figures (`book/src/fees/overview.md`, Minimum Fees).
+            match (signing_type, destination) {
+                (KeyType::ECDSA_SECP256K1, Destination::Script) => {
+                    assert_eq!(fees, (251_078_330, 212_419_450), "{case}")
+                }
+                (KeyType::SLH_DSA_SHA2_128S, Destination::Script) => {
+                    assert_eq!(fees, (303_741_080, 265_082_200), "{case}")
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(dearest, (330_036_260, 291_377_380));
+    // The same section states these charges too, and `book/src/fees/moving-credits-cost.md` the one
+    // that names its script: an identity with short key ids whose TRANSFER keys are all address
+    // keys.
+    let balance = minimum + min_withdrawal_amount_with_core_fee(1, version);
+    for (keys, charged) in [
+        (Keys::Enabled(1), 212_237_830),
+        (Keys::Enabled(limit()), 218_307_050),
+        (Keys::Explicit(1), 212_338_030),
+    ] {
+        let w = Withdrawal::funded(keys, balance, 0, version).await;
+        let tx = w.platform.drive.grove.start_transaction();
+        let result = w.execute(&tx);
+        let SuccessfulExecution { fee_result, .. } = result else {
+            panic!("{keys:?}: {result:?}")
+        };
+        assert_eq!(fee_result.checked_total_fee().unwrap(), charged, "{keys:?}");
+    }
+}
+
+/// A refused withdrawal pays for its reads with the fee increase its sender chose. The minimum
+/// is raised by the same increase, so an identity that could not pay for the refusal is
+/// refused before the reads, without a fee.
+#[tokio::test]
+async fn should_refuse_before_reading_keys_an_increase_whose_refusal_fee_is_unaffordable() {
+    let version = PlatformVersion::latest();
+    let amount = min_withdrawal_amount_with_core_fee(1, version);
+    let fee = version
+        .fee_version
+        .state_transition_min_fees
+        .credit_withdrawal;
     let keys = Keys::Largest(limit());
-    let mut refusal_fee = Withdrawal::funded(keys, minimum, 0, version)
+    let mut refusal_fee = Withdrawal::funded(keys, fee + amount, 0, version)
         .await
         .assert_paid(keys);
     refusal_fee.apply_user_fee_increase(u16::MAX);
-    assert!(refusal_fee.checked_total_fee().unwrap() > minimum);
-    let w = Withdrawal::funded(keys, minimum, u16::MAX, version).await;
+    assert!(refusal_fee.checked_total_fee().unwrap() > fee + amount);
+
+    let raised = fee + fee * u64::from(u16::MAX) / 100;
+    for balance in [fee + amount, raised + amount - 1] {
+        let w = Withdrawal::funded(keys, balance, u16::MAX, version).await;
+        let before = w.balance_nonce(None);
+        let required = |error: &ConsensusError| match error {
+            ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
+                e.required_balance()
+            }
+            error => panic!("unexpected refusal {error:?}"),
+        };
+        let errors = w.check(FirstTimeCheck);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(required(&errors[0]), raised + amount);
+        let tx = w.platform.drive.grove.start_transaction();
+        let result = w.execute(&tx);
+        let UnpaidConsensusError(error) = &result else {
+            panic!("expected an unpaid refusal, got {result:?}")
+        };
+        assert_eq!(required(error), raised + amount);
+        assert_eq!(w.balance_nonce(Some(&tx)), before);
+        assert!(w.scripts(&tx).is_empty());
+    }
+
+    let w = Withdrawal::funded(keys, raised + amount, u16::MAX, version).await;
     let tx = w.platform.drive.grove.start_transaction();
-    let before = w.balance_nonce(Some(&tx));
-    assert_matches!(w.execute(&tx), InternalError(_));
-    assert_eq!(w.balance_nonce(Some(&tx)), before);
-    assert!(w.scripts(&tx).is_empty());
+    assert_matches!(
+        w.execute(&tx),
+        PaidConsensusError { actual_fees, .. }
+            if actual_fees.processing_fee == refusal_fee.processing_fee
+    );
 }
 
 async fn fees(keys: Keys) -> (FeeResult, FeeResult) {

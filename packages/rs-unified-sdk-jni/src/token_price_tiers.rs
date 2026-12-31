@@ -1,5 +1,5 @@
 //! JNI bridge for setting a tiered direct-purchase price schedule
-//! (`platform_wallet_token_set_price_tiers`).
+//! (`platform_wallet_token_set_price_tiers_with_wait_result`).
 //!
 //! The tiers are sent as given: Platform validates the schedule, and the
 //! one refusal before the broadcast (two tiers with the same minimum
@@ -67,7 +67,7 @@ fn tier_rows(amounts: Vec<u64>, prices: Vec<u64>) -> Result<Vec<TokenPriceTierFF
 /// tokenContractId, tokenPosition, minimumAmounts, pricesPerToken,
 /// publicNote, groupInfoKind, groupInfoPosition, groupInfoActionId,
 /// groupInfoActionIsProposer, signerHandle)`, over
-/// `platform_wallet_token_set_price_tiers`. `minimumAmounts[i]` and
+/// `platform_wallet_token_set_price_tiers_with_wait_result`. `minimumAmounts[i]` and
 /// `pricesPerToken[i]` are tier `i`, each the raw bits of a `u64`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]

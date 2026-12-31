@@ -181,7 +181,7 @@ internal object FundingNative {
 
     /**
      * Shield from a Platform IDENTITY's balance, Type 21 (bridges
-     * `platform_wallet_manager_shielded_shield_from_identity`). Sibling of
+     * `platform_wallet_manager_shielded_shield_from_identity_with_wait_result`). Sibling of
      * [shieldedShield] with the identity, rather than the transparent
      * Platform-Payment addresses, as the funding side: [amount] credits move
      * straight out of [identityId]'s balance into this wallet's own bound
@@ -195,6 +195,8 @@ internal object FundingNative {
      * ~30s Halo 2 proof; returns the funding identity's credit balance from
      * the verified snapshot (or a newer one the wallet already knows), not a
      * receipt for this debit.
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun shieldedShieldFromIdentity(
         managerHandle: Long,
@@ -203,6 +205,7 @@ internal object FundingNative {
         identityId: ByteArray,
         amount: Long,
         signerIdentityHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /**
@@ -229,7 +232,7 @@ internal object FundingNative {
 
     /**
      * Create an identity funded from the shielded pool, Type 20 (bridges
-     * `platform_wallet_manager_shielded_identity_create_from_pool_typed`). Spends a
+     * `platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result`). Spends a
      * note of the fixed exit [denomination] (credits — a member of the
      * ACTIVE protocol version's on-chain set: 0.1/0.3/0.5/1.0 DASH through
      * PV12, 0.03/0.1/0.25/0.5/1.0 DASH from PV13) from the wallet's bound Orchard pool
@@ -245,6 +248,9 @@ internal object FundingNative {
      * refusal marker and an optional UTF-8 diagnostic on an unconfirmed create
      * (native code 17). Every other failure throws,
      * code 91 included. `decodeShieldedCreatePayload` reads it.
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
+     * The slot is filled only on success: an unconfirmed create leaves it empty.
      */
     external fun shieldedIdentityCreateFromPool(
         managerHandle: Long,
@@ -256,6 +262,7 @@ internal object FundingNative {
         denomination: Long,
         fallbackAddress: ByteArray,
         signerAddressHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     // ── Identity shielded accounts ────────────────────────────────────
@@ -337,7 +344,7 @@ internal object FundingNative {
 
     /**
      * Send a shielded tip of [amount] credits to [username] (bridges
-     * `platform_wallet_manager_send_shielded_tip`). [expectedIdentityId]
+     * `platform_wallet_manager_send_shielded_tip_with_wait_result`). [expectedIdentityId]
      * (32 bytes) and [expectedAddress] (43 bytes) are the recipient a review
      * returned, passed back unchanged; Rust resolves the name again and
      * refuses a recipient that differs.
@@ -359,6 +366,8 @@ internal object FundingNative {
      * [reviewShieldedTip] does, and code 1097
      * (`ErrorShieldedTipRecipientChanged`) refuses a recipient that differs
      * from the reviewed one, each with nothing sent.
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     @Suppress("LongParameterList")
     external fun sendShieldedTip(
@@ -373,7 +382,8 @@ internal object FundingNative {
         contactIdentityId: ByteArray?,
         amount: Long,
         memoText: String?,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * [sendShieldedTip] against a plan (bridges
@@ -452,10 +462,12 @@ internal object FundingNative {
 
     /**
      * Shielded → shielded transfer, Type 16 (bridges
-     * `platform_wallet_manager_shielded_transfer`). [recipientRaw43] is the
+     * `platform_wallet_manager_shielded_transfer_with_wait_result`). [recipientRaw43] is the
      * recipient's raw 43-byte Orchard payment address; [amount] is in
      * credits (1 DASH = 1e11). [memoText] is an optional UTF-8 memo (null /
      * empty = none; Rust enforces the 32-byte UTF-8 limit).
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun shieldedTransfer(
         managerHandle: Long,
@@ -465,13 +477,16 @@ internal object FundingNative {
         recipientRaw43: ByteArray,
         amount: Long,
         memoText: String?,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Shielded → Platform unshield, Type 17 (bridges
-     * `platform_wallet_manager_shielded_unshield`). [toPlatformAddress] is a
+     * `platform_wallet_manager_shielded_unshield_with_wait_result`). [toPlatformAddress] is a
      * bech32m string (`dash1…` / `tdash1…`) parsed and network-checked on
      * the Rust side; [amount] is in credits.
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun shieldedUnshield(
         managerHandle: Long,
@@ -480,17 +495,20 @@ internal object FundingNative {
         account: Int,
         toPlatformAddress: String,
         amount: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Shielded to existing-identity top-up, Type 22 (bridges
-     * `platform_wallet_manager_shielded_identity_top_up_from_pool`).
+     * `platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result`).
      * [identityId] is the 32-byte id of an EXISTING Platform identity (it
      * need not be one this wallet manages); [amount] is the credits the
      * identity receives, and the flat pool-paid fee ([estimateShieldedFee]
      * kind 4) is spent from the notes on top of it. [resolverHandle]
      * supplies the transient spend authority exactly as for
      * [shieldedUnshield].
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun shieldedIdentityTopUpFromPool(
         managerHandle: Long,
@@ -499,15 +517,18 @@ internal object FundingNative {
         account: Int,
         identityId: ByteArray,
         amount: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Shielded → Core L1 withdrawal, Type 19 (bridges
-     * `platform_wallet_manager_shielded_withdraw`). [toCoreAddress] is a
+     * `platform_wallet_manager_shielded_withdraw_with_wait_result`). [toCoreAddress] is a
      * Base58Check string; [amount] is in credits (converted to duffs at
      * 1000:1 by the network); [coreFeePerByte] is the L1 fee rate in
      * duffs/byte: a non-zero Fibonacci number, usually
      * [org.dashfoundation.dashsdk.wallet.WithdrawalFees.defaultCoreFeePerByte].
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     external fun shieldedWithdraw(
         managerHandle: Long,
@@ -517,7 +538,8 @@ internal object FundingNative {
         toCoreAddress: String,
         amount: Long,
         coreFeePerByte: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     // ── Shielded spend plans (#5865) ──────────────────────────────────
     //
@@ -561,7 +583,11 @@ internal object FundingNative {
         coreFeePerByte: Int,
     ): ShieldedSpendPlanData
 
-    /** [shieldedTransfer] against a plan (bridges `…_shielded_transfer_with_plan`). */
+    /**
+     * [shieldedTransfer] against a plan (bridges `…_shielded_transfer_with_plan_with_wait_result`).
+     * Returns the write's evidence text when [wantWaitResult] is set and the wallet wrote it,
+     * null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
+     */
     external fun shieldedTransferWithPlan(
         managerHandle: Long,
         walletId: ByteArray,
@@ -571,7 +597,8 @@ internal object FundingNative {
         amount: Long,
         memoText: String?,
         planDigest: ByteArray,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /** [shieldedUnshield] against a plan (bridges `…_shielded_unshield_with_plan`). */
     external fun shieldedUnshieldWithPlan(

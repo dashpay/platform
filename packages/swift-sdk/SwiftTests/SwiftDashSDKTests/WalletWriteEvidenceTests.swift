@@ -186,6 +186,13 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("address_funds_transfer", .addressFundsTransfer),
         ("address_credit_withdrawal", .addressCreditWithdrawal),
         ("address_funding_from_asset_lock", .addressFundingFromAssetLock),
+        ("shield", .shield),
+        ("shield_from_identity", .shieldFromIdentity),
+        ("shielded_transfer", .shieldedTransfer),
+        ("unshield", .unshield),
+        ("shielded_withdrawal", .shieldedWithdrawal),
+        ("identity_create_from_shielded_pool", .identityCreateFromShieldedPool),
+        ("identity_top_up_from_shielded_pool", .identityTopUpFromShieldedPool),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {

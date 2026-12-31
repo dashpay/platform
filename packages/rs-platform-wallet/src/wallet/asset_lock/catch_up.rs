@@ -76,8 +76,8 @@ impl Sent {
 pub enum AssetLockStuckReason {
     /// The wallet has no connection to the Core network. The lock is sent once it has one.
     NotConnected,
-    /// Another confirmed transaction spends one of the lock's coins, so the lock may never
-    /// confirm.
+    /// Another confirmed or InstantSend-locked transaction spends one of the lock's coins, so the
+    /// lock may never confirm.
     InputContested,
     /// The transaction spends more inputs than Platform accepts, so it is not sent.
     TooManyInputs,
