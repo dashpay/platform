@@ -2892,6 +2892,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -3004,6 +3010,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limi
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -3139,6 +3151,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_r
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -3257,6 +3275,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limi
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -5037,6 +5061,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -5158,6 +5188,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -5289,6 +5325,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -5414,6 +5456,12 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the shield's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the shield's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read: the nonces it
+/// signed are used and the pool records the nullifiers of its bundle as spent.
 ///
 /// # Safety
 /// - As for the plain form.
