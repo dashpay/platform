@@ -5540,6 +5540,58 @@ async fn should_never_fail_a_pending_spend_that_executed_or_is_still_held() {
     }
 }
 
+/// The host can miss the write a release makes: the app ended before it, or the wallet had no row
+/// or no persister yet. A bind then restores the host's pending row as unknown in the store only.
+#[tokio::test]
+async fn should_tell_the_host_on_a_pass_that_a_released_transfer_is_unknown() {
+    use ShieldedActivityStatus::{Confirmed, Failed, Pending, Unknown};
+
+    for (stored, told) in [
+        (Pending, Some(Unknown)),
+        (Unknown, Some(Unknown)),
+        (Confirmed, None),
+        (Failed, None),
+    ] {
+        let dir = temp_dir("released_row_told");
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let id = SubwalletId::new([0x11; 32], 0);
+        let keys = coordinator.accounts.read().await[&id].clone();
+        let row = ShieldedActivityEntry {
+            status: stored,
+            ..fixtures::outgoing([0xB6; 32], ShieldedActivityKind::Sent, 1_000)
+        };
+        let mut record = fixtures::redrive(row.id, [0x52; 32], vec![LEFT_INPUT_NF], vec![1]);
+        record.attempts = u32::MAX;
+        {
+            let mut store = coordinator.store().write().await;
+            store.arm_redrive(id, record).unwrap();
+            store.save_activity(id, &row).unwrap();
+        }
+
+        let mut changeset = ShieldedChangeSet::default();
+        coordinator
+            .derive_activity_into_changeset(
+                &[(id, keys)],
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut changeset,
+            )
+            .await;
+
+        let sent = changeset
+            .activity_entries
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|entry| entry.id == row.id))
+            .map(|entry| entry.status);
+        assert_eq!(sent, told, "{stored:?}");
+        assert_eq!(
+            row_status(&coordinator, id, &row.id).await,
+            told.unwrap_or(stored)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[tokio::test]
 async fn should_leave_token_pool_shield_and_abandoned_identity_rows_to_their_own_settlement() {
     let dir = temp_dir("left_token_pool_spend");

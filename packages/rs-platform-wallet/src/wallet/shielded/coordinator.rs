@@ -2214,15 +2214,22 @@ impl NetworkShieldedCoordinator {
     /// below `height`, the proved height of `recorded`, and is in it no more, with the record it
     /// belongs to: a pruned root never re-enters the set. One whose anchor was read above
     /// `height` stays. So does one whose anchor height is not known (a record an older build
-    /// saved) until a set is seen holding its anchor.
+    /// saved) until a set is seen holding its anchor, and one whose account was registered since
+    /// `away` was read: its own scan settles it.
     pub(crate) async fn drop_transfers_pruned_by(
         &self,
         away: Vec<(SubwalletId, StalePendingSpend)>,
         recorded: &HashSet<[u8; 32]>,
         height: u64,
     ) {
+        // Held until the last one is dropped, so that no bind registers an account in between.
+        // Nothing waits for the registry while it holds the store.
+        let accounts = self.accounts.read().await;
         let mut store = self.store.write().await;
         for (id, spend) in away {
+            if accounts.contains_key(&id) {
+                continue;
+            }
             let (nullifier, anchor, _, anchor_height) = spend;
             let settled = if recorded.contains(&anchor) {
                 if anchor_height.is_some() {
@@ -2808,14 +2815,22 @@ impl NetworkShieldedCoordinator {
                 .pending_redrives(*id)
                 .map_err(PlatformWalletError::from)?
             {
-                if !record.identity_user_abandoned {
+                let released = record.is_released();
+                if !record.identity_user_abandoned && !released {
                     continue;
                 }
                 if let Some(mut entry) = store
                     .get_activity_by_entry_id(*id, &record.activity_id)
                     .map_err(PlatformWalletError::from)?
                 {
-                    if entry.status != ShieldedActivityStatus::Confirmed {
+                    // A released transfer's row can read unknown here and pending at the host,
+                    // which had no row or no persister when the user released it.
+                    let given_up = match entry.status {
+                        ShieldedActivityStatus::Confirmed => false,
+                        ShieldedActivityStatus::Failed => record.identity_user_abandoned,
+                        _ => true,
+                    };
+                    if given_up {
                         entry.status = ShieldedActivityStatus::Unknown;
                         store
                             .save_activity(*id, &entry)

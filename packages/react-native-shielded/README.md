@@ -97,9 +97,13 @@ what holds the wallet. A user who checked and does not want to wait can end it:
 ```ts
 const { transfers, unreadable } = await wallet.transferHold();
 // After telling the user that the earlier transfer may still be paid, so another can pay twice:
-await wallet.releaseTransferHold(transfers[0], true);
-// Only for `unreadable`, a saved transfer no sync can settle:
-await wallet.releaseUnreadableTransferHold(true);
+for (const transfer of transfers) {
+  await wallet.releaseTransferHold(transfer, true);
+}
+// A saved transfer that cannot be read is not in the list, and no sync can settle it:
+if (unreadable) {
+  await wallet.releaseUnreadableTransferHold(true);
+}
 ```
 
 The wallet keeps the hold across a restart, so keep no record of it.

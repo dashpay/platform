@@ -6573,8 +6573,10 @@ fn catch_hold_panic(
 ///
 /// On success the caller owns `out_transfers` and must free it exactly once
 /// with `platform_wallet_shielded_transfer_hold_free`, passing the returned
-/// count. An empty list and every error set the outputs to null, zero and
-/// false. No keys or signed transaction bytes cross this boundary.
+/// count. An empty list is null and zero, and says nothing of
+/// `out_unreadable`, which can be true beside it: read both. Every error sets
+/// the outputs to null, zero and false. No keys or signed transaction bytes
+/// cross this boundary.
 ///
 /// # Safety
 /// `wallet_id_bytes` must address 32 readable bytes. The three output pointers

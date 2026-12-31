@@ -782,6 +782,34 @@ async fn should_drop_a_removed_wallets_transfer_only_once_its_anchor_is_proven_p
     assert!(store.stale_pending_spends(id).unwrap().is_empty());
 }
 
+/// The wallet can be added again while the pass waits for the recorded anchor set.
+#[tokio::test]
+async fn should_leave_a_transfer_to_the_scan_of_an_account_bound_while_the_anchors_were_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, wallet, payer) = bound_wallet(&coordinator).await;
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
+    let transfer = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    arm_spend(&mut *coordinator.store().write().await, id, transfer);
+    coordinator.unregister_wallet(id.wallet_id).await;
+    let away = coordinator.transfers_of_wallets_away(&[]).await.unwrap();
+    assert!(!away.is_empty());
+
+    wallet
+        .bind_shielded(&SEED, &[0], &coordinator)
+        .await
+        .unwrap();
+    coordinator
+        .drop_transfers_pruned_by(away, &HashSet::new(), 20)
+        .await;
+
+    assert!(wallet
+        .shielded_transfer_hold(&coordinator)
+        .await
+        .unwrap()
+        .is_held());
+}
+
 #[tokio::test]
 async fn should_hold_a_wallet_added_again_and_bind_it_without_the_account_of_the_kept_transfer() {
     let dir = tempfile::tempdir().unwrap();
