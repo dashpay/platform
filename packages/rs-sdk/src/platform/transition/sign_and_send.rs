@@ -25,6 +25,8 @@ use dpp::state_transition::batch_transition::batched_transition::document_transi
     DocumentTransition, DocumentTransitionV0Methods,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
@@ -72,8 +74,7 @@ pub(super) fn boxed<F: Future>(start: impl FnOnce() -> F) -> Pin<Box<F>> {
 impl Sdk {
     /// Sign a write with `sign` and send it with `send`, and do both once more when Platform
     /// refused the first for a nonce another client used
-    /// ([`Self::another_client_used_its_nonce`]). Returns what was sent last with what `send`
-    /// made of it.
+    /// ([`Self::another_client_used_its_nonce`]). Returns what `send` made of the one sent last.
     ///
     /// `sign` reserves the nonce it signs, so the second call signs a new one: the refusal
     /// marked the remembered nonce stale. `send` hands back what it sent, and returns the error
@@ -82,41 +83,41 @@ impl Sdk {
     /// first stands: nothing else was sent. When the second is sent, its result is returned
     /// whatever it is.
     ///
-    /// The whole operation is boxed, as signing is ([`Self::sign_with_identity_nonce`]).
+    /// The whole operation is boxed, as signing is ([`Self::sign_with_identity_nonce`]), and so
+    /// is what was signed: a transition is large, and is moved from step to step.
     pub(crate) fn sign_and_send<'a, W, T, Sign, Signing, Dispatch, Sending>(
         &'a self,
         settings: Option<PutSettings>,
         sign: Sign,
         send: Dispatch,
-    ) -> Pin<Box<impl Future<Output = Result<(W, T), Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         W: SignedWrite + 'a,
         T: 'a,
         Sign: Fn() -> Signing + 'a,
         Signing: Future<Output = Result<W, Error>> + 'a,
-        Dispatch: Fn(W) -> Sending + 'a,
-        Sending: Future<Output = (W, Result<T, Error>)> + 'a,
+        Dispatch: Fn(Box<W>) -> Sending + 'a,
+        Sending: Future<Output = (Box<W>, Result<T, Error>)> + 'a,
     {
         Box::pin(async move {
-            let signed = boxed(&sign).await?;
+            let signed = boxed(&sign).await.map(Box::new)?;
             let (signed, sent) = boxed(|| send(signed)).await;
             let refusal = match sent {
-                Ok(sent) => return Ok((signed, sent)),
+                Ok(sent) => return Ok(sent),
                 Err(error) => error,
             };
-            if !boxed(|| self.another_client_used_its_nonce(&signed, &refusal, settings)).await {
+            if !boxed(|| self.another_client_used_its_nonce(&*signed, &refusal, settings)).await {
                 return Err(refusal);
             }
             debug!(%refusal, "another client used the nonce of this write; signing it again");
-            let signed_again = match boxed(&sign).await {
+            let signed_again = match boxed(&sign).await.map(Box::new) {
                 Ok(signed_again) => signed_again,
                 Err(error) => {
                     debug!(%error, "the refused write could not be signed again");
                     return Err(refusal);
                 }
             };
-            let (signed_again, sent) = boxed(|| send(signed_again)).await;
-            sent.map(|sent| (signed_again, sent))
+            boxed(|| send(signed_again)).await.1
         })
     }
 
@@ -133,28 +134,21 @@ impl Sdk {
         Sign: Fn() -> Signing + 'a,
         Signing: Future<Output = Result<StateTransition, Error>> + 'a,
     {
-        let sending = self.sign_and_send(
-            settings,
-            sign,
-            move |transition: StateTransition| async move {
-                let waited = match require {
-                    StateTransitionProofGuarantee::ExecutionProved => {
-                        boxed(|| transition.broadcast_and_wait_with_wait_result(self, settings))
-                            .await
-                    }
-                    StateTransitionProofGuarantee::AffectedState => {
-                        boxed(|| {
-                            transition.broadcast_and_wait_for_affected_state_with_wait_result(
-                                self, settings,
-                            )
-                        })
-                        .await
-                    }
-                };
-                (transition, waited)
-            },
-        );
-        Box::pin(async move { sending.await.map(|(_, waited)| waited) })
+        self.sign_and_send(settings, sign, move |transition| async move {
+            let waited = match require {
+                StateTransitionProofGuarantee::ExecutionProved => {
+                    boxed(|| transition.broadcast_and_wait_with_wait_result(self, settings)).await
+                }
+                StateTransitionProofGuarantee::AffectedState => {
+                    boxed(|| {
+                        transition
+                            .broadcast_and_wait_for_affected_state_with_wait_result(self, settings)
+                    })
+                    .await
+                }
+            };
+            (transition, waited)
+        })
     }
 
     /// [`Self::sign_and_send`] for the write of one document, waited for with the guarantee its
@@ -168,16 +162,10 @@ impl Sdk {
         Sign: Fn() -> Signing + 'a,
         Signing: Future<Output = Result<StateTransition, Error>> + 'a,
     {
-        let sending = self.sign_and_send(
-            settings,
-            sign,
-            move |transition: StateTransition| async move {
-                let waited =
-                    boxed(|| self.submit_and_wait_for_document(&transition, settings)).await;
-                (transition, waited)
-            },
-        );
-        Box::pin(async move { sending.await.map(|(_, waited)| waited) })
+        self.sign_and_send(settings, sign, move |transition| async move {
+            let waited = boxed(|| self.submit_and_wait_for_document(&transition, settings)).await;
+            (transition, waited)
+        })
     }
 
     async fn submit_and_wait_for_document(
@@ -186,19 +174,16 @@ impl Sdk {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Document>, Error> {
         let (submission, broadcast) =
-            TransitionSubmission::submit(transition, self, settings).await?;
-        submission
-            .wait_after_broadcast(
+            boxed(|| TransitionSubmission::submit(transition, self, settings)).await?;
+        let submission = &submission;
+        let wait = boxed(|| {
+            submission.wait_for_document_with_wait_result(
                 self,
                 settings,
-                broadcast,
-                submission.wait_for_document_with_wait_result(
-                    self,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
+                StateTransitionProofGuarantee::AffectedState,
             )
-            .await
+        });
+        boxed(|| submission.wait_after_broadcast(self, settings, broadcast, wait)).await
     }
 
     /// [`Self::sign_and_send`] for a write that is broadcast and not waited for. Returns the
@@ -212,15 +197,11 @@ impl Sdk {
         Sign: Fn() -> Signing + 'a,
         Signing: Future<Output = Result<StateTransition, Error>> + 'a,
     {
-        let sending = self.sign_and_send(
-            settings,
-            sign,
-            move |transition: StateTransition| async move {
-                let broadcast = transition.broadcast(self, settings).await;
-                (transition, broadcast)
-            },
-        );
-        Box::pin(async move { sending.await.map(|(transition, ())| transition) })
+        self.sign_and_send(settings, sign, move |transition| async move {
+            let broadcast = transition.broadcast(self, settings).await;
+            let sent = broadcast.map(|()| StateTransition::clone(&transition));
+            (transition, sent)
+        })
     }
 
     /// Whether `error`, which sending `signed` ended with, is Platform's refusal of its nonce
@@ -270,11 +251,11 @@ impl Sdk {
         {
             return false;
         }
-        let taken = signed_nonce.is_proved_taken(self).await;
-        if !matches!(taken, Ok(true)) {
+        let taken = signed_nonce.proved_taken_at(self).await;
+        let Ok(Some(taken_at)) = taken else {
             debug!(?taken, "the nonce of the refused write is not proved used");
             return false;
-        }
+        };
         let Ok(id) = signed.transaction_id() else {
             return false;
         };
@@ -287,7 +268,7 @@ impl Sdk {
             return false;
         }
         let unmoved = self
-            .document_is_where_it_was(signed.transition(), settings)
+            .document_is_where_it_was(signed.transition(), taken_at, settings)
             .await;
         if !matches!(unmoved, Ok(true)) {
             debug!(
@@ -302,8 +283,11 @@ impl Sdk {
     /// Whether the document `transition` changes is proved to be as the write needs it: at the
     /// revision before the one a replace, a transfer, a price or a purchase writes, and there at
     /// all for a delete. `true` for a write that changes no stored document; a create has a new
-    /// id. `false` for a delete of an indexOnly entry and an erase, which a read of the document
-    /// by its id does not answer.
+    /// id. `false` for a delete of an indexOnly entry, an erase, a moderation of a document
+    /// and an approval of a team action, which a read of the document by its id does not answer.
+    ///
+    /// The read has to be of a block no older than `nonce_taken_at`, the one the nonce was
+    /// proved used at: an older one may not show what the other client wrote.
     ///
     /// The client that used the nonce may have changed that very document. The write can then
     /// not succeed on any nonce, and Platform charges for refusing it, where the refusal of its
@@ -311,10 +295,27 @@ impl Sdk {
     async fn document_is_where_it_was(
         &self,
         transition: &StateTransition,
+        nonce_taken_at: u64,
         settings: Option<PutSettings>,
     ) -> Result<bool, Error> {
-        let StateTransition::Batch(batch) = transition else {
-            return Ok(true);
+        let batch = match transition {
+            StateTransition::Batch(batch) => batch,
+            StateTransition::ContractUserModeration(moderation) => {
+                return Ok(match moderation.action() {
+                    ContractUserModerationAction::Ban { .. }
+                    | ContractUserModerationAction::Unban { .. }
+                    | ContractUserModerationAction::Suspend { .. }
+                    | ContractUserModerationAction::Unsuspend { .. }
+                    | ContractUserModerationAction::Warn { .. }
+                    | ContractUserModerationAction::ClearWarnings { .. } => true,
+                    ContractUserModerationAction::DeleteDocument { .. }
+                    | ContractUserModerationAction::RestoreDocument { .. }
+                    | ContractUserModerationAction::ChangeDocumentFields { .. }
+                    | ContractUserModerationAction::DeleteSettledDocument { .. }
+                    | ContractUserModerationAction::ApproveTeamAction { .. } => false,
+                })
+            }
+            _ => return Ok(true),
         };
         // Its only item: a batch of several is never sent again ([`SignedNonce::of`]).
         let Some(BatchedTransitionRef::Document(document)) = batch.first_transition() else {
@@ -340,12 +341,15 @@ impl Sdk {
             })?;
         let query = DocumentQuery::new(contract, document.document_type_name())?
             .with_document_id(&document.get_id());
-        let stored = Document::fetch_with_settings(
+        let (stored, metadata) = Document::fetch_with_metadata(
             self,
             query,
-            settings.unwrap_or_default().request_settings,
+            settings.map(|settings| settings.request_settings),
         )
         .await?;
+        if metadata.height < nonce_taken_at {
+            return Ok(false);
+        }
         Ok(match (stored, document.revision()) {
             (None, _) => false,
             // A delete names no revision.

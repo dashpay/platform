@@ -883,11 +883,11 @@ impl Sdk {
             .build_contact_request_write(prepared, input, ecdh_provider, get_extended_public_key)
             .await?;
 
-        let (_, waited) = self
+        let waited = self
             .sign_and_send(
                 None,
                 || request.sign(self),
-                |state_transition: StateTransition| async move {
+                |state_transition: Box<StateTransition>| async move {
                     let waited = self.put_contact_request(&state_transition).await;
                     (state_transition, waited)
                 },

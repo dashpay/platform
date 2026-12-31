@@ -293,6 +293,21 @@ fn highest_accepted_nonce(platform_nonce: IdentityNonce) -> IdentityNonce {
     }
 }
 
+/// What [`NonceCacheEntry::from_memory_above`] of `key`'s entry is, or of the one about to be
+/// made for it. A cache that is full may have evicted an earlier entry of `key`, and with it
+/// what that one handed out, so no nonce of a new entry is ever known to be handed out for the
+/// first time.
+fn from_memory_above<K: Hash + Eq>(
+    entries: &LruCache<K, NonceCacheEntry>,
+    key: &K,
+) -> IdentityNonce {
+    match entries.peek(key) {
+        Some(entry) => entry.from_memory_above,
+        None if entries.len() >= entries.cap().get() => IdentityNonce::MAX,
+        None => 0,
+    }
+}
+
 impl NonceCache {
     /// Get or fetch identity nonce from cache, querying Platform via the SDK
     /// when the cached value is stale or absent.
@@ -472,6 +487,7 @@ impl NonceCache {
             .map_or(platform_nonce, |entry| entry.current_nonce)
             .max(platform_nonce)
             .max(nonce);
+        let known_from_memory_above = from_memory_above(&entries, &identity_id);
         entries.put(
             identity_id,
             NonceCacheEntry {
@@ -484,9 +500,7 @@ impl NonceCache {
                 // This reconciliation ends what earlier reservations may give
                 // back.
                 releasable: 0,
-                from_memory_above: cached
-                    .map_or(0, |entry| entry.from_memory_above)
-                    .max(current_nonce),
+                from_memory_above: known_from_memory_above.max(current_nonce),
             },
         );
         tracing::debug!(identity_id = %identity_id, nonce, "nonce cache: handed out a nonce that was asked back");
@@ -726,8 +740,9 @@ impl NonceCache {
     /// batch that may still execute keeps its nonces, so none of them is handed out here. One a
     /// settled batch used can be: the refusal is then explained by that batch, whose outcome is
     /// known, and says as little about this transition as another client's would.
-    /// Also `false` when the cache no longer knows: the entry was evicted, or Platform's nonce
-    /// was read for a later one since.
+    /// Also `false` when the cache no longer knows: the entry was evicted, it was made while the
+    /// cache was full and may replace an evicted one, or Platform's nonce was read for a later
+    /// nonce since.
     pub(crate) async fn is_from_memory(
         &self,
         identity_id: Identifier,
@@ -931,9 +946,7 @@ impl NonceCache {
 
         // What the entry says of nonces handed out before, which a window that starts again
         // may hand out a second time.
-        let mut from_memory_above = cache_guard
-            .peek(&key)
-            .map_or(0, |entry| entry.from_memory_above);
+        let mut from_memory_above = from_memory_above(&cache_guard, &key);
         let (base_nonce, effective_platform_nonce, last_reservation) = match cache_guard.peek(&key)
         {
             Some(entry) if entry.current_nonce > platform_nonce => {
@@ -2564,6 +2577,33 @@ mod nonce_cache_tests {
         assert!(!is_from_memory(&sdk, identity_id, 6).await);
         assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
         assert!(is_from_memory(&sdk, identity_id, 6).await);
+    }
+
+    /// An entry evicted from a full cache takes with it what it handed out, so the entry that
+    /// replaces it cannot tell which of its nonces another transition holds.
+    #[tokio::test]
+    async fn should_not_call_a_nonce_one_from_memory_once_its_entry_may_have_been_evicted() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        for nonce in 5..=6 {
+            assert_eq!(next_identity_nonce(&sdk, identity_id).await, nonce);
+        }
+        assert!(is_from_memory(&sdk, identity_id, 6).await);
+        {
+            let mut entries = sdk.nonce_cache.identity_nonces.lock().await;
+            let entry = *entries.peek(&identity_id).unwrap();
+            for other in 0..DEFAULT_NONCE_CACHE_SIZE.get() as u32 {
+                let mut id = [9; 32];
+                id[..4].copy_from_slice(&other.to_be_bytes());
+                entries.put(Identifier::from(id), entry);
+            }
+            assert!(entries.peek(&identity_id).is_none(), "evicted");
+        }
+
+        for nonce in 5..=6 {
+            assert_eq!(next_identity_nonce(&sdk, identity_id).await, nonce);
+        }
+
+        assert!(!is_from_memory(&sdk, identity_id, 6).await);
     }
 
     /// An entry marked stale is read again even with settings under which none goes stale by

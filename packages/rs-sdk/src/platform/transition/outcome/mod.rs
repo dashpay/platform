@@ -703,9 +703,9 @@ impl SignedNonce {
             )
     }
 
-    /// Whether a proved read shows the nonce taken, so that no transition holding it can
-    /// execute after it.
-    pub(super) async fn is_proved_taken(&self, sdk: &Sdk) -> Result<bool, Error> {
+    /// The height of a proved read that shows the nonce taken, so that no transition holding it
+    /// can execute after it. `None` while it is free.
+    pub(super) async fn proved_taken_at(&self, sdk: &Sdk) -> Result<Option<u64>, Error> {
         if !sdk.prove() {
             return Err(Error::Config(
                 "a proved nonce needs an SDK that verifies proofs".to_string(),
@@ -721,10 +721,10 @@ impl SignedNonce {
             },
         };
         let reads = sdk.read_nonces(&[input], self.in_batch).await?;
-        Ok(matches!(
-            reads.verdict,
-            InputsVerdict::ConsumedUnattributed { .. }
-        ))
+        Ok(match reads.verdict {
+            InputsVerdict::ConsumedUnattributed { consumed_by } => Some(consumed_by),
+            _ => None,
+        })
     }
 }
 

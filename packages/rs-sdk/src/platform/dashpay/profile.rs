@@ -376,12 +376,15 @@ impl Sdk {
     where
         Signing: Future<Output = Result<StateTransition, Error>>,
     {
-        self.sign_and_send(None, sign, |state_transition: StateTransition| async move {
-            let waited = self.put_profile_write(&state_transition).await;
-            (state_transition, waited)
-        })
+        self.sign_and_send(
+            None,
+            sign,
+            |state_transition: Box<StateTransition>| async move {
+                let waited = self.put_profile_write(&state_transition).await;
+                (state_transition, waited)
+            },
+        )
         .await
-        .map(|(_, waited)| waited)
     }
 
     /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with

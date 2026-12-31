@@ -153,7 +153,7 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
             Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
         };
 
-        let submit = |transition: StateTransition| async move {
+        let submit = |transition: Box<StateTransition>| async move {
             let waited = boxed(|| {
                 submit_vote(
                     self,
@@ -182,7 +182,6 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
             submit,
         )
         .await
-        .map(|(_, waited)| waited)
     }
 }
 

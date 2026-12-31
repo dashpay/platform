@@ -91,8 +91,11 @@ The SDK's nonce management is sophisticated:
 - A filter mask (`IDENTITY_NONCE_VALUE_FILTER`) is applied to keep the nonce in
   the valid range.
 
-A remembered nonce goes stale when another client writes for the same identity.
-Platform then refuses the next write on arrival, with nothing applied or charged.
+A remembered nonce goes stale when another client writes for the same identity on the
+same contract: that client uses the number this one would use next. Platform then
+refuses the write that carries it on arrival, with nothing applied or charged. A
+write on another contract counts separately and changes nothing here.
+
 Writes that build, sign and send in one call go through `Sdk::sign_and_send`,
 which signs such a write again with a new nonce and sends it once more. It does so
 only when all of this holds:
@@ -101,8 +104,9 @@ only when all of this holds:
 - the nonce came from the cache and went to no other transition;
 - a proof shows the nonce used, and the node asked does not know the refused bytes;
 - the document it changes, if any, is still there and at the revision the write was
-  built on, as Platform charges for refusing the write otherwise. An erase, and a
-  delete of an `indexOnly` entry, are never sent again.
+  built on, as Platform charges for refusing the write otherwise. An erase, a delete
+  of an `indexOnly` entry, a moderation of a document and an approval of a team
+  action are never sent again.
 
 In every other case, and for a transition the caller signed, the refusal is
 returned as it is.

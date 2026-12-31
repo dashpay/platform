@@ -156,7 +156,7 @@ impl TransferToIdentityWithWaitResult for Identity {
                     })
                 };
                 // The intent is this call's own: nobody else holds its bytes.
-                let submit = |mut intent: IdentityTransitionIntent| async move {
+                let submit = |mut intent: Box<IdentityTransitionIntent>| async move {
                     let waited = intent
                         .submit_with_before_fallback_send(
                             sdk,
@@ -169,7 +169,7 @@ impl TransferToIdentityWithWaitResult for Identity {
                         .and_then(|waited| waited.into_typed().map_err(Error::into_unconfirmed));
                     (intent, waited)
                 };
-                sdk.sign_and_send(settings, sign, submit).await?.1
+                sdk.sign_and_send(settings, sign, submit).await?
             } else {
                 let sign = || {
                     sdk.sign_with_identity_nonce(

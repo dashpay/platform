@@ -43,6 +43,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
@@ -796,6 +797,53 @@ async fn should_send_a_split_credit_transfer_once_more_when_another_client_used_
     assert_eq!(broadcast_count(&sdk, &first).await, 1);
     assert_eq!(broadcast_count(&sdk, &again).await, 1);
     assert_eq!(signatures.load(Ordering::SeqCst), 2);
+}
+
+/// A block older than the one that shows the nonce used may not show what the other client wrote.
+#[tokio::test]
+async fn should_not_trust_a_document_read_from_before_the_nonce_was_used() {
+    let mut write = Write::new().await;
+    write.fixture.sdk.mock().set_response_height(100);
+    for (nonce_taken_at, expected) in [(99, true), (100, true), (101, false)] {
+        let unmoved = write
+            .fixture
+            .sdk
+            .document_is_where_it_was(&write.first, nonce_taken_at, PutFixture::settings())
+            .await
+            .expect("the document is read");
+        assert_eq!(unmoved, expected, "{nonce_taken_at}");
+    }
+}
+
+/// Another client may have moderated the document the same way, and Platform charges for
+/// refusing a moderation that changes nothing. Whether it still does is not read.
+#[tokio::test]
+async fn should_not_send_the_moderation_of_a_document_again() {
+    let sdk = PutFixture::new().await.sdk;
+    let of = |action| {
+        StateTransition::ContractUserModeration(
+            ContractUserModerationTransitionV0 {
+                action,
+                ..Default::default()
+            }
+            .into(),
+        )
+    };
+    let delete = of(ContractUserModerationAction::DeleteDocument {
+        document_type_name: "note".to_string(),
+        document_id: Identifier::new([1; 32]),
+        reason: Default::default(),
+    });
+    let unban = of(ContractUserModerationAction::Unban {
+        identity_id: Identifier::new([1; 32]),
+    });
+    for (moderation, expected) in [(delete, false), (unban, true)] {
+        let allowed = sdk
+            .document_is_where_it_was(&moderation, 1, None)
+            .await
+            .expect("nothing is read");
+        assert_eq!(allowed, expected, "{moderation:?}");
+    }
 }
 
 /// Signs once, and refuses the second time, as a user who dismisses a second prompt.
