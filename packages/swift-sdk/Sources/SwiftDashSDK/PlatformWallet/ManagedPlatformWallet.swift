@@ -8580,17 +8580,19 @@ extension ManagedPlatformWallet {
     /// does.
     ///
     /// Its step, ``WalletWriteStep/identityCreate``, holds what the wait for
-    /// the identity create established, or the reason there is none:
-    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where an earlier
-    /// attempt had registered the identity and this call sent nothing; and,
-    /// where this call's wait returned no verified result and proved reads
-    /// then showed the registration,
+    /// the identity create established. Where this call's wait returned no
+    /// verified result and proved reads then showed the registration, it
+    /// carries no wait and one of two reasons, by what those reads showed:
     /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
     /// holds this call's own transition with result code 0, and
     /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the reads
     /// found only its effect, an identity at the lock's id that holds a key
     /// this call signed. The second does not tell this call's registration
-    /// from another one the same lock paid for.
+    /// from another one the same lock paid for. This call builds a new lock,
+    /// so it never takes over an earlier attempt's registration and never
+    /// carries ``WalletWriteAbsentWait/earlierResultAdopted``: only a resume
+    /// of a lock does
+    /// (``resumeIdentityWithAssetLockWithWaitResult(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher:)``).
     public func registerIdentityWithFundingWithWaitResult(
         amountDuffs: UInt64,
         accountIndex: UInt32,
