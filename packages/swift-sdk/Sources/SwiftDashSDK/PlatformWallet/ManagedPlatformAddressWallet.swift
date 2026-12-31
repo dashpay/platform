@@ -463,9 +463,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// wait (``WalletWriteEvidence``) beside the updated balances. Refuses,
     /// fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, always holds
-    /// what the wait established: a transfer succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         outputs: [TransferOutput],
@@ -622,9 +624,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// its wait (``WalletWriteEvidence``) beside the updated balances.
     /// Refuses, fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, always holds
-    /// what the wait established: a transfer succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         destinations: [PlatformAddressDestinationCredit],
