@@ -112,5 +112,7 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_referenced_contracts_per_document: Some(16), // changed: the references of one document write read at most 16 different contracts
     min_time_range_ttl_drop_operations_per_write: None, // changed: a write removes no expired window
     max_time_range_ttl_drops_per_block: Some(1_024), // changed: the block end removes expired windows, this many trees and queue entries per block
+    min_contract_fee_share_time_ms: Some(1_000_000_000_000), // changed: a fee shares declaration names no time before 9 September 2001, so none in seconds
+    max_contract_fee_share_time_ms: Some(9_999_999_999_999), // changed: nor one after 20 November 2286, so none in microseconds or nanoseconds
     ..SYSTEM_LIMITS_V5
 };

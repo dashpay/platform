@@ -99,15 +99,21 @@ impl ContractFeeShares {
 /// `SystemLimits::min_contract_fee_share_time_ms` to
 /// `SystemLimits::max_contract_fee_share_time_ms`. The range holds every time in milliseconds
 /// a contract can mean, and none of today's in seconds, microseconds or nanoseconds. It says
-/// nothing of a wrong date in the right unit, such as one already past.
+/// nothing of a wrong date in the right unit, such as one already past. A bound the
+/// protocol version does not have holds nothing back; every version that selects this
+/// validation has both.
 fn implausible_time(
     key: &str,
     time: TimestampMillis,
     platform_version: &PlatformVersion,
 ) -> Option<String> {
     let limits = &platform_version.system_limits;
-    let min = limits.min_contract_fee_share_time_ms;
-    let max = limits.max_contract_fee_share_time_ms;
+    let (Some(min), Some(max)) = (
+        limits.min_contract_fee_share_time_ms,
+        limits.max_contract_fee_share_time_ms,
+    ) else {
+        return None;
+    };
     (time < min || time > max)
         .then(|| format!("{key} is {time}, it must be a time in milliseconds, from {min} to {max}"))
 }
@@ -298,8 +304,8 @@ mod tests {
     #[test]
     fn should_refuse_a_time_that_is_not_in_milliseconds() {
         let limits = &platform_version().system_limits;
-        let min = limits.min_contract_fee_share_time_ms;
-        let max = limits.max_contract_fee_share_time_ms;
+        let min = limits.min_contract_fee_share_time_ms.expect("a bound");
+        let max = limits.max_contract_fee_share_time_ms.expect("a bound");
         assert_eq!((min, max), (1_000_000_000_000, 9_999_999_999_999));
         let locked_until = |time| {
             let mut declaration = declaration(10, vec![allocation(1, 10)]);
