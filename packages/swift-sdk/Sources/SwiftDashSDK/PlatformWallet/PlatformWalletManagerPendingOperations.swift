@@ -71,6 +71,9 @@ public enum PendingOperationKind: Sendable, Equatable {
     /// A transfer of the credits of the identity `identityId` to another
     /// identity.
     case identityCreditTransfer(identityId: Data)
+    /// A transfer of the credits of the identity `identityId` to Platform
+    /// addresses.
+    case identityCreditTransferToAddresses(identityId: Data)
     /// A transfer from Platform addresses of the wallet to other Platform
     /// addresses.
     case platformAddressTransfer
@@ -136,6 +139,9 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER:
             kind = .identityCreditTransfer(
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+        case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES:
+            kind = .identityCreditTransferToAddresses(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER:
             kind = .platformAddressTransfer
