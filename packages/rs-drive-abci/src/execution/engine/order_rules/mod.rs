@@ -17,6 +17,7 @@ use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::{OrderCosts, PlatformVersion, ProtocolVersion};
 use drive::grovedb::TransactionArg;
+use std::sync::atomic::Ordering;
 
 pub use bill::Bill;
 pub(crate) use bill::{price_of_shares, BatchCharges, Bills, Charge};
@@ -281,10 +282,13 @@ impl<C: CoreRPCLike> Platform<C> {
     ///
     /// * `transaction`: The transaction, without its witness.
     /// * `bill`: What it can cost, or nothing when that was not worked out again.
+    /// * `height`: The last block when that was worked out. The bill of a transaction may be gone
+    ///   since a later one, which can have run it, and is not kept then.
     pub fn standing(
         &self,
         transaction: &[u8],
         bill: Option<Bill>,
+        height: u64,
         platform_version: &PlatformVersion,
     ) -> Result<Standing, Error> {
         let version = platform_version.drive_abci.methods.engine.order_rules;
@@ -293,7 +297,9 @@ impl<C: CoreRPCLike> Platform<C> {
         }
         let hash = hash_single(transaction);
         let bill = match bill {
-            Some(bill) => Some(self.bills.insert(hash, bill)),
+            Some(bill) => self.bills.insert(hash, bill, || {
+                self.committed_block_height_guard.load(Ordering::Relaxed) == height
+            }),
             None => self.bills.get(&hash),
         };
         match (version, bill) {
@@ -587,11 +593,23 @@ pub(crate) mod tests {
         ordering.unwrap().costs.limit.into()
     }
 
+    /// What a check that ends now keeps and finds.
+    pub(crate) fn standing_of<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transaction: &[u8],
+        bill: Option<Bill>,
+    ) -> Standing {
+        let height = platform
+            .committed_block_height_guard
+            .load(Ordering::Relaxed);
+        let standing = platform.standing(transaction, bill, height, PlatformVersion::latest());
+        standing.unwrap()
+    }
+
     /// Whether somebody pays for a valid transaction.
     pub(crate) fn standing<C: CoreRPCLike>(platform: &Platform<C>, transaction: &[u8]) -> Standing {
         check(platform, transaction, false);
-        let standing = platform.standing(transaction, None, PlatformVersion::latest());
-        standing.unwrap()
+        standing_of(platform, transaction, None)
     }
 
     /// The most that a valid transaction can cost the first who has to pay for it.
@@ -617,8 +635,7 @@ pub(crate) mod tests {
         for transaction in transactions {
             if check(platform, transaction, false).0 != 0 {
                 let bill = Some(Bill::default());
-                let standing = platform.standing(transaction, bill, PlatformVersion::latest());
-                assert_eq!(standing.unwrap(), Standing::Funded);
+                assert_eq!(standing_of(platform, transaction, bill), Standing::Funded);
             }
         }
     }

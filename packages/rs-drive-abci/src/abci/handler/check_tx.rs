@@ -144,7 +144,9 @@ where
                         bill.has_many_trees = has_many_trees;
                     }
                 }
-                let standing = platform.standing(&raw.transaction, bill, platform_version)?;
+                let height = platform_state.last_committed_block_height();
+                let standing =
+                    platform.standing(&raw.transaction, bill, height, platform_version)?;
                 match (length, standing) {
                     (
                         Length::TooLong {
