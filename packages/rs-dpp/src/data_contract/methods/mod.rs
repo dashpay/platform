@@ -1,3 +1,5 @@
+#[cfg(feature = "validation")]
+pub mod document_pattern_match_fee;
 mod equal_ignoring_time_based_fields;
 mod held_definitions;
 mod naming_integer_types;

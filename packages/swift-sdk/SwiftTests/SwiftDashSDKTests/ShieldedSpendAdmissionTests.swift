@@ -227,7 +227,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             identityTopUpFromPoolWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("identityTopUpFromPoolWithPlan", handle: h, walletId: w)
             },
-            tokenPurchaseFromPool: { h, w, _, _, _, _, _, _ in
+            tokenPurchaseFromPool: { h, w, _, _, _, _, _, _, _ in
                 r.enter("tokenPurchaseFromPool", handle: h, walletId: w)
             },
             withdraw: { h, w, _, _, _, _, _, _ in r.enter("withdraw", handle: h, walletId: w) },
@@ -380,6 +380,13 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             },
             Spend(wrapper: "shieldedTokenPurchaseFromPool", native: "tokenPurchaseFromPool") { m in
                 try await m.shieldedTokenPurchaseFromPool(
+                    walletId: wid, resolver: resolver, contractId: id32, tokenPosition: 0,
+                    tokenCount: 1, totalAgreedPrice: 1)
+            },
+            Spend(
+                wrapper: "shieldedTokenPurchaseFromPoolWithWaitResult", native: "tokenPurchaseFromPool"
+            ) { m in
+                _ = try await m.shieldedTokenPurchaseFromPoolWithWaitResult(
                     walletId: wid, resolver: resolver, contractId: id32, tokenPosition: 0,
                     tokenCount: 1, totalAgreedPrice: 1)
             },

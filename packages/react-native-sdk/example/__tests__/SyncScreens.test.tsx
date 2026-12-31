@@ -215,8 +215,39 @@ test('should count the rescan presets back from the filters, filter headers or h
       ['m', 'w', 0],
     ],
   });
-  expect(rescanReferenceTip(null)).toBe(0);
   expect(peerList('')).toStrictEqual([]);
+});
+
+test('should not fill height 0 for the last blocks while no height is known', async () => {
+  await open('syncCore');
+  const last = [
+    'rescanSpvFilters-last1000-button',
+    'rescanSpvFilters-last10000-button',
+  ];
+  for (const button of last) {
+    expect(pressable(button).props.disabled).toBe(true);
+  }
+  expect(
+    pressable('rescanSpvFilters-everything-button').props.disabled,
+  ).not.toBe(true);
+
+  await settle(() => emitNativeEvent(spvProgress('m', 'syncing', 0.5), SYNC));
+  for (const button of last) {
+    expect(pressable(button).props.disabled).toBe(false);
+  }
+
+  expect(rescanReferenceTip(null)).toBeNull();
+  const none = { currentHeight: 0, targetHeight: 0, percentage: 0, state: 'waitForEvents' } as const;
+  expect(
+    rescanReferenceTip({
+      overallState: 'waitForEvents',
+      overallPercentage: 0,
+      headers: none,
+      filterHeaders: none,
+      filters: none,
+      masternodes: null,
+    }),
+  ).toBeNull();
 });
 
 test('should show each wallet result of a Platform address pass once it ends, and of the last pass read', async () => {

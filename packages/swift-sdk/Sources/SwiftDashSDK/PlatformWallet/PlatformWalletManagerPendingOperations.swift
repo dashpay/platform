@@ -74,6 +74,8 @@ public enum PendingOperationKind: Sendable, Equatable {
     /// A transfer from Platform addresses of the wallet to other Platform
     /// addresses.
     case platformAddressTransfer
+    /// A withdrawal from Platform addresses of the wallet to Core.
+    case platformAddressWithdrawal
     /// A shield of the credits of the identity `identityId` into the shielded
     /// pool, for this wallet or for someone else.
     case shieldFromIdentity(identityId: Data)
@@ -134,6 +136,8 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER:
             kind = .platformAddressTransfer
+        case PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL:
+            kind = .platformAddressWithdrawal
         case PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY:
             kind = .shieldFromIdentity(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })

@@ -7,9 +7,10 @@ import org.junit.Test
 
 /**
  * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode,
- * fee share, Platform address and shielded writes can return is a step this SDK knows, never
- * [WriteStep.Other], and is a name the wallet writes (`platform_wallet::WriteStep::name`). The
- * steps per form are the ones the wallet's write builds (`packages/rs-platform-wallet/src/wallet/`).
+ * fee share, Platform address, shielded, token pool, asset-lock shielded and DashPay writes can
+ * return is a step this SDK knows, never [WriteStep.Other], and is a name the wallet writes
+ * (`platform_wallet::WriteStep::name`). The steps per form are the ones the wallet's write builds
+ * (`packages/rs-platform-wallet/src/wallet/`).
  */
 class WalletWriteFormStepsTest {
     @Test
@@ -38,13 +39,17 @@ class WalletWriteFormStepsTest {
         }
     }
 
-    /** The step names `write_evidence.rs` writes, read from its `WriteStep::name` match. */
+    /**
+     * The step names `write_evidence.rs` writes, read from its `WriteStep::name` match. rustfmt
+     * puts a name too long for its line in a block (`Self::TokenShieldedTransferWithShieldedFee =>
+     * { "..." }`), which is read too.
+     */
     private fun wallet(): Set<String> {
         var dir: File? = File(System.getProperty("user.dir") ?: ".")
         while (dir != null) {
             val candidate = File(dir, "packages/rs-platform-wallet/src/write_evidence.rs")
             if (candidate.isFile) {
-                return Regex("""Self::\w+ => "(\w+)",""").findAll(candidate.readText()).map { it.groupValues[1] }.toSet()
+                return Regex("""Self::\w+ => \{?\s*"(\w+)"""").findAll(candidate.readText()).map { it.groupValues[1] }.toSet()
             }
             dir = dir.parentFile
         }
@@ -104,6 +109,35 @@ class WalletWriteFormStepsTest {
             "PlatformWalletManager.shieldedIdentityCreateFromPoolWithWaitResult" to
                 listOf(WriteStep.IdentityCreateFromShieldedPool),
             "shieldedShieldWithP2pqkhWithWaitResult" to listOf(WriteStep.Shield),
+            "PlatformWalletManager.shieldedTokenPurchaseFromPoolWithWaitResult" to
+                listOf(WriteStep.TokenPurchaseFromShieldedPool),
+            "PlatformWalletManager.shieldedTokenTransferWithWaitResult" to
+                listOf(WriteStep.TokenShieldedTransferWithShieldedFee),
+            "PlatformWalletManager.shieldedTokenUnshieldWithWaitResult" to listOf(WriteStep.TokenUnshieldWithShieldedFee),
+            "shieldedTokenShieldFromIdentityWithWaitResult" to listOf(WriteStep.TokenShield),
+            "shieldedTokenPurchaseToPoolFromIdentityWithWaitResult" to listOf(WriteStep.TokenDirectPurchaseToPool),
+            "shieldedTokenMintToPoolFromIdentityWithWaitResult" to listOf(WriteStep.TokenMintToPool),
+            "shieldedTokenTransferFromIdentityWithWaitResult" to listOf(WriteStep.TokenShieldedTransfer),
+            "shieldedTokenUnshieldFromIdentityWithWaitResult" to listOf(WriteStep.TokenUnshield),
+            "shieldedTokenBurnFromPoolFromIdentityWithWaitResult" to listOf(WriteStep.TokenBurnFromPool),
+            "PlatformWalletManager.shieldedFundFromAssetLockWithWaitResult" to listOf(WriteStep.ShieldFromAssetLock),
+            "PlatformWalletManager.shieldedResumeFundFromAssetLockWithWaitResult" to
+                listOf(WriteStep.ShieldFromAssetLock),
+            // One step per batch, every one of this name.
+            "PlatformWalletManager.seedShieldedPoolNotesWithWaitResult" to listOf(WriteStep.ShieldFromAssetLock),
+            "shieldedFundFromWalletDrainWithWaitResult" to listOf(WriteStep.ShieldFromAssetLock),
+            // Or no step, where the wallet tracked the request already.
+            "Dashpay.sendContactRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            "Dashpay.sendContactRequestFromQrWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            // An accept sends its reply as a contact request, or no step where the wallet tracked one.
+            "Dashpay.acceptContactRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            "Dashpay.acceptIncomingRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            // Or no step, where nothing was published.
+            "Dashpay.setContactInfoWithWaitResult" to
+                listOf(WriteStep.DashPayContactInfoCreate, WriteStep.DashPayContactInfoReplace),
+            "Dashpay.createOrUpdateProfileWithWaitResult" to
+                listOf(WriteStep.DashPayProfileCreate, WriteStep.DashPayProfileReplace),
+            "IdentityRegistration.claimInvitationWithWaitResult" to listOf(WriteStep.IdentityCreate),
         )
     }
 }

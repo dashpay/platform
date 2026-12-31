@@ -64,6 +64,36 @@
 //! identity at the id the create derives, holding every submitted key. The reads show that
 //! such an identity exists; they do not show which transition created it.
 //!
+//! A token pool write (a purchase, a transfer, an unshield, a shield, a mint or a burn of a
+//! token's shielded pool) carries the wait of its one transition as it came. The proof in that
+//! wait shows the state the transition affects, which alone does not prove that this
+//! transition executed; a verified receipt of its success, when the node sent one, does
+//! (`execution_proved`). That is separate from what the wallet does with the write: it
+//! succeeds as submitted and stays pending until a shielded sync confirms it, either way.
+//!
+//! A shield from an asset lock is one `shield_from_asset_lock` step. A wallet drain
+//! (`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`, or a resume of its lock) can
+//! complete with no wait of this call: with `earlier_result_adopted` when Platform proved its
+//! lock consumed before anything was sent, and with `proved_by_later_read` when this call's
+//! submission was refused as spending a lock that is already consumed and a proved read then
+//! showed the lock consumed. That read proves the lock is consumed; it does not say which
+//! submission consumed it.
+//!
+//! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
+//! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they
+//! were sent. Steps of one name are read from the list, not looked up by name.
+//!
+//! So can a DashPay write. A contact request the wallet tracked as sent already
+//! (`platform_wallet_send_contact_request_with_signer`, with the outcome that says so), an
+//! accept whose reply it tracked already (`platform_wallet_accept_contact_request_with_signer`)
+//! and a contact info save that stored the edit and published nothing
+//! (`platform_wallet_set_dashpay_contact_info_with_signer`) hand out `{"steps": []}` too. For
+//! the first two the empty steps say that this call holds no result of a wait, and no more:
+//! never that nothing was sent, and not that any call waited for the request, which the wallet
+//! may track from a proved read alone. A contact request this call itself found on Platform
+//! with a proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`,
+//! and only where the request it returns is the one that read found.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic
@@ -87,13 +117,18 @@
 //! - a transfer between Platform addresses and a withdrawal from them;
 //! - a funding of Platform addresses from an asset lock, its resumes and its refund
 //!   ([`WritePanic::funding`]);
-//! - a shielded write that spends the credit pool's notes or shields into it: the code of a
-//!   spend whose outcome is not known and the guidance its own guard gave
-//!   (`shielded_send::spend_panic`, `SPEND_PANIC_GUIDANCE`).
+//! - a shielded write that spends the notes of the credit pool or of a token's pool, or
+//!   shields into one: the code of a spend whose outcome is not known and the guidance its own
+//!   guard gave (`shielded_send::spend_panic`, `SPEND_PANIC_GUIDANCE`);
+//! - a shield from an asset lock, the seed pool and the wallet drain, which hold an asset
+//!   lock ([`WritePanic::funding`]). The wallet drain keeps a guard of its own inside its
+//!   body as well, with the same report, so that its outcome is written after a caught panic;
+//! - a DashPay profile write, which also keeps the code its own guard gave;
+//! - a claim of an invitation.
 //!
-//! The panic is named for the plain form, or, for a Platform address write and a shielded
-//! one, for the operation it has always reported under, which one constant per operation
-//! holds.
+//! The panic is named for the plain form, or, for a Platform address write, a shielded one and
+//! a DashPay profile write, for the operation it has always reported under. A constant holds
+//! the name for those and for every DashPay write.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in

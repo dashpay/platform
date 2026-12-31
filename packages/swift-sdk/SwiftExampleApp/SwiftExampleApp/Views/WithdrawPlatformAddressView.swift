@@ -135,13 +135,6 @@ struct WithdrawPlatformAddressView: View {
     @State private var feeNotice: String? = nil
     @State private var isSubmitting = false
     @State private var didSucceed = false
-    /// Non-fatal caveat shown on the success screen when the withdrawal
-    /// succeeded on-chain but the local SwiftData balance write failed.
-    /// The withdrawal itself is NOT a failure (the `performSync()` that
-    /// runs right after corrects balances regardless), so this must not be
-    /// surfaced as `submitError` — but it must not be silently swallowed
-    /// either.
-    @State private var saveWarning: String? = nil
 
     private static let creditsPerDash: Double = 100_000_000_000.0
 
@@ -593,12 +586,6 @@ struct WithdrawPlatformAddressView: View {
                 Text("The withdrawal was submitted. Credits will arrive on L1 once the payout is processed; balances are resyncing.")
                     .font(.callout)
                     .foregroundColor(.secondary)
-                if let saveWarning {
-                    Label(saveWarning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                        .accessibilityIdentifier("withdrawPlatform.saveWarning")
-                }
                 Button {
                     dismiss()
                 } label: {
@@ -1076,33 +1063,15 @@ struct WithdrawPlatformAddressView: View {
                 return
             }
             do {
-                let updated = try await Self.runWithdrawal(
+                try await Self.runWithdrawal(
                     addressWallet,
                     request: request,
                     coreAddress: coreAddress,
                     maxFeeCredits: feeLimit,
                     signer: signer
                 )
-                // The withdrawal has ALREADY succeeded on-chain here.
-                // Persist the drained balances Rust just reported BEFORE
-                // the resync so SwiftData stops showing the consumed
-                // inputs as spendable in the gap before `performSync()`
-                // catches up. Mirrors the BLAST persister callback's
-                // upsert shape (`persistAddressBalances`).
-                //
-                // A local save failure must NOT mark the withdrawal as
-                // failed (it succeeded; `performSync()` below corrects
-                // balances regardless) — but it must not be swallowed
-                // either. Surface it as a non-fatal caveat on the success
-                // screen rather than the hard error alert.
-                do {
-                    try persistUpdatedBalances(updated)
-                } catch {
-                    saveWarning = "Submitted successfully, but local balances "
-                        + "couldn't be updated — they'll refresh on the next "
-                        + "sync: \(error.localizedDescription)"
-                }
-                // `updated` never names a P2PQKH address; read those again.
+                // Rust stores the new balances itself. Post-quantum addresses
+                // are not `@Query` rows here; read those again.
                 reloadPostQuantumRecords()
                 await platformBalanceSyncService.performSync()
                 reloadPostQuantumRecords()
@@ -1121,9 +1090,9 @@ struct WithdrawPlatformAddressView: View {
         coreAddress: String,
         maxFeeCredits: UInt64,
         signer: KeychainSigner
-    ) async throws -> [ManagedPlatformAddressWallet.UpdatedBalance] {
+    ) async throws {
         if case .credits(let credits) = request.amount {
-            return try await addressWallet.withdrawWithP2pqkh(
+            try await addressWallet.withdrawWithP2pqkh(
                 accountIndex: request.accountIndex,
                 coreAddress: coreAddress,
                 amountCredits: credits,
@@ -1131,8 +1100,9 @@ struct WithdrawPlatformAddressView: View {
                 maxFeeCredits: maxFeeCredits,
                 signer: signer
             )
+            return
         }
-        return try await addressWallet.withdrawWithP2pqkh(
+        try await addressWallet.withdrawWithP2pqkh(
             accountIndex: request.accountIndex,
             coreAddress: coreAddress,
             coreFeePerByte: request.coreFeePerByte,
@@ -1154,40 +1124,6 @@ struct WithdrawPlatformAddressView: View {
         } else {
             submitError = SubmitError(message: PlatformRefusalText.describe(error))
         }
-    }
-
-    /// Apply the per-address `UpdatedBalance`s from a withdrawal's Rust
-    /// changeset to the matching `PersistentPlatformAddress` rows. Scoped
-    /// to this wallet and matched by 20-byte `addressHash`, mirroring the
-    /// BLAST `persistAddressBalances` callback so the row state is
-    /// consistent whether it lands from here or from the next sync round.
-    ///
-    /// Throws the SwiftData `save()` error to the caller rather than
-    /// swallowing it with `try?`. The caller has already confirmed the
-    /// on-chain withdrawal succeeded, so it routes this to a non-fatal
-    /// caveat (NOT the failure path) — the withdrawal stands and the next
-    /// sync reconciles balances regardless.
-    private func persistUpdatedBalances(
-        _ updated: [ManagedPlatformAddressWallet.UpdatedBalance]
-    ) throws {
-        guard !updated.isEmpty else { return }
-        let walletId = wallet.walletId
-        for entry in updated {
-            let hash = entry.hash
-            let descriptor = FetchDescriptor<PersistentPlatformAddress>(
-                predicate: #Predicate {
-                    $0.walletId == walletId && $0.addressHash == hash
-                }
-            )
-            guard let row = try? modelContext.fetch(descriptor).first else { continue }
-            row.balance = entry.balance
-            row.nonce = entry.nonce
-            if entry.balance > 0 || entry.nonce > 0 {
-                row.isUsed = true
-            }
-            row.lastUpdated = Date()
-        }
-        try modelContext.save()
     }
 
     // MARK: - Helpers

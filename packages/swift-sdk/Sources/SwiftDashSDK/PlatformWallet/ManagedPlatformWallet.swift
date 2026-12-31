@@ -3940,6 +3940,59 @@ extension ManagedPlatformWallet {
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
     ) async throws -> ContactRequestOutcome {
+        try await sendContactRequest(
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, shieldedAddress: shieldedAddress, accountLabel: accountLabel,
+            autoAcceptProof: autoAcceptProof, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendContactRequest(senderIdentityId:recipientIdentityId:intent:shieldedAddress:accountLabel:autoAcceptProof:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome, the missing shielded address's reason included, as the plain
+    /// call returns it. Refuses, fails and succeeds exactly as the plain
+    /// call does. An error does not by itself mean that nothing was sent:
+    /// read its payment class (`PlatformWalletError.payment`).
+    ///
+    /// Its one step, when there is one, is
+    /// ``WalletWriteStep/dashpayContactRequest``. With `.sent` it holds what
+    /// the wait for the request established. With `.alreadySent` this call
+    /// sent nothing: the step carries
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where a proved read of
+    /// this call returned the very request the call hands out (the same
+    /// sender, recipient, account reference and kind), and the evidence has
+    /// no steps where the wallet only tracked that request as sent already,
+    /// a send that read one request and is handed a newer one tracked
+    /// meanwhile included. No steps say that this call holds no result of a
+    /// wait, and no more: never that nothing was sent, and not that any call
+    /// waited for the request.
+    public func sendContactRequestWithWaitResult(
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        accountLabel: String? = nil,
+        autoAcceptProof: Data? = nil,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContactRequestOutcome> {
+        let (value, evidence) = try await sendContactRequest(
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, shieldedAddress: shieldedAddress, accountLabel: accountLabel,
+            autoAcceptProof: autoAcceptProof, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendContactRequest<Evidence>(
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice,
+        accountLabel: String?,
+        autoAcceptProof: Data?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContactRequestOutcome, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         // Resolver-backed core signer: the contact-request crypto (friendship
@@ -3957,7 +4010,7 @@ extension ManagedPlatformWallet {
         let autoAcceptProof = autoAcceptProof
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> ContactRequestOutcome in
+            () -> (value: ContactRequestOutcome, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
             var missingAddress = MissingShieldedAddressFFI()
@@ -3965,64 +4018,68 @@ extension ManagedPlatformWallet {
             // resolver alive across the synchronous FFI call — the optimizer
             // can otherwise drop them mid-call and a vtable callback would
             // use-after-free.
-            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
-                senderBytes.withUnsafeBufferPointer {
-                    senderBp -> PlatformWalletFFIResult in
-                    recipientBytes.withUnsafeBufferPointer { recipientBp -> PlatformWalletFFIResult in
-                        let callWithLabel: (UnsafePointer<CChar>?) -> PlatformWalletFFIResult = {
-                            labelPtr in
-                            if let autoAcceptProof, !autoAcceptProof.isEmpty {
-                                return autoAcceptProof.withUnsafeBytes { rawBuf in
-                                    let bytesPtr = rawBuf.baseAddress?
-                                        .assumingMemoryBound(to: UInt8.self)
-                                    return platform_wallet_send_contact_request_with_signer(
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    senderBytes.withUnsafeBufferPointer {
+                        senderBp -> PlatformWalletFFIResult in
+                        recipientBytes.withUnsafeBufferPointer { recipientBp -> PlatformWalletFFIResult in
+                            let callWithLabel: (UnsafePointer<CChar>?) -> PlatformWalletFFIResult = {
+                                labelPtr in
+                                if let autoAcceptProof, !autoAcceptProof.isEmpty {
+                                    return autoAcceptProof.withUnsafeBytes { rawBuf in
+                                        let bytesPtr = rawBuf.baseAddress?
+                                            .assumingMemoryBound(to: UInt8.self)
+                                        return platform_wallet_send_contact_request_with_signer_with_wait_result(
+                                            handle,
+                                            senderBp.baseAddress!,
+                                            recipientBp.baseAddress!,
+                                            intent.ffi,
+                                            shieldedAddress.leavesOut,
+                                            labelPtr,
+                                            bytesPtr,
+                                            UInt(autoAcceptProof.count),
+                                            signerHandle,
+                                            coreSigner.handle,
+                                            &outHandle,
+                                            &outcome,
+                                            &missingAddress,
+                                            waitResultOut
+                                        )
+                                    }
+                                } else {
+                                    return platform_wallet_send_contact_request_with_signer_with_wait_result(
                                         handle,
                                         senderBp.baseAddress!,
                                         recipientBp.baseAddress!,
                                         intent.ffi,
                                         shieldedAddress.leavesOut,
                                         labelPtr,
-                                        bytesPtr,
-                                        UInt(autoAcceptProof.count),
+                                        nil,
+                                        0,
                                         signerHandle,
                                         coreSigner.handle,
                                         &outHandle,
                                         &outcome,
-                                        &missingAddress
+                                        &missingAddress,
+                                        waitResultOut
                                     )
                                 }
-                            } else {
-                                return platform_wallet_send_contact_request_with_signer(
-                                    handle,
-                                    senderBp.baseAddress!,
-                                    recipientBp.baseAddress!,
-                                    intent.ffi,
-                                    shieldedAddress.leavesOut,
-                                    labelPtr,
-                                    nil,
-                                    0,
-                                    signerHandle,
-                                    coreSigner.handle,
-                                    &outHandle,
-                                    &outcome,
-                                    &missingAddress
-                                )
                             }
-                        }
-                        if let accountLabel {
-                            return accountLabel.withCString { callWithLabel($0) }
-                        } else {
-                            return callWithLabel(nil)
+                            if let accountLabel {
+                                return accountLabel.withCString { callWithLabel($0) }
+                            } else {
+                                return callWithLabel(nil)
+                            }
                         }
                     }
                 }
-            }
-            try result.check()
-            // The request may have been sent by now
-            return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(
-                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
-            }
+            }, value: {
+                // The request may have been sent by now
+                try PlatformWalletError.readingPaidOutput {
+                    try ContactRequestOutcome(
+                        ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
@@ -4054,6 +4111,53 @@ extension ManagedPlatformWallet {
         shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> ContactRequestOutcome {
+        try await sendContactRequestFromQR(
+            senderIdentityId: senderIdentityId, uri: uri, intent: intent,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendContactRequestFromQR(senderIdentityId:uri:intent:shieldedAddress:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome, the missing shielded address's reason included, as the plain
+    /// call returns it. Refuses, fails and succeeds exactly as the plain
+    /// call does. An error does not by itself mean that nothing was sent:
+    /// read its payment class (`PlatformWalletError.payment`).
+    ///
+    /// Its one step, when there is one, is
+    /// ``WalletWriteStep/dashpayContactRequest``. With `.sent` it holds what
+    /// the wait for the request established. With `.alreadySent` this call
+    /// sent nothing: the step carries
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where a proved read of
+    /// this call returned the very request the call hands out (the same
+    /// sender, recipient, account reference and kind), and the evidence has
+    /// no steps where the wallet only tracked that request as sent already,
+    /// a send that read one request and is handed a newer one tracked
+    /// meanwhile included. No steps say that this call holds no result of a
+    /// wait, and no more: never that nothing was sent, and not that any call
+    /// waited for the request.
+    public func sendContactRequestFromQRWithWaitResult(
+        senderIdentityId: Identifier,
+        uri: String,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContactRequestOutcome> {
+        let (value, evidence) = try await sendContactRequestFromQR(
+            senderIdentityId: senderIdentityId, uri: uri, intent: intent,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendContactRequestFromQR<Evidence>(
+        senderIdentityId: Identifier,
+        uri: String,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContactRequestOutcome, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let coreSigner = MnemonicResolver()
@@ -4062,34 +4166,37 @@ extension ManagedPlatformWallet {
         }
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> ContactRequestOutcome in
+            () -> (value: ContactRequestOutcome, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
             var missingAddress = MissingShieldedAddressFFI()
-            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
-                senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
-                    uri.withCString { uriPtr in
-                        platform_wallet_send_contact_request_from_qr(
-                            handle,
-                            senderBp.baseAddress!,
-                            uriPtr,
-                            intent.ffi,
-                            shieldedAddress.leavesOut,
-                            signerHandle,
-                            coreSigner.handle,
-                            &outHandle,
-                            &outcome,
-                            &missingAddress
-                        )
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
+                        uri.withCString { uriPtr in
+                            platform_wallet_send_contact_request_from_qr_with_wait_result(
+                                handle,
+                                senderBp.baseAddress!,
+                                uriPtr,
+                                intent.ffi,
+                                shieldedAddress.leavesOut,
+                                signerHandle,
+                                coreSigner.handle,
+                                &outHandle,
+                                &outcome,
+                                &missingAddress,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            // The request may have been sent by now
-            return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(
-                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
-            }
+            }, value: {
+                // The request may have been sent by now
+                try PlatformWalletError.readingPaidOutput {
+                    try ContactRequestOutcome(
+                        ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
@@ -4383,13 +4490,63 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner,
         nowUnix: UInt32
     ) async throws -> ManagedIdentity {
+        try await claimInvitation(
+            uri: uri, identityIndex: identityIndex, identityPubkeys: identityPubkeys,
+            signer: signer, nowUnix: nowUnix, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// new identity. Refuses, fails and succeeds exactly as the plain call
+    /// does. An error does not by itself mean that nothing was sent: read
+    /// its payment class (`PlatformWalletError.payment`), and the
+    /// invitation's claim status before claiming again.
+    ///
+    /// A claim is one state transition, the identity create the voucher pays
+    /// for. Its step, ``WalletWriteStep/identityCreate``, holds what the
+    /// wait established where a submission of this call created the
+    /// identity. Where the wallet adopted a claim that had landed already
+    /// (Platform refused this one because the voucher is spent, and a proved
+    /// read found, at the invitation's id, an identity carrying exactly the
+    /// keys submitted), nothing was waited for and the step carries the
+    /// reason instead: ``WalletWriteAbsentWait/earlierResultAdopted`` where
+    /// this call's one submission was refused outright, and
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where the refusal came
+    /// after a submission of this call whose result is not known. Either
+    /// read shows that such an identity exists, and not which state
+    /// transition created it. Whether the second case gets a reason of its
+    /// own is open (#8218).
+    public func claimInvitationWithWaitResult(
+        uri: String,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner,
+        nowUnix: UInt32
+    ) async throws -> WalletWriteResult<ManagedIdentity> {
+        let (value, evidence) = try await claimInvitation(
+            uri: uri, identityIndex: identityIndex, identityPubkeys: identityPubkeys,
+            signer: signer, nowUnix: nowUnix, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func claimInvitation<Evidence>(
+        uri: String,
+        identityIndex: UInt32,
+        identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
+        signer: KeychainSigner,
+        nowUnix: UInt32,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ManagedIdentity, evidence: Evidence) {
         guard !identityPubkeys.isEmpty else {
             throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
         }
         let handle = self.handle
         let signerHandle = signer.handle
         let pubkeys = identityPubkeys
-        return try await Task.detached(priority: .userInitiated) { () -> ManagedIdentity in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: ManagedIdentity, evidence: Evidence) in
             var idTuple: (
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
                 UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
@@ -4401,37 +4558,39 @@ extension ManagedPlatformWallet {
             )
             var outManagedHandle: Handle = NULL_HANDLE
             let pubkeyBuffers: [Data] = pubkeys.map { $0.pubkeyBytes }
-            let result = try withExtendedLifetime(signer) {
-                () -> PlatformWalletFFIResult in
-                try uri.withCString { uriPtr in
-                    try ManagedPlatformWallet.withPubkeyFFIArray(
-                        pubkeys,
-                        buffers: pubkeyBuffers
-                    ) { ffiRowsPtr, ffiRowsCount in
-                        platform_wallet_claim_invitation(
-                            handle,
-                            uriPtr,
-                            identityIndex,
-                            ffiRowsPtr,
-                            UInt(ffiRowsCount),
-                            signerHandle,
-                            nowUnix,
-                            &idTuple,
-                            &outManagedHandle
-                        )
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((self, signer)) { () -> PlatformWalletFFIResult in
+                    try uri.withCString { uriPtr in
+                        try ManagedPlatformWallet.withPubkeyFFIArray(
+                            pubkeys,
+                            buffers: pubkeyBuffers
+                        ) { ffiRowsPtr, ffiRowsCount in
+                            platform_wallet_claim_invitation_with_wait_result(
+                                handle,
+                                uriPtr,
+                                identityIndex,
+                                ffiRowsPtr,
+                                UInt(ffiRowsCount),
+                                signerHandle,
+                                nowUnix,
+                                &idTuple,
+                                &outManagedHandle,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-            // On Success the managed-identity handle must be non-NULL; wrapping
-            // NULL_HANDLE would defer the failure to a harder-to-debug point.
-            guard outManagedHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL",
-                    payment: .handbackFailure
-                )
-            }
-            return ManagedIdentity(handle: outManagedHandle)
+            }, value: {
+                // On Success the managed-identity handle must be non-NULL; wrapping
+                // NULL_HANDLE would defer the failure to a harder-to-debug point.
+                guard outManagedHandle != NULL_HANDLE else {
+                    throw PlatformWalletError.walletOperation(
+                        "FFI returned success but managed-identity handle was NULL",
+                        payment: .handbackFailure
+                    )
+                }
+                return ManagedIdentity(handle: outManagedHandle)
+            })
         }.value
     }
 
@@ -4612,6 +4771,42 @@ extension ManagedPlatformWallet {
         shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
+        try await acceptContactRequest(
+            request, shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``acceptContactRequest(_:shieldedAddress:signer:)`` with the evidence
+    /// of its wait (``WalletWriteEvidence``) beside the contact and the
+    /// missing shielded address's reason, as the plain call returns them.
+    /// Refuses, fails and succeeds exactly as the plain call does. An error
+    /// does not by itself mean that nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`).
+    ///
+    /// An accept sends one state transition at most, its reply. Its step,
+    /// ``WalletWriteStep/dashpayContactRequest``, holds what the wait for
+    /// the reply established, or
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where this call found
+    /// the reply on Platform with a proved read. An accept that sent no
+    /// reply, because the wallet tracked one already, has evidence with no
+    /// steps: this call holds no result of a wait. That does not say that no
+    /// reply was sent, nor that any call waited for it.
+    public func acceptContactRequestWithWaitResult(
+        _ request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<AcceptedContactRequest> {
+        let (value, evidence) = try await acceptContactRequest(
+            request, shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func acceptContactRequest<Evidence>(
+        _ request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: AcceptedContactRequest, evidence: Evidence) {
         let walletHandle = self.handle
         let requestHandle = request.handle
         let signerHandle = signer.handle
@@ -4619,28 +4814,32 @@ extension ManagedPlatformWallet {
         // (ECDH + external-account registration) is derived through the Keychain
         // mnemonic resolver Rust-side, so no resident seed is needed.
         let coreSigner = MnemonicResolver()
-        return try await Task.detached(priority: .userInitiated) { () -> AcceptedContactRequest in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: AcceptedContactRequest, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var missingAddress = MissingShieldedAddressFFI()
             // Keep the wallet, the request and both signers alive across the FFI call
             // (vtable callbacks fire during it); a bare `_ = ...` lets the optimizer
             // drop them.
-            let result = withExtendedLifetime((self, request, signer, coreSigner)) {
-                platform_wallet_accept_contact_request_with_signer(
-                    walletHandle,
-                    requestHandle,
-                    shieldedAddress.leavesOut,
-                    signerHandle,
-                    coreSigner.handle,
-                    &outHandle,
-                    &missingAddress
-                )
-            }
-            try result.check()
-            // The reply may have been sent by now
-            return try PlatformWalletError.readingPaidOutput {
-                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
-            }
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                withExtendedLifetime((self, request, signer, coreSigner)) {
+                    platform_wallet_accept_contact_request_with_signer_with_wait_result(
+                        walletHandle,
+                        requestHandle,
+                        shieldedAddress.leavesOut,
+                        signerHandle,
+                        coreSigner.handle,
+                        &outHandle,
+                        &missingAddress,
+                        waitResultOut
+                    )
+                }
+            }, value: {
+                // The reply may have been sent by now
+                try PlatformWalletError.readingPaidOutput {
+                    try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
@@ -5092,8 +5291,35 @@ extension ManagedPlatformWallet {
             identityId: identityId,
             update: update,
             doCreate: true,
-            signer: signer
+            signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createDashPayProfile(identityId:update:signer:)`` with the evidence
+    /// of its wait (``WalletWriteEvidence``) beside the profile. Refuses,
+    /// fails and succeeds exactly as the plain call does. An error does not
+    /// by itself mean that nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`), and sync the profiles before writing
+    /// again.
+    ///
+    /// A profile write is one state transition, and its step holds what the
+    /// wait for it established: ``WalletWriteStep/dashpayProfileCreate``. A
+    /// profile write that succeeds always sent and waited, so its steps are
+    /// never empty.
+    public func createDashPayProfileWithWaitResult(
+        identityId: Identifier,
+        update: DashPayProfileUpdate,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DashPayProfile> {
+        let (value, evidence) = try await submitDashPayProfileWithSigner(
+            identityId: identityId,
+            update: update,
+            doCreate: true,
+            signer: signer,
+            waitEvidence: .keepWalletWrite
         )
+        return WalletWriteResult(value: value, evidence: evidence)
     }
 
     /// Update an existing DashPay profile using an
@@ -5108,20 +5334,49 @@ extension ManagedPlatformWallet {
             identityId: identityId,
             update: update,
             doCreate: false,
-            signer: signer
-        )
+            signer: signer,
+            waitEvidence: .discard
+        ).value
     }
 
-    /// Shared submit path for the signer-driven profile flows. Mirrors
-    /// `submitDashPayProfile` but routes through
-    /// `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`,
+    /// ``updateDashPayProfile(identityId:update:signer:)`` with the evidence
+    /// of its wait (``WalletWriteEvidence``) beside the profile. Refuses,
+    /// fails and succeeds exactly as the plain call does. An error does not
+    /// by itself mean that nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`), and sync the profiles before writing
+    /// again.
+    ///
+    /// A profile write is one state transition, and its step holds what the
+    /// wait for it established: ``WalletWriteStep/dashpayProfileReplace``. A
+    /// profile write that succeeds always sent and waited, so its steps are
+    /// never empty.
+    public func updateDashPayProfileWithWaitResult(
+        identityId: Identifier,
+        update: DashPayProfileUpdate,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DashPayProfile> {
+        let (value, evidence) = try await submitDashPayProfileWithSigner(
+            identityId: identityId,
+            update: update,
+            doCreate: false,
+            signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    /// Shared submit path for the signer-driven profile flows and their
+    /// `...WithWaitResult` forms. Mirrors `submitDashPayProfile` but routes
+    /// through
+    /// `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer_with_wait_result`,
     /// passing each payment address as its keep / set / remove operation.
-    private func submitDashPayProfileWithSigner(
+    private func submitDashPayProfileWithSigner<Evidence>(
         identityId: Identifier,
         update: DashPayProfileUpdate,
         doCreate: Bool,
-        signer: KeychainSigner
-    ) async throws -> DashPayProfile {
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DashPayProfile, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
@@ -5132,8 +5387,11 @@ extension ManagedPlatformWallet {
         let avatarUrl = update.avatarUrl
         let avatarBytes = update.avatarBytes
 
-        return try await Task.detached(priority: .userInitiated) { () -> DashPayProfile in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: DashPayProfile, evidence: Evidence) in
             var outProfile = DashPayProfileFFI()
+            // Freed on every path, once the profile is read.
+            defer { dashpay_profile_ffi_free(&outProfile) }
 
             // Pin the KeychainSigner across the whole synchronous FFI call:
             // Rust holds a `passUnretained` ctx pointer to it via `signerHandle`,
@@ -5141,46 +5399,40 @@ extension ManagedPlatformWallet {
             // call returns. `withExtendedLifetime` keeps ARC holding it for the
             // call's duration (matches the other *_with_signer wrappers). The
             // wallet is pinned the same way: its `deinit` destroys `handle`.
-            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer)) {
-                idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    let idPtr = idBp.baseAddress!
-                    return invokeWithOptionalCStrings(
-                        displayName,
-                        publicMessage,
-                        avatarUrl
-                    ) { namePtr, msgPtr, urlPtr -> PlatformWalletFFIResult in
-                        return update.corePaymentAddress.withFFI { core in
-                            update.platformPaymentAddress.withFFI { platform in
-                                update.shieldedAddress.withFFI { shielded in
-                                    (avatarBytes ?? Data()).withUnsafeBytes { bytes in
-                                        platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer(
-                                            handle, idPtr, namePtr, msgPtr, urlPtr,
-                                            bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                                            UInt(bytes.count), core, platform, shielded,
-                                            doCreate, signerHandle, &outProfile
-                                        )
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        let idPtr = idBp.baseAddress!
+                        return invokeWithOptionalCStrings(
+                            displayName,
+                            publicMessage,
+                            avatarUrl
+                        ) { namePtr, msgPtr, urlPtr -> PlatformWalletFFIResult in
+                            return update.corePaymentAddress.withFFI { core in
+                                update.platformPaymentAddress.withFFI { platform in
+                                    update.shieldedAddress.withFFI { shielded in
+                                        (avatarBytes ?? Data()).withUnsafeBytes { bytes in
+                                            platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer_with_wait_result(
+                                                handle, idPtr, namePtr, msgPtr, urlPtr,
+                                                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                                UInt(bytes.count), core, platform, shielded,
+                                                doCreate, signerHandle, &outProfile,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            defer { dashpay_profile_ffi_free(&outProfile) }
-
-            try result.check()
-            return DashPayProfile(ffi: outProfile)
+            }, value: {
+                DashPayProfile(ffi: outProfile)
+            })
         }.value
     }
 
-    /// Set the owner-private alias / note / hidden flag for an
-    /// established contact and publish the self-encrypted
-    /// `contactInfo` document. Local state (and hence
-    /// the SwiftData contact rows) updates immediately; the network
-    /// write is deferred by the Rust side under DIP-15's
-    /// ≥2-established-contacts privacy rule.
     /// Outcome of `setDashPayContactInfo`: with any outcome local state was
     /// updated, but the cross-device document publish may be deferred or
     /// skipped. A thrown `PlatformWalletError.contactInfoNotFullyReadable`
@@ -5198,6 +5450,12 @@ extension ManagedPlatformWallet {
         case skippedWatchOnly
     }
 
+    /// Set the owner-private alias / note / hidden flag for an
+    /// established contact and publish the self-encrypted
+    /// `contactInfo` document. Local state (and hence
+    /// the SwiftData contact rows) updates immediately; the network
+    /// write is deferred by the Rust side under DIP-15's
+    /// ≥2-established-contacts privacy rule.
     @discardableResult
     public func setDashPayContactInfo(
         identityId: Identifier,
@@ -5207,6 +5465,50 @@ extension ManagedPlatformWallet {
         hidden: Bool,
         signer: KeychainSigner
     ) async throws -> ContactInfoPublishOutcome {
+        try await setDashPayContactInfo(
+            identityId: identityId, contactId: contactId, alias: alias, note: note, hidden: hidden,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``setDashPayContactInfo(identityId:contactId:alias:note:hidden:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome. Refuses, fails and succeeds exactly as the plain call does.
+    /// An error does not by itself mean that nothing was sent: read its
+    /// payment class (`PlatformWalletError.payment`).
+    ///
+    /// With `.published` its one step holds what the wait for the contact
+    /// info document established:
+    /// ``WalletWriteStep/dashpayContactInfoCreate`` where the contact had no
+    /// document yet, ``WalletWriteStep/dashpayContactInfoReplace`` where its
+    /// document was rewritten. The two outcomes that store the edit and
+    /// publish nothing (`.deferredUntilTwoContacts`, `.skippedWatchOnly`)
+    /// have evidence with no steps: nothing was sent, and the outcome says
+    /// why.
+    public func setDashPayContactInfoWithWaitResult(
+        identityId: Identifier,
+        contactId: Identifier,
+        alias: String?,
+        note: String?,
+        hidden: Bool,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContactInfoPublishOutcome> {
+        let (value, evidence) = try await setDashPayContactInfo(
+            identityId: identityId, contactId: contactId, alias: alias, note: note, hidden: hidden,
+            signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func setDashPayContactInfo<Evidence>(
+        identityId: Identifier,
+        contactId: Identifier,
+        alias: String?,
+        note: String?,
+        hidden: Bool,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContactInfoPublishOutcome, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         // Resolver-backed core signer: the contactInfo seal/find-existing crypto
@@ -5220,41 +5522,48 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
-        let outcomeRaw: UInt8 = try await Task.detached(priority: .userInitiated) {
+        let (outcomeRaw, evidence) = try await Task.detached(priority: .userInitiated) {
+            () -> (value: UInt8, evidence: Evidence) in
             var outcomeRaw: UInt8 = 0
-            // Keep both signers alive across the FFI call (vtable callbacks fire
-            // during it); a bare `_ = ...` lets the optimizer drop them.
-            let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
-                idBytes.withUnsafeBufferPointer { idBp in
-                    contactBytes.withUnsafeBufferPointer { contactBp in
-                        invokeWithOptionalCStrings(alias, note, nil) { aliasPtr, notePtr, _ in
-                            platform_wallet_set_dashpay_contact_info_with_signer(
-                                handle,
-                                idBp.baseAddress!,
-                                contactBp.baseAddress!,
-                                aliasPtr,
-                                notePtr,
-                                hidden,
-                                signerHandle,
-                                coreSigner.handle,
-                                &outcomeRaw
-                            )
+            // Keep the wallet, whose `deinit` destroys `handle`, and both signers
+            // alive across the FFI call (vtable callbacks fire during it); a bare
+            // `_ = ...` lets the optimizer drop them.
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    idBytes.withUnsafeBufferPointer { idBp in
+                        contactBytes.withUnsafeBufferPointer { contactBp in
+                            invokeWithOptionalCStrings(alias, note, nil) { aliasPtr, notePtr, _ in
+                                platform_wallet_set_dashpay_contact_info_with_signer_with_wait_result(
+                                    handle,
+                                    idBp.baseAddress!,
+                                    contactBp.baseAddress!,
+                                    aliasPtr,
+                                    notePtr,
+                                    hidden,
+                                    signerHandle,
+                                    coreSigner.handle,
+                                    &outcomeRaw,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-            try result.check()
-            return outcomeRaw
+            }, value: {
+                outcomeRaw
+            })
         }.value
 
+        let outcome: ContactInfoPublishOutcome
         switch outcomeRaw {
         case UInt8(CONTACT_INFO_DEFERRED_UNTIL_TWO_CONTACTS):
-            return .deferredUntilTwoContacts
+            outcome = .deferredUntilTwoContacts
         case UInt8(CONTACT_INFO_SKIPPED_WATCH_ONLY):
-            return .skippedWatchOnly
+            outcome = .skippedWatchOnly
         default:
-            return .published
+            outcome = .published
         }
+        return (outcome, evidence)
     }
 
 }
@@ -8231,8 +8540,16 @@ extension ManagedPlatformWallet {
     /// (`unfinishedAssetLocks()` says how), or, once the user agreed to a
     /// warning that names the locks, acknowledge each
     /// (`acknowledgeUnfinishedAssetLock`), provision a slot and its keys again
-    /// and call with those: a new payment. Of two registrations started at
-    /// once, one is refused this way.
+    /// and call with those: a new payment. While another registration, a
+    /// resume or an invitation taken back is running and was not sent yet, a
+    /// call is refused after that too, with `.invalidParameter` and nothing
+    /// built: call again once that one was sent or has ended.
+    ///
+    /// A registration that was sent is a pending operation until its outcome is
+    /// proved, after a restart too. Until then this throws
+    /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
+    /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
+    /// another lock, turns out to have registered its identity.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
@@ -8387,7 +8704,12 @@ extension ManagedPlatformWallet {
     /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
-    /// registered identity.
+    /// registered identity. When an earlier registration paid by this lock was
+    /// sent and executed, that is the identity it registered, and nothing is
+    /// signed. While its outcome is not known, this throws
+    /// `PlatformWalletError.pendingOperationInProgress`. While another
+    /// registration of the wallet is running and was not sent yet, it throws
+    /// `.invalidParameter` with the lock kept.
     ///
     /// `consumeInvitationVoucher` is the explicit authorization to consume an
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
@@ -8403,7 +8725,7 @@ extension ManagedPlatformWallet {
     ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
     ///   not sent, the lock still tracked): resume it with the recorded slot.
     ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
-    ///   registers at any slot. A lock rebuilt from the chain, whose slot is not
+    ///   registers at any free slot. A lock rebuilt from the chain, whose slot is not
     ///   known, takes any slot with no identity in the wallet or on Platform and
     ///   no other unfinished registration, and records it before anything is sent.
     /// - `identityPubkeys` that are not all the keys the wallet derives at
@@ -8414,8 +8736,7 @@ extension ManagedPlatformWallet {
     ///
     /// Neither is retryable as it is. The rule lives in Rust; this wrapper
     /// checks neither. For the key check Rust asks the mnemonic resolver for
-    /// the seed once, before submitting (not only after Platform accepted, as
-    /// `registerIdentityWithFunding` does).
+    /// the seed once, before anything is relayed or signed.
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -8685,7 +9006,9 @@ extension ManagedPlatformWallet {
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
     /// shared in the invitation link). Defaults to `false`: generic top-up
     /// crash-recovery surfaces are refused invitation locks by the Rust
-    /// funding resolver. Only the invitation reclaim flow passes `true`.
+    /// funding resolver. Only the invitation reclaim flow passes `true`. While
+    /// a registration paid by the same invitation may still execute, this
+    /// throws `PlatformWalletError.pendingOperationInProgress` and sends nothing.
     public func resumeTopUpWithAssetLock(
         identityId: Data,
         outPointTxid: Data,

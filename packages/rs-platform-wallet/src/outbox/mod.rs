@@ -47,15 +47,21 @@ use dpp::consensus::ConsensusError;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use tokio::sync::Mutex as AsyncMutex;
 
+#[cfg(any(test, feature = "test-utils"))]
+use self::admission::Admission;
 use self::admission::Turns;
 use self::crash_point::Stage;
+#[cfg(any(test, feature = "test-utils"))]
+use self::kind::{Attribution, Probe};
 use self::kind::{DurablyApplied, OperationKind};
 use self::policy::ResumePolicy;
+#[cfg(any(test, feature = "test-utils"))]
+use self::record::LandedBy;
 use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
     OperationSummary, PendingOperation,
@@ -449,13 +455,21 @@ impl Outbox {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperationInfo>, OutboxStoreError> {
-        self.withdraw_leftovers();
         Ok(self
-            .store
             .summaries(wallet_id)?
             .iter()
             .map(|summary| PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT))
             .collect())
+    }
+
+    /// Every operation of the wallet the store holds, open or closed, oldest
+    /// first, as the store lists it.
+    pub(crate) fn summaries(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.withdraw_leftovers();
+        self.store.summaries(wallet_id)
     }
 
     /// Give up on a dispatched operation of the wallet. It is closed
@@ -637,7 +651,7 @@ impl Outbox {
 
     /// The lock a resolver of the operation `id` holds from before it reads
     /// the record until it is done with it.
-    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+    pub(crate) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
         let mut resolving = self
             .resolving
             .lock()
@@ -660,7 +674,10 @@ impl Outbox {
 
     /// Record an operation before it is signed, taking its intent key and
     /// its gates, or refuse it while an open operation holds one of them.
-    pub(crate) fn reserve(
+    ///
+    /// Private to the outbox: a request records with [`Self::reserve_admitted`], so that no call
+    /// overlapping it can record the same one.
+    fn reserve(
         &self,
         wallet_id: WalletId,
         kind: OperationKind,
@@ -793,9 +810,34 @@ impl Outbox {
         gates: Vec<Gate>,
         bytes: Vec<u8>,
     ) -> OperationId {
-        let mut reservation = self
+        let reservation = self
             .reserve(wallet_id, kind, intent_key, gates)
             .expect("reserved");
+        self.dispatch_for_test(reservation, bytes)
+    }
+
+    /// Record an operation of the call that was let in, and close it as executed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn execute_for_test(&self, admission: Admission) {
+        let probe = OperationKind::Probe(Probe {
+            attribution: Attribution::Unknown,
+            stores: false,
+            further_attempts: false,
+        });
+        let reservation = self
+            .reserve_admitted(admission, probe, Vec::new())
+            .expect("reserved");
+        let id = self.dispatch_for_test(reservation, vec![1]);
+        let executed = OperationState::Landed {
+            height: 1,
+            by: LandedBy::Hash,
+        };
+        self.close_applied(id, executed, DurablyApplied::nothing_to_store())
+            .expect("closed");
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    fn dispatch_for_test(&self, mut reservation: Reservation, bytes: Vec<u8>) -> OperationId {
         let id = reservation.id();
         self.store
             .record_attempt(

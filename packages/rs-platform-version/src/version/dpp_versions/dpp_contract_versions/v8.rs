@@ -123,6 +123,12 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   written (`DocumentGeneratedPropertiesTooLargeError`, 10435). A value the document sends
 ///   is not counted, and a client setting the values of a document it is about to send is not
 ///   limited.
+/// - `methods.document_pattern_match_fee`, `Some(0)` rather than `None`: a document write is
+///   charged for matching its texts against the patterns of its document type, by the
+///   length of each text and the size of the pattern it reaches (the `document_validation`
+///   group of the fee schedule). A transition whose documents pass
+///   `max_state_transition_pattern_match_fee` together is refused
+///   (`DocumentPatternMatchFeeLimitExceededError`, 10436).
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -150,6 +156,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_other_contracts_named: Some(0), // registration and update (note 57)
         validate_compiled_size: 1,
         validate_document: 3,
+        document_pattern_match_fee: Some(0), // a document write is charged for matching its texts, up to a limit
         validate_new_contract_description: 1,
         ..CONTRACT_VERSIONS_V7.methods
     },

@@ -341,12 +341,22 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl sendShieldedTip:managerId args:args resolve:resolve reject:reject];
 }
 
+- (void)sendShieldedTipWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendShieldedTipWithWaitResult:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)shieldedTransfer:(NSString *)managerId
                     args:(NSDictionary *)args
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldedTransfer:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldedTransferWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedTransferWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 - (void)shieldFromPlatformAddress:(NSString *)managerId
@@ -363,6 +373,11 @@ RCT_EXPORT_MODULE(DashSdk)
                     reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldFromIdentity:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldFromIdentityWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldFromIdentityWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 // MARK: - DashPay sync

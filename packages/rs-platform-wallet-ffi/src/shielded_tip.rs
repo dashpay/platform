@@ -15,7 +15,7 @@ use dpp::prelude::Identifier;
 use platform_wallet::wallet::shielded::CachedOrchardProver;
 use platform_wallet::{
     parse_shielded_tip_amount, PlatformWalletError, ShieldedIdentityBalance, ShieldedTipRecipient,
-    ShieldedTipRecipientChange, ShieldedTipReview, ShieldedTipSource,
+    ShieldedTipRecipientChange, ShieldedTipReview, ShieldedTipSource, Written,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
 
@@ -868,6 +868,15 @@ unsafe fn send_shielded_tip_inner(
             }
         }
     });
+    kept_tip_send_result(evidence, result)
+}
+
+/// The result of a tip send, for both of its exported forms: the evidence of a sent tip is
+/// kept, then the result is mapped ([`map_tip_send_result`]).
+pub(crate) fn kept_tip_send_result(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<()>, PlatformWalletError>,
+) -> PlatformWalletFFIResult {
     map_tip_send_result(result.map(|sent| keep(evidence, sent)))
 }
 

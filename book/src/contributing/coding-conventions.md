@@ -470,6 +470,7 @@ these known ones sit on the other side of it:
 |---|---|---|
 | Most advanced structure failures that no change of stored data can bring about (the two advanced structure rows of the table above) | The transition, and its contract for a `Batch` | Paid |
 | A document that leaves out more generated text than `max_document_generated_bytes` (`DocumentGeneratedPropertiesTooLargeError`, protocol version 16) | The document and its contract | Paid |
+| A transition whose documents would be charged more than `max_state_transition_pattern_match_fee` for matching their texts against patterns (`DocumentPatternMatchFeeLimitExceededError`, protocol version 16) | The documents and their contracts | Paid |
 | A `MasternodeVote` refused at any stage | The vote poll, its fund, the voter | Unpaid: the voter does not pay for a vote, so `check_tx` runs its full state validation |
 | An `IdentityCreditTransfer` to a recipient that does not exist (`state` 0) | Whether the recipient exists | Unpaid |
 | A withdrawal above the floor of the Core-anchored limit while Platform holds too few credits (`LargeWithdrawalTotalCreditsTooLowError`, protocol version 16) | Platform's total credits | Unpaid; `check_tx` gives it too |

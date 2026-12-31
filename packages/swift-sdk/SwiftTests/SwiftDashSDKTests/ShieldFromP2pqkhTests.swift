@@ -172,7 +172,7 @@ final class ShieldFromP2pqkhTests: XCTestCase {
             identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, _, _ in
                 unexpected("identityTopUpFromPoolWithPlan")
             },
-            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _ in unexpected("tokenPurchaseFromPool") },
+            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _, _ in unexpected("tokenPurchaseFromPool") },
             withdraw: { _, _, _, _, _, _, _, _ in unexpected("withdraw") },
             withdrawWithPlan: { _, _, _, _, _, _, _, _, _ in unexpected("withdrawWithPlan") },
             identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, _, _ in

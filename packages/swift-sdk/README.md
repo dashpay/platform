@@ -99,7 +99,11 @@ receipt and, from protocol version 16, the state before the block.
   writes (transfer, offer, withdraw an offer, purchase); a contract's user and
   document moderation; DPNS registration, and a name's sale, delist, transfer,
   purchase and give-up; decision and multiple choice proposals (create, edit,
-  enter a choice); and submitting an app's signed transition. Of
+  enter a choice); submitting an app's signed transition; and the DashPay
+  writes that publish a document or claim an invitation (a public contact
+  request, also from a contact code, the accept that replies to one, the
+  contact info, the profile create and update, and the claim of an
+  invitation). Of
   `PlatformWalletManager`: a masternode's vote and its withdrawals, the
   tracked masternodes' included. Of `ManagedPlatformAddressWallet`: the
   Platform address transfers and withdrawals, those that also spend from
@@ -110,13 +114,20 @@ receipt and, from protocol version 16, the state before the block.
   that is the shields (from Platform addresses, P2PQKH ones included, and from
   an identity, each to the wallet or to a recipient), the shielded transfer,
   unshield and withdrawal, the identity create and top-up paid from the pool,
-  and the tip, with and without a plan. The twin returns `WalletWriteResult`
+  and the tip, with and without a plan; the token pool writes (paid from the
+  pool: purchase, transfer, unshield; signed by an identity: shield, purchase
+  and mint into the pool, transfer, unshield and burn from it); and the
+  writes that hold an asset lock (a shield from an asset lock and its resume,
+  the CoinJoin drain, the wallet drain and the seed pool). The twin returns
+  `WalletWriteResult`
   (the value and its `evidence`), or the evidence alone when the plain call
   returns nothing, as for `transferCreditsWithWaitResult`,
   `updateIdentityWithWaitResult`, `refundUnpayableExternalFundingWithWaitResult`
-  or `shieldedTransferWithWaitResult`. The two deprecated address top-ups have
-  no twin, and the wallet's other writes, such as a DashPay contact request,
-  the token pool writes or a shield from an asset lock, have none yet.
+  or `shieldedTransferWithWaitResult`. The wallet drain does not throw: its
+  twin returns its outcome and an evidence that is `nil` whenever the outcome
+  holds an error. The two deprecated address top-ups have no twin, and the
+  wallet's other writes, such as the DashPay writes paid from the shielded
+  pool, have none yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. A
@@ -134,16 +145,63 @@ what its wait established, except that a shield from an identity and an
 identity create from the pool can hold `.absent(.provedByLaterRead)`: the wait
 returned nothing, and proved reads then showed that this shield executed, or
 found an identity with the derived id holding every submitted key. The latter
-does not show which transition created the identity; whether this case
-gets a reason of its own is open
+does not show which transition created the identity.
+
+A token pool write has one step too (`tokenPurchaseFromShieldedPool`,
+`tokenShieldedTransferWithShieldedFee`, `tokenUnshieldWithShieldedFee`,
+`tokenShield`, `tokenDirectPurchaseToPool`, `tokenMintToPool`,
+`tokenShieldedTransfer`, `tokenUnshield`, `tokenBurnFromPool`), and it carries
+the wait as it came. The proof in that wait shows the state the transition
+affects, which alone does not prove that this transition executed; a verified
+receipt of its success, when the node sent one, does, and the wait's
+`executionProved` says which. The wallet keeps the write pending until a
+shielded sync confirms it either way.
+
+A write that holds an asset lock has `shieldFromAssetLock` steps, which hold
+the state the lock's transition affects (the lock, consumed) under the same
+rule. A seed pool run sends one transition per batch, so its evidence has one
+step per batch, in send order, all named `shieldFromAssetLock`: read the list,
+since `waitEvidence(for:)` finds the first batch only. A run that found the
+pool at its target sends nothing and has no steps; a run that fails throws and
+hands out no evidence, also when earlier batches succeeded. A wallet drain, or
+a resume of its lock, can complete with no wait of this call: its step is
+`.absent(.earlierResultAdopted)` when Platform proved the lock consumed by an
+earlier attempt before anything was priced, proved or sent (this call sent
+nothing), and `.absent(.provedByLaterRead)` when this call's submission was
+refused as spending a lock already consumed and a proved read then showed the
+lock consumed. That read proves the lock is consumed; it does not say which
+submission consumed it, this call's or an earlier attempt's. Whether this case
+and the identity create's get a reason of their own is open
+([#8218](https://github.com/dashpay/platform/issues/8218)).
+
+A DashPay contact request, or an accept's reply, has one step,
+`dashpayContactRequest`, when this call waited for it or found it: a request
+sent before (`.alreadySent`) carries `.absent(.earlierResultAdopted)` where a
+proved read of this call returned the very request the call hands out (the
+same sender, recipient, account reference and kind). The contact info has
+`dashpayContactInfoCreate` or `dashpayContactInfoReplace`, a profile
+`dashpayProfileCreate` or `dashpayProfileReplace`, which is never missing from
+a profile write that succeeded. A claimed invitation has `identityCreate`:
+waited where this call's submission created the identity, and for a claim
+that had landed already `.absent(.earlierResultAdopted)` where this call's one
+submission was refused outright, `.absent(.provedByLaterRead)` where the
+refusal came after a submission of this call whose result is not known. Either
+read shows the identity with the submitted keys, not which transition created
+it; the second is under the same open question
 ([#8218](https://github.com/dashpay/platform/issues/8218)).
 
 A call that returns a value and no result of a write has evidence with no
 steps: an erase that submitted nothing, an app transition whose outcome is not
-confirmed, or a refund of an unpayable funding called again only to store the
-record of the refund an earlier call sent. No steps means this call holds no
-result of a wait. It does not mean that nothing was sent: an app transition
-that is `pending` may have reached a node, and that refund went through. That
+confirmed, a refund of an unpayable funding called again only to store the
+record of the refund an earlier call sent, a seed pool run that found the pool
+at its target, a DashPay contact request the wallet tracked as sent already (a
+send that read one request and is handed a newer one tracked meanwhile
+included), an accept whose reply the wallet tracked already, or a contact info
+edit stored and not published (deferred until two contacts, or a watch-only
+identity, where nothing was sent). No steps means this call holds no
+result of a wait. It does not mean that nothing was sent, nor that any call
+waited: an app transition that is `pending` may have reached a node, that
+refund went through, and that request or reply was sent by some call. That
 is evidence, not missing evidence, and it never decides a retry: read the
 write's value (`DocumentEraseOutcome`, `AppTransitionOutcome`) for whether
 anything was sent and whether to submit again.
@@ -176,11 +234,20 @@ sending another. A shielded write whose wait failed throws
 `.shieldedSpendUnconfirmed` (an identity create from the pool
 `ShieldedIdentityCreateUnconfirmedError`): the notes it spent, if any, stay
 reserved until a shielded sync resolves them, and the write must not be sent
-again. Where Rust's panics
+again. A token write signed by an identity that deposits into a pool (shield,
+purchase, mint) spends no notes; one that spends from a pool keeps its token
+notes reserved. A write that holds an asset lock reports `.lockHeld` while the
+lock exists: go on by resuming it, never by funding again. Where Rust's panics
 unwind (not in the iOS builds, which abort on one), a panic inside a Platform
 address transfer, withdrawal or funding comes back as an error classed
-`.maybeSent` and not retryable, and one inside a shielded write as
-`.shieldedSpendUnconfirmed`, never as one that sent nothing.
+`.maybeSent` and not retryable, one inside a shielded spend, shield or token
+pool write as `.shieldedSpendUnconfirmed`, and one inside a write that holds
+an asset lock as `.maybeSent` with guidance to resume the lock. One inside a
+DashPay contact request, accept or contact info comes back as `.maybeSent`
+and not retryable, one inside a profile write as a wallet error classed
+`.maybeSent` (sync the profiles before retrying), and one inside an invitation
+claim as `.maybeSent` with guidance to read the invitation's claim status
+before claiming again; never as one that sent nothing.
 
 ## Schema changes
 

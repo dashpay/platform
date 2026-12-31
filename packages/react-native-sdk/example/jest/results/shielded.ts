@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   shieldedAssetLocks: [
     {
@@ -57,4 +59,11 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     error: null,
   },
   shieldedIdentityCreateFromPool: 'cd'.repeat(32),
+  shieldedUnshieldWithWaitResult: written('unshield'),
+  shieldedWithdrawWithWaitResult: written('shielded_withdrawal'),
+  shieldedIdentityTopUpFromPoolWithWaitResult: written('identity_top_up_from_shielded_pool'),
+  shieldedIdentityCreateFromPoolWithWaitResult: {
+    value: 'cd'.repeat(32),
+    evidence: written('identity_create_from_shielded_pool'),
+  },
 };

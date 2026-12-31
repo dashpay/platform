@@ -48,12 +48,18 @@ internal object ShieldedTokenPoolNative {
 
     /**
      * Type 26 shielded token transfer (bridges
-     * `platform_wallet_manager_shielded_token_transfer`). [amount] is an
-     * unsigned 64-bit value in the token's smallest unit passed as its
-     * two's-complement `Long`. Returning means SUBMITTED, not confirmed.
+     * `platform_wallet_manager_shielded_token_transfer_with_wait_result`).
+     * [amount] is an unsigned 64-bit value in the token's smallest unit passed
+     * as its two's-complement `Long`. Returning means SUBMITTED, not
+     * confirmed. Returns the write's evidence text when [wantWaitResult] is
+     * set and the wallet wrote it, null otherwise
+     * (`rs-unified-sdk-jni/src/wait_result.rs`).
+     *
+     * Renamed from `transfer` when the evidence flag was added, so a stale native library fails
+     * with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun transfer(
+    external fun transferV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -62,15 +68,20 @@ internal object ShieldedTokenPoolNative {
         tokenPosition: Int,
         recipientRaw43: ByteArray,
         amount: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Type 27 unshield to an identity's token balance (bridges
-     * `platform_wallet_manager_shielded_token_unshield`). Submitted, never
-     * confirmed, as for [transfer].
+     * `platform_wallet_manager_shielded_token_unshield_with_wait_result`).
+     * Submitted, never confirmed, and the evidence handed back, as for
+     * [transferV2].
+     *
+     * Renamed from `unshield` when the evidence flag was added, so a stale native library fails
+     * with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun unshield(
+    external fun unshieldV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -79,7 +90,8 @@ internal object ShieldedTokenPoolNative {
         tokenPosition: Int,
         recipientIdentityId: ByteArray,
         amount: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Local fee preview of a token pool spend (bridges

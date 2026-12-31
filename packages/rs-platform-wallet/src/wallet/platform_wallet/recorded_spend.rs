@@ -5,9 +5,10 @@ use std::future::Future;
 
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
-use crate::outbox::admission::Admission;
+use crate::outbox::admission::{Admission, Arrival};
 use crate::outbox::record::{IntentKey, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
+use crate::outbox::store::OutboxStoreError;
 use crate::wallet::identity::network::SpendAnswer;
 use crate::WalletResult;
 
@@ -38,6 +39,12 @@ impl PlatformWallet {
     /// Of the calls for one request, one at a time is past the start of this and has no record
     /// yet: `sign` is given the [`Admission`], and recording the spend is what uses it up. A call
     /// that waited for another then meets that one's record.
+    ///
+    /// The call is noted in the first step of this, before anything is awaited, and nothing may be
+    /// awaited between the public call and this either: a spend of the same request recorded,
+    /// executed and closed meanwhile would be missed, and paid again. A call that has to await
+    /// something first (a signer, its `gates`) takes the steps itself: [`Self::arrive_for`], what
+    /// it awaits, [`Self::let_in`] and [`Self::sign_admitted`].
     pub(super) async fn sign_after_earlier_operations<T, Signed>(
         &self,
         source: &impl OutcomeSource,
@@ -48,19 +55,50 @@ impl PlatformWallet {
     where
         Signed: Future<Output = WalletResult<T>>,
     {
-        let removed =
-            || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
         let admission = self
             .outbox()
             .admit(self.wallet_id(), intent)
             .await
-            .map_err(|error| {
-                PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch()
-            })?;
+            .map_err(unread_store)?;
         // Asked after the wait, during which the wallet may have been removed.
-        if !self.core().is_current_generation().await {
-            return Err(removed());
-        }
+        self.require_current_generation().await?;
+        self.sign_admitted(source, admission, gates, sign).await
+    }
+
+    /// Note a call for the request `intent`, without waiting for anything ([`Arrival`]).
+    pub(crate) fn arrive_for(&self, intent: IntentKey) -> WalletResult<Arrival> {
+        self.outbox()
+            .arrive(self.wallet_id(), intent)
+            .map_err(unread_store)
+    }
+
+    /// Wait for the turn of the call that arrived ([`Arrival::admitted`]), and refuse it when the
+    /// wallet is gone by then.
+    pub(super) async fn let_in(&self, arrival: Arrival) -> WalletResult<Admission> {
+        let admission = arrival.admitted().await;
+        self.require_current_generation().await?;
+        Ok(admission)
+    }
+
+    /// Record an operation of the call that arrived as executed and closed: what a call leaves
+    /// behind that ran to its end.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) async fn execute_arrived_for_test(&self, arrival: Arrival) {
+        let admission = self.let_in(arrival).await.expect("the wallet is there");
+        self.outbox().execute_for_test(admission);
+    }
+
+    /// The part of [`Self::sign_after_earlier_operations`] that follows its turn.
+    pub(super) async fn sign_admitted<T, Signed>(
+        &self,
+        source: &impl OutcomeSource,
+        admission: Admission,
+        gates: &[Gate],
+        sign: impl FnOnce(Admission) -> Signed,
+    ) -> WalletResult<T>
+    where
+        Signed: Future<Output = WalletResult<T>>,
+    {
         // An earlier spend of the same intent whose outcome is not known is settled first:
         // while it may still execute, a second one would be a second payment.
         self.settle_operations_before(source, &admission, gates)
@@ -70,10 +108,18 @@ impl PlatformWallet {
         let signed = sign(admission)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        if !self.core().is_current_generation().await {
-            return Err(removed());
-        }
+        self.require_current_generation().await?;
         Ok(signed)
+    }
+
+    /// Refuse a spend of a wallet that was removed, or registered again under its id.
+    async fn require_current_generation(&self) -> WalletResult<()> {
+        if self.core().is_current_generation().await {
+            return Ok(());
+        }
+        Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+            self.wallet_id(),
+        )))
     }
 
     /// Resolve the spend `operation`, which the network answered with `answer`, from the proved
@@ -169,6 +215,11 @@ impl PlatformWallet {
             nonce_proved_unused,
         })
     }
+}
+
+/// The store of the pending operations could not be read, so nothing was signed.
+fn unread_store(error: OutboxStoreError) -> PlatformWalletError {
+    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch()
 }
 
 /// The error of a spend proved not to have moved anything, as `proved` words it.

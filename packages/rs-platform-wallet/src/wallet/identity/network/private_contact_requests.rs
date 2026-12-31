@@ -44,8 +44,8 @@ use super::contact_request_intent::OlderRequestAskedFor;
 use super::contact_requests::{
     ingest_received_requests, ingest_sent_requests, newest_received_per_sender,
     newest_sent_per_recipient, predates, records_or_supersedes, refuse_beside_a_request_under_way,
-    tear_down_stale_external_accounts, AutoAcceptProofSource, ContactCryptoProvider,
-    PreparedContactRequest, ReplyOutcome,
+    reply_paid_from_the_pool, tear_down_stale_external_accounts, AutoAcceptProofSource,
+    ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
 };
 use super::contacts::has_receiving_account;
 use super::loading::FoldStoreFailure;
@@ -997,7 +997,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map_err(PlatformWalletError::before_dispatch)?;
         Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
         let read = match read {
-            Ok(_) => self.read_sent_public_requests(sender).await,
+            Ok(_) => self.read_sent_public_requests(sender).await.map(|_| ()),
             Err(error) => Err(error),
         };
         if let Err(error) = read {
@@ -1688,11 +1688,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await);
         }
         Box::pin(
-            self.accept_contact_request_replying_with(request, crypto, || {
+            self.accept_contact_request_replying_with(request, crypto, || async {
                 self.send_private_reply(request, shielded_address_choice, signer, crypto, pay)
+                    .await
+                    .map(reply_paid_from_the_pool)
             }),
         )
         .await
+        .map(|accepted| accepted.value)
     }
 
     /// Accept `request` replying the way it came: privately, paid by `pay`, when it came privately
@@ -1730,6 +1733,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             ))
             .await
         } else {
+            // The public reply's evidence is dropped here: the private branch above has none to
+            // give yet (its payment's wait returns the response's metadata alone), so this accept
+            // returns the value alone either way.
             Box::pin(self.accept_contact_request_with_external_signer(
                 request,
                 shielded_address_choice,
@@ -1737,6 +1743,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 crypto,
             ))
             .await
+            .map(|accepted| accepted.value)
         }
     }
 

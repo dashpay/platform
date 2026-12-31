@@ -929,3 +929,103 @@ async fn should_stop_waiting_for_a_refresh_that_hangs() {
     drop(held);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
 }
+
+/// The end of a profile write, of a contact info save and of a claim, once the wait returned:
+/// each hands back what that wait established, whole, under the step of its own transition. A
+/// step given another write's name, or a wait cut down on the way, fails here.
+#[tokio::test]
+async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
+    use crate::write_evidence::test_waits::full_wait;
+    use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
+    use dash_sdk::platform::dashpay::{AdoptedInvitationClaim, InvitationClaimed};
+
+    let (iw, id, _backend) = fixture(None).await;
+    let dashpay = iw.dashpay();
+    let profile = || {
+        Document::V0(DocumentV0 {
+            owner_id: id,
+            properties: BTreeMap::from([(
+                "displayName".to_string(),
+                Value::Text("Alice".to_string()),
+            )]),
+            ..Default::default()
+        })
+    };
+    let claimed = Identity::V0(IdentityV0 {
+        id: Identifier::from([0xBB; 32]),
+        public_keys: BTreeMap::new(),
+        balance: 0,
+        revision: 0,
+    });
+
+    let evidence = [
+        (
+            WriteStep::DashPayProfileCreate,
+            dashpay
+                .own_profile_written(&id, WriteStep::DashPayProfileCreate, full_wait(profile()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayProfileReplace,
+            dashpay
+                .own_profile_written(&id, WriteStep::DashPayProfileReplace, full_wait(profile()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayContactInfoCreate,
+            dashpay
+                .contact_info_published(&id, false, full_wait(()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayContactInfoReplace,
+            dashpay
+                .contact_info_published(&id, true, full_wait(()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::IdentityCreate,
+            iw.record_claimed_identity(1, InvitationClaimed::Created(full_wait(claimed.clone())))
+                .await
+                .evidence,
+        ),
+    ];
+
+    for (step, evidence) in evidence {
+        assert_eq!(evidence.wait_of(step), Some(&full_wait(())), "{step:?}");
+        assert_eq!(
+            evidence,
+            WriteEvidence::waited(step, full_wait(())),
+            "{step:?}: one transition, and nothing beside its wait"
+        );
+    }
+
+    // A claim the SDK adopted from a read was not waited for: its step says why, and holds no
+    // wait. Refused outright it was an earlier call's; refused after a submission of this call
+    // whose result is not known, the read is what showed it.
+    for (own_submission_may_have_landed, reason) in [
+        (false, AbsentWait::EarlierResultAdopted),
+        (true, AbsentWait::ProvedByLaterRead),
+    ] {
+        let adopted = iw
+            .record_claimed_identity(
+                2,
+                InvitationClaimed::Adopted(AdoptedInvitationClaim {
+                    identity: claimed.clone(),
+                    metadata: document_proof_metadata(10),
+                    own_submission_may_have_landed,
+                }),
+            )
+            .await;
+        assert_eq!(adopted.value, claimed);
+        assert_eq!(adopted.evidence.wait_of(WriteStep::IdentityCreate), None);
+        assert_eq!(
+            adopted.evidence,
+            WriteEvidence::absent(WriteStep::IdentityCreate, reason)
+        );
+    }
+}
