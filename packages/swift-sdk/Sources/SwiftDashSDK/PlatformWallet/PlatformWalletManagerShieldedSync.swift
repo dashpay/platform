@@ -4797,7 +4797,7 @@ extension PlatformWalletManager {
             case .success:
                 return (
                     withUnsafeBytes(of: outIdentityId) { Data($0) },
-                    try waitEvidence.read(waitResultJSON)
+                    waitEvidence.read(waitResultJSON)
                 )
             case .errorShieldedBroadcastUnconfirmed:
                 let identityId = withUnsafeBytes(of: outIdentityId) { Data($0) }
