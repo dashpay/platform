@@ -34,6 +34,8 @@ All fee constants in the codebase are denominated in credits.
 ## Cost Components
 
 A transition can pay for state storage, block storage and processing.
+[What Moving Credits Costs](moving-credits-cost.md) gives the measured total of each way to
+move credits, and what each part of the fee pays for.
 
 ### Storage Fees
 
