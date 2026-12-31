@@ -1498,6 +1498,10 @@ pub enum ShieldedTokenPurchaseOutcome {
     /// record) when it finds their nullifiers; until then the row stays pending. A purchase another
     /// device on the same seed displaced, by spending one of its notes first, also stays pending: a
     /// known limitation of every pending spend kind, tracked separately.
+    ///
+    /// The outcome comes with what the purchase's wait established
+    /// ([`WriteStep::TokenPurchaseFromShieldedPool`]), as it came: the state the purchase
+    /// affects, which is not proof that it executed.
     Submitted,
 }
 
@@ -1975,7 +1979,12 @@ impl TokenPoolSpendTarget<'_> {
 /// when it returned no error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedTokenSpendOutcome {
-    /// Platform accepted the spend.
+    /// Platform accepted the spend. It comes with what the spend's wait established, under
+    /// the step of its transition ([`WriteStep::TokenShieldedTransferWithShieldedFee`] and
+    /// [`WriteStep::TokenUnshieldWithShieldedFee`] for a spend paid from the credit pool,
+    /// [`WriteStep::TokenShieldedTransfer`], [`WriteStep::TokenUnshield`] and
+    /// [`WriteStep::TokenBurnFromPool`] for one an identity signs), as it came: the state the
+    /// spend affects, which is not proof that it executed.
     Submitted,
 }
 

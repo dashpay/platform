@@ -1,4 +1,10 @@
 //! Deposits into a token's shielded pool that an identity signs and pays for in credits.
+//!
+//! An accepted deposit comes with what its wait established, under the step of its transition
+//! ([`WriteStep::TokenShield`], [`WriteStep::TokenDirectPurchaseToPool`],
+//! [`WriteStep::TokenMintToPool`]). That wait shows the state the deposit affects (the
+//! identity's token balance for a shield, the pool's balance for a purchase and a mint), not
+//! by itself that this transition executed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

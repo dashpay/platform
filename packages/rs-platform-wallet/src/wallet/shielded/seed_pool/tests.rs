@@ -137,6 +137,31 @@ async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
         ] if *resumed == seed_out_point());
 }
 
+/// A batch hands back the success of the attempt that succeeded, unchanged: a batch that
+/// resumed its lock after a finality timeout returns what the resume returned, so the seed
+/// pool lists that attempt's step for it.
+#[tokio::test(start_paused = true)]
+async fn should_hand_back_what_the_attempt_that_succeeded_returned() {
+    let mut answers = vec![Ok("the resume"), Err(timed_out(Some(seed_out_point())))];
+    let funded = fund_seed_batch(
+        0,
+        AssetLockFunding::FromWalletBalance {
+            amount_duffs: 1,
+            account_index: 0,
+            max_fee_duffs: None,
+        },
+        |_| {
+            let answer = answers.pop().expect("two attempts");
+            async move { answer }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(funded, "the resume");
+    assert!(answers.is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn should_not_retry_a_batch_whose_timeout_names_no_held_lock() {
     let (result, calls) = seed_batch_calls(timed_out(None)).await;
