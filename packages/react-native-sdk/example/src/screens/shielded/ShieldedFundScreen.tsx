@@ -345,7 +345,7 @@ export function ShieldedFundScreen() {
 
       <Action
         call="shieldedFundFromWalletDrainWithWaitResult"
-        note="The same drain with the fields above and the same operation id, resolving with { outcome, evidence }: the plain outcome, and the evidence of its wait (one step, shield_from_asset_lock), null whenever the outcome has an error. The step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or provedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown)."
+        note="The same drain with the fields above and the same operation id, resolving with { outcome, evidence }: the plain outcome, and the evidence of its wait (one step, shield_from_asset_lock), null whenever the outcome has an error. The step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or effectProvedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown)."
         run={() => drain(args => shieldedFundFromWalletDrainWithWaitResult(managerId, args))}
         onSuccess={(written: WalletDrainWithEvidence | null) => {
           if (written) {

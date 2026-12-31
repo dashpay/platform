@@ -309,7 +309,7 @@ describe('fund from Core', () => {
 
     const evidence = {
       kind: 'available',
-      steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+      steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
     };
     await settle(() => call.resolve(evidence));
     expect(text('shieldedFundFromAssetLock-progress')).toBe(
@@ -564,7 +564,7 @@ describe('lists and fill-ins', () => {
         steps: [
           {
             step: 'identity_create_from_shielded_pool',
-            wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } },
+            wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } },
           },
         ],
       },

@@ -21,7 +21,7 @@ const seeded: WalletWriteEvidenceResult = { kind: 'available', steps: [seedBatch
 /** A resume of a drain's lock refused as consumed, whose lock a proved read then showed consumed. */
 const lockProvedLater: WalletWriteEvidenceResult = {
   kind: 'available',
-  steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
 };
 
 const outcome = {
@@ -171,7 +171,10 @@ export const cases: ForwardCase[] = [
     const proved: WalletWriteEvidenceResult = {
       kind: 'available',
       steps: [
-        { step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } },
+        {
+          step: 'identity_create_from_shielded_pool',
+          wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } },
+        },
       ],
     };
     return forward(

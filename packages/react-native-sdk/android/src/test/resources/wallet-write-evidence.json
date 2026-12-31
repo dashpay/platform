@@ -14,13 +14,15 @@
     "sent. shieldedUnshielded is a spend from the shielded pool, with the spent note's nullifier and",
     "the credited address as they were at the block before; identityCreatedFromPoolProvedLater is",
     "an identity create from the pool whose wait returned nothing and whose identity proved reads",
-    "found later, which does not show which transition created it. seedBatches is a seed pool run",
+    "found later (effectProvedByLaterRead: the read does not show which transition created it).",
+    "effectProvedByLaterRead is a withdrawal proved by its effect alone, beside provedByLaterRead, one",
+    "whose own block a later read found. seedBatches is a seed pool run",
     "of three batches: three shield_from_asset_lock steps, in the order they were sent, the last one",
     "without a receipt; the one write whose steps share a name. tokenPoolTransferWithoutReceipt is a",
     "token pool write whose wait came back with the affected state only (executionProved false, no",
     "receipt), with the spent token note and fee note nullifiers absent at the block before.",
     "drainLockProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
-    "and whose lock a proved read then showed consumed. contactRequestAdopted is a DashPay send whose",
+    "and whose lock a proved read then showed consumed (effectProvedByLaterRead). contactRequestAdopted is a DashPay send whose",
     "request a proved read of the same call found on Platform; contactRequestTracked one the wallet",
     "tracked as sent already, which has no steps and does not say that nothing was sent;",
     "profileCreated a DashPay profile create with its document absent at the block before; and",
@@ -158,6 +160,25 @@
               "kind": "absent",
               "reason": {
                 "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "effectProvedByLaterRead",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_withdrawal\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_withdrawal",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -713,7 +734,7 @@
     },
     {
       "name": "identityCreatedFromPoolProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create_from_shielded_pool\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create_from_shielded_pool\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -723,7 +744,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -890,7 +911,7 @@
     },
     {
       "name": "drainLockProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -900,7 +921,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }
@@ -999,7 +1020,7 @@
     },
     {
       "name": "invitationClaimProvedLater",
-      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
         "kind": "available",
@@ -1009,7 +1030,7 @@
             "wait": {
               "kind": "absent",
               "reason": {
-                "type": "provedByLaterRead"
+                "type": "effectProvedByLaterRead"
               }
             }
           }

@@ -707,14 +707,12 @@ export function shieldedIdentityCreateFromPool(
  * {@link shieldedIdentityCreateFromPool}, returning the new identity's id
  * with the evidence of the create's wait: one step,
  * `identity_create_from_shielded_pool`. It is `waited`, or `absent` with
- * `provedByLaterRead` when the wait returned no result and proved reads then
- * found an identity at the id the create derives holding every submitted key.
- * That read does not show which transition created the identity: the id
+ * `effectProvedByLaterRead` when the wait returned no result and proved reads
+ * then found an identity at the id the create derives holding every submitted
+ * key. That read does not show which transition created the identity: the id
  * commits to the spent notes, so another device with the same seed spending
- * the same notes for the same keys makes the same identity. Whether that case
- * gets a reason of its own is an open decision
- * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
- * reason as it comes.
+ * the same notes for the same keys makes the same identity. A create never
+ * gives `provedByLaterRead`.
  *
  * A rejection with `delivery: 'maybeSent'` is one of two things, told apart
  * by its wallet `code`, and neither is to be sent again. A create whose
@@ -883,13 +881,13 @@ export function shieldedResumeFundFromAssetLock(
  * - `earlierResultAdopted`: before anything was priced, proved or sent,
  *   Platform proved the lock consumed by an earlier attempt. This call sent
  *   nothing.
- * - `provedByLaterRead`: this call submitted the shield, a node refused it as
- *   spending a lock that is already consumed, and a proved read made
+ * - `effectProvedByLaterRead`: this call submitted the shield, a node refused
+ *   it as spending a lock that is already consumed, and a proved read made
  *   afterwards showed the lock consumed. That read proves the lock is
  *   consumed. It does not say which submission consumed it, this call's or an
- *   earlier attempt's. Whether this case gets a reason of its own is an open
- *   decision
- *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *   earlier attempt's.
+ *
+ * A drain's lock never gives `provedByLaterRead`.
  *
  * The write holds an asset lock. A rejection with `delivery: 'lockHeld'`
  * names it in `heldAssetLock`: finish it with
@@ -1083,13 +1081,13 @@ export function shieldedFundFromWalletDrain(
  * - `earlierResultAdopted`: before anything was priced, proved or sent,
  *   Platform proved the drain's lock consumed by an earlier attempt. This
  *   call sent nothing.
- * - `provedByLaterRead`: this call submitted the shield, a node refused it as
- *   spending a lock that is already consumed, and a proved read made
+ * - `effectProvedByLaterRead`: this call submitted the shield, a node refused
+ *   it as spending a lock that is already consumed, and a proved read made
  *   afterwards showed the lock consumed. That read proves the lock is
  *   consumed. It does not say which submission consumed it, this call's or an
- *   earlier attempt's. Whether this case gets a reason of its own is an open
- *   decision
- *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *   earlier attempt's.
+ *
+ * A drain never gives `provedByLaterRead`.
  *
  * The drain holds an asset lock: an outcome that is not completed goes on
  * only as the drain rules say for its operation id, never as a new drain. On

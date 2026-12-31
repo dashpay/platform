@@ -200,7 +200,7 @@ export function ShieldedPendingScreen() {
       </Action>
       <Action
         call="shieldedResumeFundFromAssetLockWithWaitResult"
-        note="The same resume with the fields above, returning the evidence of its wait (one step, shield_from_asset_lock). For a drain's lock the step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or provedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown). Press one of the two."
+        note="The same resume with the fields above, returning the evidence of its wait (one step, shield_from_asset_lock). For a drain's lock the step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or effectProvedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown). Press one of the two."
         run={() => shieldedResumeFundFromAssetLockWithWaitResult(managerId, resumeArgs())}
       />
       <Action

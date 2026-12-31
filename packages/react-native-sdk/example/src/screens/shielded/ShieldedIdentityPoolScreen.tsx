@@ -248,7 +248,7 @@ export function ShieldedIdentityPoolScreen() {
 
       <Action
         call="shieldedIdentityCreateFromPoolWithWaitResult"
-        note="The same create with the fields above and the same slot hold, returning the new identity's id with the evidence of its wait (one step, identity_create_from_shielded_pool: waited, or absent with provedByLaterRead when proved reads found the identity, which does not show which transition created it). Press one of the two."
+        note="The same create with the fields above and the same slot hold, returning the new identity's id with the evidence of its wait (one step, identity_create_from_shielded_pool: waited, or absent with effectProvedByLaterRead when proved reads found the identity, which does not show which transition created it). Press one of the two."
         run={() => createFromPool(args => shieldedIdentityCreateFromPoolWithWaitResult(managerId, args))}
         onSuccess={written => showCreated(written.value)}
       />

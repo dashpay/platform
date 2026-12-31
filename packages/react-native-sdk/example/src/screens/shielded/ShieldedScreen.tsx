@@ -528,7 +528,7 @@ export function ShieldedScreen() {
 
       <Action
         call="shieldFromIdentityWithWaitResult"
-        note="The same shield with the fields above, returning the identity's balance with the evidence of its wait (one step, shield_from_identity). It debits the identity again: press one of the two. One that may have been sent leaves a debit to reconcile (Identity debit recovery)."
+        note="The same shield with the fields above, returning the identity's balance with the evidence of its wait (one step, shield_from_identity: waited, or absent with provedByLaterRead or effectProvedByLaterRead when its wait returned nothing and a proved block holds the shield, or only its nonce and nullifiers show it). It debits the identity again: press one of the two. One that may have been sent leaves a debit to reconcile (Identity debit recovery)."
         run={() => shieldFromIdentityWithWaitResult(managerId, shieldFromIdentityArgs())}
       />
     </>

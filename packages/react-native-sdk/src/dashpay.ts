@@ -1921,17 +1921,15 @@ export function claimInvitation(
  *   invitation's id, an identity carrying exactly the keys submitted):
  *   nothing was waited for, and the step is `absent`. `earlierResultAdopted`
  *   where this call's one submission was refused outright: an earlier call's
- *   claim created the identity. `provedByLaterRead` where the refusal came
- *   after a submission of this call whose result is not known: this call sent
- *   a claim, its wait returned no result, and the read then found the
+ *   claim created the identity. `effectProvedByLaterRead` where the refusal
+ *   came after a submission of this call whose result is not known: this call
+ *   sent a claim, its wait returned no result, and the read then found the
  *   identity.
  *
  * Either read shows that an identity with those keys is at the invitation's
- * id, not which state transition created it, so with `provedByLaterRead` the
- * identity may still be an earlier call's. Whether that case gets a reason of
- * its own is an open decision
- * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
- * reason as it comes.
+ * id, not which state transition created it, so with `effectProvedByLaterRead`
+ * the identity may still be an earlier call's. A claim never gives
+ * `provedByLaterRead`.
  *
  * A rejection with `delivery: 'maybeSent'` may have claimed the invitation:
  * do not claim again before reading the invitation's claim status, as the
@@ -2032,14 +2030,21 @@ export function reclaimInvitationAsNewIdentity(
  * the evidence of the write's waits (one step, `identity_create`). When an
  * earlier reclaim of this voucher had registered the identity, the step is
  * `absent` with `earlierResultAdopted`: this call took that identity in and
- * sent nothing.
+ * sent nothing. Otherwise it is `waited`, or
+ * `absent` when its wait returned no verified result and proved reads made
+ * afterwards showed the registration: `provedByLaterRead` where a proved
+ * block holds this call's own registration, with result code 0, and
+ * `effectProvedByLaterRead` where an identity at the lock's id holds a key
+ * this call signed, which another registration the same lock paid for would
+ * leave as well: that read proves the identity, not which transition created
+ * it.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
  * that succeeded (see `WalletWriteEvidenceResult`), and a rejection does not
  * by itself mean that nothing was sent (see `WalletWriteResult`). It
- * consumes the invitation as the plain form does. {@link claimInvitation}
- * has no such form: neither SDK returns the evidence of a claim.
+ * consumes the invitation as the plain form does. A claim's form is
+ * {@link claimInvitationWithWaitResult}.
  *
  * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`.
  * Android: `identityRegistration.reclaimInvitationAsNewIdentityWithWaitResult`.

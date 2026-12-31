@@ -154,7 +154,7 @@ const noSteps: WalletWriteEvidenceResult = { kind: 'available', steps: [] };
 /** A claim whose identity a proved read found after a submission of the same call with no known result. */
 const claimProvedLater: WalletWriteEvidenceResult = {
   kind: 'available',
-  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
 };
 
 /** The calls of `dashpay.ts`, over the native module `DashSdkDashPay`. */
