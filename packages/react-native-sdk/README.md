@@ -1174,17 +1174,28 @@ What a rejection asks of you differs by write:
   notes. One that rejects with `maybeSent` (`shieldedSpendUnconfirmed`,
   wallet code 18) may have executed: do not repeat it blindly. The wallet
   keeps a record of it under the identity contract nonce it was signed with,
-  and judges that record itself when the next deposit of that token from
-  that identity is prepared: from what shielded syncs have scanned of the
-  token's pool and a fresh proof of the nonce. Never settle it from a balance
-  read (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from
-  an identity, not these deposits). That next deposit is not always refused:
-  when the nonce is proved unused and no scan is outstanding, the wallet
-  builds it on the same nonce and sends it, so that at most one of the two
-  executes. Otherwise it refuses it before anything is sent, with
-  `shieldedIdentityDebitPending` (wallet code 55, `notSent`): let a shielded
-  sync run first. On Android a panic in the native call comes back as code
-  18, never as code 55.
+  and judges that record when the next deposit of that token from that
+  identity is prepared, from what shielded syncs have scanned of the token's
+  pool and a fresh proof of the nonce. That next deposit:
+  - goes out on the same nonce, so that at most one of the two executes,
+    while the earlier deposit is unresolved, its nonce is proved unused and
+    no scan is outstanding;
+  - is refused before anything is sent, with `shieldedIdentityDebitPending`
+    (wallet code 55, `notSent`), while it is unresolved and that cannot be
+    shown;
+  - is a new payment on a fresh nonce that executes on its own, in addition
+    to the first if that one landed, once the earlier deposit is settled (its
+    note found in the scanned pool, or its nonce proved used while its note
+    never arrived).
+
+  So after a `maybeSent` deposit, a later deposit that goes through does not
+  tell whether the first one executed. Only the settled state does, and no
+  SDK exposes the record yet: show the first as possibly executed, and do not
+  make a second deposit to retry it. Decide whether to pay again neither from
+  a balance read nor from a second call going through
+  (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+  identity, not these deposits). On Android a panic in the native call comes
+  back as code 18, never as code 55.
 - **A funding of the pool from an asset lock, or its resume,** holds a lock.
   One that rejects with `delivery: 'lockHeld'` names it in `heldAssetLock`:
   resume that outpoint (`shieldedResumeFundFromAssetLock`, or its

@@ -1580,8 +1580,10 @@ export function shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
  * Moves `amount` of an identity's token balance into the token's shielded
  * pool, as one note to `shieldedAccount`'s default address, and
  * returns the identity's token balance the result proof shows. The identity
- * signs and pays the fee. On a `maybeSent` rejection wait for a shielded
- * sync before calling again.
+ * signs and pays the fee. A `maybeSent` rejection may have executed: do not
+ * call again to retry it (see
+ * {@link shieldedTokenShieldFromIdentityWithWaitResult} for what a later
+ * deposit does).
  * iOS: `shieldedTokenShieldFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
  * Android: `shieldedTokenShieldFromIdentity(walletId, identityId, contractId, tokenPosition, amount, shieldedAccount)`.
  */
@@ -1607,19 +1609,33 @@ export function shieldedTokenShieldFromIdentity(
  * The shield spends no notes: the identity pays. A rejection with `delivery:
  * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
  * executed: do not repeat it blindly. The wallet keeps a record of it under
- * the identity contract nonce it was signed with, and judges that record
- * itself when the next deposit of this token from this identity (a shield, a
- * purchase into the pool or a mint into the pool) is prepared: from what
- * shielded syncs have scanned of the token's pool and a fresh proof of the
- * nonce. Never settle it from a balance read
+ * the identity contract nonce it was signed with, and judges that record when
+ * the next deposit of this token from this identity (a shield, a purchase
+ * into the pool or a mint into the pool) is prepared, from what shielded
+ * syncs have scanned of the token's pool and a fresh proof of the nonce. What
+ * that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
  * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits). That next deposit is not always refused:
- * when the nonce is proved unused and no scan is outstanding, the wallet
- * builds it on the same nonce and sends it, so that at most one of the two
- * executes. Otherwise it refuses it before anything is sent, with
- * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
- * a shielded sync run first. On Android a panic in the native call comes back
- * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1672,18 +1688,32 @@ export function shieldedTokenPurchaseToPoolFromIdentity(
  * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means
  * it may have executed: do not repeat it blindly. The wallet keeps a record
  * of it under the identity contract nonce it was signed with, and judges that
- * record itself when the next deposit of this token from this identity (a
- * shield, a purchase into the pool or a mint into the pool) is prepared: from
- * what shielded syncs have scanned of the token's pool and a fresh proof of
- * the nonce. Never settle it from a balance read
+ * record when the next deposit of this token from this identity (a shield, a
+ * purchase into the pool or a mint into the pool) is prepared, from what
+ * shielded syncs have scanned of the token's pool and a fresh proof of the
+ * nonce. What that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
  * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits). That next deposit is not always refused:
- * when the nonce is proved unused and no scan is outstanding, the wallet
- * builds it on the same nonce and sends it, so that at most one of the two
- * executes. Otherwise it refuses it before anything is sent, with
- * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
- * a shielded sync run first. On Android a panic in the native call comes back
- * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1735,19 +1765,33 @@ export function shieldedTokenMintToPoolFromIdentity(
  * The mint spends no notes: the identity pays. A rejection with `delivery:
  * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
  * executed: do not repeat it blindly. The wallet keeps a record of it under
- * the identity contract nonce it was signed with, and judges that record
- * itself when the next deposit of this token from this identity (a shield, a
- * purchase into the pool or a mint into the pool) is prepared: from what
- * shielded syncs have scanned of the token's pool and a fresh proof of the
- * nonce. Never settle it from a balance read
+ * the identity contract nonce it was signed with, and judges that record when
+ * the next deposit of this token from this identity (a shield, a purchase
+ * into the pool or a mint into the pool) is prepared, from what shielded
+ * syncs have scanned of the token's pool and a fresh proof of the nonce. What
+ * that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
  * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
- * identity, not these deposits). That next deposit is not always refused:
- * when the nonce is proved unused and no scan is outstanding, the wallet
- * builds it on the same nonce and sends it, so that at most one of the two
- * executes. Otherwise it refuses it before anything is sent, with
- * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
- * a shielded sync run first. On Android a panic in the native call comes back
- * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
