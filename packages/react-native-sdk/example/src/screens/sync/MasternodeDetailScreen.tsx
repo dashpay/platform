@@ -26,6 +26,7 @@ import {
   isDashSdkError,
   masternodeProTxHashes,
   masternodeWithdraw,
+  masternodeWithdrawWithWaitResult,
   masternodeWithdrawalKeys,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -125,6 +126,50 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const showKeys = (found: MasternodeWithdrawalKeys) => {
     setKeys(found);
     setSigningKey(found.preferredSigningKey ?? 'omitted');
+  };
+
+  /**
+   * Sends the withdrawal the fields describe with `send` (the plain form or
+   * its `...WithWaitResult` twin) and, for the masternode still selected,
+   * warns when the answer was `maybeSent`. A withdrawal that succeeds ends
+   * the warning only of a withdrawal that was not confirmed before it began.
+   */
+  const withdraw = <T,>(send: (args: MasternodeWithdrawArgs) => Promise<T>): Promise<T> => {
+    const sentFor = selection;
+    const seen = unconfirmedCount.current;
+    return send({
+      amount,
+      ...(signingKey === 'omitted' ? {} : { signingKey }),
+      ...(signingKey === 'transfer' && destination !== ''
+        ? { destinationAddress: destination }
+        : {}),
+      ...(hint === '' ? {} : { ownerKeyIndexHint: numberArg(hint) }),
+      // Without a key the native module refuses the call (`bridge`),
+      // which is what this app is meant to show.
+    } as MasternodeWithdrawArgs).then(
+      value => {
+        // Not for another masternode, and not for a withdrawal that was not
+        // confirmed after this one began: its warning is still true.
+        if (currentSelection.current === sentFor && unconfirmedCount.current === seen) {
+          setUnconfirmed(false);
+        }
+        return value;
+      },
+      (error: unknown) => {
+        // Only for the masternode still selected: a warning raised for
+        // another one would describe the wrong withdrawal.
+        if (
+          isDashSdkError(error) &&
+          error.delivery === 'maybeSent' &&
+          currentSelection.current === sentFor
+        ) {
+          unconfirmedCount.current += 1;
+          setUnconfirmedRefusal(platformRefusalNote(error));
+          setUnconfirmed(true);
+        }
+        throw error;
+      },
+    );
   };
 
   return (
@@ -362,33 +407,7 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
       <Action
         call="masternodeWithdraw"
         note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
-        run={() => {
-          const sentFor = selection;
-          return masternodeWithdraw(managerId, walletId, proTxHash, {
-            amount,
-            ...(signingKey === 'omitted' ? {} : { signingKey }),
-            ...(signingKey === 'transfer' && destination !== ''
-              ? { destinationAddress: destination }
-              : {}),
-            ...(hint === '' ? {} : { ownerKeyIndexHint: numberArg(hint) }),
-            // Without a key the native module refuses the call (`bridge`),
-            // which is what this app is meant to show.
-          } as MasternodeWithdrawArgs).catch((error: unknown) => {
-            // Only for the masternode still selected: a warning raised for
-            // another one would describe the wrong withdrawal.
-            if (
-              isDashSdkError(error) &&
-              error.delivery === 'maybeSent' &&
-              currentSelection.current === sentFor
-            ) {
-              unconfirmedCount.current += 1;
-              setUnconfirmedRefusal(platformRefusalNote(error));
-              setUnconfirmed(true);
-            }
-            throw error;
-          });
-        }}
-        onSuccess={() => setUnconfirmed(false)}
+        run={() => withdraw(args => masternodeWithdraw(managerId, walletId, proTxHash, args))}
       >
         <TextField
           testID="masternodeWithdraw-amount-input"
@@ -410,6 +429,12 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
           onChangeText={setDestination}
         />
       </Action>
+
+      <Action
+        call="masternodeWithdrawWithWaitResult"
+        note="The same withdrawal with the fields above, returning the remaining balance with the evidence of its wait (one step, identity_credit_withdrawal). It pays again: press one of the two."
+        run={() => withdraw(args => masternodeWithdrawWithWaitResult(managerId, walletId, proTxHash, args))}
+      />
       {unconfirmed ? (
         <Section
           title="Withdrawal not confirmed"

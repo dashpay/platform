@@ -70,11 +70,16 @@ pub(crate) async fn replay_unsettled_lock_spends(
         .into_iter()
         .partition(|(txid, _)| wallet_info.transaction_is_settled(txid));
     outcome.settled = settled.len();
+    for (txid, lock) in &settled {
+        let missing = missing_inputs(wallet_info, txid, &lock.transaction);
+        wallet_info.restore_spent_outpoints(&missing);
+    }
     waiting.sort_by_key(|(txid, lock)| (!accepted.contains(txid), order(lock)));
 
     let credit_accounts = credit_accounts(wallet_info);
     while let Some(next) = next_to_apply(wallet_info, &waiting, &accepted) {
         let (txid, lock) = waiting.remove(next);
+        let missing = missing_inputs(wallet_info, &txid, &lock.transaction);
         forget_restored_record(wallet_info, &txid);
         let result = wallet_info
             .check_core_transaction(
@@ -92,6 +97,7 @@ pub(crate) async fn replay_unsettled_lock_spends(
                 .filter(|record| !record.account_type.is_contact_owned());
             outcome.replayed.insert(txid, own.cloned().collect());
         }
+        wallet_info.restore_spent_outpoints(&missing);
     }
     put_back(wallet_info, credit_accounts);
 
@@ -179,17 +185,35 @@ fn network_took(lock: &TrackedAssetLock) -> bool {
     }
 }
 
-/// How many inputs of `transaction` are coins the wallet can still spend. The check is on `utxos`
-/// itself: `ManagedWalletInfo::holds_coin` also counts a coin kept aside as spent.
+/// How many inputs of `transaction` are coins the wallet can still spend.
 fn held_inputs(wallet_info: &ManagedWalletInfo, transaction: &Transaction) -> usize {
-    let accounts = wallet_info.accounts.all_funding_accounts();
     inputs(transaction)
-        .filter(|coin| {
-            accounts
-                .iter()
-                .any(|account| account.utxos.contains_key(coin))
-        })
+        .filter(|coin| is_held(wallet_info, coin))
         .count()
+}
+
+/// The inputs of the lock `txid` that are no coin of the wallet, as claims of that lock. The lock
+/// spent them for good, but one can still come back, with the lock whose change it is, and must not
+/// be credited then.
+fn missing_inputs(
+    wallet_info: &ManagedWalletInfo,
+    txid: &Txid,
+    transaction: &Transaction,
+) -> Vec<(OutPoint, Option<Txid>)> {
+    inputs(transaction)
+        .filter(|coin| !is_held(wallet_info, coin))
+        .map(|coin| (coin, Some(*txid)))
+        .collect()
+}
+
+/// Whether the wallet can still spend `coin`. The check is on `utxos` itself:
+/// `ManagedWalletInfo::holds_coin` also counts a coin kept aside as spent.
+fn is_held(wallet_info: &ManagedWalletInfo, coin: &OutPoint) -> bool {
+    wallet_info
+        .accounts
+        .all_funding_accounts()
+        .iter()
+        .any(|account| account.utxos.contains_key(coin))
 }
 
 fn inputs(transaction: &Transaction) -> impl Iterator<Item = OutPoint> + '_ {

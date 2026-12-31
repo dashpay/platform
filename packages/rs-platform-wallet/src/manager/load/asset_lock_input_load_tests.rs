@@ -132,6 +132,29 @@ impl Host {
             .unwrap()
     }
 
+    /// A mined coin of [`COIN`] in an account that gives no change to [`Self::lock_spending`].
+    fn hold_in_another_account(&mut self) -> OutPoint {
+        let account = self
+            .ctx
+            .managed_wallet
+            .accounts
+            .standard_bip32_accounts
+            .values_mut()
+            .next()
+            .unwrap();
+        let pool = account.managed_account_type().address_pools()[0];
+        let address = pool.address_at_index(0).unwrap();
+        let output = TxOut {
+            value: COIN,
+            script_pubkey: address.script_pubkey(),
+        };
+        let coin = OutPoint::new(Txid::from_byte_array([7; 32]), 0);
+        let mut held = Utxo::new(coin, output, address, 100, false);
+        held.is_confirmed = true;
+        account.utxos.insert(coin, held);
+        coin
+    }
+
     /// The change coin of `lock` as a host has it once it saw the transaction: InstantSend-locked
     /// here, so a test sees whether a load keeps the flag.
     fn store_change(&mut self, lock: &Transaction) {
@@ -480,25 +503,34 @@ async fn should_let_an_unconfirmed_send_that_took_the_input_first_keep_it() {
 
 #[tokio::test]
 async fn should_replay_a_lock_funded_by_the_change_of_another_unfinished_lock() {
-    let mut orders = BTreeSet::new();
-    for nonce in 0..64 {
-        let (mut host, coins) = Host::holding(1).await;
-        let first = host.lock_spending(&coins, 2 * COIN, 0);
-        let second = host.lock_spending(&[change_of(&first)], 2 * COIN - CREDIT - FEE, nonce);
-        let rows = [&first, &second].map(|lock| row(lock, AssetLockStatus::Built));
-        if !orders.insert(rows[0].out_point < rows[1].out_point) {
-            continue;
-        }
-        host.locks = rows.to_vec();
+    use AssetLockStatus::{Broadcast, Built, InstantSendLocked};
+    for statuses in [[Built, Built], [Broadcast, InstantSendLocked]] {
+        let mut orders = BTreeSet::new();
+        for nonce in 0..256 {
+            let (mut host, coins) = Host::holding(1).await;
+            let first = host.lock_spending(&coins, 2 * COIN, 0);
+            let second = host.lock_spending(&[change_of(&first)], 2 * COIN - CREDIT - FEE, nonce);
+            if !orders.insert(first.txid() < second.txid()) {
+                continue;
+            }
+            host.locks = vec![
+                row(&first, statuses[0].clone()),
+                row(&second, statuses[1].clone()),
+            ];
 
-        let loaded = host.load().await;
+            let loaded = host.load().await;
 
-        assert_eq!(loaded.outpoints().await, vec![change_of(&second)]);
-        if orders.len() == 2 {
-            break;
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&second)],
+                "{statuses:?}"
+            );
+            if orders.len() == 2 {
+                break;
+            }
         }
+        assert_eq!(orders.len(), 2, "both txid orders ran");
     }
-    assert_eq!(orders.len(), 2, "both key orders ran");
 }
 
 /// Two locks on one coin: what a wallet loaded before this replay existed could build.
@@ -737,6 +769,48 @@ async fn should_keep_the_change_of_a_broadcast_lock_spent_when_a_settled_lock_to
     assert_eq!(loaded.outpoints().await, [change_of(&second)]);
 }
 
+/// The same when the wallet's own record says that the second lock is settled: the load does not
+/// apply that one, only the first.
+#[tokio::test]
+async fn should_keep_the_change_of_a_lock_spent_when_a_recorded_lock_took_it() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        for in_a_block in [false, true] {
+            let (mut host, coins) = Host::holding(2).await;
+            let first = host.lock_spending(&coins[1..], COIN, 0);
+            let second = host.lock_spending(&[coins[0], change_of(&first)], COIN + CHANGE, 0);
+            let context = if in_a_block {
+                in_block(101)
+            } else {
+                TransactionContext::InstantSend(InstantLock {
+                    txid: second.txid(),
+                    ..InstantLock::default()
+                })
+            };
+            host.store_bare_record(&second, context);
+            host.account().utxos.remove(&coins[0]);
+            host.store_change(&second);
+            host.locks = vec![
+                row(&first, status.clone()),
+                row(&second, AssetLockStatus::Broadcast),
+            ];
+
+            let loaded = host.load().await;
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&second)],
+                "{status:?} in a block: {in_a_block}"
+            );
+
+            loaded.mine(&first, 101).await;
+            assert_eq!(
+                loaded.outpoints().await,
+                [change_of(&second)],
+                "{status:?} in a block: {in_a_block}, the first is mined"
+            );
+        }
+    }
+}
+
 /// The settled lock waits for the change of the other one. Its coins are in two accounts and it has
 /// no change, so if it were applied with the first coin alone, the account of the second would not
 /// hear that this coin is spent.
@@ -744,24 +818,7 @@ async fn should_keep_the_change_of_a_broadcast_lock_spent_when_a_settled_lock_to
 async fn should_not_apply_a_settled_lock_before_the_lock_that_gives_it_a_coin() {
     let (mut host, coins) = Host::holding(1).await;
     let first = host.lock_spending(&coins, COIN, 0);
-    let other_account = host
-        .ctx
-        .managed_wallet
-        .accounts
-        .standard_bip32_accounts
-        .values_mut()
-        .next()
-        .unwrap();
-    let pool = other_account.managed_account_type().address_pools()[0];
-    let address = pool.address_at_index(0).unwrap();
-    let output = TxOut {
-        value: COIN,
-        script_pubkey: address.script_pubkey(),
-    };
-    let coin = OutPoint::new(Txid::from_byte_array([7; 32]), 0);
-    let mut held = Utxo::new(coin, output, address, 100, false);
-    held.is_confirmed = true;
-    other_account.utxos.insert(coin, held);
+    let coin = host.hold_in_another_account();
     let mut second = host.lock_spending(&[coin, change_of(&first)], COIN + CHANGE, 0);
     second.output.truncate(1);
     host.locks = vec![
@@ -773,6 +830,44 @@ async fn should_not_apply_a_settled_lock_before_the_lock_that_gives_it_a_coin() 
 
     assert!(loaded.outpoints().await.is_empty());
     assert_eq!(loaded.total().await, 0);
+}
+
+/// Both locks have only some of their inputs left. The second one spent coins of two accounts and has
+/// no change, so when it goes first, the account that gets the change of the first one does not know
+/// that this change is spent.
+#[tokio::test]
+async fn should_keep_the_change_between_two_locks_spent_when_it_is_in_another_account() {
+    for status in [AssetLockStatus::Broadcast, AssetLockStatus::ChainLocked] {
+        let mut orders = BTreeSet::new();
+        for nonce in 0..256 {
+            let (mut host, coins) = Host::holding(2).await;
+            let change = host.change_address();
+            let send = transaction_spending(coins[1], &[change], COIN - FEE);
+            let inputs = [coins[0], OutPoint::new(send.txid(), 0)];
+            let first = host.lock_spending(&inputs, 2 * COIN, nonce);
+            let coin = host.hold_in_another_account();
+            let mut second = host.lock_spending(&[coin, change_of(&first)], 2 * COIN, 0);
+            second.output.truncate(1);
+            if !orders.insert(first.txid() < second.txid()) {
+                continue;
+            }
+            host.account().utxos.remove(&coins[0]);
+            host.locks = vec![
+                row(&first, status.clone()),
+                row(&second, AssetLockStatus::Consumed),
+            ];
+            host.sends = vec![send];
+
+            let loaded = host.load().await;
+
+            assert!(loaded.outpoints().await.is_empty(), "{status:?}");
+            assert_eq!(loaded.total().await, 0, "{status:?}");
+            if orders.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(orders.len(), 2, "both txid orders ran");
+    }
 }
 
 /// Each of the locks also spent the change of a send, and the second one the change of the first.

@@ -28,6 +28,7 @@ import NativeDashSdkSync from './NativeDashSdkSync';
 import { call } from './internal/call';
 import { registerEmitter } from './internal/events';
 import { withSearchesStopped } from './internal/post-quantum-discovery';
+import type { WalletWriteResult } from './tokens';
 import type {
   Credits,
   Hex,
@@ -857,6 +858,37 @@ export function masternodeWithdraw(
 }
 
 /**
+ * {@link masternodeWithdraw}, returning the remaining balance with the
+ * evidence of the withdrawal's wait: one `waited` step,
+ * `identity_credit_withdrawal`. A masternode withdrawal succeeds only with
+ * a result of its wait; without one it rejects as the plain form does
+ * (`maybeSent`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.masternodeWithdrawWithWaitResult`. Android:
+ * `PlatformWalletManager.masternodeWithdrawWithWaitResult`.
+ */
+export function masternodeWithdrawWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  proTxHash: Hex,
+  args: MasternodeWithdrawArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkSync.masternodeWithdrawWithWaitResult(
+        managerId,
+        walletId,
+        proTxHash,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * The proTxHashes (32 bytes each, wire order) of the masternodes on the
  * accepted local masternode list that vote with `votingKeyId` (20 bytes,
  * HASH160 of the voting public key). An empty array means no match.
@@ -1110,6 +1142,32 @@ export function trackedMasternodeWithdraw(
   args: TrackedMasternodeWithdrawArgs,
 ): Promise<Credits> {
   return call(() => NativeDashSdkSync.trackedMasternodeWithdraw(managerId, args));
+}
+
+/**
+ * {@link trackedMasternodeWithdraw}, returning the remaining balance with the
+ * evidence of the withdrawal's wait: one `waited` step,
+ * `identity_credit_withdrawal`. `args.key` is a secret, as for the plain
+ * form.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`.
+ * Android: `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`.
+ */
+export function trackedMasternodeWithdrawWithWaitResult(
+  managerId: ManagerId,
+  args: TrackedMasternodeWithdrawArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkSync.trackedMasternodeWithdrawWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 /**

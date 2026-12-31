@@ -4,6 +4,8 @@
  * result (a list, an object). Every call not listed in any `results/*.ts`
  * resolves `null`.
  */
+import { written } from './evidence';
+
 const KEY = {
   keyId: 0,
   keyType: 0,
@@ -121,4 +123,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     newTotalBudget: '1000',
     newExpiresAt: null,
   },
+  // The two key updates resolve with the evidence alone.
+  updateIdentityWithWaitResult: written('identity_update'),
+  updateIdentityKeyLimitsAsReviewedWithWaitResult: written('identity_key_limits_update'),
 };

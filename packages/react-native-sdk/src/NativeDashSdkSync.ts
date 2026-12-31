@@ -11,6 +11,9 @@
  * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. Codegen accepts no
  * unions of object types, so `NativeSyncEvent` is one object with a `type`
  * string and every variant's fields optional; `sync.ts` names the variants.
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` of
+ * `tokens.ts`, a union codegen cannot declare, so its result is an
+ * `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -224,6 +227,12 @@ export interface Spec extends TurboModule {
     proTxHash: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  masternodeWithdrawWithWaitResult(
+    managerId: string,
+    walletId: string,
+    proTxHash: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   masternodeProTxHashes(managerId: string, votingKeyId: string): Promise<Array<string>>;
 
   // Tracked masternodes. `query` and `key` can be a private key: native
@@ -243,6 +252,10 @@ export interface Spec extends TurboModule {
   refreshTrackedMasternode(managerId: string, proTxHash: string): Promise<NativeMasternode>;
   verifyMasternodeKey(managerId: string, proTxHash: string, role: string, key: string): Promise<string>;
   trackedMasternodeWithdraw(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  trackedMasternodeWithdrawWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   masternodeCapabilities(roles: Array<string>): Promise<NativeMasternodeCapabilities>;
 }
 

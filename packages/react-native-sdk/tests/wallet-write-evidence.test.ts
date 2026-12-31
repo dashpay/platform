@@ -1,7 +1,8 @@
 /**
  * The `...WithWaitResult` forms of the wallet's identity credit, token,
- * document and contract writes. Each
- * returns what native resolves with, unchanged, for every evidence the native
+ * document, contract, identity key, DPNS, proposal, moderation, masternode and
+ * fee share writes. Each returns what native resolves with, unchanged, for
+ * every evidence the native
  * modules give: the cases of `android/src/test/resources/wallet-write-evidence.json`,
  * the shapes `BatchMarshalWalletWriteTest` holds the Android module to and
  * iOS's `DashSdkBatchMarshal` gives for the same SDK values. A rejection stays
@@ -49,15 +50,41 @@ const bareWait = {
   stateBeforeBlock: { type: 'notInResponse' },
 } as const;
 
-/** A wait in block 44 with the keys of `entries` at the block before. */
-const withEntries = (ownerBalance: string | null, entries: api.BatchStateEntry[]): api.WaitEvidence => ({
+/** A wait in block `height` (44 unless given) with the keys of `entries` at the block before. */
+const withEntries = (
+  ownerBalance: string | null,
+  entries: api.BatchStateEntry[],
+  height = 44,
+): api.WaitEvidence => ({
   guarantee: { type: 'affectedState' },
   executionProved: true,
   ownerBalance,
-  metadata: metadata(44),
-  receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
-  stateBeforeBlock: { type: 'verifiedEntries', entries, ownerBalance, metadata: metadata(43) },
+  metadata: metadata(height),
+  receipt: { blockHeight: String(height), code: 0, gasUsed: '2100' },
+  stateBeforeBlock: { type: 'verifiedEntries', entries, ownerBalance, metadata: metadata(height - 1) },
 });
+
+/** The owner's credit balance at the block before a DPNS registration's step. */
+const ownerCredits = (credits: string): api.BatchStateEntry => ({
+  key: { type: 'identityCreditBalance', identityId: '0b'.repeat(32) },
+  state: { type: 'value', value: { type: 'credits', credits } },
+});
+
+/** A DPNS registration's domain step: the domain document did not exist at the block before. */
+const dpnsDomain = {
+  step: 'dpns_domain',
+  wait: {
+    kind: 'waited',
+    evidence: withEntries('897000', [
+      {
+        key: {
+          type: 'document', contractId: '0e'.repeat(32), documentType: 'domain', documentId: '1b'.repeat(32), contested: false,
+        },
+        state: { type: 'absent' },
+      },
+    ], 46),
+  },
+} as const;
 
 /**
  * Every case of the fixture, written as the public type: this compiles only
@@ -166,6 +193,23 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
       },
     ],
   },
+  // A DPNS registration's three steps, in the order they were sent.
+  dpnsRegistered: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'dpns_expiring_preorder_delete',
+        wait: { kind: 'waited', evidence: withEntries('899000', [ownerCredits('900000')]) },
+      },
+      { step: 'dpns_preorder', wait: { kind: 'waited', evidence: withEntries('898000', [ownerCredits('899000')], 45) } },
+      dpnsDomain,
+    ],
+  },
+  // A registration that revealed a preorder an earlier call sent: no wait of this call for that step.
+  dpnsPreorderAdopted: {
+    kind: 'available',
+    steps: [{ step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }, dpnsDomain],
+  },
   // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
@@ -193,6 +237,23 @@ const outPoint = { txid: TXID, vout: 1 };
 const C = 'cc'.repeat(32);
 const token = { identityId: I, contractId: C, tokenPosition: 0 };
 const doc = { contractId: C, documentType: 'note', documentId: 'dd'.repeat(32) };
+const PRO = '12'.repeat(32);
+const P = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+const moderation = { text: 'spam' };
+const moderated = {
+  moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: 'dd'.repeat(32), reason: moderation,
+};
+const marketplaceName = {
+  documentId: 'dd'.repeat(32),
+  ownerId: I,
+  recordsIdentityId: I,
+  label: 'Alice',
+  normalizedLabel: 'a11ce',
+  priceCredits: '150000000000',
+  createdAtMs: '1765000000000',
+  updatedAtMs: null,
+  transferredAtMs: null,
+};
 
 interface Form {
   module: string;
@@ -440,6 +501,197 @@ const forms: Form[] = [
     call: () => api.claimContractFeesWithWaitResult(M, W, { claimantIdentityId: I, contractId: C, pot: 'owner' }),
     value: { contractId: C, pot: 'owner', balances: [] },
   },
+  {
+    module: 'DashSdkIdentities',
+    method: 'updateIdentityWithWaitResult',
+    call: () => api.updateIdentityWithWaitResult(M, W, I, { addPublicKeys: [key], disablePublicKeyIds: [1] }),
+  },
+  {
+    module: 'DashSdkIdentities',
+    method: 'updateIdentityKeyLimitsAsReviewedWithWaitResult',
+    call: () => api.updateIdentityKeyLimitsAsReviewedWithWaitResult(M, W, {
+      identityId: I,
+      keyId: 2,
+      signingKeyId: 0,
+      currentTotalBudget: '1000',
+      currentExpiresAt: null,
+      newTotalBudget: '2000',
+      newExpiresAt: null,
+    }),
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'registerDpnsNameWithWaitResult',
+    call: () => api.registerDpnsNameWithWaitResult(M, W, I, 'alice'),
+    value: 'alice.dash',
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'giveUpDpnsNameWithWaitResult',
+    call: () => api.giveUpDpnsNameWithWaitResult(M, W, {
+      ownerIdentityId: I, name: 'alice', expectedDocumentId: 'dd'.repeat(32), method: 'delete',
+    }),
+    value: { documentId: 'dd'.repeat(32), method: 'delete', tombstoneId: null },
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'setDpnsNamePriceWithWaitResult',
+    call: () => api.setDpnsNamePriceWithWaitResult(M, W, I, 'alice', '150000000000'),
+    value: marketplaceName,
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'delistDpnsNameWithWaitResult',
+    call: () => api.delistDpnsNameWithWaitResult(M, W, I, 'alice'),
+    value: { ...marketplaceName, priceCredits: null },
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'transferDpnsNameWithWaitResult',
+    call: () => api.transferDpnsNameWithWaitResult(M, W, I, 'alice', C),
+    value: { ...marketplaceName, ownerId: C },
+  },
+  {
+    module: 'DashSdkNames',
+    method: 'purchaseDpnsNameWithWaitResult',
+    call: () => api.purchaseDpnsNameWithWaitResult(M, W, C, 'alice', '150000000000'),
+    value: { ...marketplaceName, ownerId: C },
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'createDecisionProposalWithWaitResult',
+    call: () => api.createDecisionProposalWithWaitResult(M, W, I, {
+      title: 'T', description: 'D', passPercent: 60, minimumTurnoutPercent: 10, endDateMs: '1736000000000',
+    }),
+    value: { id: P, documentJson: '{"$id":"x"}' },
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'editDecisionProposalWithWaitResult',
+    call: () => api.editDecisionProposalWithWaitResult(M, W, I, P, { title: 'New title' }),
+    value: '{"$revision":2}',
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'createMultipleChoiceProposalWithWaitResult',
+    call: () => api.createMultipleChoiceProposalWithWaitResult(M, W, I, {
+      title: 'Which logo?', url: 'https://example.org', open: false,
+    }),
+    value: { id: P, documentJson: '{}' },
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'editMultipleChoiceProposalWithWaitResult',
+    call: () => api.editMultipleChoiceProposalWithWaitResult(M, W, I, P, { title: 'New title' }),
+    value: '{"$revision":2}',
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'enterMultipleChoiceProposalChoiceWithWaitResult',
+    call: () => api.enterMultipleChoiceProposalChoiceWithWaitResult(M, W, I, P, { title: 'Blue' }),
+    value: { id: P, documentJson: '{}' },
+  },
+  {
+    module: 'DashSdkVoting',
+    method: 'castMasternodeContestedResourceVoteWithWaitResult',
+    call: () => api.castMasternodeContestedResourceVoteWithWaitResult(M, W, {
+      dataContractId: P,
+      documentTypeName: 'domain',
+      indexName: 'parentNameAndLabel',
+      indexValues: ['dash', 'alice'],
+      proTxHash: PRO,
+      choice: { kind: 'lock' },
+    }),
+    value: 2,
+  },
+  {
+    module: 'DashSdkSync',
+    method: 'masternodeWithdrawWithWaitResult',
+    call: () => api.masternodeWithdrawWithWaitResult(M, W, PRO, { amount: '500000000', signingKey: 'transfer' }),
+    value: '1000',
+  },
+  {
+    module: 'DashSdkSync',
+    method: 'trackedMasternodeWithdrawWithWaitResult',
+    call: () => api.trackedMasternodeWithdrawWithWaitResult(M, {
+      proTxHash: PRO, amountCredits: '500000000', role: 'ownerPayout', key: 'not-a-real-key',
+    }),
+    value: '1000',
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'transferFeeSharesWithWaitResult',
+    call: () => api.transferFeeSharesWithWaitResult(M, W, {
+      senderId: I, contractId: C, recipientId: W, shares: 100000,
+    }),
+    value: {
+      contractId: P, senderId: P, senderHolding: null, senderOffer: null, recipientId: P, recipientHolding: null,
+    },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'offerFeeSharesWithWaitResult',
+    call: () => api.offerFeeSharesWithWaitResult(M, W, {
+      sellerId: I, contractId: C, shares: 200000, pricePerShare: '10',
+    }),
+    value: { contractId: P, sellerId: P, offer: { shares: 200000, pricePerShare: '10' } },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'withdrawFeeShareOfferWithWaitResult',
+    call: () => api.withdrawFeeShareOfferWithWaitResult(M, W, { sellerId: I, contractId: C }),
+    value: { contractId: P, sellerId: P, offer: null },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'purchaseFeeSharesWithWaitResult',
+    call: () => api.purchaseFeeSharesWithWaitResult(M, W, {
+      buyerId: I, contractId: C, sellerId: W, shares: 100000, totalAgreedPrice: '1000000',
+    }),
+    value: { contractId: P, buyerId: P, buyerHolding: null, sellerId: P, sellerHolding: null, sellerOffer: null },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'moderateContractUserWithWaitResult',
+    call: () => api.moderateContractUserWithWaitResult(M, W, {
+      moderatorIdentityId: I, contractId: C, targetIdentityId: W, action: 'warn', reason: moderation,
+    }),
+    value: { contractId: P, targetIdentityId: P, status: null },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'deleteContractDocumentWithWaitResult',
+    call: () => api.deleteContractDocumentWithWaitResult(M, W, moderated),
+    value: { contractId: P, documentTypeName: 'note', documentId: P, removal: null, documentBytes: '00ff' },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'restoreContractDocumentWithWaitResult',
+    call: () => api.restoreContractDocumentWithWaitResult(M, W, {
+      moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentBytes: '00ff',
+    }),
+    value: { contractId: P, documentTypeName: 'note', documentId: P, removal: null },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'changeContractDocumentFieldsWithWaitResult',
+    call: () => api.changeContractDocumentFieldsWithWaitResult(M, W, { ...moderated, fieldsJson: '{"title":""}' }),
+    value: { contractId: P, documentTypeName: 'note', documentId: P, revision: '2', documentJson: '{}' },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'proposeSettledContractDocumentDeletionWithWaitResult',
+    call: () => api.proposeSettledContractDocumentDeletionWithWaitResult(M, W, moderated),
+    value: { contractId: P, actionId: P, status: 'active' },
+  },
+  {
+    module: 'DashSdkContracts',
+    method: 'approveContractTeamActionWithWaitResult',
+    call: () => api.approveContractTeamActionWithWaitResult(M, W, {
+      moderatorIdentityId: I, contractId: C, actionId: 'dd'.repeat(32),
+    }),
+    value: { contractId: P, actionId: P, status: 'closed' },
+  },
 ];
 
 /** `true` only when `A` and `B` are the same type. */
@@ -486,6 +738,41 @@ type Declared = [
   ResolvesWith<typeof api.setDocumentPriceWithWaitResult, WalletWriteResult<string>>,
   ResolvesWith<typeof api.purchaseDocumentWithWaitResult, WalletWriteResult<string>>,
   ResolvesWith<typeof api.claimContractFeesWithWaitResult, WalletWriteResult<api.ClaimedContractFees>>,
+  ResolvesWith<typeof api.updateIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.updateIdentityKeyLimitsAsReviewedWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.registerDpnsNameWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.giveUpDpnsNameWithWaitResult, WalletWriteResult<api.DpnsNameGivenUp>>,
+  ResolvesWith<typeof api.setDpnsNamePriceWithWaitResult, WalletWriteResult<api.DpnsMarketplaceName>>,
+  ResolvesWith<typeof api.delistDpnsNameWithWaitResult, WalletWriteResult<api.DpnsMarketplaceName>>,
+  ResolvesWith<typeof api.transferDpnsNameWithWaitResult, WalletWriteResult<api.DpnsMarketplaceName>>,
+  ResolvesWith<typeof api.purchaseDpnsNameWithWaitResult, WalletWriteResult<api.DpnsMarketplaceName>>,
+  ResolvesWith<typeof api.createDecisionProposalWithWaitResult, WalletWriteResult<api.CreatedProposalDocument>>,
+  ResolvesWith<typeof api.editDecisionProposalWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<typeof api.createMultipleChoiceProposalWithWaitResult, WalletWriteResult<api.CreatedProposalDocument>>,
+  ResolvesWith<typeof api.editMultipleChoiceProposalWithWaitResult, WalletWriteResult<string>>,
+  ResolvesWith<
+    typeof api.enterMultipleChoiceProposalChoiceWithWaitResult,
+    WalletWriteResult<api.CreatedProposalDocument>
+  >,
+  ResolvesWith<typeof api.castMasternodeContestedResourceVoteWithWaitResult, WalletWriteResult<number>>,
+  ResolvesWith<typeof api.masternodeWithdrawWithWaitResult, WalletWriteResult<api.Credits>>,
+  ResolvesWith<typeof api.trackedMasternodeWithdrawWithWaitResult, WalletWriteResult<api.Credits>>,
+  ResolvesWith<typeof api.transferFeeSharesWithWaitResult, WalletWriteResult<api.ContractFeeShareTransferState>>,
+  ResolvesWith<typeof api.offerFeeSharesWithWaitResult, WalletWriteResult<api.ContractFeeShareOfferState>>,
+  ResolvesWith<typeof api.withdrawFeeShareOfferWithWaitResult, WalletWriteResult<api.ContractFeeShareOfferState>>,
+  ResolvesWith<typeof api.purchaseFeeSharesWithWaitResult, WalletWriteResult<api.ContractFeeSharePurchaseState>>,
+  ResolvesWith<typeof api.moderateContractUserWithWaitResult, WalletWriteResult<api.ModeratedContractUser>>,
+  ResolvesWith<typeof api.deleteContractDocumentWithWaitResult, WalletWriteResult<api.ContractDocumentDeletion>>,
+  ResolvesWith<typeof api.restoreContractDocumentWithWaitResult, WalletWriteResult<api.ContractDocumentRestore>>,
+  ResolvesWith<
+    typeof api.changeContractDocumentFieldsWithWaitResult,
+    WalletWriteResult<api.ContractDocumentFieldsChange>
+  >,
+  ResolvesWith<
+    typeof api.proposeSettledContractDocumentDeletionWithWaitResult,
+    WalletWriteResult<api.ContractTeamActionSignature>
+  >,
+  ResolvesWith<typeof api.approveContractTeamActionWithWaitResult, WalletWriteResult<api.ContractTeamActionSignature>>,
 ];
 
 describe('evidence of a wallet write', () => {
@@ -501,6 +788,8 @@ describe('evidence of a wallet write', () => {
       true, true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true, true, true, true,
     ];
 
     expect(checks).toHaveLength(forms.length);

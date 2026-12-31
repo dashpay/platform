@@ -269,44 +269,41 @@ mod zero_amount_tests {
             };
             let result = async {
                 match spend {
-                    Spend::Transfer => {
-                        wallet
-                            .shielded_transfer_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &recipient,
-                                0,
-                                [0; 36],
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Unshield => {
-                        wallet
-                            .shielded_unshield_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &platform_address,
-                                0,
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Withdraw => {
-                        wallet
-                            .shielded_withdraw_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &core_address,
-                                0,
-                                1,
-                                PanicProver,
-                            )
-                            .await
-                    }
+                    Spend::Transfer => wallet
+                        .shielded_transfer_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &recipient,
+                            0,
+                            [0; 36],
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Unshield => wallet
+                        .shielded_unshield_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &platform_address,
+                            0,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Withdraw => wallet
+                        .shielded_withdraw_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &core_address,
+                            0,
+                            1,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
                     Spend::IdentityTopUp => wallet
                         .shielded_identity_top_up_from_pool(
                             &coordinator,
@@ -391,20 +388,23 @@ mod zero_amount_tests {
             refusals.push(
                 wallet
                     .shielded_unshield_to(&coordinator, &seed, 0, address, 1, PanicProver)
-                    .await,
+                    .await
+                    .map(drop),
             );
         }
         for address in [foreign_core.as_str(), "no address"] {
             refusals.push(
                 wallet
                     .shielded_withdraw_to(&coordinator, &seed, 0, address, 1, 1, PanicProver)
-                    .await,
+                    .await
+                    .map(drop),
             );
         }
         refusals.push(
             wallet
                 .shielded_shield_from_account(&coordinator, 0, 0, 0, &address_signer, PanicProver)
-                .await,
+                .await
+                .map(drop),
         );
         refusals.push(
             wallet
@@ -418,7 +418,8 @@ mod zero_amount_tests {
                     &address_signer,
                     PanicProver,
                 )
-                .await,
+                .await
+                .map(drop),
         );
         refusals.push(
             wallet

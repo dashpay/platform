@@ -12,6 +12,7 @@ import {
   decisionProposalVotePollId,
   decisionProposalVotePollState,
   editDecisionProposal,
+  editDecisionProposalWithWaitResult,
   fetchDecisionProposal,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -226,6 +227,12 @@ export function DecisionProposalDetailScreen({ params }: ScreenProps) {
           onChangeText={setUrl}
         />
       </Action>
+
+      <Action
+        call="editDecisionProposalWithWaitResult"
+        note="The same edit with the fields above, returning the document's JSON with the evidence of its wait (one step, document_replace). Press one of the two."
+        run={() => editDecisionProposalWithWaitResult(managerId, walletId, identityId, proposalId, edit())}
+      />
     </>
   );
 }

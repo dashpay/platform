@@ -64,7 +64,7 @@ use platform_wallet::wallet::shielded::{
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
 use platform_wallet::{
-    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError,
+    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError, Written,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
@@ -90,6 +90,9 @@ use crate::shielded_types::{
 };
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
+use crate::wait_result::{guarded_write, keep, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
 
 /// The storage bytes of a P2PKH or P2SH `PlatformAddress` (1-byte variant tag + 20-byte hash): what
 /// the fixed-size `send_to_address_on_creation_failure_bytes` parameter of
@@ -612,18 +615,94 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer(
     amount: u64,
     memo_text: *const c_char,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded transfer", || {
-        shielded_transfer_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELDED_TRANSFER_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_transfer_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_transfer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_TRANSFER_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_transfer_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_transfer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_transfer_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_transfer_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_transfer`] against a plan from
@@ -646,20 +725,100 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer_with_plan(
     memo_text: *const c_char,
     expected_plan_digest: *const u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_TRANSFER_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_transfer_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_transfer_with_plan`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer_with_plan_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_TRANSFER_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_transfer_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_transfer_with_plan`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_transfer_with_plan_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(expected_plan_digest);
     let expected_plan = read_plan_digest(expected_plan_digest);
-    catch_spend_panic("shielded transfer", || {
-        shielded_transfer_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            Some(expected_plan),
-        )
-    })
+    shielded_transfer_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        Some(expected_plan),
+        evidence,
+    )
 }
 
 /// Body of the transfer exports; `expected_plan` is the plan digest, if any.
@@ -676,6 +835,7 @@ unsafe fn shielded_transfer_inner(
     amount: u64,
     memo_text: *const c_char,
     expected_plan: Option<[u8; 32]>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -739,12 +899,11 @@ unsafe fn shielded_transfer_inner(
                 &prover,
                 expected_plan.as_ref(),
             )
-            .await
-            .map(drop);
+            .await;
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(result, "shielded transfer")
+    kept_spend_result(evidence, result, SHIELDED_TRANSFER_OPERATION)
 }
 
 /// Unshield to a Platform address. V0 signs `amount` plus the quoted fee.
@@ -778,17 +937,87 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_unshield(
     to_platform_addr_cstr: *const c_char,
     amount: u64,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded unshield", || {
-        shielded_unshield_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            to_platform_addr_cstr,
-            amount,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELDED_UNSHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_unshield_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_platform_addr_cstr,
+                amount,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_unshield`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_unshield_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_platform_addr_cstr: *const c_char,
+    amount: u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_UNSHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_unshield_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_platform_addr_cstr,
+                amount,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_unshield`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn shielded_unshield_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_platform_addr_cstr: *const c_char,
+    amount: u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_unshield_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        to_platform_addr_cstr,
+        amount,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_unshield`] against a plan, refused as
@@ -807,25 +1036,102 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_unshield_with_plan(
     amount: u64,
     expected_plan_digest: *const u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_UNSHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_unshield_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_platform_addr_cstr,
+                amount,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_unshield_with_plan`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_unshield_with_plan_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_platform_addr_cstr: *const c_char,
+    amount: u64,
+    expected_plan_digest: *const u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_UNSHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_unshield_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_platform_addr_cstr,
+                amount,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_unshield_with_plan`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_unshield_with_plan_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_platform_addr_cstr: *const c_char,
+    amount: u64,
+    expected_plan_digest: *const u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(expected_plan_digest);
     let expected_plan = read_plan_digest(expected_plan_digest);
-    catch_spend_panic("shielded unshield", || {
-        shielded_unshield_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            to_platform_addr_cstr,
-            amount,
-            Some(expected_plan),
-        )
-    })
+    shielded_unshield_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        to_platform_addr_cstr,
+        amount,
+        Some(expected_plan),
+        evidence,
+    )
 }
 
 /// Body of the unshield exports; `expected_plan` is the plan digest, if any.
 ///
 /// # Safety
 /// Identical contract to [`platform_wallet_manager_shielded_unshield`].
+#[allow(clippy::too_many_arguments)]
 unsafe fn shielded_unshield_inner(
     handle: Handle,
     wallet_id_bytes: *const u8,
@@ -834,6 +1140,7 @@ unsafe fn shielded_unshield_inner(
     to_platform_addr_cstr: *const c_char,
     amount: u64,
     expected_plan: Option<[u8; 32]>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -880,7 +1187,7 @@ unsafe fn shielded_unshield_inner(
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(result, "shielded unshield")
+    kept_spend_result(evidence, result, SHIELDED_UNSHIELD_OPERATION)
 }
 
 /// Withdraw: spend shielded notes and send `amount` credits to a
@@ -911,18 +1218,94 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_withdraw(
     amount: u64,
     core_fee_per_byte: u32,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded withdraw", || {
-        shielded_withdraw_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            to_core_address_cstr,
-            amount,
-            core_fee_per_byte,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELDED_WITHDRAW_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_withdraw_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_core_address_cstr,
+                amount,
+                core_fee_per_byte,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_withdraw`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_withdraw_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_WITHDRAW_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_withdraw_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_core_address_cstr,
+                amount,
+                core_fee_per_byte,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_withdraw`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_withdraw_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_withdraw_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        to_core_address_cstr,
+        amount,
+        core_fee_per_byte,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_withdraw`] against a plan, refused as
@@ -945,20 +1328,100 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_withdraw_with_plan(
     core_fee_per_byte: u32,
     expected_plan_digest: *const u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_WITHDRAW_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_withdraw_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_core_address_cstr,
+                amount,
+                core_fee_per_byte,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_withdraw_with_plan`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_withdraw_with_plan_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    expected_plan_digest: *const u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELDED_WITHDRAW_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_withdraw_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                to_core_address_cstr,
+                amount,
+                core_fee_per_byte,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_withdraw_with_plan`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_withdraw_with_plan_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    core_fee_per_byte: u32,
+    expected_plan_digest: *const u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(expected_plan_digest);
     let expected_plan = read_plan_digest(expected_plan_digest);
-    catch_spend_panic("shielded withdraw", || {
-        shielded_withdraw_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            to_core_address_cstr,
-            amount,
-            core_fee_per_byte,
-            Some(expected_plan),
-        )
-    })
+    shielded_withdraw_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        to_core_address_cstr,
+        amount,
+        core_fee_per_byte,
+        Some(expected_plan),
+        evidence,
+    )
 }
 
 /// Body of the withdraw exports; `expected_plan` is the plan digest, if any.
@@ -975,6 +1438,7 @@ unsafe fn shielded_withdraw_inner(
     amount: u64,
     core_fee_per_byte: u32,
     expected_plan: Option<[u8; 32]>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -1022,7 +1486,7 @@ unsafe fn shielded_withdraw_inner(
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(result, "shielded withdraw")
+    kept_spend_result(evidence, result, SHIELDED_WITHDRAW_OPERATION)
 }
 
 /// On the AMBIGUOUS outcome (broadcast accepted, result unconfirmed),
@@ -1327,6 +1791,71 @@ const SPEND_PANIC_GUIDANCE: &str = "The spend may or may not have been broadcast
      retry until the original operation is reconciled: a shielded sync can confirm it, but \
      not seeing it yet does not prove it failed.";
 
+/// What each of these exports is called in a refusal and in the report of a panic. An export
+/// gives its name to `guarded_write`, which catches a panic from its body, and the body gives
+/// the same name to its own refusals.
+pub(crate) const SHIELDED_TRANSFER_OPERATION: &str = "shielded transfer";
+pub(crate) const SHIELDED_UNSHIELD_OPERATION: &str = "shielded unshield";
+pub(crate) const SHIELDED_WITHDRAW_OPERATION: &str = "shielded withdraw";
+pub(crate) const SHIELD_OPERATION: &str = "shielded shield";
+pub(crate) const SHIELD_TO_RECIPIENT_OPERATION: &str = "shielded shield to recipient";
+pub(crate) const SHIELD_FROM_IDENTITY_OPERATION: &str = "shielded shield from identity";
+pub(crate) const SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION: &str =
+    "shielded shield from identity to recipient";
+pub(crate) const IDENTITY_TOP_UP_FROM_POOL_OPERATION: &str = "shielded identity top up from pool";
+
+/// The result of a shielded write whose value the host is not handed, for both of its exported
+/// forms: on success the evidence of its wait is kept before success is reported
+/// ([`keep`]), and a failure is mapped as [`map_spend_result`] maps it, with no evidence.
+pub(crate) fn kept_spend_result<T>(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<T>, PlatformWalletError>,
+    operation: &str,
+) -> PlatformWalletFFIResult {
+    map_spend_result(
+        result.map(|written| {
+            keep(evidence, written);
+        }),
+        operation,
+    )
+}
+
+/// The result of a shield from an identity, for both of its exported forms: on success the
+/// evidence of its wait is kept, then the identity's proved balance is written to
+/// `out_new_balance` when that is not null. A failure is mapped as [`map_spend_result`] maps
+/// it, with no evidence and `out_new_balance` untouched.
+///
+/// # Safety
+/// `out_new_balance` is null or points to a writable `u64`.
+pub(crate) unsafe fn kept_shield_from_identity_result(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<Credits>, PlatformWalletError>,
+    out_new_balance: *mut u64,
+    operation: &str,
+) -> PlatformWalletFFIResult {
+    match result {
+        Ok(shielded) => {
+            let new_balance = keep(evidence, shielded);
+            if !out_new_balance.is_null() {
+                *out_new_balance = new_balance;
+            }
+            PlatformWalletFFIResult::ok()
+        }
+        Err(e) => map_spend_result(Err(e), operation),
+    }
+}
+
+/// How a panic in a note-spending or shielding export is reported, through `guarded_write`
+/// and through [`catch_spend_panic`], which takes its report from here: the code of a spend
+/// whose outcome is not known, the wallet's class for a call that panicked, and the guidance.
+pub(crate) fn spend_panic() -> WritePanic {
+    WritePanic {
+        code: PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+        payment: panicked_payment_class(),
+        guidance: SPEND_PANIC_GUIDANCE,
+    }
+}
+
 /// [`catch_panic_to_code`] specialized for the note-spending exports.
 ///
 /// The panic is mapped to [`PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed`], NOT to
@@ -1340,13 +1869,12 @@ pub(crate) fn catch_spend_panic(
     operation: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        operation,
-        PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
-        Some(panicked_payment_class()),
-        SPEND_PANIC_GUIDANCE,
-        body,
-    )
+    let WritePanic {
+        code,
+        payment,
+        guidance,
+    } = spend_panic();
+    catch_panic_to_code(operation, code, Some(payment), guidance, body)
 }
 
 /// [`catch_panic_to_code`] for planning a shielded spend, which only reads the store: a panic
@@ -1558,6 +2086,104 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_CREATE_FROM_POOL_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_identity_create_from_pool_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                denomination,
+                send_to_address_on_creation_failure_bytes,
+                signer_identity_handle,
+                out_identity_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_identity_create_from_pool`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
+/// result and proved reads then found an identity at the id the create derives, holding every
+/// submitted key. Those reads show that such an identity exists, not which transition created
+/// it.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure_bytes: *const u8,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_CREATE_FROM_POOL_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_identity_create_from_pool_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                denomination,
+                send_to_address_on_creation_failure_bytes,
+                signer_identity_handle,
+                out_identity_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_identity_create_from_pool`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_identity_create_from_pool_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure_bytes: *const u8,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     identity_create_from_pool(
         handle,
         wallet_id_bytes,
@@ -1571,6 +2197,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
         None,
         signer_identity_handle,
         out_identity_id,
+        evidence,
     )
 }
 
@@ -1606,6 +2233,108 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_CREATE_FROM_POOL_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_identity_create_from_pool_typed_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                denomination,
+                send_to_address_on_creation_failure,
+                send_to_address_on_creation_failure_len,
+                signer_identity_handle,
+                out_identity_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_identity_create_from_pool_typed`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
+/// result and proved reads then found an identity at the id the create derives, holding every
+/// submitted key. Those reads show that such an identity exists, not which transition created
+/// it.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure: *const u8,
+    send_to_address_on_creation_failure_len: usize,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_CREATE_FROM_POOL_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_identity_create_from_pool_typed_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_index,
+                identity_pubkeys,
+                identity_pubkeys_count,
+                denomination,
+                send_to_address_on_creation_failure,
+                send_to_address_on_creation_failure_len,
+                signer_identity_handle,
+                out_identity_id,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_identity_create_from_pool_typed`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_identity_create_from_pool_typed_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure: *const u8,
+    send_to_address_on_creation_failure_len: usize,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     identity_create_from_pool(
         handle,
         wallet_id_bytes,
@@ -1619,6 +2348,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
         Some(send_to_address_on_creation_failure_len),
         signer_identity_handle,
         out_identity_id,
+        evidence,
     )
 }
 
@@ -1642,8 +2372,10 @@ unsafe fn identity_create_from_pool(
     fallback_len: Option<usize>,
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic(IDENTITY_CREATE_FROM_POOL_OPERATION, || unsafe {
+    // A panic here unwinds into the `guarded_write` of the export that called.
+    unsafe {
         check_ptr!(wallet_id_bytes);
         check_ptr!(mnemonic_resolver_handle);
         check_ptr!(identity_pubkeys);
@@ -1752,19 +2484,20 @@ unsafe fn identity_create_from_pool(
             r
         });
 
-        let (mapped, identity_id) = map_identity_create_result(result);
+        let (mapped, identity_id) =
+            map_identity_create_result(result.map(|created| keep(evidence, created)));
         // The caller's buffer may be uninitialized, so it is only ever written through the raw
         // pointer, never borrowed as `&mut [u8; 32]`, and only when there is an id to write.
         if let Some(identity_id) = identity_id {
             out_identity_id.write(identity_id);
         }
         mapped
-    })
+    }
 }
 
 /// Operation name the identity-create-from-pool export reports in the
 /// messages `map_spend_result` builds.
-const IDENTITY_CREATE_FROM_POOL_OPERATION: &str = "shielded identity-create-from-pool";
+pub(crate) const IDENTITY_CREATE_FROM_POOL_OPERATION: &str = "shielded identity-create-from-pool";
 
 /// The FFI result of a shielded identity create from the pool, plus the
 /// identity id the export writes to `out_identity_id`: present on success and
@@ -1995,18 +2728,88 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
     amount: u64,
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded shield", || unsafe {
-        shielded_shield_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            amount,
-            None,
-            signer_address_handle,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn shielded_shield_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_shield_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        amount,
+        None,
+        signer_address_handle,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_shield`], refused when it would keep
@@ -2037,18 +2840,94 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limi
     max_fee_credits: u64,
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded shield", || unsafe {
-        shielded_shield_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            amount,
-            Some(max_fee_credits),
-            signer_address_handle,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_within_fee_limit_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                max_fee_credits,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limit_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_within_fee_limit_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                max_fee_credits,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_within_fee_limit_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_shield_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        amount,
+        Some(max_fee_credits),
+        signer_address_handle,
+        None,
+        evidence,
+    )
 }
 
 /// Shield into the wallet's own pool, spending from the account's P2PQKH
@@ -2097,19 +2976,95 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_r
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_with_mnemonic_resolver_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(mnemonic_resolver_handle);
-    catch_spend_panic("shielded shield", || unsafe {
-        shielded_shield_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            amount,
-            None,
-            signer_address_handle,
-            Some(mnemonic_resolver_handle),
-        )
-    })
+    shielded_shield_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        amount,
+        None,
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], refused
@@ -2139,19 +3094,99 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limi
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_within_fee_limit_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                max_fee_credits,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_within_fee_limit_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                amount,
+                max_fee_credits,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_within_fee_limit_with_mnemonic_resolver_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(mnemonic_resolver_handle);
-    catch_spend_panic("shielded shield", || unsafe {
-        shielded_shield_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            amount,
-            Some(max_fee_credits),
-            signer_address_handle,
-            Some(mnemonic_resolver_handle),
-        )
-    })
+    shielded_shield_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        amount,
+        Some(max_fee_credits),
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        evidence,
+    )
 }
 
 /// The seed a shield from `payment_account` signs its P2PQKH inputs with:
@@ -2202,6 +3237,7 @@ unsafe fn shielded_shield_inner(
     max_fee_credits: Option<Credits>,
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     {
         check_ptr!(wallet_id_bytes);
@@ -2209,7 +3245,7 @@ unsafe fn shielded_shield_inner(
 
         // Blocking on the runtime may panic inside a Tokio context:
         // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("shielded shield") {
+        if let Err(result) = ensure_not_on_runtime(SHIELD_OPERATION) {
             return result;
         }
 
@@ -2242,7 +3278,7 @@ unsafe fn shielded_shield_inner(
         let seed = match mnemonic_resolver_handle {
             None => None,
             Some(resolver) => {
-                match shield_p2pqkh_seed(&wallet, payment_account, resolver, "shielded shield") {
+                match shield_p2pqkh_seed(&wallet, payment_account, resolver, SHIELD_OPERATION) {
                     Ok(seed) => seed,
                     Err(result) => return result,
                 }
@@ -2286,7 +3322,7 @@ unsafe fn shielded_shield_inner(
                 )
                 .await
         });
-        map_spend_result(result, "shielded shield")
+        kept_spend_result(evidence, result, SHIELD_OPERATION)
     }
 }
 
@@ -2330,56 +3366,128 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
     signer_identity_handle: *const SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_spend_panic("shielded shield from identity", || unsafe {
-        check_ptr!(wallet_id_bytes);
-        check_ptr!(identity_id);
-        check_ptr!(signer_identity_handle);
+    guarded_write(
+        SHIELD_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                identity_id,
+                amount,
+                signer_identity_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
 
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("shielded shield from identity") {
-            return result;
-        }
+/// [`platform_wallet_manager_shielded_shield_from_identity`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                identity_id,
+                amount,
+                signer_identity_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
 
-        let mut wallet_id = [0u8; 32];
-        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_from_identity`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_from_identity_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(identity_id);
+    check_ptr!(signer_identity_handle);
 
-        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
+    // Blocking on the runtime may panic inside a Tokio context:
+    // refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime(SHIELD_FROM_IDENTITY_OPERATION) {
+        return result;
+    }
 
-        // Same pointer round-trip as `platform_wallet_manager_shielded_shield`: the
-        // borrow is re-materialized inside the synchronously-awaited worker task.
-        let signer_addr = signer_identity_handle as usize;
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
 
-        let result = block_on_worker(async move {
-            // SAFETY: valid for the duration of this synchronously-awaited task per
-            // the caller's documented lifetime contract.
-            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let prover = CachedOrchardProver::new();
-            wallet
-                .shielded_shield_from_identity(
-                    &coordinator,
-                    shielded_account,
-                    &identity_id,
-                    amount,
-                    identity_signer,
-                    &prover,
-                )
-                .await
-        });
-        match result {
-            Ok(new_balance) => {
-                if !out_new_balance.is_null() {
-                    *out_new_balance = new_balance;
-                }
-                PlatformWalletFFIResult::ok()
-            }
-            Err(e) => map_spend_result(Err(e), "shielded shield from identity"),
-        }
-    })
+    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+        Ok(p) => p,
+        Err(result) => return result,
+    };
+
+    // Same pointer round-trip as `platform_wallet_manager_shielded_shield`: the
+    // borrow is re-materialized inside the synchronously-awaited worker task.
+    let signer_addr = signer_identity_handle as usize;
+
+    let result = block_on_worker(async move {
+        // SAFETY: valid for the duration of this synchronously-awaited task per
+        // the caller's documented lifetime contract.
+        let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let prover = CachedOrchardProver::new();
+        wallet
+            .shielded_shield_from_identity(
+                &coordinator,
+                shielded_account,
+                &identity_id,
+                amount,
+                identity_signer,
+                &prover,
+            )
+            .await
+    });
+    kept_shield_from_identity_result(
+        evidence,
+        result,
+        out_new_balance,
+        SHIELD_FROM_IDENTITY_OPERATION,
+    )
 }
 
 /// Shield credits from one of the wallet's Platform identities to an arbitrary
@@ -2442,25 +3550,107 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity_t
     signer_identity_handle: *const SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    // Under `catch_unwind` like the other spend exports: a panic must not cross the C ABI, and
-    // the transition may already be broadcast, so the spend-unconfirmed contract applies.
-    catch_spend_panic("shielded shield from identity to recipient", || {
-        shielded_shield_from_identity_to_recipient_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            identity_id,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            signer_identity_handle,
-            out_new_balance,
-        )
-    })
+    guarded_write(
+        SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_from_identity_to_recipient_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                identity_id,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_identity_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_from_identity_to_recipient`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity_to_recipient_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    identity_id: *const u8,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_identity_handle: *const SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_from_identity_to_recipient_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                identity_id,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_identity_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_from_identity_to_recipient`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_from_identity_to_recipient_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    identity_id: *const u8,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_identity_handle: *const SignerHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_shield_from_identity_to_recipient_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        identity_id,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        signer_identity_handle,
+        out_new_balance,
+        evidence,
+    )
 }
 
 /// Body of [`platform_wallet_manager_shielded_shield_from_identity_to_recipient`], as an
-/// ordinary Rust function so a panic unwinds into [`catch_spend_panic`].
+/// ordinary Rust function so a panic unwinds into the export's `guarded_write`.
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -2475,6 +3665,7 @@ unsafe fn shielded_shield_from_identity_to_recipient_inner(
     memo_text: *const c_char,
     signer_identity_handle: *const SignerHandle,
     out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(identity_id);
@@ -2534,15 +3725,12 @@ unsafe fn shielded_shield_from_identity_to_recipient_inner(
             .await
     });
     poke_sync_on_unconfirmed(&result, handle);
-    match result {
-        Ok(new_balance) => {
-            if !out_new_balance.is_null() {
-                *out_new_balance = new_balance;
-            }
-            PlatformWalletFFIResult::ok()
-        }
-        Err(e) => map_spend_result(Err(e), "shielded shield from identity to recipient"),
-    }
+    kept_shield_from_identity_result(
+        evidence,
+        result,
+        out_new_balance,
+        SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION,
+    )
 }
 
 /// Top up an existing Platform identity's balance from the wallet's shielded
@@ -2566,22 +3754,87 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_top_up_from_p
     identity_id: *const u8,
     amount: u64,
 ) -> PlatformWalletFFIResult {
-    // The whole body runs under `catch_unwind`, exactly like the shield-to-recipient
-    // export: `block_on_worker` re-panics on a panicking proving task, and a panic
-    // must not reach this `extern "C"` frame, where it would abort the host process.
-    // Notes may already be reserved and the transition may already be broadcast when
-    // the panic strikes, so the ambiguous spend-unconfirmed contract applies.
-    catch_spend_panic("shielded identity top up from pool", || {
-        shielded_identity_top_up_from_pool_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            identity_id,
-            amount,
-            None,
-        )
-    })
+    guarded_write(
+        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_identity_top_up_from_pool_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                amount,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_identity_top_up_from_pool`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_identity_top_up_from_pool_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                amount,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_identity_top_up_from_pool`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn shielded_identity_top_up_from_pool_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    shielded_identity_top_up_from_pool_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_id,
+        amount,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_identity_top_up_from_pool`] against a
@@ -2601,26 +3854,103 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_top_up_from_p
     amount: u64,
     expected_plan_digest: *const u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_identity_top_up_from_pool_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                amount,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    expected_plan_digest: *const u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_identity_top_up_from_pool_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                amount,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_identity_top_up_from_pool_with_plan_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    amount: u64,
+    expected_plan_digest: *const u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(expected_plan_digest);
     let expected_plan = read_plan_digest(expected_plan_digest);
-    catch_spend_panic("shielded identity top up from pool", || {
-        shielded_identity_top_up_from_pool_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            identity_id,
-            amount,
-            Some(expected_plan),
-        )
-    })
+    shielded_identity_top_up_from_pool_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_id,
+        amount,
+        Some(expected_plan),
+        evidence,
+    )
 }
 
 /// Body of [`platform_wallet_manager_shielded_identity_top_up_from_pool`], as an ordinary
-/// Rust function so a panic unwinds into [`catch_spend_panic`] instead of across the C ABI.
+/// Rust function so a panic unwinds into the export's `guarded_write` instead of across the C ABI.
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
 unsafe fn shielded_identity_top_up_from_pool_inner(
     handle: Handle,
     wallet_id_bytes: *const u8,
@@ -2629,6 +3959,7 @@ unsafe fn shielded_identity_top_up_from_pool_inner(
     identity_id: *const u8,
     amount: u64,
     expected_plan: Option<[u8; 32]>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -2667,9 +3998,9 @@ unsafe fn shielded_identity_top_up_from_pool_inner(
         poke_sync_on_unconfirmed(&r, handle);
         // The proof-attested balance is applied to a managed identity inside the
         // wallet; this export reports only the outcome.
-        r.map(|_| ())
+        r
     });
-    map_spend_result(result, "shielded identity top up from pool")
+    kept_spend_result(evidence, result, IDENTITY_TOP_UP_FROM_POOL_OPERATION)
 }
 
 /// Buy tokens at their direct purchase price from the wallet's shielded
@@ -3342,32 +4673,105 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
     memo_text: *const c_char,
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    // The whole body runs under `catch_unwind`: a panic (most concretely `block_on_worker`'s
-    // `.expect` on a panicking proving task) must NOT reach this `extern "C"` frame, where it
-    // would abort the process instead of surfacing to the host as a typed error. A shield
-    // reserves no notes, but the transition may already have been broadcast when the panic
-    // struck, so the same ambiguous spend-unconfirmed contract applies (matching
-    // `map_spend_result`'s mapping for this operation): the host reconciles the original attempt
-    // before it submits another shield, since a fresh nonce could authorize a second one.
-    catch_spend_panic("shielded shield to recipient", || {
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
-            return result;
-        }
-        shielded_shield_to_recipient_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            None,
-            signer_address_handle,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_to_recipient_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_to_recipient_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_to_recipient`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_to_recipient_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    // Blocking on the runtime may panic inside a Tokio context:
+    // refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime(SHIELD_TO_RECIPIENT_OPERATION) {
+        return result;
+    }
+    shielded_shield_to_recipient_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        None,
+        signer_address_handle,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_shield_to_recipient`], held to
@@ -3390,24 +4794,107 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
     max_fee_credits: u64,
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    // Under `catch_unwind`, as the export it follows.
-    catch_spend_panic("shielded shield to recipient", || {
-        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
-            return result;
-        }
-        shielded_shield_to_recipient_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            Some(max_fee_credits),
-            signer_address_handle,
-            None,
-        )
-    })
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_to_recipient_within_fee_limit_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                max_fee_credits,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_to_recipient_within_fee_limit_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                max_fee_credits,
+                signer_address_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_to_recipient_within_fee_limit_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    if let Err(result) = ensure_not_on_runtime(SHIELD_TO_RECIPIENT_OPERATION) {
+        return result;
+    }
+    shielded_shield_to_recipient_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        Some(max_fee_credits),
+        signer_address_handle,
+        None,
+        evidence,
+    )
 }
 
 /// Shield to a third party's pool address, spending from the account's
@@ -3437,24 +4924,108 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_to_recipient_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_to_recipient_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_to_recipient_with_mnemonic_resolver_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(mnemonic_resolver_handle);
-    catch_spend_panic("shielded shield to recipient", || {
-        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
-            return result;
-        }
-        shielded_shield_to_recipient_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            None,
-            signer_address_handle,
-            Some(mnemonic_resolver_handle),
-        )
-    })
+    if let Err(result) = ensure_not_on_runtime(SHIELD_TO_RECIPIENT_OPERATION) {
+        return result;
+    }
+    shielded_shield_to_recipient_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        None,
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`],
@@ -3478,24 +5049,112 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                max_fee_credits,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SHIELD_TO_RECIPIENT_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_body(
+                handle,
+                wallet_id_bytes,
+                shielded_account,
+                payment_account,
+                recipient_raw_43,
+                amount,
+                memo_text,
+                max_fee_credits,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(mnemonic_resolver_handle);
-    catch_spend_panic("shielded shield to recipient", || {
-        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
-            return result;
-        }
-        shielded_shield_to_recipient_inner(
-            handle,
-            wallet_id_bytes,
-            shielded_account,
-            payment_account,
-            recipient_raw_43,
-            amount,
-            memo_text,
-            Some(max_fee_credits),
-            signer_address_handle,
-            Some(mnemonic_resolver_handle),
-        )
-    })
+    if let Err(result) = ensure_not_on_runtime(SHIELD_TO_RECIPIENT_OPERATION) {
+        return result;
+    }
+    shielded_shield_to_recipient_inner(
+        handle,
+        wallet_id_bytes,
+        shielded_account,
+        payment_account,
+        recipient_raw_43,
+        amount,
+        memo_text,
+        Some(max_fee_credits),
+        signer_address_handle,
+        Some(mnemonic_resolver_handle),
+        evidence,
+    )
 }
 
 /// Body of [`platform_wallet_manager_shielded_shield_to_recipient`] and of
@@ -3518,6 +5177,7 @@ unsafe fn shielded_shield_to_recipient_inner(
     max_fee_credits: Option<Credits>,
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(recipient_raw_43);
@@ -3617,7 +5277,7 @@ unsafe fn shielded_shield_to_recipient_inner(
             )
             .await
     });
-    map_spend_result(result, "shielded shield to recipient")
+    kept_spend_result(evidence, result, SHIELD_TO_RECIPIENT_OPERATION)
 }
 
 /// Fund the shielded pool from a Core L1 asset lock, orchestrated

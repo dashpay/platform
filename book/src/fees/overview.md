@@ -195,11 +195,30 @@ the minimum. Measured in Drive's tests at protocol version 16:
 |---|---|---|
 | Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
 | Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
-| Credit withdrawal from an identity, naming its output script | 400,000,000 | 212,338,030 |
+| Credit withdrawal from an identity, signed with an `ECDSA_SECP256K1` key and naming its output script | 340,000,000 | 212,419,450 |
 
-A withdrawal that takes its address from a transfer key of the identity
-instead pays 212,237,830 when one key is read and 218,307,050 when 256 are, the
-most a withdrawal may read (`max_transfer_keys_read_for_withdrawal`).
+These figures are for the longest key ids. With short ones that withdrawal pays
+about 80,000 less, and one that takes its address from a transfer key of the
+identity instead pays 212,237,830 when one key is read and 218,307,050 when 256
+small ones are, the most a withdrawal may read
+(`max_transfer_keys_read_for_withdrawal`).
+
+Between the minimum and the charge there is one more check: the payer must also
+cover the fee Drive estimates before it executes the transition. The estimate
+assumes the worst case for every write, so it is above the fee charged. For a
+withdrawal from an identity it is about 39,000,000 above, and a post-quantum
+signature raises both through the archive fee:
+
+| Withdrawal from an identity, legacy form | Must be covered beside the amount | Fee charged |
+|---|---|---|
+| Signed with an `ECDSA_SECP256K1` key, naming its output script | 251,078,330 | 212,419,450 |
+| Signed with an `SLH_DSA_SHA2_128S` key, naming its output script | 303,741,080 | 265,082,200 |
+| The dearest: signed with an `SLH_DSA_SHA2_128S` key, and reading 256 transfer keys, nearly all of the largest type | 330,036,260 | 291,377,380 |
+
+The minimum of a withdrawal from an identity is set just above the dearest of
+these, because wallets leave the minimum behind when they withdraw everything
+and Drive must accept that withdrawal whichever key signs it. A
+`user_fee_increase` comes on top of these figures.
 
 `StateTransitionMinFees` holds the base amounts. At protocol version 16 the
 check adds to them:
@@ -207,8 +226,9 @@ check adds to them:
 - Every check raises its minimum by the transition's
   [`user_fee_increase`](#user-fee-increase), as the processing fee is raised
   when it is charged: an increase of 100 doubles it. Where the minimum is above
-  the fee, the raised minimum is too. A withdrawal with an increase of 100 needs
-  800,000,000 credits beside its amount, and pays about 315,000,000.
+  the fee, the raised minimum is too. A withdrawal from an identity with an
+  increase of 100 needs 680,000,000 credits beside its amount, and pays about
+  315,000,000.
 - A transfer or a withdrawal must also cover its amount, which is not raised.
 - A batch must also cover the compute fee of the shielded bundles it carries,
   which is raised with the base amount, and two amounts that are not raised: the
@@ -234,7 +254,7 @@ The base amounts:
 |---|---|
 | Credit Transfer | 100,000 |
 | Credit Transfer to Addresses | 500,000 |
-| Credit Withdrawal | 400,000,000 |
+| Credit Withdrawal | 400,000,000 (340,000,000 from protocol version 16) |
 | Identity Update | 100,000 |
 | Document Batch (per sub-transition) | 100,000 |
 | Contract Create | 100,000 |
@@ -818,6 +838,7 @@ Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The
 | `rs-platform-version/src/version/fee/storage/v1.rs` | Storage fee rates |
 | `rs-platform-version/src/version/fee/signature/v1.rs` | Signature verification costs |
 | `rs-platform-version/src/version/fee/state_transition_min_fees/v1.rs` | Minimum fees per transition |
+| `rs-platform-version/src/version/fee/state_transition_min_fees/v2.rs` | Protocol version 16 change: lower minimum for a credit withdrawal from an identity |
 | `rs-platform-version/src/version/fee/data_contract_registration/v2.rs` | Contract registration fees |
 | `rs-platform-version/src/version/fee/data_contract_registration/v3.rs` | Protocol version 14 addition: once-per-identity distribution surcharge |
 | `rs-drive/src/fees/op.rs` | LowLevelDriveOperation and cost calculation |

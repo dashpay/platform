@@ -9,7 +9,9 @@
 import React, { useState } from 'react';
 import {
   approveContractTeamAction,
+  approveContractTeamActionWithWaitResult,
   changeContractDocumentFields,
+  changeContractDocumentFieldsWithWaitResult,
   claimContractFees,
   claimContractFeesWithWaitResult,
   contractDocumentRemovals,
@@ -23,9 +25,13 @@ import {
   contractTeamActionSigners,
   contractTeamActions,
   deleteContractDocument,
+  deleteContractDocumentWithWaitResult,
   moderateContractUser,
+  moderateContractUserWithWaitResult,
   proposeSettledContractDocumentDeletion,
+  proposeSettledContractDocumentDeletionWithWaitResult,
   restoreContractDocument,
+  restoreContractDocumentWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ContractDocumentRemovalsPage,
@@ -413,6 +419,25 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <Action
+        call="moderateContractUserWithWaitResult"
+        note="The same moderation with the fields above, returning the target's status with the evidence of its wait (one step, contract_user_moderation, as for every moderation write). Press one of the two."
+        run={() =>
+          moderateContractUserWithWaitResult(
+            managerId,
+            walletId,
+            withoutOmitted({
+              moderatorIdentityId: moderator,
+              contractId: contract(),
+              targetIdentityId: idAsHex(target),
+              action,
+              suspendUntilMs: optionalText(until),
+              reason: reason(),
+            }),
+          )
+        }
+      />
+
       <Section title="Document">
         <TextField
           testID="contracts-moderation-actions-documentType-input"
@@ -433,6 +458,13 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
         run={() => deleteContractDocument(managerId, walletId, document())}
         onSuccess={deletion => setDocumentBytes(deletion?.documentBytes ?? '')}
       />
+
+      <Action
+        call="deleteContractDocumentWithWaitResult"
+        note="The same removal, returning the removal record with the evidence of its wait (one step, contract_user_moderation); its document bytes fill the restore field too. Press one of the two."
+        run={() => deleteContractDocumentWithWaitResult(managerId, walletId, document())}
+        onSuccess={written => setDocumentBytes(written.value.documentBytes ?? '')}
+      />
       <Action
         call="restoreContractDocument"
         note="Restores a removed document from its bytes."
@@ -452,6 +484,19 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
           onChangeText={setDocumentBytes}
         />
       </Action>
+
+      <Action
+        call="restoreContractDocumentWithWaitResult"
+        note="The same restore with the bytes above, returning it with the evidence of its wait (one step, contract_user_moderation). Press one of the two."
+        run={() =>
+          restoreContractDocumentWithWaitResult(managerId, walletId, {
+            moderatorIdentityId: moderator,
+            contractId: contract(),
+            documentTypeName: documentType,
+            documentBytes,
+          })
+        }
+      />
       <Action
         call="changeContractDocumentFields"
         note="Changes the document's fields."
@@ -469,6 +514,17 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
           onChangeText={setFields}
         />
       </Action>
+
+      <Action
+        call="changeContractDocumentFieldsWithWaitResult"
+        note="The same change with the fields above, returning the document as it now stands with the evidence of its wait (one step, contract_user_moderation). Press one of the two."
+        run={() =>
+          changeContractDocumentFieldsWithWaitResult(managerId, walletId, {
+            ...document(),
+            fieldsJson: fields,
+          })
+        }
+      />
       <Action
         call="proposeSettledContractDocumentDeletion"
         note="Proposes the settled deletion, a team action other moderators approve."
@@ -480,6 +536,13 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
           )
         }
         onSuccess={signature => setActionId(signature?.actionId ?? '')}
+      />
+
+      <Action
+        call="proposeSettledContractDocumentDeletionWithWaitResult"
+        note="The same proposal, returning the team action with the evidence of its wait (one step, contract_user_moderation); its id fills the approve field too. Press one of the two."
+        run={() => proposeSettledContractDocumentDeletionWithWaitResult(managerId, walletId, document())}
+        onSuccess={written => setActionId(written.value.actionId ?? '')}
       />
       <Action
         call="approveContractTeamAction"
@@ -499,6 +562,18 @@ export function ModerationActionsScreen({ params }: ScreenProps) {
           onChangeText={setActionId}
         />
       </Action>
+
+      <Action
+        call="approveContractTeamActionWithWaitResult"
+        note="The same approval with the action above, returning its status with the evidence of its wait (one step, contract_user_moderation). Press one of the two."
+        run={() =>
+          approveContractTeamActionWithWaitResult(managerId, walletId, {
+            moderatorIdentityId: moderator,
+            contractId: contract(),
+            actionId: idAsHex(actionId),
+          })
+        }
+      />
     </>
   );
 }

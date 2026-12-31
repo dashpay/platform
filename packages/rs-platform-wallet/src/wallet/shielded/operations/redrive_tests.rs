@@ -126,7 +126,7 @@ async fn identity_shield_on_mock(
     proved_balance: Option<u64>,
     amount: u64,
 ) -> (
-    WalletResult<(Credits, ResponseMetadata)>,
+    WalletResult<(Written<Credits>, ResponseMetadata)>,
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
@@ -142,7 +142,7 @@ async fn identity_shield_on_sdk(
     proved_balance: Option<u64>,
     amount: u64,
 ) -> (
-    WalletResult<(Credits, ResponseMetadata)>,
+    WalletResult<(Written<Credits>, ResponseMetadata)>,
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
@@ -2055,6 +2055,7 @@ impl SpendPath {
                 &mut spend.reservation,
                 &transition,
                 "transfer",
+                WriteStep::ShieldedTransfer,
                 SpendResultWait::ExecutionProved,
                 None,
             )
@@ -3024,7 +3025,7 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
         ),
     ] {
         let (store, entry) = recorded_shield(id, activity_id).await;
-        settle_shield(
+        let shielded = settle_shield(
             &store,
             None,
             wallet_id,
@@ -3037,12 +3038,58 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
         )
         .await
         .unwrap();
+        // The shield hands back what its wait established, whole, beside nothing.
+        assert_eq!(
+            shielded,
+            Written::waited(
+                WriteStep::Shield,
+                waited(input_snapshot(Some(proved_nonce)), None)
+            )
+            .map(drop),
+            "nonce {proved_nonce}"
+        );
         assert_eq!(
             shield_status(&store, id, &activity_id).await,
             ShieldedActivityStatus::Pending,
             "nonce {proved_nonce}"
         );
     }
+}
+
+/// A payout names its own step, so no caller of the shared spend can report a transfer as a
+/// withdrawal: each kind of payout has its own, and they are the four steps of a note spend.
+#[test]
+fn should_read_the_step_of_a_payout_off_the_payout() {
+    let recipient = OrchardAddress::from_raw_bytes(
+        &fixtures::orchard_keys(&[0x43; 64], 0)
+            .default_address
+            .to_raw_address_bytes(),
+    )
+    .unwrap();
+    let core_address = dashcore::Address::dummy(Network::Testnet, 1);
+    let steps = [
+        Payout::IdentityTopUp(identifier(1)).step(),
+        Payout::Transfer {
+            recipient,
+            memo: [0; 36],
+        }
+        .step(),
+        Payout::Unshield(PlatformAddress::P2pqkh([8; 32])).step(),
+        Payout::Withdrawal {
+            address: &core_address,
+            core_fee_per_byte: 1,
+        }
+        .step(),
+    ];
+    assert_eq!(
+        steps,
+        [
+            WriteStep::IdentityTopUpFromShieldedPool,
+            WriteStep::ShieldedTransfer,
+            WriteStep::Unshield,
+            WriteStep::ShieldedWithdrawal,
+        ]
+    );
 }
 
 /// A shield pays what Platform metered, which only the receipt of its execution proves
@@ -4389,7 +4436,7 @@ async fn await_identity_create_at_revision(
     revision: u64,
     receipt: bool,
     read: Option<Identity>,
-) -> Result<(Identifier, Identity), SpendFailure> {
+) -> Result<Written<(Identifier, Identity)>, SpendFailure> {
     let transition = identity_create_spending(&[spend_note()]);
     let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
     let mut sdk = fixtures::latest_sdk();
@@ -4464,7 +4511,7 @@ async fn await_identity_create_at_revision(
 
 /// The failure a create whose identity could not be read whole is reported with: unconfirmed,
 /// from the read, not from a wait that failed.
-fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
+fn assert_unread(result: Result<Written<(Identifier, Identity)>, SpendFailure>) {
     let Err(failure) = result else {
         panic!("the identity could not be read whole");
     };
@@ -4485,9 +4532,17 @@ fn assert_unread(result: Result<(Identifier, Identity), SpendFailure>) {
 /// revision it is read whole, and a read that fails reports the create unconfirmed.
 #[tokio::test(start_paused = true)]
 async fn should_build_a_created_identity_from_its_keys_only_when_its_create_is_proved_executed() {
-    let Ok((identity_id, identity)) = await_identity_create_at_revision(0, true, None).await else {
+    let Ok(created) = await_identity_create_at_revision(0, true, None).await else {
         panic!("the proved keys of a proved create are all it holds at revision 0");
     };
+    // The wait that proved the create is the evidence handed back with the identity.
+    let waited = created
+        .evidence
+        .wait_of(WriteStep::IdentityCreateFromShieldedPool)
+        .expect("the create was waited for");
+    assert!(waited.is_execution_proved());
+    assert_eq!(created.evidence.steps().len(), 1);
+    let (identity_id, identity) = created.value;
     assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
     assert_eq!(identity.public_keys(), &named_keys());
     assert_eq!(identity.balance(), 990_000);
@@ -4508,11 +4563,18 @@ async fn should_read_a_created_identity_whole_without_proof_that_its_create_exec
     other_device.set_id(Identifier::from(CREATED_IDENTITY));
     assert!(other_device.public_keys().len() > named_keys().len());
 
-    let Ok((_, identity)) =
-        await_identity_create_at_revision(0, false, Some(other_device.clone())).await
+    let Ok(created) = await_identity_create_at_revision(0, false, Some(other_device.clone())).await
     else {
         panic!("the identity is read whole");
     };
+    // The wait returned, without proof that this create executed: it is the evidence all the
+    // same, and says so.
+    let waited = created
+        .evidence
+        .wait_of(WriteStep::IdentityCreateFromShieldedPool)
+        .expect("the create was waited for");
+    assert!(!waited.is_execution_proved());
+    let (_, identity) = created.value;
     assert_eq!(identity, other_device);
 
     assert_unread(await_identity_create_at_revision(0, false, None).await);
@@ -4565,7 +4627,16 @@ async fn should_not_take_an_identity_another_create_of_the_same_notes_made() {
         .await;
         if own {
             let created = result.map_err(|failure| failure.error).unwrap();
-            assert_eq!(created, (identity_id, on_chain), "{what}");
+            assert_eq!(created.value, (identity_id, on_chain), "{what}");
+            // No wait is answered here, only the read of the identity that follows it.
+            assert_eq!(
+                created.evidence,
+                WriteEvidence::absent(
+                    WriteStep::IdentityCreateFromShieldedPool,
+                    AbsentWait::ProvedByLaterRead
+                ),
+                "{what}: confirmed by the read made after the wait returned nothing"
+            );
             continue;
         }
         let Err(failure) = result else {

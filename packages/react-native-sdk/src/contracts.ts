@@ -2119,6 +2119,33 @@ export function transferFeeShares(
 }
 
 /**
+ * {@link transferFeeShares}, returning the state the proof shows with the
+ * evidence of the transfer's wait: one `waited` step, `fee_share_transfer`.
+ * The step's receipt, not the state, shows that the transfer executed.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.transferFeeSharesWithWaitResult`. Android:
+ * `ManagedPlatformWallet.transferFeeSharesWithWaitResult`.
+ */
+export function transferFeeSharesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TransferFeeSharesArgs,
+): Promise<WalletWriteResult<ContractFeeShareTransferState>> {
+  return call(
+    () => NativeDashSdkContracts.transferFeeSharesWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractFeeShareTransferState>>,
+  );
+}
+
+/**
  * Offers some of an identity's fee shares of a contract for sale at a price
  * for each, in place of the offer it has: a seller has one offer for a
  * contract. The offered shares stay in its holding and keep earning.
@@ -2135,6 +2162,32 @@ export function offerFeeShares(
 }
 
 /**
+ * {@link offerFeeShares}, returning the state the proof shows with the
+ * evidence of the offer's wait: one `waited` step, `fee_share_offer`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.offerFeeSharesWithWaitResult`. Android:
+ * `ManagedPlatformWallet.offerFeeSharesWithWaitResult`.
+ */
+export function offerFeeSharesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: OfferFeeSharesArgs,
+): Promise<WalletWriteResult<ContractFeeShareOfferState>> {
+  return call(
+    () => NativeDashSdkContracts.offerFeeSharesWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractFeeShareOfferState>>,
+  );
+}
+
+/**
  * Withdraws the offer an identity has of a contract's fee shares. Platform
  * refuses it, with a fee, when the identity has none. Resolves with the
  * seller's offer as the proof shows it, `null` once it is gone.
@@ -2148,6 +2201,33 @@ export function withdrawFeeShareOffer(
   args: WithdrawFeeShareOfferArgs,
 ): Promise<ContractFeeShareOfferState> {
   return call(() => NativeDashSdkContracts.withdrawFeeShareOffer(managerId, walletId, args));
+}
+
+/**
+ * {@link withdrawFeeShareOffer}, returning the state the proof shows with the
+ * evidence of the withdrawal's wait: one `waited` step,
+ * `fee_share_offer_withdrawal`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.withdrawFeeShareOfferWithWaitResult`. Android:
+ * `ManagedPlatformWallet.withdrawFeeShareOfferWithWaitResult`.
+ */
+export function withdrawFeeShareOfferWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: WithdrawFeeShareOfferArgs,
+): Promise<WalletWriteResult<ContractFeeShareOfferState>> {
+  return call(
+    () => NativeDashSdkContracts.withdrawFeeShareOfferWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractFeeShareOfferState>>,
+  );
 }
 
 /**
@@ -2171,6 +2251,33 @@ export function purchaseFeeShares(
   args: PurchaseFeeSharesArgs,
 ): Promise<ContractFeeSharePurchaseState> {
   return call(() => NativeDashSdkContracts.purchaseFeeShares(managerId, walletId, args));
+}
+
+/**
+ * {@link purchaseFeeShares}, returning the state the proof shows with the
+ * evidence of the purchase's wait: one `waited` step, `fee_share_purchase`.
+ * The step's receipt, not the state, shows that the purchase executed.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.purchaseFeeSharesWithWaitResult`. Android:
+ * `ManagedPlatformWallet.purchaseFeeSharesWithWaitResult`.
+ */
+export function purchaseFeeSharesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: PurchaseFeeSharesArgs,
+): Promise<WalletWriteResult<ContractFeeSharePurchaseState>> {
+  return call(
+    () => NativeDashSdkContracts.purchaseFeeSharesWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractFeeSharePurchaseState>>,
+  );
 }
 
 /**
@@ -2209,6 +2316,33 @@ export function moderateContractUser(
 }
 
 /**
+ * {@link moderateContractUser}, returning the target's status with the
+ * evidence of the write's wait: one `waited` step, `contract_user_moderation`,
+ * as for every moderation write.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.moderateContractUserWithWaitResult`. Android:
+ * `ManagedPlatformWallet.moderateContractUserWithWaitResult`.
+ */
+export function moderateContractUserWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractUserArgs,
+): Promise<WalletWriteResult<ModeratedContractUser>> {
+  return call(
+    () => NativeDashSdkContracts.moderateContractUserWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ModeratedContractUser>>,
+  );
+}
+
+/**
  * Deletes a document as a moderator. The result carries the removed
  * document's bytes, which {@link restoreContractDocument} takes.
  *
@@ -2226,6 +2360,32 @@ export function deleteContractDocument(
       walletId,
       args,
     ) as Promise<ContractDocumentDeletion>,
+  );
+}
+
+/**
+ * {@link deleteContractDocument}, returning the removal record with the
+ * evidence of the write's wait: one `waited` step, `contract_user_moderation`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.deleteContractDocumentWithWaitResult`. Android:
+ * `ManagedPlatformWallet.deleteContractDocumentWithWaitResult`.
+ */
+export function deleteContractDocumentWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractDocumentArgs,
+): Promise<WalletWriteResult<ContractDocumentDeletion>> {
+  return call(
+    () => NativeDashSdkContracts.deleteContractDocumentWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractDocumentDeletion>>,
   );
 }
 
@@ -2250,6 +2410,32 @@ export function restoreContractDocument(
 }
 
 /**
+ * {@link restoreContractDocument}, returning the restore with the evidence of
+ * the write's wait: one `waited` step, `contract_user_moderation`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.restoreContractDocumentWithWaitResult`. Android:
+ * `ManagedPlatformWallet.restoreContractDocumentWithWaitResult`.
+ */
+export function restoreContractDocumentWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RestoreContractDocumentArgs,
+): Promise<WalletWriteResult<ContractDocumentRestore>> {
+  return call(
+    () => NativeDashSdkContracts.restoreContractDocumentWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractDocumentRestore>>,
+  );
+}
+
+/**
  * Changes a document's fields as a moderator.
  *
  * iOS: `ManagedPlatformWallet.changeContractDocumentFields(...)`.
@@ -2261,6 +2447,33 @@ export function changeContractDocumentFields(
   args: ChangeContractDocumentFieldsArgs,
 ): Promise<ContractDocumentFieldsChange> {
   return call(() => NativeDashSdkContracts.changeContractDocumentFields(managerId, walletId, args));
+}
+
+/**
+ * {@link changeContractDocumentFields}, returning the document as it now
+ * stands with the evidence of the write's wait: one `waited` step,
+ * `contract_user_moderation`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.changeContractDocumentFieldsWithWaitResult`.
+ * Android: `ManagedPlatformWallet.changeContractDocumentFieldsWithWaitResult`.
+ */
+export function changeContractDocumentFieldsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ChangeContractDocumentFieldsArgs,
+): Promise<WalletWriteResult<ContractDocumentFieldsChange>> {
+  return call(
+    () => NativeDashSdkContracts.changeContractDocumentFieldsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractDocumentFieldsChange>>,
+  );
 }
 
 /**
@@ -2285,6 +2498,33 @@ export function proposeSettledContractDocumentDeletion(
 }
 
 /**
+ * {@link proposeSettledContractDocumentDeletion}, returning the team action
+ * with the evidence of the write's wait: one `waited` step,
+ * `contract_user_moderation`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.proposeSettledContractDocumentDeletionWithWaitResult`.
+ * Android: `ManagedPlatformWallet.proposeSettledContractDocumentDeletionWithWaitResult`.
+ */
+export function proposeSettledContractDocumentDeletionWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractDocumentArgs,
+): Promise<WalletWriteResult<ContractTeamActionSignature>> {
+  return call(
+    () => NativeDashSdkContracts.proposeSettledContractDocumentDeletionWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractTeamActionSignature>>,
+  );
+}
+
+/**
  * Approves a team action as one of the wallet's moderator identities.
  *
  * iOS: `ManagedPlatformWallet.approveContractTeamAction(...)`.
@@ -2301,6 +2541,32 @@ export function approveContractTeamAction(
       walletId,
       args,
     ) as Promise<ContractTeamActionSignature>,
+  );
+}
+
+/**
+ * {@link approveContractTeamAction}, returning the action's status with the
+ * evidence of the write's wait: one `waited` step, `contract_user_moderation`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.approveContractTeamActionWithWaitResult`. Android:
+ * `ManagedPlatformWallet.approveContractTeamActionWithWaitResult`.
+ */
+export function approveContractTeamActionWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ApproveContractTeamActionArgs,
+): Promise<WalletWriteResult<ContractTeamActionSignature>> {
+  return call(
+    () => NativeDashSdkContracts.approveContractTeamActionWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<ContractTeamActionSignature>>,
   );
 }
 

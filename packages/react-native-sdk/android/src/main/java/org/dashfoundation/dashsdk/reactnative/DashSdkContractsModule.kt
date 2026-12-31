@@ -7,22 +7,32 @@ import com.facebook.react.bridge.ReadableMap
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.dashsdk.wallet.approveContractTeamAction
+import org.dashfoundation.dashsdk.wallet.approveContractTeamActionWithWaitResult
 import org.dashfoundation.dashsdk.wallet.changeContractDocumentFields
+import org.dashfoundation.dashsdk.wallet.changeContractDocumentFieldsWithWaitResult
 import org.dashfoundation.dashsdk.wallet.claimContractFees
 import org.dashfoundation.dashsdk.wallet.claimContractFeesWithWaitResult
 import org.dashfoundation.dashsdk.wallet.contractFeeClaimEligibility
 import org.dashfoundation.dashsdk.wallet.contractModerationOffer
 import org.dashfoundation.dashsdk.wallet.createPrivateDocumentEntry
 import org.dashfoundation.dashsdk.wallet.deleteContractDocument
+import org.dashfoundation.dashsdk.wallet.deleteContractDocumentWithWaitResult
 import org.dashfoundation.dashsdk.wallet.moderateContractUser
+import org.dashfoundation.dashsdk.wallet.moderateContractUserWithWaitResult
 import org.dashfoundation.dashsdk.wallet.offerFeeShares
+import org.dashfoundation.dashsdk.wallet.offerFeeSharesWithWaitResult
 import org.dashfoundation.dashsdk.wallet.privateDocumentCreateFee
 import org.dashfoundation.dashsdk.wallet.privateDocumentRecipientKeys
 import org.dashfoundation.dashsdk.wallet.proposeSettledContractDocumentDeletion
+import org.dashfoundation.dashsdk.wallet.proposeSettledContractDocumentDeletionWithWaitResult
 import org.dashfoundation.dashsdk.wallet.purchaseFeeShares
+import org.dashfoundation.dashsdk.wallet.purchaseFeeSharesWithWaitResult
 import org.dashfoundation.dashsdk.wallet.restoreContractDocument
+import org.dashfoundation.dashsdk.wallet.restoreContractDocumentWithWaitResult
 import org.dashfoundation.dashsdk.wallet.transferFeeShares
+import org.dashfoundation.dashsdk.wallet.transferFeeSharesWithWaitResult
 import org.dashfoundation.dashsdk.wallet.withdrawFeeShareOffer
+import org.dashfoundation.dashsdk.wallet.withdrawFeeShareOfferWithWaitResult
 
 /**
  * The contracts area's module, `DashSdkContracts`: the codegen spec of
@@ -995,75 +1005,157 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
      * signerHandle)`.
      */
     override fun transferFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val sender = given.id("senderId")
-            val contract = given.id("contractId")
-            val recipient = given.id("recipientId")
-            val shares = given.uint("shares")
-            val entry = entry(managerId)
-            val state = entry.wallet(wallet).transferFeeShares(
+        calls.run(promise) { transferFeeShares(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [transferFeeShares] with `ManagedPlatformWallet.transferFeeSharesWithWaitResult`: `WalletWriteResult`. */
+    override fun transferFeeSharesWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { transferFeeShares(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.transferFeeShares(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val sender = given.id("senderId")
+        val contract = given.id("contractId")
+        val recipient = given.id("recipientId")
+        val shares = given.uint("shares")
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.transferFeeShares(
                 senderIdentityId = sender,
                 contractId = contract,
                 recipientIdentityId = recipient,
                 shares = shares,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.feeShareTransferState(state))
+            return map(ContractsResults.feeShareTransferState(result))
         }
+        val written = managed.transferFeeSharesWithWaitResult(
+            senderIdentityId = sender,
+            contractId = contract,
+            recipientIdentityId = recipient,
+            shares = shares,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.feeShareTransferState(written.value), written.evidence))
+    }
 
     /** `ManagedPlatformWallet.offerFeeShares(sellerIdentityId, contractId, shares, pricePerShare, signerHandle)`. */
     override fun offerFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val seller = given.id("sellerId")
-            val contract = given.id("contractId")
-            val shares = given.uint("shares")
-            val price = given.ulong("pricePerShare")
-            val entry = entry(managerId)
-            val state = entry.wallet(wallet).offerFeeShares(
+        calls.run(promise) { offerFeeShares(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [offerFeeShares] with `ManagedPlatformWallet.offerFeeSharesWithWaitResult`: `WalletWriteResult`. */
+    override fun offerFeeSharesWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { offerFeeShares(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.offerFeeShares(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val seller = given.id("sellerId")
+        val contract = given.id("contractId")
+        val shares = given.uint("shares")
+        val price = given.ulong("pricePerShare")
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.offerFeeShares(
                 sellerIdentityId = seller,
                 contractId = contract,
                 shares = shares,
                 pricePerShare = price,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.feeShareOfferState(state))
+            return map(ContractsResults.feeShareOfferState(result))
         }
+        val written = managed.offerFeeSharesWithWaitResult(
+            sellerIdentityId = seller,
+            contractId = contract,
+            shares = shares,
+            pricePerShare = price,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.feeShareOfferState(written.value), written.evidence))
+    }
 
     /** `ManagedPlatformWallet.withdrawFeeShareOffer(sellerIdentityId, contractId, signerHandle)`. */
     override fun withdrawFeeShareOffer(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val seller = given.id("sellerId")
-            val contract = given.id("contractId")
-            val entry = entry(managerId)
-            val state = entry.wallet(wallet).withdrawFeeShareOffer(
+        calls.run(promise) { withdrawFeeShareOffer(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [withdrawFeeShareOffer] with `ManagedPlatformWallet.withdrawFeeShareOfferWithWaitResult`: `WalletWriteResult`. */
+    override fun withdrawFeeShareOfferWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) =
+        calls.run(promise) { withdrawFeeShareOffer(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.withdrawFeeShareOffer(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val seller = given.id("sellerId")
+        val contract = given.id("contractId")
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.withdrawFeeShareOffer(
                 sellerIdentityId = seller,
                 contractId = contract,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.feeShareOfferState(state))
+            return map(ContractsResults.feeShareOfferState(result))
         }
+        val written = managed.withdrawFeeShareOfferWithWaitResult(
+            sellerIdentityId = seller,
+            contractId = contract,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.feeShareOfferState(written.value), written.evidence))
+    }
 
     /**
      * `ManagedPlatformWallet.purchaseFeeShares(buyerIdentityId, contractId, sellerIdentityId, shares,
      * totalAgreedPrice, signerHandle)`.
      */
     override fun purchaseFeeShares(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val buyer = given.id("buyerId")
-            val contract = given.id("contractId")
-            val seller = given.id("sellerId")
-            val shares = given.uint("shares")
-            val total = given.ulong("totalAgreedPrice")
-            val entry = entry(managerId)
-            val state = entry.wallet(wallet).purchaseFeeShares(
+        calls.run(promise) { purchaseFeeShares(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [purchaseFeeShares] with `ManagedPlatformWallet.purchaseFeeSharesWithWaitResult`: `WalletWriteResult`. */
+    override fun purchaseFeeSharesWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { purchaseFeeShares(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.purchaseFeeShares(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val buyer = given.id("buyerId")
+        val contract = given.id("contractId")
+        val seller = given.id("sellerId")
+        val shares = given.uint("shares")
+        val total = given.ulong("totalAgreedPrice")
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.purchaseFeeShares(
                 buyerIdentityId = buyer,
                 contractId = contract,
                 sellerIdentityId = seller,
@@ -1071,8 +1163,18 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 totalAgreedPrice = total,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.feeSharePurchaseState(state))
+            return map(ContractsResults.feeSharePurchaseState(result))
         }
+        val written = managed.purchaseFeeSharesWithWaitResult(
+            buyerIdentityId = buyer,
+            contractId = contract,
+            sellerIdentityId = seller,
+            shares = shares,
+            totalAgreedPrice = total,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.feeSharePurchaseState(written.value), written.evidence))
+    }
 
     /** `ManagedPlatformWallet.contractModerationOffer(contractId)`. */
     override fun contractModerationOffer(
@@ -1091,17 +1193,30 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
      * suspendUntilMs, reason, signerHandle)`.
      */
     override fun moderateContractUser(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val moderator = given.id("moderatorIdentityId")
-            val contract = given.id("contractId")
-            val target = given.id("targetIdentityId")
-            val action = ContractsArgs.userModerationAction(given.string("action"), given.name("action"))
-            val until = given.optULong("suspendUntilMs")
-            val reason = ContractsArgs.reason(given.obj("reason"))
-            val entry = entry(managerId)
-            val moderated = entry.wallet(wallet).moderateContractUser(
+        calls.run(promise) { moderateContractUser(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [moderateContractUser] with `ManagedPlatformWallet.moderateContractUserWithWaitResult`: `WalletWriteResult`. */
+    override fun moderateContractUserWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { moderateContractUser(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.moderateContractUser(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val moderator = given.id("moderatorIdentityId")
+        val contract = given.id("contractId")
+        val target = given.id("targetIdentityId")
+        val action = ContractsArgs.userModerationAction(given.string("action"), given.name("action"))
+        val until = given.optULong("suspendUntilMs")
+        val reason = ContractsArgs.reason(given.obj("reason"))
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.moderateContractUser(
                 moderatorIdentityId = moderator,
                 contractId = contract,
                 targetIdentityId = target,
@@ -1110,19 +1225,48 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 reason = reason,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.moderatedUser(moderated))
+            return map(ContractsResults.moderatedUser(result))
         }
+        val written = managed.moderateContractUserWithWaitResult(
+            moderatorIdentityId = moderator,
+            contractId = contract,
+            targetIdentityId = target,
+            action = action,
+            suspendUntilMs = until,
+            reason = reason,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.moderatedUser(written.value), written.evidence))
+    }
 
     /**
      * `ManagedPlatformWallet.deleteContractDocument(moderatorIdentityId, contractId, documentTypeName,
      * documentId, reason, signerHandle)`.
      */
     override fun deleteContractDocument(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val doc = ModeratedDocument(ContractArgs.of(args, "args"))
-            val entry = entry(managerId)
-            val deletion = entry.wallet(wallet).deleteContractDocument(
+        calls.run(promise) { deleteContractDocument(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [deleteContractDocument] with `ManagedPlatformWallet.deleteContractDocumentWithWaitResult`: `WalletWriteResult`. */
+    override fun deleteContractDocumentWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) =
+        calls.run(promise) { deleteContractDocument(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.deleteContractDocument(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val doc = ModeratedDocument(ContractArgs.of(args, "args"))
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.deleteContractDocument(
                 moderatorIdentityId = doc.moderator,
                 contractId = doc.contract,
                 documentTypeName = doc.type,
@@ -1130,48 +1274,113 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 reason = doc.reason,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.documentDeletion(deletion))
+            return map(ContractsResults.documentDeletion(result))
         }
+        val written = managed.deleteContractDocumentWithWaitResult(
+            moderatorIdentityId = doc.moderator,
+            contractId = doc.contract,
+            documentTypeName = doc.type,
+            documentId = doc.document,
+            reason = doc.reason,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.documentDeletion(written.value), written.evidence))
+    }
 
     /**
      * `ManagedPlatformWallet.restoreContractDocument(moderatorIdentityId, contractId, documentTypeName,
      * documentBytes, signerHandle)`.
      */
     override fun restoreContractDocument(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val wallet = walletIdBytes(walletId)
-            val given = ContractArgs.of(args, "args")
-            val moderator = given.id("moderatorIdentityId")
-            val contract = given.id("contractId")
-            val type = given.string("documentTypeName")
-            val bytes = given.bytes("documentBytes")
-            val entry = entry(managerId)
-            val restored = entry.wallet(wallet).restoreContractDocument(
+        calls.run(promise) { restoreContractDocument(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [restoreContractDocument] with `ManagedPlatformWallet.restoreContractDocumentWithWaitResult`: `WalletWriteResult`. */
+    override fun restoreContractDocumentWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) =
+        calls.run(promise) { restoreContractDocument(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.restoreContractDocument(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val wallet = walletIdBytes(walletId)
+        val given = ContractArgs.of(args, "args")
+        val moderator = given.id("moderatorIdentityId")
+        val contract = given.id("contractId")
+        val type = given.string("documentTypeName")
+        val bytes = given.bytes("documentBytes")
+        val entry = entry(managerId)
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.restoreContractDocument(
                 moderatorIdentityId = moderator,
                 contractId = contract,
                 documentTypeName = type,
                 documentBytes = bytes,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(ContractsResults.documentRestore(restored))
+            return map(ContractsResults.documentRestore(result))
         }
+        val written = managed.restoreContractDocumentWithWaitResult(
+            moderatorIdentityId = moderator,
+            contractId = contract,
+            documentTypeName = type,
+            documentBytes = bytes,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(ContractsResults.documentRestore(written.value), written.evidence))
+    }
 
     /**
      * `ManagedPlatformWallet.changeContractDocumentFields(moderatorIdentityId, contractId, documentTypeName,
      * documentId, fieldsJson, reason, signerHandle)`.
      */
-    override fun changeContractDocumentFields(
+    override fun changeContractDocumentFields(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { changeContractDocumentFields(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [changeContractDocumentFields] with `ManagedPlatformWallet.changeContractDocumentFieldsWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun changeContractDocumentFieldsWithWaitResult(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) =
+        calls.run(promise) { changeContractDocumentFields(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.changeContractDocumentFields(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val given = ContractArgs.of(args, "args")
         val doc = ModeratedDocument(given)
         val fields = given.string("fieldsJson")
         val entry = entry(managerId)
-        val change = entry.wallet(wallet).changeContractDocumentFields(
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.changeContractDocumentFields(
+                moderatorIdentityId = doc.moderator,
+                contractId = doc.contract,
+                documentTypeName = doc.type,
+                documentId = doc.document,
+                fieldsJson = fields,
+                reason = doc.reason,
+                signerHandle = entry.manager.signerHandle,
+            )
+            return map(ContractsResults.fieldsChange(result))
+        }
+        val written = managed.changeContractDocumentFieldsWithWaitResult(
             moderatorIdentityId = doc.moderator,
             contractId = doc.contract,
             documentTypeName = doc.type,
@@ -1180,7 +1389,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             reason = doc.reason,
             signerHandle = entry.manager.signerHandle,
         )
-        map(ContractsResults.fieldsChange(change))
+        return map(BatchMarshal.walletWriteResult(ContractsResults.fieldsChange(written.value), written.evidence))
     }
 
     /**
@@ -1192,11 +1401,43 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) =
+        calls.run(promise) { proposeSettledContractDocumentDeletion(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [proposeSettledContractDocumentDeletion] with `ManagedPlatformWallet.proposeSettledContractDocumentDeletionWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun proposeSettledContractDocumentDeletionWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) =
+        calls.run(promise) { proposeSettledContractDocumentDeletion(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.proposeSettledContractDocumentDeletion(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val doc = ModeratedDocument(ContractArgs.of(args, "args"))
         val entry = entry(managerId)
-        val signature = entry.wallet(wallet).proposeSettledContractDocumentDeletion(
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.proposeSettledContractDocumentDeletion(
+                moderatorIdentityId = doc.moderator,
+                contractId = doc.contract,
+                documentTypeName = doc.type,
+                documentId = doc.document,
+                reason = doc.reason,
+                signerHandle = entry.manager.signerHandle,
+            )
+            return map(ContractsResults.teamActionSignature(result))
+        }
+        val written = managed.proposeSettledContractDocumentDeletionWithWaitResult(
             moderatorIdentityId = doc.moderator,
             contractId = doc.contract,
             documentTypeName = doc.type,
@@ -1204,29 +1445,51 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             reason = doc.reason,
             signerHandle = entry.manager.signerHandle,
         )
-        map(ContractsResults.teamActionSignature(signature))
+        return map(BatchMarshal.walletWriteResult(ContractsResults.teamActionSignature(written.value), written.evidence))
     }
 
     /** `ManagedPlatformWallet.approveContractTeamAction(moderatorIdentityId, contractId, actionId, signerHandle)`. */
-    override fun approveContractTeamAction(
+    override fun approveContractTeamAction(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { approveContractTeamAction(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [approveContractTeamAction] with `ManagedPlatformWallet.approveContractTeamActionWithWaitResult`: `WalletWriteResult`. */
+    override fun approveContractTeamActionWithWaitResult(
         managerId: String?,
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) =
+        calls.run(promise) { approveContractTeamAction(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.approveContractTeamAction(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val given = ContractArgs.of(args, "args")
         val moderator = given.id("moderatorIdentityId")
         val contract = given.id("contractId")
         val action = given.id("actionId")
         val entry = entry(managerId)
-        val signature = entry.wallet(wallet).approveContractTeamAction(
+        val managed = entry.wallet(wallet)
+        if (!wantWaitResult) {
+            val result = managed.approveContractTeamAction(
+                moderatorIdentityId = moderator,
+                contractId = contract,
+                actionId = action,
+                signerHandle = entry.manager.signerHandle,
+            )
+            return map(ContractsResults.teamActionSignature(result))
+        }
+        val written = managed.approveContractTeamActionWithWaitResult(
             moderatorIdentityId = moderator,
             contractId = contract,
             actionId = action,
             signerHandle = entry.manager.signerHandle,
         )
-        map(ContractsResults.teamActionSignature(signature))
+        return map(BatchMarshal.walletWriteResult(ContractsResults.teamActionSignature(written.value), written.evidence))
     }
 
     // ── Private document entries ───────────────────────────────────────
