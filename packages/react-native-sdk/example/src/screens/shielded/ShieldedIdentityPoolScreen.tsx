@@ -22,9 +22,11 @@ import React, { useRef, useState } from 'react';
 import {
   isDashSdkError,
   shieldedIdentityCreateFromPool,
+  shieldedIdentityCreateFromPoolWithWaitResult,
   shieldedIdentityTopUpFromPool,
+  shieldedIdentityTopUpFromPoolWithWaitResult,
 } from '@dashevo/react-native-sdk';
-import type { ShieldedIdentityKey } from '@dashevo/react-native-sdk';
+import type { ShieldedIdentityCreateFromPoolArgs, ShieldedIdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { jsonArg, requiredNumberArg } from '../../inputs';
@@ -74,6 +76,70 @@ export function ShieldedIdentityPoolScreen() {
   const [denomination, setDenomination] = useState('');
   const [fallbackAddress, setFallbackAddress] = useState('');
 
+
+  /**
+   * One identity create from the pool with the fields above, sent with `send`
+   * (the plain form or its `...WithWaitResult` twin) under the provisioned
+   * slot's hold: the slot is marked sent before the call and given back only
+   * when nothing was sent.
+   */
+  const createFromPool = <T,>(send: (args: ShieldedIdentityCreateFromPoolArgs) => Promise<T>): Promise<T> => {
+    const args: ShieldedIdentityCreateFromPoolArgs = {
+      walletId,
+      account: requiredNumberArg(createAccount),
+      identityIndex: requiredNumberArg(identityIndex),
+      keys: jsonArg(keys) as ShieldedIdentityKey[],
+      denomination,
+      fallbackAddress,
+    };
+    // A creation at the provisioned slot ends the hold itself when it
+    // sends nothing: the slot is never given back after it. Marked
+    // only once the arguments are built. One at an edited slot leaves
+    // the provisioned slot held and its keys unsent.
+    const atProvisionedSlot =
+      prepared !== null && args.identityIndex === prepared.identityIndex;
+    if (atProvisionedSlot) {
+      markSent(prepared);
+    }
+    // The submitted preparation, used up: withdrawn by identity, so
+    // neither edited text nor a hidden wallet's state offers it again.
+    // Keys prepared again meanwhile are kept.
+    const spend = () => {
+      if (atProvisionedSlot) {
+        markSpent(prepared);
+        if (shownPrepared.current === prepared) {
+          setRegistration(null);
+        }
+      }
+    };
+    return send(args).then(
+      created => {
+        spend();
+        return created;
+      },
+      (error: unknown) => {
+        // Nothing was sent at the provisioned slot: the wallet gave it
+        // back. After one at an edited slot the provisioned slot is
+        // still held, and the form keeps it.
+        if (isDashSdkError(error) && error.delivery === 'notSent') {
+          spend();
+        }
+        throw error;
+      },
+    );
+  };
+
+  /** What a create that succeeded changes on the form: the new identity, and the used slot. */
+  const showCreated = (created: unknown) => {
+    if (typeof created === 'string') {
+      setIdentityId(created);
+    }
+    // The slot is used now; keys prepared again meanwhile are kept.
+    if (shownKeys.current === keys) {
+      setRegistration(null);
+    }
+  };
+
   return (
     <>
       <Section
@@ -106,6 +172,19 @@ export function ShieldedIdentityPoolScreen() {
         />
       </Action>
 
+      <Action
+        call="shieldedIdentityTopUpFromPoolWithWaitResult"
+        note="The same top-up with the fields above, returning the evidence of its wait (one step, identity_top_up_from_shielded_pool). It spends notes again: press one of the two."
+        run={() =>
+          shieldedIdentityTopUpFromPoolWithWaitResult(managerId, {
+            walletId,
+            account: requiredNumberArg(topUpAccount),
+            identityId,
+            amount: topUpAmount,
+          })
+        }
+      />
+
       <Section
         title="Create from the pool"
         note={`Spends one note of a fixed denomination, in credits (${DENOMINATIONS_NOTE}). The fallback Platform address gets the value less a penalty if the creation fails a stateful check. Sets the session's identityId to the new identity.`}
@@ -132,60 +211,8 @@ export function ShieldedIdentityPoolScreen() {
       <Action
         call="shieldedIdentityCreateFromPool"
         note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds. A maybeSent rejection may still execute: look for the identity before creating another. The wallet keeps holding the slot then, until the app restarts."
-        run={() => {
-          const args = {
-            walletId,
-            account: requiredNumberArg(createAccount),
-            identityIndex: requiredNumberArg(identityIndex),
-            keys: jsonArg(keys) as ShieldedIdentityKey[],
-            denomination,
-            fallbackAddress,
-          };
-          // A creation at the provisioned slot ends the hold itself when it
-          // sends nothing: the slot is never given back after it. Marked
-          // only once the arguments are built. One at an edited slot leaves
-          // the provisioned slot held and its keys unsent.
-          const atProvisionedSlot =
-            prepared !== null && args.identityIndex === prepared.identityIndex;
-          if (atProvisionedSlot) {
-            markSent(prepared);
-          }
-          // The submitted preparation, used up: withdrawn by identity, so
-          // neither edited text nor a hidden wallet's state offers it again.
-          // Keys prepared again meanwhile are kept.
-          const spend = () => {
-            if (atProvisionedSlot) {
-              markSpent(prepared);
-              if (shownPrepared.current === prepared) {
-                setRegistration(null);
-              }
-            }
-          };
-          return shieldedIdentityCreateFromPool(managerId, args).then(
-            created => {
-              spend();
-              return created;
-            },
-            (error: unknown) => {
-              // Nothing was sent at the provisioned slot: the wallet gave it
-              // back. After one at an edited slot the provisioned slot is
-              // still held, and the form keeps it.
-              if (isDashSdkError(error) && error.delivery === 'notSent') {
-                spend();
-              }
-              throw error;
-            },
-          );
-        }}
-        onSuccess={created => {
-          if (typeof created === 'string') {
-            setIdentityId(created);
-          }
-          // The slot is used now; keys prepared again meanwhile are kept.
-          if (shownKeys.current === keys) {
-            setRegistration(null);
-          }
-        }}
+        run={() => createFromPool(args => shieldedIdentityCreateFromPool(managerId, args))}
+        onSuccess={showCreated}
       >
         <TextField
           testID="shieldedIdentityCreateFromPool-account-input"
@@ -218,6 +245,13 @@ export function ShieldedIdentityPoolScreen() {
           onChangeText={setFallbackAddress}
         />
       </Action>
+
+      <Action
+        call="shieldedIdentityCreateFromPoolWithWaitResult"
+        note="The same create with the fields above and the same slot hold, returning the new identity's id with the evidence of its wait (one step, identity_create_from_shielded_pool: waited, or absent with provedByLaterRead when proved reads found the identity, which does not show which transition created it). Press one of the two."
+        run={() => createFromPool(args => shieldedIdentityCreateFromPoolWithWaitResult(managerId, args))}
+        onSuccess={written => showCreated(written.value)}
+      />
     </>
   );
 }

@@ -69,6 +69,7 @@ import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
 import { runPostQuantumDiscovery } from './internal/post-quantum-discovery';
 import type { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
+import type { WalletWriteResult } from './tokens';
 import type { Credits, Hex, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 export { PostQuantumDiscoveryStop } from './internal/post-quantum-discovery';
@@ -891,6 +892,39 @@ export function fundPlatformAddressesFromAssetLockToDestinations(
 }
 
 /**
+ * {@link fundPlatformAddressesFromAssetLockToDestinations}, returning the
+ * updated balances with the evidence of the funding's wait: one step,
+ * `address_funding_from_asset_lock`, always `waited` (a funding succeeds only
+ * once its wait returned). When the transition was submitted again with a
+ * ChainLock proof, the evidence is that of the submission whose wait
+ * returned. A rejection with `delivery: 'lockHeld'` names the lock in
+ * `heldAssetLock`: resume from it with
+ * {@link resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}
+ * rather than funding again; one with `maybeSent` may still execute.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `platformAddressWallet().fundFromAssetLockWithWaitResult(...destinations:...)`.
+ * Android: `ManagedPlatformWallet.fundFromAssetLockToDestinationsWithWaitResult`.
+ */
+export function fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: FundPlatformAddressesToDestinationsArgs,
+): Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>> {
+  return call(
+    () => NativeDashSdkAddresses.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>>,
+  );
+}
+
+/**
  * Finishes an address funding whose asset lock is already tracked (built,
  * broadcast or locked) but whose Platform transition never landed, from
  * whatever stage remains. A lock not yet locked is broadcast again and
@@ -924,6 +958,36 @@ export function resumeFundPlatformAddressesFromAssetLockToDestinations(
     walletId,
     args,
   ));
+}
+
+/**
+ * {@link resumeFundPlatformAddressesFromAssetLockToDestinations}, returning
+ * the updated balances with the evidence of the funding's wait: one step,
+ * `address_funding_from_asset_lock`, always `waited`, as for
+ * {@link fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}. A
+ * rejection keeps the lock tracked: resume the same outpoint again rather
+ * than building a new lock.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `platformAddressWallet().resumeFundFromAssetLockWithWaitResult(...destinations:...)`.
+ * Android: `ManagedPlatformWallet.resumeFundFromAssetLockToDestinationsWithWaitResult`.
+ */
+export function resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ResumeFundPlatformAddressesToDestinationsArgs,
+): Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>> {
+  return call(
+    () => NativeDashSdkAddresses.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<PlatformAddressUpdatedBalance[]>>,
+  );
 }
 
 /**

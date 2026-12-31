@@ -54,7 +54,8 @@ so far:
   against the Kotlin SDK and its JVM tests pass.
 - **The evidence of the wallet writes' waits** (the `...WithWaitResult`
   forms of the identity credit, token, document, contract, identity key,
-  name, proposal, moderation, masternode and fee share writes; see
+  name, proposal, moderation, masternode, fee share, shielded and Platform
+  address funding writes; see
   [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
   either platform. The TypeScript layer and the example's screens have Jest
   tests, and the iOS module builds in the example's Debug build for the iOS
@@ -961,11 +962,12 @@ again to fill it in.
   the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
   These are the identity credit, token, document, contract, identity key,
   name, proposal, moderation and fee share writes, the masternode vote the
-  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`)
-  and the masternode withdrawals. Those whose plain form returns nothing
-  (the credit transfer and withdrawal, the two identity key updates, and the
-  token writes that resolve `void`) resolve with the
-  `WalletWriteEvidenceResult` alone.
+  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`),
+  the masternode withdrawals, the shielded spends and shields, and the
+  Platform address funding to typed destinations. Those whose plain form
+  returns nothing (the credit transfer and withdrawal, the two identity key
+  updates, the token writes that resolve `void`, and the shielded spends and
+  the tip) resolve with the `WalletWriteEvidenceResult` alone.
 
 ```typescript
 const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
@@ -1048,6 +1050,15 @@ if (evidence.kind === 'available') {
 | `changeContractDocumentFieldsWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentFieldsChange>` | `contract_user_moderation` | never |
 | `proposeSettledContractDocumentDeletionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
 | `approveContractTeamActionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+| `sendShieldedTipWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldedTransferWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldFromIdentityWithWaitResult` (`core.ts`) | `WalletWriteResult<Credits>` | `shield_from_identity` | never |
+| `shieldedUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `unshield` | never |
+| `shieldedWithdrawWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shielded_withdrawal` | never |
+| `shieldedIdentityTopUpFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `identity_top_up_from_shielded_pool` | never |
+| `shieldedIdentityCreateFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteResult<IdentityId>` | `identity_create_from_shielded_pool` | `provedByLaterRead` when its wait returned nothing and proved reads found an identity at its id holding every submitted key (see below) |
+| `fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
+| `resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
 
 The last column is what the wallet (Rust, beneath both SDKs) gives today; a
 later version may give a step another reason, so handle `absent` for any
@@ -1073,6 +1084,35 @@ already used, the wallet refuses the resume before sending anything
 (`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
 `maybeSent`, as an earlier attempt may have paid: do not top up again.
 
+An identity create from the shielded pool gives its step `absent` with
+`provedByLaterRead` when its wait returned nothing and proved reads then
+found an identity at the id the create derives holding every submitted key.
+That read does not show which transition created the identity: the id
+commits to the spent notes, so another device with the same seed spending the
+same notes for the same keys makes the same identity. Whether that case gets
+a reason of its own is an open decision
+([#8218](https://github.com/dashpay/platform/issues/8218)); read the reason as
+it comes.
+
+What a rejection asks of you differs by write:
+
+- **A spend from the shielded pool** (the transfer, the tip, the unshield,
+  the withdrawal, the top-up and the identity create from the pool) that
+  rejects with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
+  still execute: never send it again. Its notes stay reserved until a
+  shielded sync settles them.
+- **A shield from an identity** spends no notes. One that may have been sent
+  leaves the identity's debit to reconcile, which a sync may not do: read
+  `shieldedIdentityDebitRecoveryRecords` before shielding again.
+- **A Platform address funding from an asset lock** that rejects with
+  `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
+  outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
+  `...WithWaitResult` form) rather than funding again.
+
+A shielded write proves its spend before sending it, which takes tens of
+seconds; the `...WithWaitResult` forms wait for exactly what the plain forms
+wait for, no more.
+
 How to read a wallet write's result:
 
 - **A resolved promise means the write succeeded**, whether or not its
@@ -1093,9 +1133,10 @@ How to read a wallet write's result:
   with the same lock had registered, and took it in, or a DPNS registration
   revealed a preorder an earlier call had sent: either way this call sent
   nothing for that step and waited for nothing) or `provedByLaterRead` (a
-  transfer or withdrawal whose
-  wait returned no verified result, which proved reads then showed had
-  executed). A step name or a reason this version
+  transfer or withdrawal whose wait returned no verified result, which
+  proved reads then showed had executed, or an identity create from the
+  shielded pool whose identity proved reads then found, which does not show
+  which transition created it). A step name or a reason this version
   does not know passes on as written: the name as it is, the reason as a
   `BatchOtherValue`.
 - A `WaitEvidence` with no receipt or no balance has the field set to
@@ -1115,8 +1156,9 @@ How to read a wallet write's result:
   result, as long as React Native can still deliver it: the Kotlin SDK
   hands a completed write back to a cancelled caller, and the module does
   not suspend before settling. It is never turned into a rejection. The
-  plain forms of the DPNS registration, the four name marketplace writes
-  and the masternode vote do the same.
+  plain forms of the DPNS registration, the four name marketplace writes,
+  the masternode vote, the shielded spends and shields, and the Platform
+  address fundings to typed destinations do the same.
 
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
 provisional: an open decision (D-100) may change what a host returns there.
@@ -1126,8 +1168,16 @@ Not every wallet write has the form yet:
 - `claimInvitation`: neither SDK returns the evidence of a claim.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
-- The Platform address writes: both SDKs have the forms; this package does
-  not bridge them yet.
+- The shield from Platform addresses (`shieldFromPlatformAddress`): the
+  package calls it without a fee limit, and the Kotlin SDK's form for that
+  call waits on decision D-86, so this package offers it on neither
+  platform.
+- The Platform address transfers and withdrawals, and the fundings to fixed
+  recipients (`fundPlatformAddressesFromAssetLock`,
+  `resumeFundPlatformAddressesFromAssetLock`): the Swift SDK has the forms;
+  the Kotlin SDK has no form of them yet (its `withdrawWithP2pqkh` overloads
+  the package calls wait on D-86), so this package offers them on neither
+  platform.
 
 The Swift SDK's app transition submit has the form too; this package has no
 call for app transitions.

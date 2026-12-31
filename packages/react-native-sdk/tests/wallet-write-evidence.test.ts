@@ -1,7 +1,8 @@
 /**
  * The `...WithWaitResult` forms of the wallet's identity credit, token,
- * document, contract, identity key, DPNS, proposal, moderation, masternode and
- * fee share writes. Each returns what native resolves with, unchanged, for
+ * document, contract, identity key, DPNS, proposal, moderation, masternode,
+ * fee share, shielded and Platform address funding writes. Each returns what
+ * native resolves with, unchanged, for
  * every evidence the native
  * modules give: the cases of `android/src/test/resources/wallet-write-evidence.json`,
  * the shapes `BatchMarshalWalletWriteTest` holds the Android module to and
@@ -210,6 +211,30 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     kind: 'available',
     steps: [{ step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }, dpnsDomain],
   },
+  // A spend from the shielded pool: the spent note's nullifier and the credited address at the block before.
+  shieldedUnshielded: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'unshield',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries(null, [
+            { key: { type: 'creditPoolNullifier', nullifier: '2a'.repeat(32) }, state: { type: 'absent' } },
+            {
+              key: { type: 'addressBalance', address: '00'.concat('3c'.repeat(20)) },
+              state: { type: 'value', value: { type: 'addressFunds', nonce: 3, balance: '50000' } },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  // A create from the pool whose wait returned nothing, and whose identity proved reads found later.
+  identityCreatedFromPoolProvedLater: {
+    kind: 'available',
+    steps: [{ step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  },
   // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
@@ -243,6 +268,8 @@ const moderation = { text: 'spam' };
 const moderated = {
   moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: 'dd'.repeat(32), reason: moderation,
 };
+const SHIELDED = 'ab'.repeat(43);
+const fundDestinations = [{ destination: '02'.concat('dd'.repeat(32)), credits: 'remainder' as const }];
 const marketplaceName = {
   documentId: 'dd'.repeat(32),
   ownerId: I,
@@ -692,6 +719,76 @@ const forms: Form[] = [
     }),
     value: { contractId: P, actionId: P, status: 'closed' },
   },
+  {
+    module: 'DashSdk',
+    method: 'sendShieldedTipWithWaitResult',
+    call: () => api.sendShieldedTipWithWaitResult(M, {
+      walletId: W,
+      source: { kind: 'identity', identityId: I },
+      username: 'alice',
+      expectedRecipient: { identityId: C, address: SHIELDED },
+      amount: '150000000000',
+    }),
+  },
+  {
+    module: 'DashSdk',
+    method: 'shieldedTransferWithWaitResult',
+    call: () => api.shieldedTransferWithWaitResult(M, { walletId: W, account: 0, recipient: SHIELDED, amount: '1000' }),
+  },
+  {
+    module: 'DashSdk',
+    method: 'shieldFromIdentityWithWaitResult',
+    call: () => api.shieldFromIdentityWithWaitResult(M, { walletId: W, shieldedAccount: 0, identityId: I, amount: '7000' }),
+    value: '99000',
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedUnshieldWithWaitResult',
+    call: () => api.shieldedUnshieldWithWaitResult(M, {
+      walletId: W, account: 0, toPlatformAddress: 'tdash1qq', amount: '100000',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedWithdrawWithWaitResult',
+    call: () => api.shieldedWithdrawWithWaitResult(M, { walletId: W, account: 0, toCoreAddress: 'yXy', amount: '100000' }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedIdentityTopUpFromPoolWithWaitResult',
+    call: () => api.shieldedIdentityTopUpFromPoolWithWaitResult(M, {
+      walletId: W, account: 0, identityId: I, amount: '100000',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedIdentityCreateFromPoolWithWaitResult',
+    call: () => api.shieldedIdentityCreateFromPoolWithWaitResult(M, {
+      walletId: W,
+      account: 0,
+      identityIndex: 2,
+      keys: [{ keyId: 0, keyType: 0, purpose: 0, securityLevel: 0, publicKey: key.publicKey, readOnly: false }],
+      denomination: '10000000000',
+      fallbackAddress: '00'.concat('12'.repeat(20)),
+    }),
+    value: I,
+  },
+  {
+    module: 'DashSdkAddresses',
+    method: 'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    call: () => api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
+      amountDuffs: '100000', fundingAccountIndex: 0, platformAccountIndex: 0, destinations: fundDestinations,
+    }),
+    value: [],
+  },
+  {
+    module: 'DashSdkAddresses',
+    method: 'resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    call: () => api.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
+      outPointTxid: TXID, outPointVout: 0, platformAccountIndex: 0, destinations: fundDestinations,
+    }),
+    value: [],
+  },
 ];
 
 /** `true` only when `A` and `B` are the same type. */
@@ -773,6 +870,21 @@ type Declared = [
     WalletWriteResult<api.ContractTeamActionSignature>
   >,
   ResolvesWith<typeof api.approveContractTeamActionWithWaitResult, WalletWriteResult<api.ContractTeamActionSignature>>,
+  ResolvesWith<typeof api.sendShieldedTipWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTransferWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldFromIdentityWithWaitResult, WalletWriteResult<api.Credits>>,
+  ResolvesWith<typeof api.shieldedUnshieldWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedWithdrawWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedIdentityTopUpFromPoolWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedIdentityCreateFromPoolWithWaitResult, WalletWriteResult<api.IdentityId>>,
+  ResolvesWith<
+    typeof api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
+    WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
+  >,
+  ResolvesWith<
+    typeof api.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
+    WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
+  >,
 ];
 
 describe('evidence of a wallet write', () => {
@@ -790,6 +902,7 @@ describe('evidence of a wallet write', () => {
       true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true,
     ];
 
     expect(checks).toHaveLength(forms.length);

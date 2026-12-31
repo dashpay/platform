@@ -13,6 +13,9 @@
  * code `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A tagged
  * union of `addresses.ts` is one object here with a `kind` string and every
  * variant's fields optional.
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -334,6 +337,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<Array<NativePlatformAddressUpdatedBalance>>;
+  fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   resumeFundPlatformAddressesFromAssetLock(
     managerId: string,
     walletId: string,
@@ -344,6 +352,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<Array<NativePlatformAddressUpdatedBalance>>;
+  resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   walletAssetLocks(managerId: string, walletId: string): Promise<Array<NativeAssetLockRow>>;
 
   // Post-quantum (P2PQKH) addresses

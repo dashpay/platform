@@ -33,6 +33,10 @@
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
  * `documentActionNotPermitted`, `delivery`, `heldAssetLock`, `retryable`, `platformRefusal` and `message`
  * (see `DashSdkErrorInfo` in `types.ts`).
+ *
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -290,9 +294,18 @@ export interface Spec extends TurboModule {
     contactIdentityId: string | null,
   ): Promise<NativeShieldedTipReview>;
   sendShieldedTip(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  sendShieldedTipWithWaitResult(managerId: string, args: CodegenTypes.UnsafeObject): Promise<CodegenTypes.UnsafeObject>;
   shieldedTransfer(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTransferWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldFromPlatformAddress(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
   shieldFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  shieldFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // DashPay sync
   startDashPaySync(managerId: string): Promise<void>;
