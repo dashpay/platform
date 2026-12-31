@@ -5,7 +5,7 @@
  * a {@link Synchronizer} per open wallet.
  */
 import NativeDashShielded from './NativeDashShielded';
-import type { NativePoll, NativeTransaction } from './NativeDashShielded';
+import type { NativePoll, NativeTransaction, NativeUnresolvedTransfer } from './NativeDashShielded';
 import { toDashShieldedError } from './errors';
 import type {
   Addresses,
@@ -18,6 +18,8 @@ import type {
   SpendSuccess,
   SynchronizerCallbacks,
   SyncStatus,
+  TransferHold,
+  UnresolvedTransfer,
   ViewingKeySet,
 } from './types';
 
@@ -59,6 +61,23 @@ function toTransaction(native: NativeTransaction): ShieldedTransaction {
     transaction.toAddress = native.toAddress;
   }
   return transaction;
+}
+
+function toUnresolvedTransfer(native: NativeUnresolvedTransfer): UnresolvedTransfer {
+  const transfer: UnresolvedTransfer = { account: native.account, txid: native.txid };
+  if (native.toAddress != null) {
+    transfer.toAddress = native.toAddress;
+  }
+  if (native.amountCredits != null) {
+    transfer.amountCredits = native.amountCredits;
+  }
+  if (native.feeCredits != null) {
+    transfer.feeCredits = native.feeCredits;
+  }
+  if (native.startedAtSeconds != null) {
+    transfer.startedAtSeconds = native.startedAtSeconds;
+  }
+  return transfer;
 }
 
 /** Calls that need no open wallet. */
@@ -196,6 +215,44 @@ export class Synchronizer {
    */
   createTransfer(opts: CreateTransferOpts): Promise<SpendSuccess> {
     return call(() => NativeDashShielded.createTransfer(this.alias, opts.proposalId, opts.mnemonicSeed));
+  }
+
+  /**
+   * What holds this wallet's transfers. A transfer that may have been sent holds the wallet until
+   * a sync settles it: until then `createTransfer` rejects with `NOT_SENT`. Read it again after a
+   * sync and after every `createTransfer`, and keep no record of it.
+   */
+  async transferHold(): Promise<TransferHold> {
+    const { transfers, unreadable } = await call(() => NativeDashShielded.transferHold(this.alias));
+    return { transfers: transfers.map(toUnresolvedTransfer), unreadable };
+  }
+
+  /**
+   * Ends the hold of one of {@link transferHold}'s transfers, for a user who checked and does not
+   * wait for a sync to settle it. Cancels nothing: the transfer may have been paid, or may still
+   * be, so another one can pay twice. Tell the user so, after a sync, and pass their answer.
+   */
+  releaseTransferHold(
+    transfer: Pick<UnresolvedTransfer, 'account' | 'txid'>,
+    acknowledgePossibleExecution: boolean,
+  ): Promise<void> {
+    return call(() => NativeDashShielded.releaseTransferHold(
+      this.alias,
+      transfer.account,
+      transfer.txid,
+      acknowledgePossibleExecution,
+    ));
+  }
+
+  /**
+   * Ends the hold of the saved transfers that do not read back now. No sync can settle those, so
+   * this is the one way out. As with {@link releaseTransferHold}, another transfer can pay twice.
+   */
+  releaseUnreadableTransferHold(acknowledgePossibleExecution: boolean): Promise<void> {
+    return call(() => NativeDashShielded.releaseUnreadableTransferHold(
+      this.alias,
+      acknowledgePossibleExecution,
+    ));
   }
 
   /**

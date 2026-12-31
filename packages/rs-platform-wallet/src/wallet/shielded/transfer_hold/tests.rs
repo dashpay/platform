@@ -21,13 +21,14 @@ use super::super::{
     activity::{
         ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
     },
+    rebroadcast_pace::{claim_next_rebroadcast, rebroadcasts_allowed},
     store::{InMemoryShieldedStore, PendingRedrive, ShieldedStore, SubwalletId},
     tip_payment_tests::{
         arm_spend, input_note, keys_of, output_to, record_of, store_at, transfer_paying,
         transfer_record,
     },
     viewing_key_bind_tests::{coordinator_at, CapturingPersistence},
-    AccountViewingKeys, NetworkShieldedCoordinator, OrchardKeySet,
+    AccountViewingKeys, FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet,
 };
 use super::{transfer_hold, ShieldedTransferHold, UnresolvedShieldedTransfer};
 
@@ -560,6 +561,14 @@ fn anchored_transfer(payer: &AccountViewingKeys, paid: PaymentAddress) -> Pendin
     }
 }
 
+/// `record` once the user released it.
+fn released_copy(record: &PendingRedrive) -> PendingRedrive {
+    PendingRedrive {
+        attempts: u32::MAX,
+        ..record.clone()
+    }
+}
+
 fn unshield_record(payer: &AccountViewingKeys) -> PendingRedrive {
     let actions = vec![output_to(
         payer.default_address,
@@ -656,25 +665,41 @@ fn should_keep_an_open_transfer_and_its_reservation_through_its_wallets_removal(
     assert!(store.transfers_of_removed_wallets().unwrap().is_empty());
 }
 
-#[test]
-fn should_let_a_transfer_saved_without_its_anchor_height_go_with_its_wallet() {
-    // Nothing could prove such a record expired while its wallet is away.
-    let (mut store, _) = store_at("hold_heightless_removal");
+/// An older build saved no anchor height. The record stays through the removal, and can be
+/// proven expired once a set was seen holding its anchor.
+#[tokio::test]
+async fn should_keep_a_transfer_saved_without_its_anchor_height_through_a_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
     let id = SubwalletId::new(WALLET, 0);
-    let payer = keys_of(1, 0);
-    arm_spend(
-        &mut store,
-        id,
-        transfer_paying(&payer, keys_of(2, 0).default_address),
-    );
+    let record = PendingRedrive {
+        anchor_height: None,
+        ..anchored_transfer(&keys_of(1, 0), keys_of(2, 0).default_address)
+    };
+    arm_spend(&mut *coordinator.store().write().await, id, record);
 
-    store.purge_wallet(WALLET).unwrap();
+    coordinator.unregister_wallet(WALLET).await;
 
-    assert!(store
-        .pending_redrives_for_wallet(WALLET)
-        .unwrap()
-        .is_empty());
-    assert!(!transfer_hold(&store, WALLET, None).unwrap().is_held());
+    let held = async || {
+        transfer_hold(&*coordinator.store().read().await, WALLET, None)
+            .unwrap()
+            .is_held()
+    };
+    let away = async || coordinator.transfers_of_wallets_away(&[]).await.unwrap();
+    assert!(held().await);
+    // A set without its anchor proves nothing: the anchor may be newer than the set.
+    coordinator
+        .drop_transfers_pruned_by(away().await, &HashSet::new(), 20)
+        .await;
+    assert!(held().await);
+    coordinator
+        .drop_transfers_pruned_by(away().await, &HashSet::from([ANCHOR]), 20)
+        .await;
+    assert!(held().await);
+    coordinator
+        .drop_transfers_pruned_by(away().await, &HashSet::new(), 21)
+        .await;
+    assert!(!held().await);
 }
 
 #[test]
@@ -721,7 +746,10 @@ async fn should_drop_a_removed_wallets_transfer_only_once_its_anchor_is_proven_p
     coordinator.unregister_wallet(WALLET).await;
 
     let away = coordinator.transfers_of_wallets_away(&[]).await.unwrap();
-    assert_eq!(away, vec![(id, transfer.clone())]);
+    assert_eq!(away.len(), transfer.nullifiers.len());
+    assert!(away.iter().all(|(owner, (_, anchor, spend, height))| {
+        (*owner, *anchor, *spend, *height) == (id, ANCHOR, Some(transfer.activity_id), Some(10))
+    }));
     // An account bound again is settled by the pass's own release, which knows what it scanned.
     assert!(coordinator
         .transfers_of_wallets_away(&[(id, payer.clone())])
@@ -934,8 +962,8 @@ async fn should_end_the_hold_of_a_transfer_the_user_released_and_keep_its_record
     // The transfer is not forgotten: its record and its note's reservation stay for a proof to
     // settle, no pass sends it again, and its row reads unknown.
     let store = coordinator.store().read().await;
-    assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
-    assert!(store.is_transfer_released(id, &activity_id));
+    let released = released_copy(&record);
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![released]);
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
     assert_eq!(
         store
@@ -954,7 +982,7 @@ async fn should_end_the_hold_of_a_transfer_the_user_released_and_keep_its_record
         .unwrap();
     let mut store = coordinator.store().write().await;
     assert!(store.mark_spent(id, &spent).unwrap());
-    assert!(!store.is_transfer_released(id, &activity_id));
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     wallet
         .release_shielded_transfer_hold(&coordinator, 0, activity_id, true)
@@ -970,42 +998,62 @@ fn should_keep_a_release_across_a_restart_a_resave_and_the_wallets_removal() {
     let keys = BTreeMap::from([(0, payer.clone())]);
     let record = anchored_transfer(&payer, keys_of(2, 0).default_address);
     arm_spend(&mut store, id, record.clone());
-    assert!(!store.is_transfer_released(id, &record.activity_id));
     // Nothing to release under another id.
     assert!(!store.release_transfer(id, &[9; 32]).unwrap());
 
     assert!(store.release_transfer(id, &record.activity_id).unwrap());
+    let released = released_copy(&record);
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![released.clone()]);
     assert!(!transfer_hold(&store, WALLET, Some(&keys))
         .unwrap()
         .is_held());
 
-    // Saved again (a recorded anchor height, a claimed re-broadcast), it stays released.
-    store.arm_redrive(id, record.clone()).unwrap();
-    assert!(store.is_transfer_released(id, &record.activity_id));
+    // Saved again as it is, it stays released.
+    store.arm_redrive(id, released.clone()).unwrap();
 
     drop(store);
     let mut store = fixtures::open_store(&path);
-    assert!(store.is_transfer_released(id, &record.activity_id));
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![released.clone()]);
     assert!(!transfer_hold(&store, WALLET, Some(&keys))
         .unwrap()
         .is_held());
 
     // The record outlives the wallet's removal, and so does the user's release of it.
     store.purge_wallet(WALLET).unwrap();
-    assert_eq!(store.pending_redrives(id).unwrap(), vec![record.clone()]);
-    assert!(store.is_transfer_released(id, &record.activity_id));
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![released]);
     assert!(!transfer_hold(&store, WALLET, Some(&keys))
         .unwrap()
         .is_held());
+}
+
+/// A build that knows no release reads the count of re-broadcasts, and its pace allows none.
+#[test]
+fn should_leave_an_older_build_nothing_to_send_of_a_released_transfer() {
+    let (mut store, path) = store_at("hold_release_older_build");
+    let id = SubwalletId::new(WALLET, 0);
+    let record = anchored_transfer(&keys_of(1, 0), keys_of(2, 0).default_address);
+    arm_spend(&mut store, id, record.clone());
+    store.release_transfer(id, &record.activity_id).unwrap();
+    drop(store);
+
+    let attempts: u32 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT attempts FROM shielded_pending_spends", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, u32::MAX);
+    let height = 1_000_000_000;
+    let allowed = rebroadcasts_allowed(record.anchor_height, height);
+    assert_eq!(claim_next_rebroadcast(u64::from(attempts), allowed), None);
 }
 
 #[tokio::test]
 async fn should_release_the_hold_of_a_spend_that_does_not_read_back_only_on_the_users_word() {
     let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
-    let (manager, wallet, payer) = bound_wallet(&coordinator).await;
-    let wallet_id = wallet.wallet_id();
-    let id = SubwalletId::new(wallet_id, 0);
+    let (_manager, wallet, payer) = bound_wallet(&coordinator).await;
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
     let paid = keys_of(2, 0).default_address;
     coordinator
         .store()
@@ -1062,15 +1110,151 @@ async fn should_release_the_hold_of_a_spend_that_does_not_read_back_only_on_the_
         "a readable transfer saved after it",
     );
 
-    // The release goes with the wallet.
-    drop(wallet);
-    manager.remove_wallet(&wallet_id).await.unwrap();
-    coordinator.unregister_wallet(wallet_id).await;
-    assert!(!coordinator
-        .store()
-        .read()
+    // Nor what stops reading back later: it was not what the user released.
+    let later = PendingRedrive {
+        activity_id: [0xEE; 32],
+        st_bytes: vec![0xCD; 96],
+        ..anchored_transfer(&payer, paid)
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .clear_redrive(id, &anchored_transfer(&payer, paid).activity_id)
+            .unwrap();
+        store.arm_redrive(id, later).unwrap();
+    }
+    assert!(
+        wallet
+            .shielded_transfer_hold(&coordinator)
+            .await
+            .unwrap()
+            .unreadable
+    );
+}
+
+/// A row that is damaged is held as unreadable until the user releases it, through a restart and
+/// a removal of its wallet, and another wallet is not held for it.
+#[test]
+fn should_keep_a_damaged_transfer_through_a_removal_until_the_user_releases_it() {
+    let (mut store, path) = store_at("hold_damaged_removal");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    arm_spend(
+        &mut store,
+        id,
+        anchored_transfer(&payer, keys_of(2, 0).default_address),
+    );
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE shielded_pending_spends SET nullifiers = x''", [])
+        .unwrap();
+    let unreadable = |store: &FileBackedShieldedStore, wallet_id| {
+        transfer_hold(store, wallet_id, None).unwrap().unreadable
+    };
+
+    let mut store = fixtures::open_store(&path);
+    assert!(unreadable(&store, WALLET));
+    assert!(!unreadable(&store, [8; 32]));
+    store.purge_wallet(WALLET).unwrap();
+    assert!(unreadable(&store, WALLET));
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert!(unreadable(&store, WALLET));
+
+    store.release_unreadable_transfers(WALLET).unwrap();
+    assert!(!unreadable(&store, WALLET));
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert!(!unreadable(&store, WALLET));
+
+    // Released, it goes with the wallet.
+    store.purge_wallet(WALLET).unwrap();
+    assert!(!store.has_unloaded_note_spends(WALLET));
+    drop(store);
+    let store = fixtures::open_store(&path);
+    assert!(!store.has_unloaded_note_spends(WALLET));
+}
+
+/// The same for a transfer whose saved context does not read back, with its note's reservation.
+#[test]
+fn should_keep_a_quarantined_transfer_and_its_reservation_through_a_removal() {
+    let (mut store, path) = store_at("hold_quarantined_removal");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let record = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    let spent = record.nullifiers[0];
+    arm_spend(&mut store, id, record.clone());
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE shielded_pending_spends SET spend_context = x'FF'",
+            [],
+        )
+        .unwrap();
+
+    let mut store = fixtures::open_store(&path);
+    store.purge_wallet(WALLET).unwrap();
+    for _ in 0..2 {
+        assert!(transfer_hold(&store, WALLET, None).unwrap().unreadable);
+        store.save_note(id, &input_note(spent)).unwrap();
+        assert!(store.get_unspent_notes(id).unwrap().is_empty());
+        drop(store);
+        store = fixtures::open_store(&path);
+    }
+
+    store.release_unreadable_transfers(WALLET).unwrap();
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert!(!transfer_hold(&store, WALLET, None).unwrap().is_held());
+    store.purge_wallet(WALLET).unwrap();
+    assert!(store.stale_pending_spends(id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_refuse_a_release_while_a_tip_is_being_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, wallet, _payer) = bound_wallet(&coordinator).await;
+    let release = async || {
+        wallet
+            .release_shielded_transfer_hold(&coordinator, 0, [1; 32], true)
+            .await
+    };
+
+    let tip = wallet.admit_shielded_tip().unwrap();
+    assert_matches!(
+        release().await,
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    drop(tip);
+    release().await.unwrap();
+}
+
+/// A pass that was already running when the user released a transfer, or when its wallet was
+/// removed, starts no further sending for the account. One that starts later may.
+#[tokio::test]
+async fn should_stop_a_running_pass_from_sending_after_a_release_or_a_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, wallet, payer) = bound_wallet(&coordinator).await;
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
+    let record = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    arm_spend(&mut *coordinator.store().write().await, id, record.clone());
+
+    let running = coordinator.store_epoch().watch();
+    assert!(running.may_send_again(&id));
+    wallet
+        .release_shielded_transfer_hold(&coordinator, 0, record.activity_id, true)
         .await
-        .unreadable_spends_released(wallet_id));
+        .unwrap();
+    assert!(!running.may_send_again(&id));
+
+    let next = coordinator.store_epoch().watch();
+    assert!(next.may_send_again(&id));
+    coordinator.unregister_wallet(id.wallet_id).await;
+    assert!(!next.may_send_again(&id));
 }
 
 #[tokio::test]

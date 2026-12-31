@@ -499,6 +499,7 @@ async fn assert_retained_after_fee_change(
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -528,6 +529,7 @@ async fn assert_retained_after_fee_change(
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1494,6 +1496,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -1510,6 +1513,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1549,6 +1553,7 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1590,6 +1595,7 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -1638,6 +1644,7 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &cancel,
     ));
     assert!(pass.as_mut().poll(&mut cx).is_pending());
@@ -1910,6 +1917,7 @@ async fn redrive_pass_after_restart(
         id,
         recorded,
         proven_height,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2081,6 +2089,7 @@ async fn should_send_nothing_once_the_anchor_is_pruned_or_the_notes_are_seen_spe
         id,
         &recorded,
         height,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2180,6 +2189,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -2387,6 +2397,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -3029,6 +3040,7 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
             id,
             &recorded,
             SPEND_ANCHOR_HEIGHT,
+            &|| true,
             &CancellationToken::new(),
         )
         .await;
@@ -3067,6 +3079,7 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &cancel,
     ));
     let mut cx = Context::from_waker(Waker::noop());
@@ -3106,6 +3119,7 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -3146,6 +3160,7 @@ async fn should_not_rebroadcast_a_transfer_whose_hold_the_user_released() {
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -3154,7 +3169,40 @@ async fn should_not_rebroadcast_a_transfer_whose_hold_the_user_released() {
     assert_eq!(sdk.mock().request_count(&request).await, 0);
     let left = store.read().await.pending_redrives(id).unwrap();
     assert_eq!(left.len(), 1);
-    assert_eq!(left[0].attempts, 0);
+    assert!(left[0].is_released());
+}
+
+/// Once the pass may send no more for the account, whether it is asked at the claim or right
+/// before a sending that was claimed, nothing leaves the wallet and the record stays.
+#[tokio::test]
+async fn should_send_nothing_once_the_pass_may_not_send_for_the_account() {
+    for allowed_answers in [0, 1] {
+        let (mut sdk, handle) = pinned_v13_sdk();
+        let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+        let id = SubwalletId::new([0x63; 32], 0);
+        let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+        store.write().await.arm_redrive(id, record).unwrap();
+        let recorded = [SPEND_ANCHOR].into_iter().collect();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+
+        redrive_pending_spends(
+            &handle,
+            &store,
+            None,
+            id,
+            &recorded,
+            SPEND_ANCHOR_HEIGHT,
+            &|| asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < allowed_answers,
+            &CancellationToken::new(),
+        )
+        .await;
+
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        assert_eq!(sdk.mock().request_count(&request).await, 0);
+        let left = store.read().await.pending_redrives(id).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].attempts as usize, allowed_answers);
+    }
 }
 
 #[tokio::test]
@@ -3185,6 +3233,7 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
@@ -3312,6 +3361,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         id,
         &recorded,
         SPEND_ANCHOR_HEIGHT,
+        &|| true,
         &CancellationToken::new(),
     )
     .await;
