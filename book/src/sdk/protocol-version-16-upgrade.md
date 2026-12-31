@@ -217,6 +217,10 @@ version 16 is active.
   differently. Now a lookup is read as its `orderBy` says, and one without an `orderBy` follows
   the page's. Check a lookup that has a `limit` and no `orderBy` under a page ordered newest
   first: the limit now keeps the documents with the highest bound values on the first page too.
+  Two combinations are refused, and need separate requests: two lookups that read the same index
+  path in opposite orders (one without an `orderBy` counts with the order it takes from the page),
+  and a lookup that reads an index below a key another sub-query returns the documents or the
+  count of.
 
 ### Fee shares
 

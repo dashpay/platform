@@ -1557,14 +1557,16 @@ fn should_walk_a_page_with_only_equalities_ascending_before_version_16() {
 }
 
 /// A proof and its verification, and the read without a proof when the types allow one: both
-/// must agree.
+/// must agree. An error is a refusal to answer: a proof that was made verifies.
 fn answer(
     drive: &crate::drive::Drive,
     query: &DriveDocumentQuery,
     pv: &PlatformVersion,
 ) -> Result<(Vec<Document>, Vec<SubQueryResult>), Error> {
     let (proof, _) = drive.query_composite_documents_with_proof(query, pv)?;
-    let (_, verified) = query.verify_composite_documents_proof(&proof, pv)?;
+    let (_, verified) = query
+        .verify_composite_documents_proof(&proof, pv)
+        .expect("a proof that was made verifies");
     match drive.query_composite_documents(query, None, None, pv) {
         Ok(materialized) => {
             let materialized = materialized.result;
@@ -1660,6 +1662,73 @@ fn should_walk_each_sub_query_its_own_way_on_every_page() {
                     assert_eq!(post_ids_of(&results[1], "postId"), liked);
                 }
             }
+        }
+    }
+}
+
+/// An unordered lookup follows the page's `orderBy` also when an equality fixes the field it
+/// names, as it does under the `in` clause of the same one value.
+#[test]
+fn should_follow_an_order_by_on_a_field_an_equality_fixes() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    for (field, value, single) in [
+        ("$id", Value::Identifier(POST_A), true),
+        ("$id", Value::Identifier(POST_A), false),
+        ("hashtag", Value::Text("dash".into()), true),
+    ] {
+        for (ascending, reposted) in [(true, POST_A), (false, POST_B)] {
+            let mut page = page_by_hashtag(&feed, "dash", Some(10));
+            page.internal_clauses = InternalClauses::extract_from_clauses(
+                vec![WhereClause {
+                    field: field.into(),
+                    operator: if single {
+                        WhereOperator::Equal
+                    } else {
+                        WhereOperator::In
+                    },
+                    value: if single {
+                        value.clone()
+                    } else {
+                        Value::Array(vec![value.clone()])
+                    },
+                }],
+                pv,
+            )
+            .expect("page clauses");
+            page.order_by.insert(field.into(), order(field, ascending));
+            // The posts owner 1 likes, A and B, and the first repost of them.
+            let query = page.with_sub_queries(vec![
+                DriveSubQuery {
+                    contract: &feed,
+                    document_type: feed.document_type_for_name("like").expect("like"),
+                    kind: SubQueryKind::Documents,
+                    where_clauses: vec![WhereClause {
+                        field: "$ownerId".into(),
+                        operator: WhereOperator::Equal,
+                        value: Value::Identifier(OWNER_1),
+                    }],
+                    order_by: vec![order("postId", true)],
+                    limit: Some(5),
+                    binding: None,
+                },
+                bound(
+                    &feed,
+                    "repost",
+                    SubQueryKind::Documents,
+                    BindingSource::SubQuery(0),
+                    "postId",
+                    "postId",
+                    Some(1),
+                ),
+            ]);
+            let (_, results) = answer(&drive, &query, pv).expect("served");
+            assert_eq!(
+                post_ids_of(&results[1], "postId"),
+                vec![reposted],
+                "{field}, single {single}, ascending {ascending}"
+            );
         }
     }
 }
@@ -1831,6 +1900,19 @@ fn should_answer_every_pair_of_sub_queries_as_each_would_be_alone() {
             None,
         ),
     ];
+    for owner in [OWNER_1, OWNER_3] {
+        let mut reposts_by = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Count,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            None,
+        );
+        reposts_by.where_clauses.push(equal("$ownerId", owner));
+        sub_queries.push(reposts_by);
+    }
     for ascending in [None, Some(true), Some(false)] {
         for (contract, type_name, source_property, field, limit, fixed) in [
             (&feed, "repost", "$id", "postId", Some(1), None),
@@ -3841,11 +3923,12 @@ fn should_fail_the_join_of_a_dropped_keyword_before_version_16() {
     assert!(query.verify_composite_documents_proof(&proof, pv).is_err());
 }
 
-/// A lookup that returns the documents at a key, and one that reads the index below that key,
-/// cannot share a proof, which holds one selection under a key. From protocol version 16 they are
-/// refused, whichever way each walks, with and without a proof. Off that key both are answered.
+/// A sub-query that returns the documents or the count at a key, and a lookup that reads the index
+/// below that key, cannot share a proof, which holds one selection under a key. From protocol
+/// version 16 they are refused, whichever way each walks, with and without a proof. Off that key
+/// both are answered.
 #[test]
-fn should_refuse_a_lookup_below_a_key_another_returns() {
+fn should_refuse_a_lookup_below_a_key_another_sub_query_returns() {
     let pv = platform_version();
     let drive = setup_drive_with_initial_state_structure(None);
     let reference = platform_value!({
@@ -3869,7 +3952,8 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
                 {
                     "name": "byPostAndOwner",
                     "properties": [{"postId": "asc"}, {"$ownerId": "asc"}],
-                    "unique": true
+                    "unique": true,
+                    "countable": "countable"
                 }
             ],
             "additionalProperties": false
@@ -3890,7 +3974,7 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
             pv,
         )
         .expect("apply contract");
-    for (id, owner) in [(POST_A, OWNER_1), (POST_B, OWNER_2)] {
+    for (id, owner, noted_by) in [(POST_A, OWNER_1, OWNER_3), (POST_B, OWNER_2, OWNER_2)] {
         let mut post = build(&contract, "post", id[0].into());
         post.set_id(id.into());
         post.set_owner_id(owner.into());
@@ -3900,7 +3984,7 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
         )]));
         insert(&drive, &contract, "post", &post);
         let mut note = build(&contract, "note", owner[0].into());
-        note.set_owner_id(owner.into());
+        note.set_owner_id(noted_by.into());
         note.set_properties(BTreeMap::from([(
             "postId".to_string(),
             Value::Identifier(id),
@@ -3924,6 +4008,22 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
     for ascending in [true, false] {
         for below_ascending in [true, false] {
             let of_the_posts = lookup("$id", "postId", ascending);
+            // The notes of owner 3 on each post: one, on post A. Owner 3 wrote no post, so the
+            // lookup below that key does not read theirs.
+            let mut counted = bound(
+                &contract,
+                "note",
+                SubQueryKind::Count,
+                BindingSource::Page,
+                "$id",
+                "postId",
+                None,
+            );
+            counted.where_clauses = vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(OWNER_3),
+            }];
             let below = |post: [u8; 32]| {
                 let mut below = lookup("$ownerId", "$ownerId", below_ascending);
                 below.where_clauses = vec![WhereClause {
@@ -3936,6 +4036,8 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
             for sub_queries in [
                 vec![of_the_posts.clone(), below(POST_B)],
                 vec![below(POST_B), of_the_posts.clone()],
+                vec![counted.clone(), below(POST_A)],
+                vec![below(POST_A), counted.clone()],
             ] {
                 let query =
                     page_by_hashtag(&contract, "dash", Some(10)).with_sub_queries(sub_queries);
@@ -3963,6 +4065,10 @@ fn should_refuse_a_lookup_below_a_key_another_returns() {
             }
             assert_eq!(post_ids_of(&results[0], "postId"), posts);
             assert!(results[1].documents().is_empty());
+            let query = page_by_hashtag(&contract, "dash", Some(10))
+                .with_sub_queries(vec![counted, below(MISSING_POST)]);
+            let (_, results) = answer(&drive, &query, pv).expect("disjoint keys are served");
+            assert_eq!(counts(&results[0]), BTreeMap::from([(POST_A, 1)]));
         }
     }
 }

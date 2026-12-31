@@ -359,26 +359,47 @@ pub(crate) struct CompositeDirections {
     lookup: bool,
     /// Whether a documents sub-query may walk in another direction than `merged`.
     sub_queries_keep_their_own: bool,
-    /// Whether a component is refused that reads below a key another one returns the
-    /// documents of ([`reads_below_a_selected_key`]).
-    refuses_reads_below_a_selected_key: bool,
+    /// Whether components are refused that one proof cannot hold in full
+    /// ([`DriveDocumentQuery::refuse_replaced_selections`]).
+    refuses_replaced_selections: bool,
 }
 
-/// Whether `deeper` reads an index below a key at which `shallower` selects documents.
-///
-/// A merged query holds one selection under a key, so one proof cannot hold both in full.
-fn reads_below_a_selected_key(
+/// The key at which `deeper`, a component based below `shallower`, passes through the index level
+/// `shallower` reads, when `shallower` selects that key.
+fn selected_key_passed_through<'q>(
     shallower: &PathQuery,
-    deeper: &PathQuery,
-    platform_version: &PlatformVersion,
-) -> Result<bool, Error> {
-    let Some([key, ..]) = deeper.path.strip_prefix(shallower.path.as_slice()) else {
-        return Ok(false);
-    };
-    let path: Vec<&[u8]> = shallower.path.iter().map(Vec::as_slice).collect();
-    Ok(shallower
-        .query_items_at_path(&path, &platform_version.drive.grove_version)?
-        .is_some_and(|selection| selection.items.iter().any(|item| item.contains(key))))
+    deeper: &'q PathQuery,
+) -> Option<&'q [u8]> {
+    let key = deeper
+        .path
+        .strip_prefix(shallower.path.as_slice())?
+        .first()?;
+    shallower
+        .query
+        .query
+        .items
+        .iter()
+        .any(|item| item.contains(key))
+        .then_some(key)
+}
+
+/// Refuses two components that read the same index path in opposite orders. A bound lookup
+/// counts with its order even when it derived a single value, which reads the same either way:
+/// whether a request is served must not depend on how many values the page holds.
+fn refuse_opposite_orders<'q>(
+    components: impl IntoIterator<Item = (&'q Vec<Vec<u8>>, bool)>,
+) -> Result<(), Error> {
+    let mut walks: BTreeMap<&Vec<Vec<u8>>, bool> = BTreeMap::new();
+    for (path, ascending) in components {
+        if *walks.entry(path).or_insert(ascending) != ascending {
+            return Err(unsupported(
+                "two sub-queries read the same index path in opposite orders, which one proof \
+                 cannot do; order both the same way, or split them into separate requests"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Merges `components` into one query rooted in `direction`, each keeping the direction its own
@@ -388,20 +409,24 @@ fn reads_below_a_selected_key(
 /// index level on its own. So the components are merged as if they all walked in `direction`,
 /// which decides the shape and the refusals, and then the level each one reads gets back the
 /// direction it is walked in. A component that only passes through that level names one key of
-/// it, which any direction serves, and two that read the same level must agree.
-///
-/// When all roots agree this is GroveDB's merge of the components as they are.
+/// it, which any direction serves, and two that read the same level agree
+/// ([`refuse_opposite_orders`]).
 fn merge_keeping_directions(
     components: Vec<&PathQuery>,
     direction: bool,
     platform_version: &PlatformVersion,
 ) -> Result<PathQuery, Error> {
-    let mut walks: BTreeMap<&[Vec<u8>], bool> = BTreeMap::new();
-    for component in &components {
-        let ascending = component.query.query.left_to_right;
-        if *walks.entry(&component.path).or_insert(ascending) != ascending {
-            return Err(opposite_orders_refusal());
-        }
+    let grove_version = &platform_version.drive.grove_version;
+    refuse_opposite_orders(
+        components
+            .iter()
+            .map(|component| (&component.path, component.query.query.left_to_right)),
+    )?;
+    if components
+        .iter()
+        .all(|component| component.query.query.left_to_right == direction)
+    {
+        return PathQuery::merge(components, grove_version).map_err(merge_error_to_shape_error);
     }
     let aligned: Vec<PathQuery> = components
         .iter()
@@ -411,26 +436,15 @@ fn merge_keeping_directions(
             aligned
         })
         .collect();
-    let mut merged = PathQuery::merge(
-        aligned.iter().collect(),
-        &platform_version.drive.grove_version,
-    )
-    .map_err(merge_error_to_shape_error)?;
-    for (path, ascending) in walks {
+    let mut merged = PathQuery::merge(aligned.iter().collect(), grove_version)
+        .map_err(merge_error_to_shape_error)?;
+    for component in components {
+        let ascending = component.query.query.left_to_right;
         if ascending != direction {
-            level_read_at(&mut merged, path)?.left_to_right = ascending;
+            level_read_at(&mut merged, &component.path)?.left_to_right = ascending;
         }
     }
     Ok(merged)
-}
-
-/// The refusal of two sub-queries that read one index level in opposite orders.
-fn opposite_orders_refusal() -> Error {
-    unsupported(
-        "two sub-queries read the same index path in opposite orders, which one proof cannot do; \
-         order both the same way, or split them into separate requests"
-            .to_string(),
-    )
 }
 
 /// The query of `merged` that selects the keys at `path`, the base path of one of its components.
@@ -1104,7 +1118,7 @@ impl<'a> DriveDocumentQuery<'a> {
         let mut components: Vec<(Vec<Vec<u8>>, Component, bool)> = Vec::new();
         let page = self.page_path_query(platform_version)?;
         let directions = self.composite_directions(&page, platform_version)?;
-        let mut walks_ascending = vec![page.query.query.left_to_right];
+        let mut walks = vec![(page.path.clone(), page.query.query.left_to_right)];
         components.push((page.path, Component::Page, page.query.query.limit.is_some()));
         for (index, sub_query) in self.sub_queries.iter().enumerate() {
             let path_query = self.sub_query_proof_path_query(
@@ -1113,7 +1127,10 @@ impl<'a> DriveDocumentQuery<'a> {
                 directions,
                 platform_version,
             )?;
-            walks_ascending.push(path_query.query.query.left_to_right);
+            walks.push((
+                path_query.path.clone(),
+                path_query.query.query.left_to_right,
+            ));
             components.push((
                 path_query.path,
                 Component::Sub(index),
@@ -1231,18 +1248,9 @@ impl<'a> DriveDocumentQuery<'a> {
         }
 
         // Lookups may share an index path, each told by its values, but only in one order.
-        // `merge_keeping_directions` checks it again on the paths of the real values: those of
-        // an indexOnly lookup can depend on how many there are.
-        for (position, (path, _, _)) in components.iter().enumerate() {
-            if components[..position].iter().zip(&walks_ascending).any(
-                |((other, _, _), ascending)| {
-                    other == path && *ascending != walks_ascending[position]
-                },
-            ) {
-                return Err(opposite_orders_refusal());
-            }
-        }
-        Ok(())
+        // `proof_path_queries` checks it again on the paths of the real values: those of an
+        // indexOnly lookup can depend on how many there are.
+        refuse_opposite_orders(walks.iter().map(|(path, ascending)| (path, *ascending)))
     }
 
     /// Extracts a binding's values from its source documents in their
@@ -1525,13 +1533,13 @@ impl<'a> DriveDocumentQuery<'a> {
                 merged,
                 lookup: merged,
                 sub_queries_keep_their_own: false,
-                refuses_reads_below_a_selected_key: false,
+                refuses_replaced_selections: false,
             }),
             1 => Ok(CompositeDirections {
                 merged,
                 lookup: self.page_order_direction(page),
                 sub_queries_keep_their_own: true,
-                refuses_reads_below_a_selected_key: true,
+                refuses_replaced_selections: true,
             }),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "DriveDocumentQuery::composite_directions".to_string(),
@@ -1541,23 +1549,36 @@ impl<'a> DriveDocumentQuery<'a> {
         }
     }
 
-    /// The direction the page's documents come in: that of its outermost level holding more
-    /// than one key. A page with equality clauses only starts at the one key of its last
-    /// equality, so its own ordering applies further down. An `in` clause orders the page even
-    /// when it names a single value: what a page's direction is must not depend on how many.
+    /// The direction the page is ordered in: that of its outermost `in` or range clause, else of
+    /// the first `orderBy` field no equality fixes (of the first one when all are fixed), else
+    /// the one the index is walked in below the equalities.
     fn page_order_direction(&self, page: &PathQuery) -> bool {
         let mut query = &page.query.query;
         let clauses = &self.internal_clauses;
-        if clauses.in_clauses.is_empty()
-            && clauses.range_clause.is_none()
-            && clauses.primary_key_in_clause.is_none()
+        if !clauses.in_clauses.is_empty()
+            || clauses.range_clause.is_some()
+            || clauses.primary_key_in_clause.is_some()
         {
-            while let ([QueryItem::Key(_)], Some(below)) = (
-                query.items.as_slice(),
-                query.default_subquery_branch.subquery.as_deref(),
-            ) {
-                query = below;
-            }
+            return query.left_to_right;
+        }
+        let fixed = |field: &str| {
+            clauses.equal_clauses.contains_key(field)
+                || (field == dpp::document::property_names::ID
+                    && clauses.primary_key_equal_clause.is_some())
+        };
+        if let Some(order) = self
+            .order_by
+            .values()
+            .find(|order| !fixed(&order.field))
+            .or_else(|| self.order_by.values().next())
+        {
+            return order.ascending;
+        }
+        while let ([QueryItem::Key(_)], Some(below)) = (
+            query.items.as_slice(),
+            query.default_subquery_branch.subquery.as_deref(),
+        ) {
+            query = below;
         }
         query.left_to_right
     }
@@ -1651,6 +1672,11 @@ impl<'a> DriveDocumentQuery<'a> {
                 self.sub_query_proof_path_query(sub_query, values, directions, platform_version)?;
             sub_path_queries.push(Some(path_query));
         }
+        refuse_opposite_orders(
+            std::iter::once(&page)
+                .chain(sub_path_queries.iter().flatten())
+                .map(|component| (&component.path, component.query.query.left_to_right)),
+        )?;
         // GroveDB cannot return a count tree and descend through that
         // same tree for another component in one merged selection. Check
         // concrete values so disjoint selections on the same index remain
@@ -1720,25 +1746,73 @@ impl<'a> DriveDocumentQuery<'a> {
                 }
             }
         }
-        if directions.refuses_reads_below_a_selected_key {
-            for shallower in &documents {
-                for deeper in std::iter::once(&page).chain(sub_path_queries.iter().flatten()) {
-                    if reads_below_a_selected_key(shallower, deeper, platform_version)? {
-                        return Err(unsupported(
-                            "a sub-query reads the index below a key another component returns \
-                             the documents of, and one proof cannot hold both; split them into \
-                             separate requests"
-                                .to_string(),
-                        ));
-                    }
-                }
-            }
+        if directions.refuses_replaced_selections {
+            self.refuse_replaced_selections(&page, &sub_path_queries, platform_version)?;
         }
         // The removal records sit under the contract's other tree, beside
         // its documents tree, so no documents or count component walks
         // through them, nor they through one
         let removal_path_queries = self.removal_path_queries(derived, directions.merged);
         Ok((page, sub_path_queries, removal_path_queries))
+    }
+
+    /// Refuses components one proof cannot hold in full.
+    ///
+    /// A merged query holds one selection under a key. Where a component selects a key and
+    /// another one is based below it, that is the deeper one's. So the documents the first
+    /// returns there cannot be held beside it, and a count only when a deeper count selects the
+    /// very same tree.
+    fn refuse_replaced_selections(
+        &self,
+        page: &PathQuery,
+        sub_path_queries: &[Option<PathQuery>],
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let mut components = vec![(page, None)];
+        for (sub_query, path_query) in self.sub_queries.iter().zip(sub_path_queries) {
+            if let Some(path_query) = path_query {
+                let counted = match sub_query.kind {
+                    SubQueryKind::Documents => None,
+                    SubQueryKind::Count => Some(
+                        path_query
+                            .terminal_keys(MAX_BOUND_VALUES, &platform_version.drive.grove_version)?
+                            .into_iter()
+                            .collect::<BTreeSet<_>>(),
+                    ),
+                };
+                components.push((path_query, counted));
+            }
+        }
+        for (shallower, counted) in &components {
+            // The trees counted below each key, by every component based there.
+            let mut kept: BTreeMap<&[u8], BTreeSet<_>> = BTreeMap::new();
+            for (deeper, counted_deeper) in &components {
+                if let Some(key) = selected_key_passed_through(shallower, deeper) {
+                    kept.entry(key)
+                        .or_default()
+                        .extend(counted_deeper.iter().flatten());
+                }
+            }
+            for (key, kept) in kept {
+                let holds_all = counted.as_ref().is_some_and(|counted| {
+                    counted
+                        .iter()
+                        .filter(|(path, last)| {
+                            path.get(shallower.path.len()).unwrap_or(last).as_slice() == key
+                        })
+                        .all(|tree| kept.contains(tree))
+                });
+                if !holds_all {
+                    return Err(unsupported(
+                        "a sub-query reads the index below a key another component returns the \
+                         documents or the count of, and one proof cannot hold both; split them \
+                         into separate requests"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether a component walks through this count terminal to a deeper
@@ -1770,8 +1844,9 @@ impl<'a> DriveDocumentQuery<'a> {
     /// covers. Components carry their budgets as per-instance caps (see
     /// [`Self::budget_as_instance_cap`]), which the merge carries along
     /// on their branches, so a page alone is proven in the very form it
-    /// would have inside a merge. Each component walks in its own direction
-    /// (see [`merge_keeping_directions`]).
+    /// would have inside a merge. From version 1 of the merge (protocol
+    /// version 16) each component walks in its own direction (see
+    /// [`merge_keeping_directions`]).
     pub fn merged_path_query(
         page: &PathQuery,
         sub_path_queries: &[Option<PathQuery>],
@@ -1781,7 +1856,26 @@ impl<'a> DriveDocumentQuery<'a> {
         let mut components: Vec<&PathQuery> = vec![page];
         components.extend(sub_path_queries.iter().flatten());
         components.extend(removal_path_queries);
-        merge_keeping_directions(components, page.query.query.left_to_right, platform_version)
+        match platform_version
+            .drive
+            .methods
+            .document
+            .query
+            .composite_sub_query_merge
+        {
+            0 => PathQuery::merge(components, &platform_version.drive.grove_version)
+                .map_err(merge_error_to_shape_error),
+            1 => merge_keeping_directions(
+                components,
+                page.query.query.left_to_right,
+                platform_version,
+            ),
+            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "DriveDocumentQuery::merged_path_query".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            })),
+        }
     }
 
     /// Decodes the proved entries of a documents component: stored
@@ -2931,11 +3025,10 @@ mod tests {
             for (second, b) in components.iter().enumerate().skip(first + 1) {
                 for (third, c) in components.iter().enumerate().skip(second + 1) {
                     let set = [a, b, c];
-                    // Refused before the merge, see `proof_path_queries`.
+                    // Refused before the merge, see `refuse_replaced_selections`.
                     if set.iter().any(|shallower| {
-                        set.iter().any(|deeper| {
-                            reads_below_a_selected_key(shallower, deeper, pv).expect("resolves")
-                        })
+                        set.iter()
+                            .any(|deeper| selected_key_passed_through(shallower, deeper).is_some())
                     }) {
                         continue;
                     }

@@ -103,8 +103,8 @@ pub struct DriveDocumentQueryMethodVersions {
     /// How the sub-queries of a composite query are merged with its page into one proof. 0:
     /// every documents sub-query walks in the direction of the page's outermost index level, and
     /// an ordering that disagrees is refused. 1: each walks as it is ordered, a lookup without an
-    /// ordering follows the page's `orderBy`, and a component that reads below a key another one
-    /// returns the documents of is refused. Prover and verifier build the merged query from it.
+    /// ordering follows the page's `orderBy`, and components one proof cannot hold in full
+    /// are refused. Prover and verifier build the merged query from it.
     pub composite_sub_query_merge: FeatureVersion,
     pub query_contested_documents: FeatureVersion,
     pub query_contested_documents_vote_state: FeatureVersion,

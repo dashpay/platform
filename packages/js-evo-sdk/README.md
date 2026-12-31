@@ -1164,9 +1164,14 @@ Each documents sub-query walks in its own order, on every page alike:
 Two combinations are refused, and need separate requests:
 
 - two lookups that read the same index path in opposite orders, for example the profiles of the authors `asc` and those of the quoted authors `desc`. An unordered lookup counts with the order it takes from the page;
-- a lookup that reads an index below a key another one returns the documents of, for example one by `postId` and one by `$ownerId` with a fixed `postId`, both on indexes that start with `postId`.
+- a lookup that reads an index below a key another sub-query returns the documents or the count of, for example one by `postId` and one by `$ownerId` with a fixed `postId`, both on indexes that start with `postId`.
 
-This holds from protocol version 16. On a network at version 14 or 15 every sub-query is held to the direction of the page's outermost index level instead, which for a page with equality clauses only is ascending, whatever its `orderBy`: a sub-query ordered the other way is refused there. An app that has to give the same answers on both leaves its lookups unordered and gives the first page a range clause too, for example `['$createdAt', '>', 0]`.
+This holds from protocol version 16. On a network at version 14 or 15 every sub-query is held to the direction of the page's outermost index level instead, and refused when it is ordered the other way. That level is ascending for a page with equality clauses only, whatever its `orderBy`, unless the page's type is `indexOnly` and ordered by the index's terminal property, which it then follows. A page with an `in` or range clause walks as that clause's field is ordered.
+
+An app that has to give the same answers on both versions:
+
+- leaves its lookups unordered, and gives the first page a range clause too, for example `['$createdAt', '>', 0]`;
+- orders a sibling as the page is ordered, and gives it a range clause on the property it is ordered by.
 
 ## Keys bound to a contract (`contractKeys`)
 

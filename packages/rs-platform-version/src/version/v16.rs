@@ -1678,8 +1678,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       the direction of the page's `orderBy`. The page is read as before. The merged query
 ///       has the same shape, with the index level each sub-query reads walked in the direction of
 ///       that sub-query. Two that read the same index path in opposite orders are refused.
-///     - A sub-query that reads the index below a key another one returns the documents of is
-///       refused: a merged query holds one selection under a key, so one proof cannot hold both
+///     - A sub-query that reads the index below a key another one returns the documents or the
+///       count of is refused, unless both count the same trees: a merged query holds one selection under a key, so one proof cannot hold both
 ///       in full.
 ///     - It changes no state and no app hash: it decides which composite queries a node answers,
 ///       which rows a limited lookup without an ordering returns, and the proof of both.
