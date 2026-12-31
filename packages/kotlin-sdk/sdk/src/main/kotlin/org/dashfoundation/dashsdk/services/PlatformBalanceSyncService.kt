@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.services
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -8,8 +9,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 
@@ -31,8 +37,8 @@ import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
  *    `loadCachedSyncState`).
  *
  * [totalPlatformBalance] / [activeAddressCount] are Room `Flow`s straight
- * off [org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao], the
- * analogue of Swift's `refreshBalanceSnapshot()` sums.
+ * off [PlatformAddressDao], over the wallets of the bound manager's network,
+ * as SwiftExampleApp's `CoreContentView.platformAddressTotals` counts them.
  *
  * This service REFLECTS the loop; it never starts/stops it (that stays on
  * [PlatformWalletManager], which wraps the Rust start/stop entry points).
@@ -69,23 +75,47 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
     val state: StateFlow<PlatformSyncState> = _state.asStateFlow()
 
     /**
-     * Total platform-credit balance across all addresses (sum of non-zero
-     * balances) — Swift's `totalPlatformBalance`. Live Room Flow. It counts the
-     * post-quantum (P2PQKH) addresses a manager stores
-     * (`storesP2pqkhAddresses`) beside the classical ones, as Rust's
+     * The network of the bound manager, whose wallets the totals count; null
+     * while none is bound.
+     */
+    private val boundNetwork = MutableStateFlow<Network?>(null)
+
+    /**
+     * Total platform-credit balance across the addresses of every wallet on
+     * the bound manager's network (sum of non-zero balances), Swift's
+     * `totalPlatformBalance`. Live Room Flow that follows a [configure] with a
+     * manager of another network; 0 while no manager is bound, because there
+     * is then no wallet to count. It counts the post-quantum (P2PQKH)
+     * addresses a manager stores (`storesP2pqkhAddresses`) beside the classical ones, as Rust's
      * `totalCredits` does; the two address families never share an address.
      * One SQL read covers both tables, so a transfer between them that one
      * persistence transaction writes is never seen half applied.
      */
     val totalPlatformBalance: Flow<Long> =
-        database.platformAddressDao().observeTotalBalanceWithPostQuantum()
+        ofBoundNetwork(whenUnbound = 0L) { observeTotalBalanceByNetwork(it) }
 
     /**
-     * Count of addresses carrying a non-zero balance — Swift's
-     * `activeAddressCount`. Counts the stored post-quantum addresses too.
+     * Count of the addresses in [totalPlatformBalance] carrying a non-zero
+     * balance, Swift's `activeAddressCount`. Counts the stored post-quantum
+     * addresses too; 0 while no manager is bound.
      */
     val activeAddressCount: Flow<Int> =
-        database.platformAddressDao().observeActiveAddressCountWithPostQuantum()
+        ofBoundNetwork(whenUnbound = 0) { observeActiveAddressCountByNetwork(it) }
+
+    /**
+     * [query] for the bound network, again for each network bound later. Only
+     * changed values: the queries read the wallet rows, which the Core sync
+     * rewrites as it advances.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> ofBoundNetwork(
+        whenUnbound: T,
+        query: PlatformAddressDao.(networkRaw: Int) -> Flow<T>,
+    ): Flow<T> = boundNetwork
+        .flatMapLatest { network ->
+            if (network == null) flowOf(whenUnbound) else database.platformAddressDao().query(network.ffiValue)
+        }
+        .distinctUntilChanged()
 
     private var manager: PlatformWalletManager? = null
     private var eventJob: Job? = null
@@ -95,16 +125,29 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
      * Bind to [manager] and start reflecting its sync loop — port of Swift
      * `configure(...)`. Loads the cached watermark for the manager's network
      * (startup snapshot), then subscribes to completion events and a
-     * liveness poll fallback. Re-configuring rebinds cleanly.
+     * liveness poll fallback. Re-configuring rebinds cleanly, and the totals
+     * move to the new manager's network.
      */
     fun configure(manager: PlatformWalletManager) {
-        reset()
+        reflect(manager.network, manager.syncEvents, manager::isPlatformAddressSyncRunning)
         this.manager = manager
+    }
+
+    /** [configure] without the manager, which needs the native library. */
+    internal fun reflect(
+        network: Network,
+        syncEvents: Flow<WalletSyncEvent>,
+        isSyncRunning: suspend () -> Boolean,
+    ) {
+        unbind()
+        // Straight to the new network: through null, a rebind to the same one
+        // would show 0 in between.
+        boundNetwork.value = network
 
         // Startup snapshot from the persisted watermark (Swift's
         // loadCachedSyncState): a prior successful pass shows as Synced.
         scope.launch {
-            val row = database.platformAddressDao().getFurthestSyncState(manager.network.ffiValue)
+            val row = database.platformAddressDao().getFurthestSyncState(network.ffiValue)
             if (row != null && row.syncHeight > 0) {
                 if (_state.value is PlatformSyncState.Idle) {
                     _state.value = PlatformSyncState.Synced(row.syncHeight, row.syncTimestamp)
@@ -114,14 +157,14 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
 
         // Reduce completion events into the sealed state.
         eventJob = scope.launch {
-            manager.syncEvents.collect { event -> reduce(event) }
+            syncEvents.collect { event -> reduce(event) }
         }
 
         // Liveness poll fallback at the manager's cadence — flips to Syncing
         // when a pass is running even if the completion event is missed.
         pollJob = scope.launch {
             while (true) {
-                val running = runCatching { manager.isPlatformAddressSyncRunning() }
+                val running = runCatching { isSyncRunning() }
                     .getOrDefault(false)
                 if (running && _state.value !is PlatformSyncState.Syncing) {
                     // Only enter Syncing from a settled state; don't clobber a
@@ -190,9 +233,14 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
     /**
      * Unbind and reset to [PlatformSyncState.Idle] — port of Swift
      * `reset()`. Cancels subscriptions but keeps the service reusable via a
-     * later [configure].
+     * later [configure]. The totals read 0 until then.
      */
     fun reset() {
+        unbind()
+        boundNetwork.value = null
+    }
+
+    private fun unbind() {
         eventJob?.cancel()
         eventJob = null
         pollJob?.cancel()

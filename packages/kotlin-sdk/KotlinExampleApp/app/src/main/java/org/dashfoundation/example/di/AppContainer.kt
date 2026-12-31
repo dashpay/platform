@@ -258,6 +258,10 @@ class AppContainer(private val context: Context) {
                     contactRequestReads.forgetAll()
                     contactRequestCoordinator.walletReplaced()
                 }
+                // Before the wallets load: the Sync tab's Platform balance is
+                // then the new network's during the load, and also when the
+                // load fails.
+                platformBalanceSyncService.configure(activatedManager)
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
                 // Rust starts every manager with streaming off: apply the
@@ -285,7 +289,6 @@ class AppContainer(private val context: Context) {
                     .first()
             },
         )
-        platformBalanceSyncService.configure(manager)
 
         // Ask Rust what became of every Max transfer stored before the last
         // process ended (← the launch reconcile in `SwiftExampleAppApp.swift`).
@@ -542,6 +545,9 @@ class AppContainer(private val context: Context) {
     private suspend fun rebindWalletScopedServices(
         manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
     ) {
+        // A manager replaced by a network switch reports no wallets when it
+        // closes. The services already belong to the one that replaced it.
+        if (walletManagerStore.activeManager.value !== manager) return
         // Mirrors iOS `PlatformWalletManager.firstWallet` — the
         // lexicographically smallest wallet id; the map keys are fixed-width
         // lowercase hex, so string order equals byte order.
