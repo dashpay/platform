@@ -451,7 +451,7 @@ mod pattern_match_fee_tests {
         assert_eq!(fees.pattern_match_credits_per_text_byte, 100);
         assert_eq!(fees.pattern_match_credits_per_step_byte, 8);
         assert_eq!(fees.pattern_match_credits_per_class_byte, 8);
-        for earlier in 1..platform_version.protocol_version {
+        for earlier in 1..16 {
             let earlier = PlatformVersion::get(earlier).expect("expected the protocol version");
             assert_eq!(
                 earlier
