@@ -38,6 +38,9 @@ import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import {
+  documentPrice,
+  documentPriceNote,
+  FREE_AT_ZERO,
   idAsBase58,
   idAsHex,
   loadedContract,
@@ -312,7 +315,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
   const [properties, setProperties] = useState('{}');
   const [recipient, setRecipient] = useState('');
   const [price, setPrice] = useState(
-    typeof document?.$price === 'number' ? String(document.$price) : '',
+    documentPrice(document) ?? '',
   );
 
   const ref = () => ({
@@ -364,16 +367,10 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
             idAsBase58(documentId),
           )
         }
+        noteOf={json => documentPriceNote(parseJson(json))}
         onSuccess={json => {
-          const fetched = parseJson(json) as
-            | Record<string, unknown>
-            | undefined;
-          if (
-            typeof fetched?.$price === 'number' ||
-            typeof fetched?.$price === 'string'
-          ) {
-            setPrice(String(fetched.$price));
-          }
+          // Emptied for a document without a price: 0 is a price, the lowest one.
+          setPrice(documentPrice(parseJson(json)) ?? '');
         }}
       />
 
@@ -510,7 +507,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
 
       <Action
         call="setDocumentPrice"
-        note="Uses managerId and walletId; the price in credits."
+        note={`Uses managerId and walletId; the price in credits. 0 does not take the document off sale: transfer it to its current owner for that. ${FREE_AT_ZERO}`}
         run={() =>
           setDocumentPrice(managerId, walletId, {
             ...ref(),
@@ -541,7 +538,7 @@ export function DocumentActionsScreen({ params }: ScreenProps) {
 
       <Action
         call="purchaseDocument"
-        note="Uses managerId and walletId; the identity above buys it for the price above."
+        note="Uses managerId and walletId; the identity above buys it for the price above. fetchDocument fills in the document's own price and leaves it empty when the document is not for sale. 0 buys a document priced at 0 for the fees alone where zeroPriceIsFree of protocolVersionInfo is true."
         run={() =>
           purchaseDocument(managerId, walletId, {
             ...ref(),

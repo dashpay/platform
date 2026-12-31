@@ -121,6 +121,9 @@ Do not build on this list. It is what is left, not a supported way to run.
    holds for a token with a direct purchase price of 0. If a document was priced at 0 to stop its
    sale, transfer it to its current owner instead, which removes the price
    ([Trading](../contract-keywords/ownership-and-trading.md#trademode)).
+   An app that sells documents asks the SDK whether the network does this yet, instead of comparing
+   versions: `ProtocolVersionInfo::zero_price_is_free()` in Rust, `zeroPriceIsFree` of the same
+   info in Swift, Kotlin and React Native. It is unset until an answer has been verified.
 4. **Make the last updates to contracts version 16 no longer lets you update.** Such a contract
    stays readable and its documents keep working, but every update of it is refused:
    - one with an index that names the same property twice;

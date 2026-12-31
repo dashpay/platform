@@ -83,6 +83,7 @@ export const cases: ForwardCase[] = [
     effectiveVersion: 11,
     maximumSupportedVersion: 12,
     newerProtocolAvailable: false,
+    zeroPriceIsFree: null,
   }),
 
   // Epochs and blocks

@@ -460,7 +460,7 @@ struct TransitionDetailView: View {
       // Also check if the document can be purchased
       // Force re-evaluation of the published property
       let canPurchase = transitionState.canPurchaseDocument
-      print("DEBUG: Document purchase form validation - canPurchase: \(canPurchase), price: \(String(describing: transitionState.documentPrice))")
+      print("DEBUG: Document purchase form validation - canPurchase: \(canPurchase), offer: \(String(describing: transitionState.documentOffer))")
       return canPurchase
     }
 
@@ -1570,13 +1570,8 @@ struct TransitionDetailView: View {
     }
 
     // Get the price that was fetched by DocumentWithPriceView
-    guard let price = transitionState.documentPrice else {
+    guard let price = transitionState.documentOffer?.purchasePrice else {
       throw SDKError.invalidParameter("Document price not available. Please enter a valid document ID to fetch its price.")
-    }
-
-    // Validate that the document is actually for sale (price > 0)
-    if price == 0 {
-      throw SDKError.invalidParameter("This document is not for sale")
     }
 
     // Use the DPPIdentity

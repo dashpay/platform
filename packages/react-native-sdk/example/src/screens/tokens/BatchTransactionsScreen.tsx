@@ -247,8 +247,9 @@ function identityLabel(kind: ItemKind): string | undefined {
 function priceLabel(kind: ItemKind): string | undefined {
   switch (kind) {
     case 'documentUpdatePrice':
+      return 'price (credits; 0: free to anyone who may buy it, from protocol version 16)';
     case 'documentPurchase':
-      return 'price (credits)';
+      return 'price (credits; 0 for a document priced at 0)';
     case 'tokenSetPrice':
       return 'price per token (credits; empty: pricing null, stops direct purchases)';
     case 'tokenDirectPurchase':

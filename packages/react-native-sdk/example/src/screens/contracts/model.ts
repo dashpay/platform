@@ -375,3 +375,36 @@ export const KNOWN_CONTRACTS: readonly { name: string; id: string }[] = [
 /** The keyword search system contract SwiftExampleApp searches (`contractKeywords`, `keyword`). */
 export const KEYWORD_SEARCH_CONTRACT =
   'BsjE6tQxG47wffZCRQCovFx5rYrAYYC3rTVRWKro27LA';
+
+/** What a price of 0 means; the same text in every example app. */
+export const FREE_AT_ZERO =
+  'At a price of 0 the document is free: from protocol version 16 anyone who may buy it can take it, paying only the fees.';
+
+/**
+ * A document's `$price` in credits, or `undefined` when it has none: a number,
+ * or a decimal string where a number would not be exact.
+ */
+export function documentPrice(document: unknown): string | undefined {
+  const price = (document as { $price?: unknown } | null | undefined)?.$price;
+  return typeof price === 'number' || typeof price === 'string'
+    ? String(price)
+    : undefined;
+}
+
+/**
+ * What a document's price means to a buyer, where the value alone could be
+ * misread: no price is not a price of 0. `null` for any other price, and for no
+ * document.
+ */
+export function documentPriceNote(document: unknown): string | null {
+  if (typeof document !== 'object' || document === null) {
+    return null;
+  }
+  const price = documentPrice(document);
+  if (price === undefined) {
+    return 'Not for sale: the document has no price.';
+  }
+  return price === '0'
+    ? `${FREE_AT_ZERO} zeroPriceIsFree of protocolVersionInfo says whether this network does.`
+    : null;
+}
