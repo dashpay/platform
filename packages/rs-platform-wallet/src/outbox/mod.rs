@@ -437,13 +437,21 @@ impl Outbox {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperationInfo>, OutboxStoreError> {
-        self.withdraw_leftovers();
         Ok(self
-            .store
             .summaries(wallet_id)?
             .iter()
             .map(|summary| PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT))
             .collect())
+    }
+
+    /// Every operation of the wallet the store holds, open or closed, oldest
+    /// first, as the store lists it.
+    pub(crate) fn summaries(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.withdraw_leftovers();
+        self.store.summaries(wallet_id)
     }
 
     /// Give up on a dispatched operation of the wallet. It is closed
@@ -622,7 +630,7 @@ impl Outbox {
 
     /// The lock a resolver of the operation `id` holds from before it reads
     /// the record until it is done with it.
-    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+    pub(crate) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
         let mut resolving = self
             .resolving
             .lock()

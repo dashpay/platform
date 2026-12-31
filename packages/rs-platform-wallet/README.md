@@ -32,14 +32,27 @@ The contracts are on the types they bind. These rules span more than one type:
   A refused registration has given its slot back, so the new one provisions a
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
+- **A registration from an asset lock settles itself.** Once its lock is proved,
+  `PlatformWallet::register_identity_with_funding` records the signed bytes
+  before it sends them. Until proved reads show the outcome, after a restart
+  too, the record stays open, and the wallet sends no other registration from an
+  asset lock (`PendingOperationInProgress`). The identity is then taken in with
+  no call from the host; resuming the lock returns it. Before the record, one
+  call at a time: from its look at the earlier registrations to its own record,
+  a new registration, a resume or an invitation taken back holds the wallet's
+  one turn (`Outbox::try_admit`). Another one is refused rather than queued, as
+  the wait for a ChainLock has no bound. Two managers over one store do not see
+  each other's turn.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
-  holds the lowest slot no stored identity, unconsumed registration lock or
-  other hold takes and Platform has no identity at, and derives the keys there.
+  holds the lowest slot no stored identity, unconsumed registration lock,
+  registration whose outcome is not known or other hold takes and Platform has
+  no identity at, and derives the keys there.
   The hold is in memory; the registration, claim or shielded-pool create at
-  that slot ends it only when nothing was sent, and a host that registers
+  that slot ends it only when it left nothing there, and a host that registers
   nothing calls `release_provisioned_identity_slot`, so the next provisioning
   takes the slot again. A host that registers at a slot it chose itself gets
-  no hold.
+  no hold, and is refused at one where a registration sent from another asset
+  lock may still register.
 - **One call finds a wallet's post-quantum addresses.** `P2pqkh` addresses
   derive from the seed alone, which the wallet does not keep, so a balance pass
   can mark one used and cannot derive the ones past it. When a wallet is

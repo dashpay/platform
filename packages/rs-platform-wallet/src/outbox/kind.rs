@@ -536,6 +536,26 @@ impl OperationKind {
         }
     }
 
+    /// The registration this is, when it is one an asset lock pays for.
+    pub(crate) fn asset_lock_identity_create(&self) -> Option<&AssetLockIdentityCreate> {
+        match self {
+            OperationKind::IdentityCreateFromAssetLock(create) => Some(create),
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::AddressFundsTransfer(_) => None,
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(_) => None,
+        }
+    }
+
+    /// The credit output of the asset lock that pays for the operation. A
+    /// closed record is found by it: closing gives up the gates.
+    pub(crate) fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        self.asset_lock_identity_create()
+            .map(|create| create.out_point)
+    }
+
     /// Whether a dispatched operation may record mutually exclusive attempts.
     /// [`PendingOperation::record_attempt`] checks the shared inputs. An
     /// address top-up spends the same address nonces in either wire form.

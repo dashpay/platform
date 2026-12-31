@@ -341,35 +341,17 @@ async fn should_build_nothing_beside_an_unfinished_lock_until_the_user_acknowled
 /// Both are let through before either has built its lock, so only the check at the build can
 /// refuse the second.
 #[tokio::test]
-async fn should_refuse_one_of_two_payments_started_at_once() {
-    for payments in [
-        [
-            Payment::Registration { slot: 0 },
-            Payment::Registration { slot: 1 },
-        ],
-        [Payment::TopUpOfHeld; 2],
-        [Payment::TopUpOfForeign; 2],
-    ] {
+async fn should_refuse_one_of_two_top_ups_started_at_once() {
+    for payment in [Payment::TopUpOfHeld, Payment::TopUpOfForeign] {
         for funding in [exact_amount, whole_account] {
             let payer = Payer::sending_to(CountingSpvChannel::accepting()).await;
-            for slot in 0..2 {
-                let reserved = payer
-                    .relaying
-                    .identity()
-                    .reserve_next_identity_slot()
-                    .await
-                    .unwrap();
-                assert_eq!(reserved.keep(), slot);
-            }
             let operations = &payer.relaying.identity().asset_locks.operations;
             let building = Arc::clone(&operations.build_persist_serial)
                 .lock_owned()
                 .await;
 
-            let mut paying: FuturesUnordered<_> = payments
-                .into_iter()
-                .map(|payment| payer.pay(payment, funding()))
-                .collect();
+            let mut paying: FuturesUnordered<_> =
+                (0..2).map(|_| payer.pay(payment, funding())).collect();
             in_time("both payments at the build", async {
                 while operations.build_serial_gate.load(Ordering::SeqCst) < 2 {
                     tokio::select! {
@@ -386,16 +368,47 @@ async fn should_refuse_one_of_two_payments_started_at_once() {
             let refused = in_time("the refusal", paying.next()).await.unwrap();
             let tracked = payer.tracked().await;
             assert_eq!(tracked.len(), 1);
-            payer.assert_refused(&refused, payments[0], &[tracked[0].out_point]);
+            payer.assert_refused(&refused, payment, &[tracked[0].out_point]);
             assert!(payer.sends() <= 1);
-            if payments[0] != payments[1] {
-                assert_eq!(
-                    payer.relaying.identity().held_identity_slots(),
-                    [tracked[0].identity_index]
-                );
-            }
         }
     }
+}
+
+/// Before the first has built its lock there is none to name, so the second is only told to wait.
+/// Its slot is given back.
+#[tokio::test]
+async fn should_refuse_a_registration_while_another_one_builds_its_lock() {
+    let payer = Payer::sending_to(CountingSpvChannel::accepting()).await;
+    let identity = payer.relaying.identity();
+    for slot in 0..2 {
+        let reserved = identity.reserve_next_identity_slot().await.unwrap();
+        assert_eq!(reserved.keep(), slot);
+    }
+    let operations = &identity.asset_locks.operations;
+    let building = Arc::clone(&operations.build_persist_serial)
+        .lock_owned()
+        .await;
+    let mut first = std::pin::pin!(payer.pay(Payment::Registration { slot: 0 }, exact_amount()));
+    in_time("the first at the build", async {
+        while operations.build_serial_gate.load(Ordering::SeqCst) < 1 {
+            tokio::select! {
+                biased;
+                ended = &mut first => panic!("ended before the build: {ended}"),
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+        }
+    })
+    .await;
+
+    let second = Payment::Registration { slot: 1 };
+    let refused = in_time("the refusal", payer.pay(second, exact_amount())).await;
+
+    assert_matches!(&refused, PlatformWalletError::InvalidParameter(reason)
+        if reason.contains("is being prepared"));
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(identity.held_identity_slots(), [0]);
+    assert!(payer.tracked().await.is_empty());
+    drop(building);
 }
 
 /// Whether the earlier lock can still be resumed or not: the slot is not its own.

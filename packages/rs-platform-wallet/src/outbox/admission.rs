@@ -45,8 +45,9 @@ impl Turns {
     }
 }
 
-/// The right to look at the earlier operations of a request and to record its own. Another call
-/// for the same request of the wallet waits until this one is used up or dropped.
+/// The right to look at the earlier operations of a request and to record its own. Until this one
+/// is used up or dropped, another call for the same request of the wallet waits
+/// ([`Outbox::admit`]) or is not admitted ([`Outbox::try_admit`]).
 ///
 /// Only [`Outbox::reserve_admitted`] uses it up, once the operation is recorded: a step that is
 /// given one cannot record without it, nor let the next call look before the record exists.
@@ -95,12 +96,7 @@ impl Outbox {
         // Counted before the open ones are read, so that one recorded in between is in both and
         // not in neither.
         let recorded_before = turn.recorded().len();
-        let mut earlier: Vec<OperationId> = self
-            .open_operations(wallet_id)?
-            .into_iter()
-            .filter(|record| record.intent_key == intent_key)
-            .map(|record| record.id)
-            .collect();
+        let mut earlier = self.open_operations_of(wallet_id, &intent_key)?;
         let held = Arc::clone(&turn.lock).lock_owned().await;
         for id in turn.recorded().iter().skip(recorded_before) {
             if !earlier.contains(id) {
@@ -114,6 +110,43 @@ impl Outbox {
             turn,
             _held: held,
         })
+    }
+
+    /// [`Self::admit`] for a call that does not wait: `None` while another one holds the turn.
+    ///
+    /// For a request whose turn is held for as long as the network takes: a registration waits
+    /// for the ChainLock of the lock that pays for it.
+    pub(crate) fn try_admit(
+        &self,
+        wallet_id: WalletId,
+        intent_key: IntentKey,
+    ) -> Result<Option<Admission>, OutboxStoreError> {
+        let turn = self.turns.of(wallet_id, &intent_key);
+        let Ok(held) = Arc::clone(&turn.lock).try_lock_owned() else {
+            return Ok(None);
+        };
+        // Read under the turn, so no call that takes one records an operation in between.
+        let earlier = self.open_operations_of(wallet_id, &intent_key)?;
+        Ok(Some(Admission {
+            wallet_id,
+            intent_key,
+            earlier,
+            turn,
+            _held: held,
+        }))
+    }
+
+    fn open_operations_of(
+        &self,
+        wallet_id: WalletId,
+        intent_key: &IntentKey,
+    ) -> Result<Vec<OperationId>, OutboxStoreError> {
+        Ok(self
+            .open_operations(wallet_id)?
+            .into_iter()
+            .filter(|record| record.intent_key == *intent_key)
+            .map(|record| record.id)
+            .collect())
     }
 
     /// [`Self::reserve`] for the request `admission` was given for. The next call for it is let
