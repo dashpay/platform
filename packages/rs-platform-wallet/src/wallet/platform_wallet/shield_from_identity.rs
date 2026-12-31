@@ -96,9 +96,13 @@ impl PlatformWallet {
     /// A shield succeeds once it is proved executed, by the receipt of its result wait or by
     /// proved reads. The evidence
     /// ([`WriteStep::ShieldFromIdentity`](crate::WriteStep::ShieldFromIdentity)) is what that wait
-    /// established when it returned a verified result, and
-    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it returned
-    /// none.
+    /// established when it returned a verified result. When it returned none, the step names
+    /// what the proved reads showed:
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) where a proved
+    /// block holds the shield's own transition with result code 0, and
+    /// [`AbsentWait::EffectProvedByLaterRead`](crate::AbsentWait::EffectProvedByLaterRead)
+    /// where only its effect was read: the nonce it signed is used and the pool records the
+    /// nullifiers of its bundle as spent.
     pub async fn shielded_shield_from_identity<S, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,

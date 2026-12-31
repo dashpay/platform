@@ -316,8 +316,10 @@ impl PlatformAddressWallet {
     /// changed comes with what its wait established
     /// ([`WriteStep::AddressFundsTransfer`](crate::write_evidence::WriteStep)), or with
     /// [`AbsentWait::ProvedByLaterRead`](crate::write_evidence::AbsentWait) and no change when
-    /// that wait returned no verified result: the balances are then in the wallet's state, or are
-    /// written there later, and the pending operation stays open until they are.
+    /// that wait returned no verified result: only a proved block that holds the transfer's own
+    /// transition, with result code 0, shows it executed, so the read pins this call's
+    /// transition. The balances are then in the wallet's state, or are written there later, and
+    /// the pending operation stays open until they are.
     pub async fn transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,

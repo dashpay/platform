@@ -29,7 +29,7 @@ use crate::outbox::crash_point::Stage;
 #[cfg(feature = "shielded")]
 use crate::outbox::kind::IdentityShield;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
-use crate::outbox::record::{IntentKey, OperationId};
+use crate::outbox::record::{IntentKey, LandedBy, OperationId};
 use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
 use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
@@ -255,13 +255,18 @@ pub(crate) enum SpendAnswer {
 
 impl SpendAnswer {
     /// The evidence a spend proved executed hands back: what its result wait established when it
-    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
-    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
-    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+    /// returned a verified result, and the reason there is none when it returned none (the wait
+    /// failed, or the node that refused the transition on arrival was not waited on).
+    ///
+    /// `by` is what showed that the spend executed, as its pending operation records it, and
+    /// the reason follows it ([`AbsentWait::of_sent_and_landed`]): a proved block that holds
+    /// the spend's own transition gives [`AbsentWait::ProvedByLaterRead`], its effect
+    /// recognised in proved state gives [`AbsentWait::EffectProvedByLaterRead`].
+    pub(crate) fn into_evidence(self, step: WriteStep, by: LandedBy) -> WriteEvidence {
         match self {
             SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
             SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
-                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+                WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(by))
             }
         }
     }

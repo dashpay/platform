@@ -1351,7 +1351,7 @@ impl PlatformWallet {
     /// ([`WriteStep::IdentityCreateFromShieldedPool`](crate::WriteStep::IdentityCreateFromShieldedPool)).
     /// When that wait returned no result and proved reads then found an identity at the id the
     /// create derives holding every submitted key, the step carries
-    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) and no wait.
+    /// [`AbsentWait::EffectProvedByLaterRead`](crate::AbsentWait::EffectProvedByLaterRead) and no wait.
     /// Those reads show that such an identity exists, not which transition created it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(

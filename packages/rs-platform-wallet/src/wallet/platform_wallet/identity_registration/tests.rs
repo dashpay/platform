@@ -577,8 +577,12 @@ async fn should_return_the_identity_once_it_is_proved_and_store_it_with_its_used
 
     assert_eq!(registered.value.identity.id(), fixture.identity_id());
     assert_eq!(registered.value.identity_index, SLOT);
-    // The mock answers no result wait: reads made after it proved the registration.
-    assert_eq!(registered.evidence, no_wait(AbsentWait::ProvedByLaterRead));
+    // The mock answers no result wait, and no block is found to hold the registration: the
+    // read that proved it is of its effect, the identity at the lock's id with a signed key.
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EffectProvedByLaterRead)
+    );
     assert_eq!(
         fixture.identity_at_the_slot().await,
         Some(fixture.identity_id())
@@ -2236,8 +2240,9 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
             result,
             wait: full_wait(()),
         }));
+        // A wait that returned a result is the evidence, whatever showed the landing.
         assert_eq!(
-            proved_by_the_wait(&sdk, waited).await,
+            proved_by_the_wait(&sdk, waited, LandedBy::Handler).await,
             (
                 Some(identity.clone()),
                 WriteEvidence::waited(WriteStep::IdentityCreate, full_wait(()))
@@ -2245,14 +2250,22 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
         );
     }
 
-    for answer in [
-        SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
-        SpendAnswer::Waited(Err(refusal_of_the_wait())),
+    // Without one, the step names what showed the registration executed: a proved block
+    // that holds the registration itself, or only its effect in proved state.
+    for (by, reason) in [
+        (LandedBy::Hash, AbsentWait::ProvedByLaterRead),
+        (LandedBy::Handler, AbsentWait::EffectProvedByLaterRead),
     ] {
-        assert_eq!(
-            proved_by_the_wait(&sdk, answer).await,
-            (None, no_wait(AbsentWait::ProvedByLaterRead))
-        );
+        for answer in [
+            SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
+            SpendAnswer::Waited(Err(refusal_of_the_wait())),
+        ] {
+            assert_eq!(
+                proved_by_the_wait(&sdk, answer, by).await,
+                (None, no_wait(reason)),
+                "{by:?}"
+            );
+        }
     }
 }
 
