@@ -90,6 +90,17 @@ class DocumentPriceOfferTest {
     }
 
     @Test
+    fun `should never show a small price as 0`() {
+        showPurchase()
+        for (credits in listOf(1L, 100L, 999_999L)) {
+            offer = DocumentPriceOffer.of(credits, zeroPriceIsFree = true)
+            assertEquals("$credits credits", offer!!.priceText)
+            button().assertIsEnabled().assertTextEquals("Purchase for $credits credits")
+        }
+        assertEquals("0.00001 DASH", DocumentPriceOffer.of(1_000_000, zeroPriceIsFree = true).priceText)
+    }
+
+    @Test
     fun `should keep the button off without a document, a trade mode or what a submit needs`() {
         showPurchase()
         button().assertIsNotEnabled()

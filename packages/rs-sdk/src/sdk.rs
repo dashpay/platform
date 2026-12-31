@@ -97,12 +97,17 @@ impl ProtocolVersionInfo {
     /// Whether the network carries out a purchase at a price of 0: what is priced at 0, a
     /// document or a token, is then free to anyone who may buy it, for the fees alone.
     ///
+    /// `Some(false)` is no proof that every such purchase fails: below protocol version 16 one
+    /// goes through where the buyer owes a purchase action fee, which merges with the price.
+    ///
     /// Judged by the verified version, not by the one this SDK builds with: the network
     /// decides what becomes of a purchase, and an SDK pinned below it can still send one.
     /// A version newer than this build knows carries it out. `None` before any verified
     /// answer, so not knowing never reads as either answer.
     pub fn zero_price_is_free(&self) -> Option<bool> {
-        self.verified_version.map(|version| {
+        // The SDK never reports 0 as verified; a caller that builds this itself could
+        let verified = self.verified_version.filter(|version| *version != 0);
+        verified.map(|version| {
             // Generation 0 fails to estimate the removal of 0 credits from the buyer, so the
             // purchase ends in an internal error (protocol version 16, note 60).
             PlatformVersion::get(version).map_or(true, |platform_version| {
@@ -3199,6 +3204,7 @@ pub(crate) mod test {
         assert_eq!(free(Some(15), 16), Some(false), "the network decides");
         assert_eq!(free(Some(16), 15), Some(true), "the network decides");
         assert_eq!(free(Some(latest + 1), latest), Some(true), "a newer one");
+        assert_eq!(free(Some(0), latest), None, "no version at all");
     }
 
     #[test]

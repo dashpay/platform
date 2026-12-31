@@ -51,8 +51,8 @@ enum DocumentPriceOffer: Equatable {
         case .notForSale:
             return "This document is not currently for sale."
         case .zeroNotOffered(known: true):
-            return "This document is priced at 0, and the network's protocol version cannot "
-                + "carry out a purchase at 0 yet."
+            return "This document is priced at 0. Before protocol version 16 the network usually "
+                + "cannot carry out such a purchase, so it is not offered."
         case .zeroNotOffered(known: false):
             return "This document is priced at 0, and it is not known yet whether the network "
                 + "carries out a purchase at 0. Look the document up again."

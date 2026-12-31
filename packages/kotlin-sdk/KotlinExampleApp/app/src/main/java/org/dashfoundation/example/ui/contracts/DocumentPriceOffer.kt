@@ -45,7 +45,7 @@ internal sealed interface DocumentPriceOffer {
             NotForSale -> "Not for sale"
             Free -> "Free, only the fees are paid"
             is ZeroNotOffered -> "0 credits"
-            is Priced -> formatCredits(credits)
+            is Priced -> formatPrice(credits)
         }
 
     /** Why no purchase is offered, or null when one is. */
@@ -53,8 +53,8 @@ internal sealed interface DocumentPriceOffer {
         get() = when (this) {
             NotForSale -> "This document is not currently for sale."
             is ZeroNotOffered -> if (known) {
-                "This document is priced at 0, and the network's protocol version cannot " +
-                    "carry out a purchase at 0 yet."
+                "This document is priced at 0. Before protocol version 16 the network usually " +
+                    "cannot carry out such a purchase, so it is not offered."
             } else {
                 "This document is priced at 0, and it is not known yet whether the network " +
                     "carries out a purchase at 0. Look the document up again."
@@ -66,7 +66,7 @@ internal sealed interface DocumentPriceOffer {
     val purchaseTitle: String
         get() = when (this) {
             Free -> "Purchase for Free (only the fees)"
-            is Priced -> "Purchase for ${formatCredits(credits)}"
+            is Priced -> "Purchase for ${formatPrice(credits)}"
             NotForSale, is ZeroNotOffered -> "Purchase"
         }
 
@@ -82,6 +82,10 @@ internal sealed interface DocumentPriceOffer {
             zeroPriceIsFree == true -> Free
             else -> ZeroNotOffered(known = zeroPriceIsFree != null)
         }
+
+        /** In credits below 0.00001 DASH, which [formatCredits] would round, down to 0 DASH. */
+        private fun formatPrice(credits: Long): String =
+            if (credits < 1_000_000) "$credits credits" else formatCredits(credits)
     }
 }
 
