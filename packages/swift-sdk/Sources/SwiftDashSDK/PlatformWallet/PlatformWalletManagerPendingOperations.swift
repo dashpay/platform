@@ -68,9 +68,9 @@ public enum PendingOperationKind: Sendable, Equatable {
     case identityTopUpFromAddresses(identityId: Data)
     /// A withdrawal of an identity's credits to a Core address.
     case identityCreditWithdrawal(identityId: Data)
-    /// A transfer of the credits of the identity `identityId` to another
-    /// identity.
-    case identityCreditTransfer(identityId: Data)
+    /// A transfer of the credits of the identity `identityId` to the
+    /// identity `recipientId`.
+    case identityCreditTransfer(identityId: Data, recipientId: Data)
     /// A transfer of the credits of the identity `identityId` to Platform
     /// addresses.
     case identityCreditTransferToAddresses(identityId: Data)
@@ -139,7 +139,8 @@ extension PendingOperation {
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER:
             kind = .identityCreditTransfer(
-                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })
+                identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) },
+                recipientId: withUnsafeBytes(of: ffi.counterparty_id) { Data($0) })
         case PENDING_OPERATION_KIND_FFI_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES:
             kind = .identityCreditTransferToAddresses(
                 identityId: withUnsafeBytes(of: ffi.identity_id) { Data($0) })

@@ -293,21 +293,12 @@ mod tests {
             id: [id; 16],
             wallet_id: [1; 32],
             kind: PendingOperationKindFFI::IdentityTopUpFromAddresses,
-            kind_tag: 0,
             identity_id: [2; 32],
             status: PendingOperationStatusFFI::Dispatched,
-            height: 0,
-            error_code: 0,
             is_open: true,
-            outcome_applied: false,
-            is_stalled: false,
-            can_abandon: false,
-            created_at: 0,
-            has_last_attempt_at: false,
-            last_attempt_at: 0,
-            has_closed_at: false,
-            closed_at: 0,
-            rebroadcasts: 0,
+            // A field of the row that the BLOB does not carry needs no line
+            // here.
+            ..Default::default()
         }
     }
 
