@@ -42,7 +42,7 @@ final class IdentityTopUpAccountRowTests: XCTestCase {
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
 
         handler.beginChangeset(walletId: walletId)
-        withUnsafeBytes(of: UInt8(5)) { xpub in
+        try withUnsafeBytes(of: UInt8(5)) { xpub in
             var spec = AccountSpecFFI()
             spec.type_tag = sent.registration.typeTag
             spec.standard_tag = sent.registration.standardTag
@@ -51,7 +51,7 @@ final class IdentityTopUpAccountRowTests: XCTestCase {
             spec.key_class = sent.registration.keyClass
             spec.account_xpub_bytes = xpub.bindMemory(to: UInt8.self).baseAddress
             spec.account_xpub_bytes_len = 1
-            handler.persistAccount(walletId: walletId, spec: spec)
+            try handler.persistAccount(walletId: walletId, spec: spec)
         }
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
         XCTAssertEqual(try storedAccounts(container).map(\.externalHighestUsed), [-1])
