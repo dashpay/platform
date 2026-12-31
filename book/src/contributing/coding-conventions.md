@@ -707,12 +707,13 @@ screen. Calls bridged before this rule may have no `caller` yet. Their callers
 are filled in over time.
 
 No example app screen runs such a bridge, so automatic checks hold it to its
-Rust side.
-Swift calls the C header that cbindgen writes, so the Swift SDK build fails on
-a wrong signature. JNI binds an export by its name only when the app runs, so
-on Android a mismatch builds without error. There, the binding check in
-`rs-unified-sdk-jni` compares every Kotlin `external fun` with the Rust export
-of that name.
+Rust side where those checks exist. Swift calls the C header that cbindgen
+writes, so the Swift SDK build fails on a wrong signature. JNI binds an export
+by its name only when the app runs, so on Android a mismatch builds without
+error. Today, the binding check in `rs-unified-sdk-jni` holds every Kotlin
+`external fun` to its frozen `kotlin_abi.txt` entry (a changed descriptor under
+an existing name fails and requires a rename); it does not yet compare every
+Kotlin declaration with the Rust export of that name.
 
 ### Native bindings are our own, never UniFFI's
 
