@@ -99,7 +99,10 @@ pub struct CompositeSubQuery {
     /// The FIXED clauses — everything but the derived `IN`, which must
     /// not be named here.
     pub where_clauses: Vec<WhereClause>,
-    /// Ordering (documents only). Every component of the merged proof
+    /// Ordering (documents only). From protocol version 16 the sub-query
+    /// walks as it is ordered, and a bound field missing from here is
+    /// appended in the direction of the page's own ordering, by the node and
+    /// the verifier alike. Before it, every component of the merged proof
     /// walks in the page's direction: a bound field missing from here is
     /// appended in that direction by the node and the verifier alike, and
     /// an ordering that disagrees with the page's direction is refused
