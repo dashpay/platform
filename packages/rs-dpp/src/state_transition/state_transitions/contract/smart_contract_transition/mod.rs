@@ -91,9 +91,12 @@ impl StateTransitionFieldTypes for SmartContractTransition {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::fee::Credits;
     use crate::identity::{Purpose, SecurityLevel};
     use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
-    use crate::smart_contract::action::{ContractDeposit, ContractMethodCall};
+    use crate::smart_contract::action::{
+        ContractCodeUpload, ContractDeployment, ContractDeposit, ContractMethodCall,
+    };
     use crate::smart_contract::asset::{ContractAmount, ContractAsset};
     use crate::state_transition::smart_contract_transition::accessors::SmartContractTransitionAccessorsV0;
     use crate::state_transition::{
@@ -102,6 +105,7 @@ mod test {
         StateTransitionSingleSigned, StateTransitionType,
     };
     use crate::version::PlatformVersion;
+    use dashvm_abi::manifest::{Manifest, ManifestV0, Policy};
     use platform_value::{BinaryData, Identifier};
 
     fn call(deposits: Vec<ContractAmount>) -> SmartContractAction {
@@ -190,36 +194,82 @@ mod test {
         );
     }
 
-    #[test]
-    fn should_need_the_declared_fee_and_the_deposits_in_the_balance() {
-        let platform_version = PlatformVersion::latest();
-        let floor = platform_version
-            .fee_version
-            .state_transition_min_fees
-            .credit_transfer;
-        let affords = |action, balance| {
-            transition(action)
-                .validate_estimated_fee(balance, platform_version)
+    /// The credits the balance must hold for `action`, found where the check changes its mind.
+    fn assert_needed(action: SmartContractAction, needed: Credits) {
+        let affords = |balance| {
+            transition(action.clone())
+                .validate_estimated_fee(balance, PlatformVersion::latest())
                 .expect("should validate")
                 .is_valid()
         };
-        // What a call may cost includes the least any transition costs.
-        for max_fee in [floor / 2, 2 * floor] {
+        assert!(affords(needed), "{needed} for {action:?}");
+        assert!(!affords(needed - 1), "{needed} for {action:?}");
+    }
+
+    /// `fee` with the fee increase of [`transition`], which is 2 percent.
+    fn raised(fee: Credits) -> Credits {
+        fee + fee * 2 / 100
+    }
+
+    fn floor() -> Credits {
+        PlatformVersion::latest()
+            .fee_version
+            .state_transition_min_fees
+            .credit_transfer
+    }
+
+    #[test]
+    fn should_need_the_declared_fee_and_the_deposits_in_the_balance() {
+        // What a call may cost includes the least any transition costs, and its fee increase.
+        for max_fee in [floor() / 2, 2 * floor()] {
             let mut action = call(vec![CREDITS]);
             if let SmartContractAction::Call(call) = &mut action {
                 call.max_fee = max_fee;
             }
-            let needed = floor.max(max_fee) + CREDITS.amount;
-            assert!(affords(action.clone(), needed));
-            assert!(!affords(action, needed - 1));
+            assert_needed(action, raised(floor()).max(max_fee) + CREDITS.amount);
         }
 
         let deposit = SmartContractAction::Deposit(ContractDeposit {
             bucket: "main".to_string(),
             amounts: vec![CREDITS],
         });
-        assert!(affords(deposit.clone(), floor + CREDITS.amount));
-        assert!(!affords(deposit, floor + CREDITS.amount - 1));
+        assert_needed(deposit, raised(floor()) + CREDITS.amount);
+    }
+
+    #[test]
+    fn should_raise_the_check_of_code_and_not_the_poll_by_the_fee_increase() {
+        let platform_version = PlatformVersion::latest();
+        let modules = vec![BinaryData::new(vec![0; 1_000])];
+        let least = |action: &SmartContractAction| {
+            action
+                .minimum_fee(platform_version)
+                .expect("should have a price")
+        };
+
+        let store = SmartContractAction::StoreCode(ContractCodeUpload {
+            modules: modules.clone(),
+        });
+        assert!(least(&store) > 0);
+        assert_eq!(store.fixed_fee(platform_version), 0);
+        let needed = raised(floor() + least(&store));
+        assert_needed(store, needed);
+
+        let deploy = SmartContractAction::Deploy(ContractDeployment {
+            manifest: Manifest::V0(ManifestV0 {
+                abi_version: 1,
+                modules: vec![],
+                methods: vec![],
+                predicates: vec![],
+                capabilities: vec![],
+                policy: Policy::default(),
+            }),
+            modules,
+        });
+        let poll = platform_version.fee_version.smart_contract.version_poll_fee;
+        assert_eq!(deploy.fixed_fee(platform_version), poll);
+        let checked = least(&deploy) - poll;
+        assert!(checked > 0);
+        assert_needed(deploy, raised(floor() + checked) + poll);
     }
 }
 
