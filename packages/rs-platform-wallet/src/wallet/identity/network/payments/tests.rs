@@ -3,7 +3,7 @@
 use crate::{
     test_support::{
         prelude::*, GatedPersister, NoopTestEventHandler as NoopEventHandler,
-        RecordingPersister as SharedRecordingPersister, WalletSigner,
+        RecordingPersister as SharedRecordingPersister, UnansweredBroadcaster, WalletSigner,
     },
     wallet::identity::{
         crypto::dip14::{derive_contact_xpub, ContactXpubData},
@@ -9483,6 +9483,44 @@ async fn should_return_inputs_and_address_when_a_prepared_payment_is_rejected() 
         rejected_output
     );
     iw.dashpay().send_prepared_payment(retry).await.unwrap();
+}
+
+/// Both ways to pay a contact give the coins and the address back once another transaction won.
+#[tokio::test]
+async fn should_return_inputs_and_address_of_a_superseded_payment() {
+    let winner = dashcore::Txid::from_byte_array([0xee; 32]);
+    for prepared in [false, true] {
+        let sender = FundedSender::new(0xD4).await;
+        let broadcaster = UnansweredBroadcaster::default();
+        broadcaster.sweep_meanwhile(sender.wallet.core().generation(), winner);
+        let iw = with_identity_broadcaster(sender.wallet.identity(), broadcaster);
+
+        let sent = if prepared {
+            let payment = sender.prepare(&iw.core, 100_000).await.unwrap();
+            iw.dashpay().send_prepared_payment(payment).await.map(drop)
+        } else {
+            let (owner, contact) = (&sender.owner_id, &sender.contact_id);
+            iw.dashpay()
+                .send_payment(
+                    owner,
+                    contact,
+                    100_000,
+                    None,
+                    &sender.signer,
+                    &sender.provider,
+                )
+                .await
+                .map(drop)
+        };
+
+        assert_matches!(
+            sent,
+            Err(PlatformWalletError::TransactionSuperseded { by, .. }) if by == winner
+        );
+        assert!(sender.used_indices().await.is_empty());
+        let next = sender.prepare(&iw.core, 100_000).await.unwrap();
+        iw.dashpay().abandon_prepared_payment(next).await;
+    }
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 197;
+const VARIANT_COUNT: usize = 198;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -223,6 +223,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::UnfinishedAssetLocks { .. } => 194,
         E::EarlierOperationUnattributed { .. } => 195,
         E::UnfinishedAssetLockNotNamed(_) => 196,
+        E::TransactionSuperseded { .. } => 197,
     }
 }
 
@@ -384,6 +385,13 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::AssetLockTransaction(s()), MaybeSent),
         (E::TransactionBroadcast(s()), NotSent),
+        (
+            E::TransactionSuperseded {
+                txid: dashcore::Txid::from_byte_array([3; 32]),
+                by: dashcore::Txid::from_byte_array([4; 32]),
+            },
+            NotSent,
+        ),
         (E::TransactionBroadcastUnconfirmed(s()), MaybeSent),
         (E::StaleReservation, NotSent),
         (E::TransactionBuild(s()), NotSent),

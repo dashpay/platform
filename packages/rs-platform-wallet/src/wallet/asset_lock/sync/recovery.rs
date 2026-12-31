@@ -20,6 +20,7 @@ use super::super::orchestration::verified_network_version;
 use crate::changeset::{AssetLockChangeSet, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::mark_funding_addresses_paid_by;
+use crate::wallet::core::WatchedSend;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
@@ -43,6 +44,8 @@ struct PendingDispatch<'a> {
     conflict: bool,
     proof: Option<AssetLockProof>,
     shield_amount_and_minimum: Option<(u64, Option<u64>)>,
+    /// From the read of the row on: a load or an earlier send already recorded the transaction.
+    watched: WatchedSend,
 }
 
 /// What a resume and its caller tell each other about the send.
@@ -600,7 +603,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// `timeout` the caller chose and [`PlatformWalletError::TransactionBroadcastUnconfirmed`] for
     /// `None`.
     ///
-    /// An apparent input conflict can shorten the wait, never veto the attempt. Restored records
+    /// An input that an InstantSend-locked transaction already spent ends the attempt with
+    /// [`PlatformWalletError::TransactionSuperseded`]: the lock can never confirm, and its row is
+    /// removed.
+    ///
+    /// Any other input conflict can shorten the wait, never veto the attempt. Restored records
     /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
     /// provisional conflict; a recoverable proof wins, and finality without a proof suppresses the
     /// conflict but leaves submission unconfirmed. If a `Broadcast` retry missed readiness and
@@ -758,6 +765,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })
     }
 
+    /// Remove the locks of `txid`, a transaction that lost an input to an InstantSend-locked one.
+    ///
+    /// The sweep is not enough: it names only transactions the wallet recorded, and one that had
+    /// already lost when it was loaded never is. Its row would stand against every new registration
+    /// or top-up. A lock that has a proof meanwhile stays.
+    async fn remove_superseded_locks(&self, txid: &Txid) {
+        let mut removal = AssetLockChangeSet::default();
+        if let Ok(mut info) = self.core.write_info().await {
+            info.tracked_asset_locks.retain(|out_point, lock| {
+                let lost = out_point.txid == *txid && needs_a_proof(lock);
+                if lost {
+                    removal.removed.insert(*out_point);
+                }
+                !lost
+            });
+        }
+        self.queue_asset_lock_changeset(removal);
+    }
+
     async fn resume_asset_lock_attempt(
         &self,
         out_point: &OutPoint,
@@ -781,6 +807,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             built,
             conflict,
             shield_amount_and_minimum,
+            watched,
             ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
@@ -804,10 +831,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if built {
                 claim.preserve_on_drop();
             }
-            let delivery = self.core.broadcaster.broadcast(&transaction).await;
-            send.handed_over = !matches!(delivery, Err(BroadcastError::Rejected { .. }));
+            let delivery = self.core.send(&transaction).await;
+            send.handed_over = !delivery.as_ref().is_err_and(BroadcastError::frees_inputs);
+            // No proof can come any more. The guard stays until the row is gone: a wallet removed
+            // in between would leave it stored.
+            if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
+                claim.release_on_drop();
+                self.remove_superseded_locks(&transaction.txid()).await;
+                return Err(lost.into());
+            }
             (timeout, ready, delivery)
         };
+        drop(watched);
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
@@ -865,6 +900,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     (true, Err(BroadcastError::MaybeSent { reason })) => format!(
                         "asset lock {out_point} was re-broadcast with an unknown outcome and no \
                          InstantSend/ChainLock proof arrived within {limit:?}: {reason}"),
+                    (true, Err(lost @ BroadcastError::Superseded { .. })) => return Err(lost.into()),
                     (true, Ok(_)) => format!("asset lock {out_point} was re-broadcast but no \
                         InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
                 };
@@ -946,6 +982,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
                         proof: lock.proof.clone(),
+                        watched: info.generation.sends_in_flight().watch(&lock.transaction),
                         shield_amount_and_minimum: (lock.funding_type
                             == AssetLockFundingType::AssetLockShieldedAddressTopUp
                             || lock.shielded_recipient.is_some())
