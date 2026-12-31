@@ -170,8 +170,10 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
-            // A registration paid by an asset lock has no value of its own here yet.
+            // A registration paid by an asset lock and a shield from Platform addresses have no
+            // value of their own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
+            | PendingOperationKind::ShieldFromAddresses { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -581,18 +583,19 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+    fn should_carry_a_kind_with_no_value_of_its_own_as_unknown_with_its_tag() {
         let registration = PendingOperationKind::IdentityCreateFromAssetLock {
             identity_id: Identifier::from([8; 32]),
         };
+        let shield = PendingOperationKind::ShieldFromAddresses { account_index: 2 };
+        for (kind, tag) in [(registration, 3), (shield, 21)] {
+            let row = PendingOperationFFI::from(&info(kind, PendingOperationStatus::Dispatched));
 
-        let row =
-            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
-
-        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-        assert_eq!(row.kind_tag, 3);
-        assert_eq!(row.identity_id, [0; 32]);
-        assert!(row.can_abandon);
+            assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+            assert_eq!(row.kind_tag, tag);
+            assert_eq!(row.identity_id, [0; 32]);
+            assert!(row.can_abandon);
+        }
     }
 
     #[test]

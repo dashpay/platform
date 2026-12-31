@@ -46,6 +46,10 @@ pub enum OperationKind {
     /// activity row.
     #[cfg(feature = "shielded")]
     ShieldFromIdentity(IdentityShield),
+    /// A shield of credits from Platform addresses into the shielded pool. A build without
+    /// shielded support does not know this one either.
+    #[cfg(feature = "shielded")]
+    ShieldFromAddresses(AddressShield),
     /// A scripted kind for the tests of the engine and of its stores.
     #[cfg(any(test, feature = "test-utils"))]
     Probe(Probe),
@@ -80,6 +84,7 @@ pub(super) const KIND_IDENTITY_CREATE_FROM_ASSET_LOCK: u16 = 3;
 pub(super) const KIND_IDENTITY_CREDIT_TRANSFER: u16 = 16;
 pub(super) const KIND_ADDRESS_FUNDS_TRANSFER: u16 = 19;
 pub(super) const KIND_ADDRESS_CREDIT_WITHDRAWAL: u16 = 20;
+pub(super) const KIND_SHIELD_FROM_ADDRESSES: u16 = 21;
 pub(super) const KIND_SHIELD_FROM_IDENTITY: u16 = 23;
 
 /// What a top-up of an identity from Platform addresses was signed over:
@@ -329,6 +334,18 @@ pub struct AddressCreditWithdrawal {
     pub account_index: u32,
 }
 
+/// A shield of credits from Platform addresses of the wallet into the shielded pool.
+///
+/// The inputs, their nonces, the nullifiers of the bundle and the amount are not kept here: they
+/// are read from the signed bytes the record stores. Who it pays is not kept either, as for
+/// [`IdentityShield`].
+#[cfg(feature = "shielded")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressShield {
+    /// The Platform payment account the inputs belong to.
+    pub account_index: u32,
+}
+
 /// The stored payload of a spend from the addresses of an account: version 1,
 /// then the account.
 fn account_payload(account_index: u32) -> Vec<u8> {
@@ -506,6 +523,8 @@ impl OperationKind {
             OperationKind::AddressCreditWithdrawal(_) => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromIdentity(_) => KIND_SHIELD_FROM_IDENTITY,
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAddresses(_) => KIND_SHIELD_FROM_ADDRESSES,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -524,6 +543,10 @@ impl OperationKind {
             }
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromIdentity(shield) => shield.payload(),
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAddresses(AddressShield { account_index }) => {
+                account_payload(*account_index)
+            }
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -572,6 +595,10 @@ impl OperationKind {
             KIND_SHIELD_FROM_IDENTITY => {
                 IdentityShield::decode(payload).map(OperationKind::ShieldFromIdentity)
             }
+            #[cfg(feature = "shielded")]
+            KIND_SHIELD_FROM_ADDRESSES => decode_account(payload).map(|account_index| {
+                OperationKind::ShieldFromAddresses(AddressShield { account_index })
+            }),
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
                 let &[1, attribution, flags, ref height @ ..] = payload else {
@@ -609,7 +636,7 @@ impl OperationKind {
             | OperationKind::AddressFundsTransfer(_)
             | OperationKind::AddressCreditWithdrawal(_) => None,
             #[cfg(feature = "shielded")]
-            OperationKind::ShieldFromIdentity(_) => None,
+            OperationKind::ShieldFromIdentity(_) | OperationKind::ShieldFromAddresses(_) => None,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(_) => None,
         }
@@ -643,7 +670,7 @@ impl OperationKind {
             OperationKind::AddressFundsTransfer(_) => false,
             OperationKind::AddressCreditWithdrawal(_) => false,
             #[cfg(feature = "shielded")]
-            OperationKind::ShieldFromIdentity(_) => false,
+            OperationKind::ShieldFromIdentity(_) | OperationKind::ShieldFromAddresses(_) => false,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => probe.further_attempts,
         }
@@ -687,6 +714,13 @@ impl OperationKind {
                 context
                     .wallet
                     .attribute_shield_from_identity(shield, record, evidence)
+                    .await
+            }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAddresses(_) => {
+                context
+                    .wallet
+                    .attribute_shield_from_addresses(record, evidence)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]
@@ -745,6 +779,13 @@ impl OperationKind {
                 context
                     .wallet
                     .apply_shield_from_identity_outcome(shield, record, outcome, lifecycle)
+                    .await
+            }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAddresses(_) => {
+                context
+                    .wallet
+                    .apply_shield_from_addresses_outcome(record, outcome)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]

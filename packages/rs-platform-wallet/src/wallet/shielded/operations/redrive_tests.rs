@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::prelude::*;
 use crate::{
     broadcast_outcome::test_sdks::{
-        sdk_accepting, sdk_refusing, sdk_refusing_connections, sdk_without_addresses,
+        sdk_accepting, sdk_refusing, sdk_without_addresses,
     },
     wallet::{
         identity::network::PaymentStarted,
@@ -20,7 +20,7 @@ use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::broadcast::{
-    default_wait_request, StateBeforeBlockVerification,
+    default_wait_request,
 };
 use dpp::identity::KeyID;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
@@ -28,7 +28,6 @@ use drive_proof_verifier::block_proof::fixtures::{
     owner_answer, state_proofs_around, TestQuorum, CHAIN_ID,
 };
 use dash_sdk::{
-    dapi_client::DapiClientError,
     platform::transition::broadcast_request::BroadcastRequestForStateTransition,
 };
 use dash_sdk::{
@@ -59,7 +58,6 @@ use dpp::{
             v1::PrivateDocumentEntriesTarget, PrivateDocumentCreateFromShieldedPoolTransition,
         },
         shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
-        shield_transition::v0::ShieldTransitionV0,
         shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
         state_transitions::shielded::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0,
     },
@@ -2508,260 +2506,6 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
     }
 }
 
-fn shield_transition() -> StateTransition {
-    ShieldTransitionV0 {
-        inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 2_000_000))]),
-        actions: vec![spend_action(), spend_action()],
-        amount: 1_000_000,
-        anchor: SPEND_ANCHOR,
-        proof: vec![8; 64],
-        binding_signature: [9; 64],
-        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-        user_fee_increase: 0,
-        input_witnesses: vec![],
-    }
-    .into()
-}
-
-fn unavailable() -> dash_sdk::Error {
-    use dash_sdk::dapi_client::transport::TransportError;
-    use dash_sdk::dapi_grpc::tonic::{Code, Status};
-
-    dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
-        Status::new(Code::Unavailable, "test"),
-    )))
-}
-
-fn nonce_verdict(on_the_wait: bool) -> dash_sdk::Error {
-    use dpp::consensus::state::address_funds::AddressInvalidNonceError;
-
-    let verdict = ConsensusError::StateError(StateError::AddressInvalidNonceError(
-        AddressInvalidNonceError::new(PlatformAddress::P2pkh([7; 20]), 1, 2),
-    ));
-    if on_the_wait {
-        dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
-            code: 1,
-            message: "rejected".to_string(),
-            cause: Some(verdict),
-            receipt: None,
-            state_around_block: None,
-        })
-    } else {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(verdict)))
-    }
-}
-
-fn wait_timeout() -> dash_sdk::Error {
-    dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
-}
-
-const SHIELD_INPUT: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
-const SHIELD_NONCE: AddressNonce = 1;
-
-fn shield_inputs() -> BTreeMap<PlatformAddress, (AddressNonce, Credits)> {
-    shield_transition().inputs().unwrap().clone()
-}
-
-fn input_snapshot(nonce: Option<AddressNonce>) -> StateTransitionProofResult {
-    StateTransitionProofResult::VerifiedAddressInfos(BTreeMap::from([(
-        SHIELD_INPUT,
-        nonce.map(|nonce| (nonce, 1_000_000)),
-    )]))
-}
-
-/// What a shield's wait returns: its proved inputs, and the receipt when the node sent one.
-fn waited(
-    value: StateTransitionProofResult,
-    receipt: Option<VerifiedTransactionReceipt>,
-) -> TypedWaitResult<StateTransitionProofResult> {
-    TypedWaitResult {
-        value,
-        guarantee: StateTransitionProofGuarantee::AffectedState,
-        owner_balance: None,
-        metadata: ResponseMetadata::default(),
-        receipt,
-        state_before_block: StateBeforeBlockVerification::NotInResponse,
-    }
-}
-
-async fn recorded_shield(
-    id: SubwalletId,
-    activity_id: [u8; 32],
-) -> (
-    Arc<RwLock<InMemoryShieldedStore>>,
-    Option<ShieldedActivityEntry>,
-) {
-    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let entry = pending_entry(activity_id);
-    store.write().await.save_activity(id, &entry).unwrap();
-    (store, Some(entry))
-}
-
-async fn shield_status(
-    store: &Arc<RwLock<InMemoryShieldedStore>>,
-    id: SubwalletId,
-    activity_id: &[u8; 32],
-) -> ShieldedActivityStatus {
-    store
-        .read()
-        .await
-        .get_activity_by_entry_id(id, activity_id)
-        .unwrap()
-        .unwrap()
-        .status
-}
-
-#[tokio::test]
-async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_node() {
-    let wallet_id = [0x76; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x7F; 32];
-    let cases = [
-        (
-            "a node refused the broadcast, the wait timed out",
-            BroadcastDelivery::MaybeDelivered(unavailable()),
-            wait_timeout(),
-        ),
-        (
-            "the broadcast was answered with a consensus verdict",
-            BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
-            wait_timeout(),
-        ),
-        (
-            "admitted, the wait was answered with a consensus verdict",
-            BroadcastDelivery::Admitted,
-            nonce_verdict(true),
-        ),
-        (
-            "admitted, the wait timed out",
-            BroadcastDelivery::Admitted,
-            wait_timeout(),
-        ),
-    ];
-    for (case, delivery, wait_error) in cases {
-        let (store, entry) = recorded_shield(id, activity_id).await;
-        let broadcast_answer = match &delivery {
-            BroadcastDelivery::MaybeDelivered(e) => Some(e.to_string()),
-            _ => None,
-        };
-        let settled = settle_shield(
-            &store,
-            None,
-            wallet_id,
-            id,
-            &entry,
-            &shield_inputs(),
-            delivery.into(),
-            |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Err(wait_error)),
-        )
-        .await;
-        let Err(PlatformWalletError::ShieldedSpendUnconfirmed {
-            operation: "shield",
-            reason,
-            ..
-        }) = settled
-        else {
-            panic!("{case}: {settled:?}");
-        };
-        if let Some(answer) = broadcast_answer {
-            assert!(reason.contains(&answer), "{case}: {reason}");
-        }
-        assert_eq!(
-            shield_status(&store, id, &activity_id).await,
-            ShieldedActivityStatus::Pending,
-            "{case}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
-    use std::cell::Cell;
-
-    let wallet_id = [0x77; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x80; 32];
-    let (store, entry) = recorded_shield(id, activity_id).await;
-    let waited = Cell::new(false);
-    let settled = settle_shield(
-        &store,
-        None,
-        wallet_id,
-        id,
-        &entry,
-        &shield_inputs(),
-        BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
-            DapiClientError::NoAvailableAddresses,
-        ))
-        .into(),
-        |e: &dash_sdk::Error| e.to_string(),
-        || {
-            waited.set(true);
-            std::future::ready(Err(wait_timeout()))
-        },
-    )
-    .await;
-    assert_matches!(
-        settled,
-        Err(PlatformWalletError::ShieldedBroadcastFailed(_))
-    );
-    assert!(!waited.get());
-    assert_eq!(
-        shield_status(&store, id, &activity_id).await,
-        ShieldedActivityStatus::Failed
-    );
-}
-
-#[tokio::test]
-async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the_scan() {
-    let wallet_id = [0x78; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x81; 32];
-    for (delivery, proved_nonce) in [
-        (BroadcastDelivery::Admitted, SHIELD_NONCE),
-        (BroadcastDelivery::Admitted, SHIELD_NONCE + 1),
-        (
-            BroadcastDelivery::MaybeDelivered(unavailable()),
-            SHIELD_NONCE,
-        ),
-        (
-            BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
-            SHIELD_NONCE,
-        ),
-    ] {
-        let (store, entry) = recorded_shield(id, activity_id).await;
-        let shielded = settle_shield(
-            &store,
-            None,
-            wallet_id,
-            id,
-            &entry,
-            &shield_inputs(),
-            delivery.into(),
-            |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(waited(input_snapshot(Some(proved_nonce)), None))),
-        )
-        .await
-        .unwrap();
-        // The shield hands back what its wait established, whole, beside nothing.
-        assert_eq!(
-            shielded,
-            Written::waited(
-                WriteStep::Shield,
-                waited(input_snapshot(Some(proved_nonce)), None)
-            )
-            .map(drop),
-            "nonce {proved_nonce}"
-        );
-        assert_eq!(
-            shield_status(&store, id, &activity_id).await,
-            ShieldedActivityStatus::Pending,
-            "nonce {proved_nonce}"
-        );
-    }
-}
-
 /// A payout names its own step, so no caller of the shared spend can report a transfer as a
 /// withdrawal: each kind of payout has its own, and they are the four steps of a note spend.
 #[test]
@@ -2827,27 +2571,15 @@ async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
             };
             store.write().await.save_activity(id, &pending).unwrap();
             let (host, persister) = host_for(id);
-            settle_shield(
-                &store,
-                Some(&persister),
-                id.wallet_id,
-                id,
-                &Some(pending.clone()),
-                &shield_inputs(),
-                BroadcastDelivery::Admitted.into(),
-                |e: &dash_sdk::Error| e.to_string(),
-                || async {
-                    // A scan may confirm the row while the result is waited for.
-                    if let Some(height) = scanned_at {
-                        let confirmed =
-                            with_status(&pending, ShieldedActivityStatus::Confirmed, Some(height));
-                        store.write().await.save_activity(id, &confirmed).unwrap();
-                    }
-                    Ok(waited(input_snapshot(Some(SHIELD_NONCE)), receipt))
-                },
-            )
-            .await
-            .unwrap();
+            // A scan may confirm the row while the result is waited for.
+            if let Some(height) = scanned_at {
+                let confirmed =
+                    with_status(&pending, ShieldedActivityStatus::Confirmed, Some(height));
+                store.write().await.save_activity(id, &confirmed).unwrap();
+            }
+            if let Some(fee) = charged_fee(receipt) {
+                record_charged_fee(&store, Some(&persister), id, &Some(pending), fee).await;
+            }
 
             let row = store
                 .read()
@@ -2880,133 +2612,6 @@ async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
             assert_eq!(on_disk, expected_rows, "{case}: what the host has on disk");
         }
     }
-}
-
-#[tokio::test]
-async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_inputs_spent() {
-    let wallet_id = [0x7A; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x83; 32];
-    let cases = [
-        (
-            "a result of another kind",
-            StateTransitionProofResult::VerifiedTokenBalanceAbsence(identifier(1)),
-        ),
-        (
-            "an input left out",
-            StateTransitionProofResult::VerifiedAddressInfos(BTreeMap::from([(
-                PlatformAddress::P2pkh([8; 20]),
-                Some((SHIELD_NONCE, 1_000_000)),
-            )])),
-        ),
-        ("an input with no state", input_snapshot(None)),
-        (
-            "an input below its signed nonce",
-            input_snapshot(Some(SHIELD_NONCE - 1)),
-        ),
-    ];
-    for (case, snapshot) in cases {
-        let (store, entry) = recorded_shield(id, activity_id).await;
-        let settled = settle_shield(
-            &store,
-            None,
-            wallet_id,
-            id,
-            &entry,
-            &shield_inputs(),
-            BroadcastDelivery::Admitted.into(),
-            |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(waited(snapshot, None))),
-        )
-        .await;
-        assert_matches!(
-            settled,
-            Err(PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation: "shield",
-                ..
-            }),
-            "{case}: {settled:?}"
-        );
-        assert_eq!(
-            shield_status(&store, id, &activity_id).await,
-            ShieldedActivityStatus::Pending,
-            "{case}"
-        );
-    }
-
-    let (store, entry) = recorded_shield(id, activity_id).await;
-    let settled = settle_shield(
-        &store,
-        None,
-        wallet_id,
-        id,
-        &entry,
-        &BTreeMap::new(),
-        BroadcastDelivery::Admitted.into(),
-        |e: &dash_sdk::Error| e.to_string(),
-        || std::future::ready(Ok(waited(input_snapshot(Some(SHIELD_NONCE)), None))),
-    )
-    .await;
-    assert_matches!(
-        settled,
-        Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
-    );
-}
-
-#[tokio::test]
-async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection() {
-    let wallet_id = [0x79; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x82; 32];
-    let transition = shield_transition();
-
-    let (store, entry) = recorded_shield(id, activity_id).await;
-    let (refusing, _port) = sdk_refusing_connections();
-    let refused = broadcast_shield(
-        &Arc::new(refusing),
-        &store,
-        None,
-        wallet_id,
-        id,
-        &entry,
-        &transition,
-        |e: &dash_sdk::Error| e.to_string(),
-        PlatformVersion::latest(),
-    )
-    .await;
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedSpendUnconfirmed {
-            operation: "shield",
-            ..
-        })
-    );
-    assert_eq!(
-        shield_status(&store, id, &activity_id).await,
-        ShieldedActivityStatus::Pending
-    );
-
-    let (store, entry) = recorded_shield(id, activity_id).await;
-    let never_sent = broadcast_shield(
-        &Arc::new(sdk_without_addresses()),
-        &store,
-        None,
-        wallet_id,
-        id,
-        &entry,
-        &transition,
-        |e: &dash_sdk::Error| e.to_string(),
-        PlatformVersion::latest(),
-    )
-    .await;
-    assert_matches!(
-        never_sent,
-        Err(PlatformWalletError::ShieldedBroadcastFailed(_))
-    );
-    assert_eq!(
-        shield_status(&store, id, &activity_id).await,
-        ShieldedActivityStatus::Failed
-    );
 }
 
 fn created_identity() -> Identity {
@@ -3680,39 +3285,6 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     assert_eq!((left.len(), left[0].attempts), (1, 0));
 }
 
-#[tokio::test]
-async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
-    let wallet_id = [0x79; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let activity_id = [0x82; 32];
-    let (store, entry) = recorded_shield(id, activity_id).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::get(15).unwrap())
-            .build()
-            .unwrap(),
-    );
-    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
-        .unwrap();
-    let result = broadcast_shield(
-        &sdk,
-        &store,
-        None,
-        wallet_id,
-        id,
-        &entry,
-        &shield_transition(),
-        |e| e.to_string(),
-        sdk.version(),
-    )
-    .await;
-    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
-    assert_eq!(
-        shield_status(&store, id, &activity_id).await,
-        ShieldedActivityStatus::Failed
-    );
-}
-
 /// The host's persister, and the ids of the Pending rows it was handed, each with whether its
 /// spend's record is saved on disk.
 fn host_for(
@@ -4360,43 +3932,5 @@ async fn should_end_a_refused_spend_without_waiting_and_keep_its_reason_and_its_
             0,
             "{spend_path:?}: no result is waited for"
         );
-    }
-}
-
-#[tokio::test]
-async fn should_wait_for_a_shield_refused_after_an_earlier_dispatch_and_give_no_reason() {
-    let wallet_id = [0x79; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let refusal = nonce_verdict(false)
-        .consensus_error()
-        .cloned()
-        .map(Box::new);
-    assert!(refusal.is_some());
-    for (refusal, waits) in [(refusal, false), (None, true)] {
-        let (store, entry) = recorded_shield(id, [0x85; 32]).await;
-        let waited = std::cell::Cell::new(false);
-        let error = settle_shield(
-            &store,
-            None,
-            wallet_id,
-            id,
-            &entry,
-            &shield_inputs(),
-            TrackedBroadcast {
-                delivery: BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
-                refusal,
-            },
-            |e: &dash_sdk::Error| e.to_string(),
-            || {
-                waited.set(true);
-                std::future::ready(Err(wait_timeout()))
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(waited.get(), waits);
-        assert_eq!(error.consensus_error().is_none(), waits);
-        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 }

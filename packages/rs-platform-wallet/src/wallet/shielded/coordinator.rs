@@ -195,8 +195,7 @@ fn fail_released_spend_row<S: ShieldedStore>(
             return None;
         }
     };
-    if is_token_pool_spend(&entry.kind)
-        || (entry.status == ShieldedActivityStatus::Confirmed && entry.block_height.is_some())
+    if is_token_pool_spend(&entry.kind) || !entry.status.may_become(ShieldedActivityStatus::Failed)
     {
         return None;
     }

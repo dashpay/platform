@@ -156,11 +156,9 @@ impl CreditSpend {
             // Like every shielded send a node refused: its host reads it as possibly sent, and
             // shows the refusal as the reason.
             #[cfg(feature = "shielded")]
-            CreditSpend::Shield(_) => PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation: SHIELD_FROM_IDENTITY,
-                reason: format!("the node it was sent to refused it: {refusal}"),
-                refusal: refusal.consensus_error().cloned().map(Box::new),
-            },
+            CreditSpend::Shield(_) => {
+                PlatformWalletError::shielded_refused_on_arrival(SHIELD_FROM_IDENTITY, &refusal)
+            }
         }
     }
 

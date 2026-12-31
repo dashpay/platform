@@ -140,7 +140,10 @@ async fn should_refuse_a_shield_whose_bundle_shows_the_account_no_output() {
     let id = SubwalletId::new([4; 32], 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
-    let output = IdentityShieldOutput::new(id, keys, None, identity_id(), AMOUNT, [0; 36]).unwrap();
+    let own_kind = ShieldedActivityKind::ShieldFromIdentity {
+        identity_id: identity_id().to_buffer(),
+    };
+    let output = ShieldOutput::new(id, keys, None, own_kind, AMOUNT, [0; 36]).unwrap();
 
     let refused = output
         .stage_row(
