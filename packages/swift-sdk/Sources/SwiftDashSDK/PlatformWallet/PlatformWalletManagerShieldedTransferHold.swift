@@ -85,8 +85,9 @@ extension PlatformWalletManager {
     /// `PlatformWalletError.shieldedTransferUnresolved` (code 133). It refuses
     /// a shield to a recipient or a funding from an asset lock with the same
     /// error only when it pays the recipient of a listed transfer, when a
-    /// listed transfer has no recipient, or when `unreadable` is true. A
-    /// payment to an address of the wallet itself is never refused.
+    /// listed transfer has no recipient, or when `unreadable` is true. Such a
+    /// payment into the pool is never refused when it pays an address of the
+    /// wallet itself; a shielded transfer to one is.
     ///
     /// An entry leaves the list when a shielded sync sees its transfer
     /// executed or proves that it can never execute, and when the user

@@ -339,8 +339,9 @@ saved before sending, so an app shows it and keeps no record of its own.
   funding from an asset lock that pays the recipient of a listed transfer.
   Both throw `PlatformWalletError.shieldedTransferUnresolved` (code 133),
   classed `.notSent` and not retryable: nothing was sent, and the same call is
-  refused again until the earlier transfer settles. A payment to an address of
-  the wallet itself goes through.
+  refused again until the earlier transfer settles. Such a payment into the
+  pool goes through when it pays an address of the wallet itself; a shielded
+  transfer to one is refused like any other.
 - **What ends it:** a shielded sync that sees the transfer executed or proves
   that it never can, with nothing to call. The user can also release it:
   `releaseShieldedTransferHold(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`
