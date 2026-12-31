@@ -421,6 +421,12 @@ SignerNative.identityPrivateKeyMatch(Int, ByteArray, ByteArray, Int): Int
 SignerNative.identityPrivateKeySignsKeyType(Int): Boolean
 SignerNative.signWithIdentityPrivateKey(Int, ByteArray, ByteArray, Int, ByteArray): ByteArray
 SignerNative.signWithMnemonicAndPathInto(ByteArray, ByteArray, String, Int, ByteArray): ByteArray
+SmartContractsNative.act(Long, ByteArray, ByteArray, String, Long): String
+SmartContractsNative.call(Long, ByteArray, ByteArray, String, Long): String
+SmartContractsNative.query(Long, String): String
+SmartContractsNative.tokenHolderId(String, String): String
+SmartContractsNative.vote(Long, String, String, Boolean, ByteArray, ByteArray, Int, Boolean): String
+SmartContractsNative.voteWithSigner(Long, String, String, Boolean, ByteArray, ByteArray, Long, Boolean): String
 StoreRulesNative.claimCounts(Boolean, Int, Boolean, Boolean, Boolean): Boolean
 StoreRulesNative.dashpayPaymentStatusAfterFork(Int, Int): Int
 StoreRulesNative.sharedTransactionContext(Int, Boolean, Boolean, Boolean): Int
