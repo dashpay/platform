@@ -598,6 +598,39 @@ async fn should_reload_a_removed_wallet_from_a_recovery_backend() {
     close(manager, wallet, persister).await;
 }
 
+/// A wallet removed from the manager and deleted from the file can be added
+/// again by the same manager: the record it replaces then names a wallet the
+/// file does not have yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_add_a_deleted_wallet_again_in_the_same_session() {
+    let tmp = secure_tempdir().expect("tempdir");
+    let persister = open(&tmp.path().join("wallet.db"));
+    let manager = relaunch(&persister).await;
+    let add = || {
+        manager.create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            "",
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+    };
+    let wallet = add().await.expect("add the wallet");
+    let wallet_id = wallet.wallet_id();
+    advance_and_commit(&wallet, &persister, MID_CLIMB).await;
+    drop(manager.remove_wallet(&wallet_id).await.expect("remove"));
+    drop(wallet);
+    persister
+        .delete_wallet_skip_backup(wallet_id)
+        .expect("delete the wallet's rows");
+
+    let wallet = add().await.expect("add the deleted wallet again");
+    assert_eq!(wallet.wallet_id(), wallet_id);
+    assert_eq!(synced_height(&wallet).await, 0, "it is scanned anew");
+    assert_eq!(stored_cursor(&persister, &wallet_id).unwrap_or(0), 0);
+    close(manager, wallet, persister).await;
+}
+
 /// The outbound-account marker survives a SQLite relaunch together with the
 /// account it names. Registering the outbound (`DashpayExternalAccount`)
 /// account binds the marker in the same round as the account and its pool;
