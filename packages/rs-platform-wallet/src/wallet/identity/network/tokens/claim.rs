@@ -10,13 +10,16 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
+use super::write_step::TokenWriteStep;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::Written;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Claim a token distribution using a caller-supplied signer + key.
+    /// Claim a token distribution using a caller-supplied signer + key. Returns the claim's
+    /// result with what the wait for it established (`WriteStep::TokenClaim`).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_claim_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -30,7 +33,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::ClaimResult, dash_sdk::Error> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::ClaimResult>, dash_sdk::Error>
+    {
         use dash_sdk::platform::tokens::builders::claim::TokenClaimTransitionBuilder;
 
         check_token_signing_key(
@@ -56,18 +60,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        let result = self
+        let step = builder.step();
+        let waited = self
             .core
             .sdk
-            .token_claim(builder, signing_key, signer)
+            .token_claim_with_wait_result(builder, signing_key, signer)
             .await;
-        self.refresh_balance_after_operation(&identity_id, result.is_ok())
-            .await;
-        result
+        self.settle_token_write(&identity_id, step, waited).await
     }
 
     /// Claim a token distribution with an external signer. Contract
-    /// fetched internally. Claim is not group-gated.
+    /// fetched internally. Claim is not group-gated. Returns the claim's result with what the
+    /// wait for it established (`WriteStep::TokenClaim`).
     pub async fn token_claim_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity_id: Identifier,
@@ -76,7 +80,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         distribution_type: dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType,
         public_note: Option<String>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::ClaimResult, PlatformWalletError> {
+    ) -> Result<Written<dash_sdk::platform::tokens::transitions::ClaimResult>, PlatformWalletError>
+    {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, public_note) = (&data_contract, &public_note);

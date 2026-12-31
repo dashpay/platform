@@ -460,7 +460,7 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     // ── Contacts ───────────────────────────────────────────────────────
 
-    /** `dashpay.sendContactRequest(sender, recipient, intent, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof)`. */
+    /** `dashpay.sendContactRequest(sender, recipient, intent, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof, shieldedAddress)`. */
     override fun sendContactRequest(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         call(promise) {
             val entry = entry(managerId)
@@ -474,11 +474,17 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
                 coreSignerHandle = entry.manager.mnemonicResolverHandle,
                 accountLabel = request.optString("accountLabel"),
                 autoAcceptProof = request.optBytes("autoAcceptProof"),
+                shieldedAddress = DashPayMarshal.shieldedAddressChoice(
+                    request.optString("shieldedAddress"),
+                    "args.shieldedAddress",
+                ),
             )
-            takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+            takingPaidResult(sent, ::logFailure) {
+                map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+            }
         }
 
-    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account)`. */
+    /** `PlatformWalletManager.sendPrivateContactRequest(walletId, sender, recipient, intent, accountLabel, autoAcceptProof, account, shieldedAddress)`. */
     override fun sendPrivateContactRequest(
         managerId: String?,
         walletId: String?,
@@ -495,8 +501,14 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             accountLabel = request.optString("accountLabel"),
             autoAcceptProof = request.optBytes("autoAcceptProof"),
             account = request.count("account"),
+            shieldedAddress = DashPayMarshal.shieldedAddressChoice(
+                request.optString("shieldedAddress"),
+                "args.shieldedAddress",
+            ),
         )
-        takingPaidResult(sent, ::logFailure) { DashPayMarshal.contactRequestOutcome(it.outcome) }
+        takingPaidResult(sent, ::logFailure) {
+            map(DashPayMarshal.contactRequestResult(it.outcome, it.missingShieldedAddress))
+        }
     }
 
     /** `dashpay.syncContactRequests()`. */
@@ -532,7 +544,7 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
 
     /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
-     * `PlatformWalletManager.acceptContactRequestReplyingInKind(walletId, request, account)`.
+     * `PlatformWalletManager.acceptContactRequestReplyingInKind(walletId, request, account, shieldedAddress)`.
      * When the wallet's local state holds no such request there is nothing
      * to accept: a `bridge` rejection, as KotlinExampleApp's accept returns
      * false for it.
@@ -543,11 +555,13 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         ourIdentityId: String?,
         senderIdentityId: String?,
         account: Double?,
+        shieldedAddress: String?,
         promise: Promise,
     ) = call(promise) {
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val accountNumber = Marshal.count(account, "account")
+        val choice = DashPayMarshal.shieldedAddressChoice(shieldedAddress, "shieldedAddress")
         val request = wallet.dashpay.incomingContactRequest(
             identityIdBytes(ourIdentityId, "ourIdentityId"),
             identityIdBytes(senderIdentityId, "senderIdentityId"),
@@ -556,9 +570,11 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
                 "sync contact requests first",
         )
         request.use {
-            entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber).close()
+            val accepted = entry.manager.acceptContactRequestReplyingInKind(wallet.walletId, it, accountNumber, choice)
+            takingPaidResult(accepted, ::logFailure) { result ->
+                map(DashPayMarshal.acceptedContactRequest(result.missingShieldedAddress))
+            }
         }
-        null
     }
 
     /** `dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, mnemonicResolverHandle)`. */

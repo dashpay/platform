@@ -66,8 +66,12 @@ const RESULTS: Readonly<Record<string, unknown>> = {
   ...platform,
 };
 
-/** The package's exported functions that are not calls: its error helpers. */
-const NOT_CALLS = ['DashSdkError', 'isDashSdkError'];
+/** The package's exported functions that are not calls: its error helpers and a class. */
+const NOT_CALLS = [
+  'DashSdkError',
+  'isDashSdkError',
+  'PostQuantumDiscoveryStop',
+];
 
 /** Every function the package exports as a call, `addListener` included. */
 const SDK_CALLS = Object.entries(sdk)

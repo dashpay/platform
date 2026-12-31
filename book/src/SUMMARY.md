@@ -47,6 +47,7 @@
 - [Platform Address Fees](fees/platform-address-fees.md)
 - [Shielded Transaction Fees](fees/shielded-fees.md)
 - [What a Document Costs](fees/document-cost.md)
+- [What Moving Credits Costs](fees/moving-credits-cost.md)
 
 # Error Handling
 

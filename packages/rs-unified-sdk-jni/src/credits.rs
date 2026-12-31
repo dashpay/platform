@@ -44,9 +44,10 @@ use crate::support::{
     guard, read_jcstring, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
     JCStringError, HANDBACK_MESSAGE, PWFFI_CODE_OFFSET,
 };
+use crate::wait_result::{wanted_into, WaitResultOut};
 use crate::wallet_manager::asset_lock_built_trampoline;
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jobject};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+use jni::sys::{jboolean, jint, jlong, jobject, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
@@ -84,9 +85,11 @@ fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]
 /// Transfer `amount` credits from `fromIdentityId` to `toIdentityId`,
 /// signed by the identity's transfer-purpose key via `signerHandle`.
 ///
-/// Wraps `platform_wallet_transfer_credits_with_signer`. No balance is
-/// returned by the FFI (the sender's balance refreshes through the
-/// persistence changeset); this returns void and throws on error.
+/// Wraps `platform_wallet_transfer_credits_with_signer_with_wait_result`. No
+/// balance is returned by the FFI (the sender's balance refreshes through the
+/// persistence changeset). Returns the write's evidence JSON when
+/// `wantWaitResult` is set and the wallet wrote it, null otherwise
+/// ([`WaitResultOut::to_wallet_jstring`]); throws on error.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCredits(
     mut env: JNIEnv,
@@ -96,31 +99,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
     to_identity_id: JByteArray,
     amount: jlong,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, std::ptr::null_mut(), |env| {
         // Reject a non-positive amount at the boundary — a negative jlong
         // would otherwise bit-cast to a huge u64 (and a clamped 0 would
         // post a meaningless 0-credit transition).
         if amount <= 0 {
             throw_sdk_exception(env, 1, "amount must be positive");
-            return;
+            return std::ptr::null_mut();
         }
         let Some(from_id) = read_id32(env, &from_identity_id, "fromIdentityId") else {
-            return;
+            return std::ptr::null_mut();
         };
         let Some(to_id) = read_id32(env, &to_identity_id, "toIdentityId") else {
-            return;
+            return std::ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_transfer_credits_with_signer(
+            platform_wallet_ffi::platform_wallet_transfer_credits_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 from_id.as_ptr(),
                 to_id.as_ptr(),
                 amount as u64,
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return std::ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -129,10 +138,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
 /// Withdraw `amount` credits from `identityId` to the Base58Check Dash
 /// address `toAddress`, signed via `signerHandle`. The Rust side
 /// validates the address against the wallet's network. The L1 payout is
-/// pooled and broadcast asynchronously (no txid is returned); this
-/// returns void and throws on error.
+/// pooled and broadcast asynchronously (no txid is returned). Returns the
+/// write's evidence JSON when `wantWaitResult` is set and the wallet wrote
+/// it, null otherwise; throws on error.
 ///
-/// Wraps `platform_wallet_withdraw_credits_with_signer`.
+/// Wraps `platform_wallet_withdraw_credits_with_signer_with_wait_result`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdrawCredits(
     mut env: JNIEnv,
@@ -142,40 +152,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdra
     amount: jlong,
     to_address: JString,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, std::ptr::null_mut(), |env| {
         // Reject a non-positive amount at the boundary — a negative jlong
         // would otherwise bit-cast to a huge u64 (and a clamped 0 would
         // post a meaningless 0-credit withdrawal).
         if amount <= 0 {
             throw_sdk_exception(env, 1, "amount must be positive");
-            return;
+            return std::ptr::null_mut();
         }
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return std::ptr::null_mut();
         };
         let c_addr = match read_jcstring(env, &to_address) {
             Ok(c) => c,
             Err(JCStringError::InteriorNul) => {
                 throw_sdk_exception(env, 1, "toAddress contained an interior NUL");
-                return;
+                return std::ptr::null_mut();
             }
             Err(e) => {
                 let _ = env.exception_clear();
                 throw_sdk_exception(env, 1, &format!("toAddress {e}"));
-                return;
+                return std::ptr::null_mut();
             }
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_withdraw_credits_with_signer(
+            platform_wallet_ffi::platform_wallet_withdraw_credits_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 amount as u64,
                 c_addr.as_ptr(),
                 signer_handle as *mut SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return std::ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -189,9 +205,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_withdra
 /// `inputsBlob` layout (big-endian): `u32 rowCount` then per row
 /// `u8 addressType (0 P2PKH / 1 P2SH), u8[20] hash, u64 credits`.
 ///
-/// Wraps `platform_wallet_top_up_identity_from_addresses_with_signer`, which
-/// fetches the identity from Platform, never adds it to the wallet, and
-/// updates the balance of an identity the wallet manages.
+/// Wraps `platform_wallet_top_up_identity_from_addresses_with_signer_with_wait_result`,
+/// which fetches the identity from Platform, never adds it to the wallet, and
+/// updates the balance of an identity the wallet manages. `waitResultOut` is
+/// null, or a `String?[1]` that receives the write's evidence JSON on success
+/// ([`WaitResultOut::deliver`]).
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpIdentityFromAddresses(
     mut env: JNIEnv,
@@ -200,6 +218,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
     identity_id: JByteArray,
     inputs_blob: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     address_top_up(
         &mut env,
@@ -207,7 +226,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
         identity_id,
         inputs_blob,
         signer_handle,
-        platform_wallet_ffi::platform_wallet_top_up_identity_from_addresses_with_signer,
+        &wait_result_out,
+        |handle, id, inputs, count, signer, balance, slot| unsafe {
+            platform_wallet_ffi::platform_wallet_top_up_identity_from_addresses_with_signer_with_wait_result(
+                handle, id, inputs, count, signer, balance, slot,
+            )
+        },
     )
 }
 
@@ -220,7 +244,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
 ///
 /// `inputsBlob` layout as for `topUpIdentityFromAddresses`.
 ///
-/// Wraps the deprecated `platform_wallet_top_up_from_addresses_with_signer`.
+/// Wraps the deprecated `platform_wallet_top_up_from_addresses_with_signer`,
+/// which hands out no evidence here: its evidence form waits on the bridging
+/// rule (`packages/kotlin-sdk/CLAUDE.md`), so this export has no slot.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpFromAddresses(
     mut env: JNIEnv,
@@ -236,25 +262,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpFr
         identity_id,
         inputs_blob,
         signer_handle,
-        platform_wallet_ffi::platform_wallet_top_up_from_addresses_with_signer,
+        &JObjectArray::from(JObject::null()),
+        |handle, id, inputs, count, signer, balance, _slot| unsafe {
+            platform_wallet_ffi::platform_wallet_top_up_from_addresses_with_signer(
+                handle, id, inputs, count, signer, balance,
+            )
+        },
     )
 }
 
 /// The marshalling the address top-up bridges share: decode the arguments,
-/// call `export` and return the balance it writes, or throw its error.
+/// call `export` with the evidence slot `wait_result_out` asks for and return
+/// the balance it writes, with the evidence delivered, or throw its error.
 fn address_top_up(
     env: &mut JNIEnv,
     wallet_handle: jlong,
     identity_id: JByteArray,
     inputs_blob: JByteArray,
     signer_handle: jlong,
-    export: unsafe extern "C" fn(
+    wait_result_out: &JObjectArray,
+    export: impl FnOnce(
         Handle,
         *const [u8; 32],
         *const IdentityFundingInputFFI,
         usize,
         *mut SignerHandle,
         *mut u64,
+        *mut *mut std::os::raw::c_char,
     ) -> PlatformWalletFFIResult,
 ) -> jlong {
     guard(env, 0i64, |env| {
@@ -266,21 +300,25 @@ fn address_top_up(
         let Some(inputs) = decode_inputs_blob(env, &inputs_blob) else {
             return 0;
         };
+        let Some(wanted) = wanted_into(env, wait_result_out) else {
+            return 0;
+        };
 
         let mut out_balance: u64 = 0;
-        let result = unsafe {
-            export(
-                wallet_handle as Handle,
-                &id as *const [u8; 32],
-                inputs.as_ptr(),
-                inputs.len(),
-                signer_handle as *mut SignerHandle,
-                &mut out_balance as *mut u64,
-            )
-        };
+        let mut evidence = WaitResultOut::wallet();
+        let result = export(
+            wallet_handle as Handle,
+            &id as *const [u8; 32],
+            inputs.as_ptr(),
+            inputs.len(),
+            signer_handle as *mut SignerHandle,
+            &mut out_balance as *mut u64,
+            evidence.slot(wanted),
+        );
         if take_pwffi_error(env, result) {
             return 0;
         }
+        evidence.deliver(env, wait_result_out);
         out_balance as i64
     })
 }
@@ -362,7 +400,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
 /// refuses a malformed address or one named twice; which address types may
 /// be credited is the protocol's decision (from protocol version 16 not a
 /// P2PKH or P2SH one), and an empty list is the payment API's to refuse.
-/// Returns the sender's post-transfer balance.
+/// Returns the sender's post-transfer balance. Calls the `_with_wait_result`
+/// form: `waitResultOut` is null, or a `String?[1]` that receives the write's
+/// evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transferCreditsToAddressesTyped(
     mut env: JNIEnv,
@@ -371,6 +411,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
     from_identity_id: JByteArray,
     outputs_blob: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0i64, |env| {
         let Some(from_id) = read_id32(env, &from_identity_id, "fromIdentityId") else {
@@ -384,24 +425,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
         ) else {
             return 0;
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
         // An empty list goes on as it is: the payment API refuses it.
         // Borrows `rows`, which outlive the blocking call below.
         let outputs = credit_destinations(&rows);
 
         let mut out_balance: u64 = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer_typed(
+            platform_wallet_ffi::platform_wallet_transfer_credits_to_addresses_with_signer_typed_with_wait_result(
                 wallet_handle as Handle,
                 from_id.as_ptr(),
                 outputs.as_ptr(),
                 outputs.len(),
                 signer_handle as *mut SignerHandle,
                 &mut out_balance as *mut u64,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
+        evidence.deliver(env, &wait_result_out);
         out_balance as i64
     })
 }
@@ -415,7 +462,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_transfe
 /// invitation-typed locks on every generic path and consumes them only
 /// when the flag is set, so authorization lives below this binding.
 /// Generic recovery call sites always pass `false`.
+///
+/// Wraps `platform_wallet_topup_identity_with_existing_asset_lock_signer_with_wait_result`:
+/// `waitResultOut` is null, or a `String?[1]` that receives the write's
+/// evidence JSON on success.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpIdentityWithExistingAssetLock(
     mut env: JNIEnv,
     _class: JClass,
@@ -425,6 +477,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
     identity_id: JByteArray,
     core_signer_handle: jlong,
     consume_invitation_voucher: jboolean,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0i64, |env| {
         let Some(outpoint) = read_outpoint(env, &outpoint_txid, outpoint_vout) else {
@@ -437,20 +490,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
             throw_sdk_exception(env, 1, "coreSignerHandle must be non-zero");
             return 0;
         }
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
         let mut out_balance = 0u64;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_topup_identity_with_existing_asset_lock_signer(
+            platform_wallet_ffi::platform_wallet_topup_identity_with_existing_asset_lock_signer_with_wait_result(
                 wallet_handle as Handle,
                 &outpoint,
                 &id,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 consume_invitation_voucher != 0,
                 &mut out_balance,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
+        evidence.deliver(env, &wait_result_out);
         out_balance as i64
     })
 }
@@ -467,7 +526,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
 /// Core key, so no identity signer is required. Returns the
 /// post-transition credit balance.
 ///
-/// Wraps `platform_wallet_top_up_identity_with_funding_signer`.
+/// Wraps `platform_wallet_top_up_identity_with_funding_signer_with_wait_result`:
+/// `waitResultOut` is null, or a `String?[1]` that receives the write's
+/// evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpIdentityFromCore(
     mut env: JNIEnv,
@@ -477,6 +538,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
     amount_duffs: jlong,
     account_index: jint,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0i64, |env| {
         // Reject sign errors at the boundary — a negative amount / index
@@ -493,21 +555,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return 0;
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
 
         let mut out_balance: u64 = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_top_up_identity_with_funding_signer(
+            platform_wallet_ffi::platform_wallet_top_up_identity_with_funding_signer_with_wait_result(
                 wallet_handle as Handle,
                 &id as *const [u8; 32],
                 amount_duffs as u64,
                 account_index as u32,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_balance as *mut u64,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
+        evidence.deliver(env, &wait_result_out);
         out_balance as i64
     })
 }
@@ -676,9 +744,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
 /// caller names no identity. Returns an `IdentityTopUpNativeResult`
 /// (`([BJ)V`) carrying the identity paid and its proved new balance.
 ///
-/// Wraps `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`;
+/// Wraps `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer_with_wait_result`;
 /// `ErrorAssetLockRecipientUnknown` (89) means the lock records no identity
-/// (assign one with `assignTopUpRecipient` first).
+/// (assign one with `assignTopUpRecipient` first). `waitResultOut` is null,
+/// or a `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeTopUpToRecordedRecipient(
     mut env: JNIEnv,
@@ -687,20 +756,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeT
     outpoint_txid: JByteArray,
     outpoint_vout: jint,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jobject {
     guard(&mut env, std::ptr::null_mut(), |env| {
         let Some(outpoint) = read_outpoint(env, &outpoint_txid, outpoint_vout) else {
             return std::ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return std::ptr::null_mut();
+        };
         let mut out_identity_id = [0u8; 32];
         let mut out_balance: u64 = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer(
+            platform_wallet_ffi::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer_with_wait_result(
                 wallet_handle as Handle,
                 &outpoint,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_identity_id,
                 &mut out_balance,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -717,7 +792,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeT
             )
         });
         match built {
-            Ok(object) => object.into_raw(),
+            Ok(object) => {
+                evidence.deliver(env, &wait_result_out);
+                object.into_raw()
+            }
             Err(_) => {
                 // The top-up already happened; only the result could not be
                 // handed back. Thrown with Rust's handback class, through its

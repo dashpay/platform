@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 
 /**
  * Owns the app's contact requests while they run: first requests, replies and
@@ -64,6 +65,8 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
         val isRetry: Boolean = false,
         val accountLabel: String? = null,
         val code: String? = null,
+        /** Of an older request that offers to be sent again: what the user chose for it. */
+        val shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ) {
         /** Without the [code]. */
         override fun toString(): String =

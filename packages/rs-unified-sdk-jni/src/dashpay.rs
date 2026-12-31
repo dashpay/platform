@@ -23,7 +23,8 @@ use crate::identity::ManagedIdentityHandleGuard;
 use crate::narrow::jint_u8;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, hand_back_sent_request, paid_jstring, read_jcstring, take_pwffi_error,
+    accepted_contact_longs, guard, hand_back_accepted_contact, hand_back_sent_request,
+    older_contact_send_longs, paid_jstring, read_jcstring, take_pwffi_error,
     throw_handback_failure, throw_pwffi_result, throw_sdk_exception, JCStringError,
 };
 use crate::tokens::profile_to_json;
@@ -44,10 +45,10 @@ use platform_wallet_ffi::invitation::{
     InvitationClaimStatusFFI, InvitationPreviewFFI, INVITATION_CLAIMED_BY_THIS_WALLET_NO,
     INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN, INVITATION_CLAIMED_BY_THIS_WALLET_YES,
 };
-use platform_wallet_ffi::PrivateContactReadinessFFI;
 use platform_wallet_ffi::{
     ContactRequestHandleArray, PrivateContactFFI, PrivateContactSyncReportFFI,
 };
+use platform_wallet_ffi::{MissingShieldedAddressFFI, PrivateContactReadinessFFI};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -1187,7 +1188,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_contact
 /// `platform_wallet_send_contact_request_from_qr`). Whether it carries a proof
 /// that it came from the code is
 /// `TokensNative.contactRequestHasContactCodeProof`. Blocking (network).
-/// Takes `intent` and returns two longs as `TokensNative.sendContactRequest`
+/// Takes `intent` and returns its longs as `TokensNative.sendContactRequest`
 /// does.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendContactRequestFromQr(
@@ -1197,6 +1198,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
     sender_identity_id: JByteArray,
     uri: JString,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
     core_signer_handle: jlong,
 ) -> jlongArray {
@@ -1218,22 +1220,28 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
         };
         let mut request_handle: Handle = 0;
         let mut outcome = 0u8;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_send_contact_request_from_qr(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 uri_c.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut request_handle,
                 &mut outcome,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, request_handle, outcome)
+        hand_back_sent_request(
+            env,
+            &older_contact_send_longs(request_handle, outcome, missing),
+        )
     })
 }
 
@@ -2049,7 +2057,7 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 /// [`crate::tokens`] `sendContactRequest` takes, and signs the request.
 /// `accountLabel` and `autoAcceptProof` may be null. The wallet derives the
 /// Orchard address the request carries, one for this contact alone. Blocks
-/// for the Halo 2 proof. Takes `intent` and returns two longs as
+/// for the Halo 2 proof. Takes `intent` and returns its longs as
 /// `TokensNative.sendContactRequest` does.
 #[cfg(feature = "shielded")]
 #[no_mangle]
@@ -2064,6 +2072,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
     intent: jint,
+    leave_out_shielded_address: jboolean,
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
@@ -2097,6 +2106,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
             .map_or((ptr::null(), 0), |proof| (proof.as_ptr(), proof.len()));
         let mut out_handle: Handle = 0;
         let mut outcome = 0u8;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_send_private_contact_request(
                 manager_handle as Handle,
@@ -2106,18 +2116,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
                 sender.as_ptr(),
                 recipient.as_ptr(),
                 intent,
+                leave_out_shielded_address == JNI_TRUE,
                 label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
                 proof_ptr,
                 proof_len,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
                 &mut outcome,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, out_handle, outcome)
+        hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing))
     })
 }
 
@@ -2126,7 +2138,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
 /// `platform_wallet_manager_accept_private_contact_request`). The handles
 /// are as for [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequest`],
 /// and the wallet derives the Orchard address the reply carries the same
-/// way. Blocks for the Halo 2 proof; returns the `EstablishedContact` handle
+/// way. Blocks for the Halo 2 proof; returns the longs of
+/// [`accepted_contact_longs`], which start with the `EstablishedContact` handle
 /// (destroy via `TokensNative.establishedContactDestroy`).
 #[cfg(feature = "shielded")]
 #[no_mangle]
@@ -2139,17 +2152,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
-            return 0;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let mut out_handle: Handle = 0;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_accept_private_contact_request(
                 manager_handle as Handle,
@@ -2157,14 +2172,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        out_handle as jlong
+        hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing))
     })
 }
 
@@ -2189,17 +2206,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
+    leave_out_shielded_address: jboolean,
     signer_handle: jlong,
-) -> jlong {
-    guard(&mut env, 0, |env| {
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
-            return 0;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return 0;
+            return ptr::null_mut();
         };
         let mut out_handle: Handle = 0;
+        let mut missing = MissingShieldedAddressFFI::default();
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_accept_contact_request_replying_in_kind(
                 manager_handle as Handle,
@@ -2207,14 +2226,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
+                leave_out_shielded_address == JNI_TRUE,
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
+                &mut missing,
             )
         };
         if take_pwffi_error(env, result) {
-            return 0;
+            return ptr::null_mut();
         }
-        out_handle as jlong
+        hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing))
     })
 }
 
@@ -2269,6 +2290,7 @@ mod tests {
                 "ByteArray",  // sender_identity_id
                 "ByteArray",  // recipient_identity_id
                 "Int",        // intent
+                "Boolean",     // leave_out_shielded_address
                 "String?",    // account_label
                 "ByteArray?", // auto_accept_proof
                 "Long",       // signer_handle
@@ -2283,6 +2305,7 @@ mod tests {
                 "ByteArray", // sender_identity_id
                 "String",    // uri
                 "Int",       // intent
+                "Boolean",   // leave_out_shielded_address
                 "Long",      // signer_handle
                 "Long",      // core_signer_handle
             ],
@@ -2298,11 +2321,59 @@ mod tests {
                 "ByteArray",  // sender_identity_id
                 "ByteArray",  // recipient_identity_id
                 "Int",        // intent
+                "Boolean",    // leave_out_shielded_address
                 "String?",    // account_label
                 "ByteArray?", // auto_accept_proof
                 "Long",       // signer_handle
             ],
         );
+    }
+
+    /// The accepts gave a bare handle before: a Kotlin declaration that still reads one would take the
+    /// array's address for it.
+    #[test]
+    fn should_declare_the_older_contact_request_accepts_in_kotlin_as_they_are_taken() {
+        let declared = |file, name, parameters: &[&str]| {
+            assert_eq!(
+                kotlin_signature_in(file, name),
+                (
+                    parameters.iter().map(ToString::to_string).collect(),
+                    "LongArray?".to_string()
+                ),
+                "{name}"
+            );
+        };
+        declared(
+            include_str!(
+                "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TokensNative.kt"
+            ),
+            "acceptContactRequest",
+            &[
+                "Long", // wallet_handle
+                "Long", // request_handle
+                "Boolean", // leave_out_shielded_address
+                "Long", // signer_handle
+                "Long", // core_signer_handle
+            ],
+        );
+        for name in [
+            "acceptPrivateContactRequest",
+            "acceptContactRequestReplyingInKind",
+        ] {
+            declared(
+                DASHPAY_NATIVE_KT,
+                name,
+                &[
+                    "Long",      // manager_handle
+                    "ByteArray", // wallet_id
+                    "Long",      // resolver_handle
+                    "Int",       // account
+                    "Long",      // request_handle
+                    "Boolean",   // leave_out_shielded_address
+                    "Long",      // signer_handle
+                ],
+            );
+        }
     }
 
     /// Kotlin reads the code from the seventh byte on.

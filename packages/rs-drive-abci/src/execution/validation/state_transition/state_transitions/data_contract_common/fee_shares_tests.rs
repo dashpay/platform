@@ -733,6 +733,37 @@ async fn should_refuse_without_a_fee_a_create_whose_fee_shares_do_not_add_up() {
     setup.assert_no_holdings(contract_id, &fee_shares);
 }
 
+/// A lock written in seconds would lie in January 1970 and lock nothing, for good: a create
+/// declaring it, and an update adding it, are refused unpaid with the time named.
+#[tokio::test]
+async fn should_refuse_without_a_fee_a_fee_shares_lock_written_in_seconds() {
+    let setup = Setup::new(fee_shares_version());
+    let mut fee_shares = setup.declaration();
+    let ContractFeeShares::V0(declaration) = &mut fee_shares;
+    declaration.locked_until = Some(1_798_761_600);
+    let refusal = "lockedUntil is 1798761600, it must be a time in milliseconds";
+
+    let created = setup.contract(Some(fee_shares.clone()));
+    let created_id = created.id();
+    let outcome = setup.create(created).await;
+    assert_refused_unpaid_as_invalid_fee_shares(&outcome, refusal);
+    assert!(setup.stored_contract(created_id).is_none());
+
+    let contract = setup.contract(None);
+    setup.store(&contract);
+    let outcome = setup
+        .update(
+            &contract,
+            contract
+                .config()
+                .clone()
+                .with_fee_shares(Some(fee_shares.clone())),
+        )
+        .await;
+    assert_refused_unpaid_as_invalid_fee_shares(&outcome, refusal);
+    setup.assert_no_holdings(contract.id(), &fee_shares);
+}
+
 /// Fee shares may be added once, by an update, to a contract that declares none, also one
 /// stored with a version 2 config: the update stores the holdings a create would.
 #[tokio::test]

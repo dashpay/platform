@@ -15,6 +15,8 @@ import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
 import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
@@ -365,6 +367,51 @@ class DashPayMarshalTest {
             mapOf(ContactRequestOutcome.SENT to "sent", ContactRequestOutcome.ALREADY_SENT to "alreadySent"),
             ContactRequestOutcome.entries.associateWith(DashPayMarshal::contactRequestOutcome),
         )
+    }
+
+    @Test
+    fun `should read whether an older request gives a shielded address and refuse another word`() {
+        val read = { choice: String? -> DashPayMarshal.shieldedAddressChoice(choice, "args.shieldedAddress") }
+        assertEquals(ShieldedAddressChoice.GIVE, read(null))
+        assertEquals(ShieldedAddressChoice.GIVE, read("give"))
+        assertEquals(ShieldedAddressChoice.LEAVE_OUT, read("leaveOut"))
+        for (unknown in listOf("", "leave_out")) assertThrows(BridgeException::class.java) { read(unknown) }
+    }
+
+    @Test
+    fun shouldGiveWhyAnOlderRequestCarriesNoShieldedAddressBesideItsOutcome() {
+        val names = MissingShieldedAddress.Reason.entries.associateWith {
+            DashPayMarshal.missingShieldedAddress(MissingShieldedAddress(it, isExpected = false))["reason"]
+        }
+        assertEquals(
+            mapOf(
+                MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT to "networkDoesNotCarryIt",
+                MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED to "builtWithoutShielded",
+                MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP to "shieldedNotSetUp",
+                MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED to "identityNotProved",
+                MissingShieldedAddress.Reason.IDENTITY_CHANGED to "identityChanged",
+                MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT to "noShieldedAccount",
+                MissingShieldedAddress.Reason.NOT_WANTED to "notWanted",
+            ),
+            names,
+        )
+        for (isExpected in listOf(true, false)) {
+            val missing = MissingShieldedAddress(MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP, isExpected)
+            val given = mapOf("reason" to "shieldedNotSetUp", "isExpected" to isExpected)
+            assertEquals(
+                mapOf("outcome" to "sent", "missingShieldedAddress" to given),
+                DashPayMarshal.contactRequestResult(ContactRequestOutcome.SENT, missing),
+            )
+            assertEquals(
+                mapOf("missingShieldedAddress" to given),
+                DashPayMarshal.acceptedContactRequest(missing),
+            )
+        }
+        assertEquals(
+            mapOf("outcome" to "alreadySent", "missingShieldedAddress" to null),
+            DashPayMarshal.contactRequestResult(ContactRequestOutcome.ALREADY_SENT, null),
+        )
+        assertEquals(mapOf("missingShieldedAddress" to null), DashPayMarshal.acceptedContactRequest(null))
     }
 
     @Test

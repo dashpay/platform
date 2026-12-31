@@ -129,6 +129,14 @@ class Sdk private constructor(
         org.dashfoundation.dashsdk.moderation.ContractModeration(this)
     }
 
+    /**
+     * Contract fee share reads (protocol version 16): holdings, holders and offers; mirrors
+     * the Swift SDK's `SDK+ContractFeeShares.swift`.
+     */
+    val contractFeeShares: org.dashfoundation.dashsdk.feeshares.ContractFeeShares by lazy {
+        org.dashfoundation.dashsdk.feeshares.ContractFeeShares(this)
+    }
+
     /** Evonode proposed-epoch-block queries. */
     val evonodes: org.dashfoundation.dashsdk.queries.Evonodes by lazy {
         org.dashfoundation.dashsdk.queries.Evonodes(this)

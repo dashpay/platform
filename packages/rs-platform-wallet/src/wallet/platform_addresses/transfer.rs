@@ -18,11 +18,13 @@ use crate::error::promote_address_nonce_error_or_sdk;
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
+use crate::write_evidence::{WriteStep, Written};
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
-use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
+use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFundsWithWaitResult;
 use dash_sdk::platform::FetchMany;
-use dash_sdk::query_types::AddressInfo;
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use super::admission_reserve::{transfer_admission_reserve, transfer_storage_estimate};
 use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
@@ -225,6 +227,11 @@ impl PlatformAddressWallet {
     /// lex-smallest output address, not the first one supplied by the caller. The parameter type
     /// `BTreeMap` is chosen to make this canonical ordering explicit at the type signature;
     /// duplicate destination addresses are structurally impossible.
+    ///
+    /// # The evidence
+    ///
+    /// A transfer is one state transition, and it succeeds only once its wait returned: what
+    /// changed comes with what that wait established ([`WriteStep::AddressFundsTransfer`]).
     pub async fn transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
@@ -233,7 +240,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.transfer_within_fee_limit(
             account_index,
             input_selection,
@@ -269,7 +276,7 @@ impl PlatformAddressWallet {
         max_fee_credits: Option<Credits>,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         let Some(max_fee_credits) = max_fee_credits else {
             return self
                 .transfer_with_no_fee_limit(
@@ -310,22 +317,28 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.require_transfer_can_be_asked(&input_selection, &outputs)
             .await?;
 
-        let (address_infos, proof_height) = match input_selection {
+        let waited = match input_selection {
             InputSelection::Explicit(inputs) => {
                 self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
-                    .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
+                    .transfer_address_funds_with_wait_result(
+                        inputs,
+                        outputs,
+                        fee_strategy,
+                        address_signer,
+                        None,
+                    )
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
             InputSelection::ExplicitWithNonces(inputs) => {
                 self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
-                    .transfer_address_funds_with_nonce(
+                    .transfer_address_funds_with_nonce_with_wait_result(
                         inputs,
                         outputs,
                         fee_strategy,
@@ -352,7 +365,7 @@ impl PlatformAddressWallet {
                     .map_err(PlatformWalletError::before_dispatch)?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 self.sdk
-                    .transfer_address_funds(
+                    .transfer_address_funds_with_wait_result(
                         plan.inputs,
                         outputs,
                         fee_strategy,
@@ -364,9 +377,17 @@ impl PlatformAddressWallet {
             }
         };
 
-        Ok(self
-            .reconcile_address_infos(&address_infos, proof_height, "address transfer")
-            .await)
+        Ok(self.settle_transfer(waited).await)
+    }
+
+    /// Records what the wait of a transfer proved and hands back what changed with the
+    /// evidence of that wait.
+    pub(super) async fn settle_transfer(
+        &self,
+        waited: TypedWaitResult<AddressInfos>,
+    ) -> Written<PlatformAddressChangeSet> {
+        self.settle_address_spend(WriteStep::AddressFundsTransfer, waited, "address transfer")
+            .await
     }
 
     /// The transfer, refused where it would keep more than `max_fee_credits` for its fee.
@@ -383,7 +404,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         max_fee_credits: Credits,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.require_transfer_can_be_asked(&input_selection, &outputs)
             .await?;
 
@@ -447,14 +468,18 @@ impl PlatformAddressWallet {
             }
         };
 
-        let (address_infos, proof_height) = self
+        let waited = self
             .sdk
-            .transfer_address_funds_with_nonce(inputs, outputs, fee_strategy, address_signer, None)
+            .transfer_address_funds_with_nonce_with_wait_result(
+                inputs,
+                outputs,
+                fee_strategy,
+                address_signer,
+                None,
+            )
             .await
             .map_err(promote_address_nonce_error_or_sdk)?;
-        Ok(self
-            .reconcile_address_infos(&address_infos, proof_height, "address transfer")
-            .await)
+        Ok(self.settle_transfer(waited).await)
     }
 
     /// What every transfer is held to before anything is asked of the network or built.
@@ -587,7 +612,7 @@ impl PlatformAddressWallet {
         fee_strategy: FeeStrategyByAddress,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         if fee_strategy.0.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "fee_strategy must contain at least one step".to_string(),

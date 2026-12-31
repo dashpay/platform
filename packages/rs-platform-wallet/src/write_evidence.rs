@@ -7,7 +7,8 @@
 //! [`TypedWaitResult`] without a value), or the reason this call has none ([`AbsentWait`]).
 //!
 //! The evidence is what the wait returned and nothing else. No write reads the network a second
-//! time to fill it in, and a step that succeeded without a wait of this call says so.
+//! time to fill it in, and a step that succeeded without a wait of this call says so. A call
+//! that returns a value and no result of a write has no step ([`WriteEvidence::none`]).
 
 use dash_sdk::platform::transition::broadcast::{StateTransitionWaitResult, TypedWaitResult};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -56,6 +57,13 @@ impl WriteEvidence {
     /// The evidence of a write made of `steps`, in the order their transitions were sent.
     pub fn new(steps: Vec<StepEvidence>) -> Self {
         Self { steps }
+    }
+
+    /// The evidence of a call that returns a value and no result of a write: it sent no state
+    /// transition, or the one it sent is not known to have executed. Such a call's value says
+    /// which.
+    pub fn none() -> Self {
+        Self::new(Vec::new())
     }
 
     /// The evidence of a write of one state transition whose result this call waited for.
@@ -161,6 +169,84 @@ pub enum WriteStep {
     IdentityCreditTransferToAddresses,
     /// The credit withdrawal from an identity to a Core address.
     IdentityCreditWithdrawal,
+    /// The create of a document.
+    DocumentCreate,
+    /// The replace of a stored document.
+    DocumentReplace,
+    /// The delete of a document, by its id or by its values.
+    DocumentDelete,
+    /// The erase of a chunk of the retained revisions of a deleted document.
+    DocumentErase,
+    /// The transfer of a document to another identity.
+    DocumentTransfer,
+    /// The update of the price a document is for sale at.
+    DocumentSetPrice,
+    /// The purchase of a document that is for sale.
+    DocumentPurchase,
+    /// The claim of a token distribution.
+    TokenClaim,
+    /// The mint of tokens.
+    TokenMint,
+    /// The burn of tokens.
+    TokenBurn,
+    /// The freeze of an identity's tokens.
+    TokenFreeze,
+    /// The unfreeze of an identity's tokens.
+    TokenUnfreeze,
+    /// The destruction of an identity's frozen tokens.
+    TokenDestroyFrozenFunds,
+    /// The emergency action that pauses a token.
+    TokenPause,
+    /// The emergency action that resumes a paused token.
+    TokenResume,
+    /// The purchase of tokens at the price their contract sells them for.
+    TokenDirectPurchase,
+    /// The update of the price a token is sold for.
+    TokenSetPrice,
+    /// The transfer of tokens to another identity.
+    TokenTransfer,
+    /// The update of one item of a token's configuration.
+    TokenConfigUpdate,
+    /// The create of a data contract.
+    DataContractCreate,
+    /// The update of a data contract.
+    DataContractUpdate,
+    /// The claim of one of a data contract's fee pots.
+    ContractFeeClaim,
+    /// The signed transition an app built, of whatever kind it is.
+    AppTransition,
+    /// The update of an identity's keys.
+    IdentityUpdate,
+    /// The raise of the limits of one of an identity's keys.
+    IdentityKeyLimitsUpdate,
+    /// The delete of a pending DPNS preorder about to expire, before the name is preordered anew.
+    DpnsExpiringPreorderDelete,
+    /// The preorder of a DPNS name.
+    DpnsPreorder,
+    /// The create of a DPNS name's domain, which registers the name.
+    DpnsDomain,
+    /// The delete of a DPNS name's domain, which gives the name up and frees it.
+    DpnsNameDelete,
+    /// The tombstone of a DPNS name, which gives the name up for good.
+    DpnsNameTombstone,
+    /// A moderation of a contract's user or document, or a step of a team's action on one.
+    ContractUserModeration,
+    /// The vote of a masternode.
+    MasternodeVote,
+    /// The transfer of fee shares of a contract to another identity.
+    FeeShareTransfer,
+    /// The offer of fee shares of a contract for sale.
+    FeeShareOffer,
+    /// The withdrawal of an offer of fee shares.
+    FeeShareOfferWithdrawal,
+    /// The purchase of fee shares another identity offers.
+    FeeSharePurchase,
+    /// The transfer of credits from Platform addresses to Platform addresses.
+    AddressFundsTransfer,
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    AddressCreditWithdrawal,
+    /// The funding of Platform addresses from an asset lock.
+    AddressFundingFromAssetLock,
 }
 
 impl WriteStep {
@@ -174,31 +260,52 @@ impl WriteStep {
             Self::IdentityCreditTransfer => "identity_credit_transfer",
             Self::IdentityCreditTransferToAddresses => "identity_credit_transfer_to_addresses",
             Self::IdentityCreditWithdrawal => "identity_credit_withdrawal",
+            Self::DocumentCreate => "document_create",
+            Self::DocumentReplace => "document_replace",
+            Self::DocumentDelete => "document_delete",
+            Self::DocumentErase => "document_erase",
+            Self::DocumentTransfer => "document_transfer",
+            Self::DocumentSetPrice => "document_set_price",
+            Self::DocumentPurchase => "document_purchase",
+            Self::TokenClaim => "token_claim",
+            Self::TokenMint => "token_mint",
+            Self::TokenBurn => "token_burn",
+            Self::TokenFreeze => "token_freeze",
+            Self::TokenUnfreeze => "token_unfreeze",
+            Self::TokenDestroyFrozenFunds => "token_destroy_frozen_funds",
+            Self::TokenPause => "token_pause",
+            Self::TokenResume => "token_resume",
+            Self::TokenDirectPurchase => "token_direct_purchase",
+            Self::TokenSetPrice => "token_set_price",
+            Self::TokenTransfer => "token_transfer",
+            Self::TokenConfigUpdate => "token_config_update",
+            Self::DataContractCreate => "data_contract_create",
+            Self::DataContractUpdate => "data_contract_update",
+            Self::ContractFeeClaim => "contract_fee_claim",
+            Self::AppTransition => "app_transition",
+            Self::IdentityUpdate => "identity_update",
+            Self::IdentityKeyLimitsUpdate => "identity_key_limits_update",
+            Self::DpnsExpiringPreorderDelete => "dpns_expiring_preorder_delete",
+            Self::DpnsPreorder => "dpns_preorder",
+            Self::DpnsDomain => "dpns_domain",
+            Self::DpnsNameDelete => "dpns_name_delete",
+            Self::DpnsNameTombstone => "dpns_name_tombstone",
+            Self::ContractUserModeration => "contract_user_moderation",
+            Self::MasternodeVote => "masternode_vote",
+            Self::FeeShareTransfer => "fee_share_transfer",
+            Self::FeeShareOffer => "fee_share_offer",
+            Self::FeeShareOfferWithdrawal => "fee_share_offer_withdrawal",
+            Self::FeeSharePurchase => "fee_share_purchase",
+            Self::AddressFundsTransfer => "address_funds_transfer",
+            Self::AddressCreditWithdrawal => "address_credit_withdrawal",
+            Self::AddressFundingFromAssetLock => "address_funding_from_asset_lock",
         }
     }
 }
 
 /// The value of a typed wait and the rest of what the wait established, nothing copied.
 pub fn split_typed_wait<T>(waited: TypedWaitResult<T>) -> (T, WaitResult) {
-    let TypedWaitResult {
-        value,
-        guarantee,
-        owner_balance,
-        metadata,
-        receipt,
-        state_before_block,
-    } = waited;
-    (
-        value,
-        TypedWaitResult {
-            value: (),
-            guarantee,
-            owner_balance,
-            metadata,
-            receipt,
-            state_before_block,
-        },
-    )
+    waited.split()
 }
 
 /// The proved result of a general wait and the rest of what the wait established, nothing
@@ -299,6 +406,116 @@ pub(crate) mod test_waits {
                 },
             )),
         }
+    }
+}
+
+/// Every step, for tests that must hold all of them.
+#[cfg(test)]
+pub(crate) mod test_steps {
+    use super::WriteStep;
+
+    /// Every step, in the order the enum declares them. The match stops compiling when a
+    /// step is added, until it is listed here.
+    pub(crate) fn every_write_step() -> Vec<WriteStep> {
+        let all = vec![
+            WriteStep::IdentityCreate,
+            WriteStep::IdentityCreateFromAddresses,
+            WriteStep::IdentityTopUp,
+            WriteStep::IdentityTopUpFromAddresses,
+            WriteStep::IdentityCreditTransfer,
+            WriteStep::IdentityCreditTransferToAddresses,
+            WriteStep::IdentityCreditWithdrawal,
+            WriteStep::DocumentCreate,
+            WriteStep::DocumentReplace,
+            WriteStep::DocumentDelete,
+            WriteStep::DocumentErase,
+            WriteStep::DocumentTransfer,
+            WriteStep::DocumentSetPrice,
+            WriteStep::DocumentPurchase,
+            WriteStep::TokenClaim,
+            WriteStep::TokenMint,
+            WriteStep::TokenBurn,
+            WriteStep::TokenFreeze,
+            WriteStep::TokenUnfreeze,
+            WriteStep::TokenDestroyFrozenFunds,
+            WriteStep::TokenPause,
+            WriteStep::TokenResume,
+            WriteStep::TokenDirectPurchase,
+            WriteStep::TokenSetPrice,
+            WriteStep::TokenTransfer,
+            WriteStep::TokenConfigUpdate,
+            WriteStep::DataContractCreate,
+            WriteStep::DataContractUpdate,
+            WriteStep::ContractFeeClaim,
+            WriteStep::AppTransition,
+            WriteStep::IdentityUpdate,
+            WriteStep::IdentityKeyLimitsUpdate,
+            WriteStep::DpnsExpiringPreorderDelete,
+            WriteStep::DpnsPreorder,
+            WriteStep::DpnsDomain,
+            WriteStep::DpnsNameDelete,
+            WriteStep::DpnsNameTombstone,
+            WriteStep::ContractUserModeration,
+            WriteStep::MasternodeVote,
+            WriteStep::FeeShareTransfer,
+            WriteStep::FeeShareOffer,
+            WriteStep::FeeShareOfferWithdrawal,
+            WriteStep::FeeSharePurchase,
+            WriteStep::AddressFundsTransfer,
+            WriteStep::AddressCreditWithdrawal,
+            WriteStep::AddressFundingFromAssetLock,
+        ];
+        for step in &all {
+            match step {
+                WriteStep::IdentityCreate
+                | WriteStep::IdentityCreateFromAddresses
+                | WriteStep::IdentityTopUp
+                | WriteStep::IdentityTopUpFromAddresses
+                | WriteStep::IdentityCreditTransfer
+                | WriteStep::IdentityCreditTransferToAddresses
+                | WriteStep::IdentityCreditWithdrawal
+                | WriteStep::DocumentCreate
+                | WriteStep::DocumentReplace
+                | WriteStep::DocumentDelete
+                | WriteStep::DocumentErase
+                | WriteStep::DocumentTransfer
+                | WriteStep::DocumentSetPrice
+                | WriteStep::DocumentPurchase
+                | WriteStep::TokenClaim
+                | WriteStep::TokenMint
+                | WriteStep::TokenBurn
+                | WriteStep::TokenFreeze
+                | WriteStep::TokenUnfreeze
+                | WriteStep::TokenDestroyFrozenFunds
+                | WriteStep::TokenPause
+                | WriteStep::TokenResume
+                | WriteStep::TokenDirectPurchase
+                | WriteStep::TokenSetPrice
+                | WriteStep::TokenTransfer
+                | WriteStep::TokenConfigUpdate
+                | WriteStep::DataContractCreate
+                | WriteStep::DataContractUpdate
+                | WriteStep::ContractFeeClaim
+                | WriteStep::AppTransition
+                | WriteStep::IdentityUpdate
+                | WriteStep::IdentityKeyLimitsUpdate
+                | WriteStep::DpnsExpiringPreorderDelete
+                | WriteStep::DpnsPreorder
+                | WriteStep::DpnsDomain
+                | WriteStep::DpnsNameDelete
+                | WriteStep::DpnsNameTombstone
+                | WriteStep::ContractUserModeration
+                | WriteStep::MasternodeVote
+                | WriteStep::FeeShareTransfer
+                | WriteStep::FeeShareOffer
+                | WriteStep::FeeShareOfferWithdrawal
+                | WriteStep::FeeSharePurchase
+                | WriteStep::AddressFundsTransfer
+                | WriteStep::AddressCreditWithdrawal
+                | WriteStep::AddressFundingFromAssetLock => {}
+            }
+        }
+        all
     }
 }
 

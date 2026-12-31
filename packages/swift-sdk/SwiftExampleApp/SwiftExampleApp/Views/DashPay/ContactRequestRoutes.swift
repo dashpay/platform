@@ -41,6 +41,12 @@ extension ContactRequestRoute {
     static let privateAndPaidNote = "This request is private and paid from this wallet's "
         + "shielded balance. Nothing on chain names either of you."
 
+    /// A request through a key exchange always gives an address: the user turns the
+    /// choice off, or sends nothing.
+    static let alwaysGivesShieldedAddressMessage = "Nothing was sent: a request to this contact always gives "
+        + "them a shielded address, as that is how they pay you. Turn off “Don't allow shielded payments” to "
+        + "send it."
+
     /// Shown when the route right before a send is not the one the user saw.
     static let changedMessage = "How this contact can be reached has changed, so nothing was "
         + "sent. Look at it again, then try once more."
@@ -378,23 +384,31 @@ extension PlatformWalletManager {
 
     /// Accepts `request`, the one of `pair`'s contact, the way the user agreed to, or
     /// publicly where there was nothing to ask. `signer` signs the older replies.
+    /// `shieldedAddress` says whether an older reply gives them a shielded address. Gives
+    /// why one that was sent carries none.
     func acceptContactRequest(
         _ request: ContactRequest,
         as accept: CollisionAccept,
+        shieldedAddress: ShieldedAddressChoice = .give,
         wallet: ManagedPlatformWallet,
         of pair: ContactRequestPair,
         signer: @autoclosure () -> KeychainSigner
-    ) async throws {
+    ) async throws -> MissingShieldedAddress? {
         switch accept {
         case .throughKeyExchange:
             try await acceptThroughKeyExchange(wallet: wallet, request: request, of: pair)
+            return nil
         case .privateReply:
-            _ = try await acceptPrivateContactRequest(
-                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request, signer: signer())
+            return try await acceptPrivateContactRequest(
+                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request,
+                shieldedAddress: shieldedAddress, signer: signer()
+            ).missingShieldedAddress
         case .publicReply:
             // Not the accept that replies in kind: that one would pay for a private
             // reply where the wallet finds a private request only now.
-            _ = try await wallet.acceptContactRequest(request, signer: signer())
+            return try await wallet.acceptContactRequest(
+                request, shieldedAddress: shieldedAddress, signer: signer()
+            ).missingShieldedAddress
         }
     }
 

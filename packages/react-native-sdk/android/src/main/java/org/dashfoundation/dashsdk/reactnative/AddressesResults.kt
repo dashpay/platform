@@ -18,6 +18,8 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
 import org.dashfoundation.dashsdk.wallet.P2pqkhBalance
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscovery
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryEnd
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalAmountPreflight
 import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
@@ -182,6 +184,25 @@ internal object AddressesResults {
         "proven" to Marshal.decimal(balance.proven),
         "unprovenAddresses" to Marshal.decimal(balance.unprovenAddresses),
     )
+
+    /** `NativePostQuantumDiscovery`. */
+    fun postQuantumDiscovery(discovery: P2pqkhDiscovery): Map<String, Any?> = mapOf(
+        "end" to postQuantumDiscoveryEnd(discovery.end),
+        "derived" to Marshal.decimal(discovery.derived),
+        "passes" to unsigned(discovery.passes).toDouble(),
+        "showsEveryCredit" to discovery.showsEveryCredit,
+    )
+
+    /** `PostQuantumDiscoveryEnd`. */
+    fun postQuantumDiscoveryEnd(end: P2pqkhDiscoveryEnd): String = when (end) {
+        P2pqkhDiscoveryEnd.NOT_ENDED -> "notEnded"
+        P2pqkhDiscoveryEnd.COMPLETE -> "complete"
+        P2pqkhDiscoveryEnd.NETWORK_WITHOUT_ADDRESS_TYPE -> "networkWithoutAddressType"
+        P2pqkhDiscoveryEnd.UNRESOLVED -> "unresolved"
+        P2pqkhDiscoveryEnd.PASS_LIMIT -> "passLimit"
+        P2pqkhDiscoveryEnd.STOPPED -> "stopped"
+        P2pqkhDiscoveryEnd.SYNC_CLOSED -> "syncClosed"
+    }
 
     /** `AssetLockRow`: one `AssetLockEntity`. The Kotlin SDK stores no external flag, so `recipientIsExternal` is `null`. */
     fun assetLockRow(row: AssetLockEntity): Map<String, Any?> = mapOf(

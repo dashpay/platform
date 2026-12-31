@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
@@ -66,6 +67,10 @@ internal val Dashpay.ContactRequestRoute.note: String?
 
 internal const val PRIVATE_AND_PAID_NOTE = "This request is private and paid from this wallet's " +
     "shielded balance. Nothing on chain names either of you."
+
+/** A request through a key exchange always gives an address: the user turns the choice off, or sends nothing. */
+internal const val SHIELDED_ADDRESS_ALWAYS_GIVEN_MESSAGE = "Nothing was sent: a request to this contact always " +
+    "gives them a shielded address, as that is how they pay you. Turn off “Don't allow shielded payments” to send it."
 
 /** Shown when the route right before a send is not the one the user saw. */
 internal const val ROUTE_CHANGED_MESSAGE = "How this contact can be reached has changed, so " +
@@ -263,10 +268,23 @@ internal suspend fun walletRepliesPrivately(
     senderId: ByteArray,
 ): Boolean = wallet.dashpay.privateContact(identityId, senderId)?.receivedPrivately == true
 
+/**
+ * What a call that accepted gave: the [contact], to close, and why a reply of one of the older
+ * types that it sent carries no shielded address.
+ */
+class AcceptedReply(
+    contact: AutoCloseable,
+    val missingShieldedAddress: MissingShieldedAddress? = null,
+) : AutoCloseable by contact
+
 /** What became of an accept ([acceptOnRoute]). */
 internal sealed interface AcceptResult {
-    /** The wallet replied, or took a reply it had sent before. It does not say which. */
-    data object Accepted : AcceptResult
+    /**
+     * The wallet replied, or took a reply it had sent before. It does not say which.
+     * [missingShieldedAddress]: why a reply of one of the older types that it sent carries no
+     * shielded address.
+     */
+    data class Accepted(val missingShieldedAddress: MissingShieldedAddress? = null) : AcceptResult
 
     /** It was answered before. Nothing was sent. */
     data object AlreadyAnswered : AcceptResult
@@ -299,7 +317,7 @@ internal suspend fun <R : AutoCloseable> acceptOnRoute(
     agreedTo: CollisionAccept?,
     find: suspend () -> RequestToAccept<R>,
     repliesPrivately: suspend () -> Boolean,
-    accept: suspend (R, CollisionAccept) -> AutoCloseable?,
+    accept: suspend (R, CollisionAccept) -> AcceptedReply?,
 ): AcceptResult {
     if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.afterTap)
     return when (val found = find()) {
@@ -314,8 +332,9 @@ internal suspend fun <R : AutoCloseable> acceptOnRoute(
                     if (agreedTo == null && reply.isPaidFromShieldedBalance) {
                         AcceptResult.AskFirst(reply)
                     } else {
-                        accept(request, reply)?.closeAfterCall()
-                        AcceptResult.Accepted
+                        val sent = accept(request, reply)
+                        sent?.closeAfterCall()
+                        AcceptResult.Accepted(sent?.missingShieldedAddress)
                     }
                 }
             }

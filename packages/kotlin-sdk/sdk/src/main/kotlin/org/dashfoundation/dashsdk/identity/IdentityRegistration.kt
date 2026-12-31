@@ -1,5 +1,9 @@
 package org.dashfoundation.dashsdk.identity
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
@@ -19,6 +23,10 @@ import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.tokens.translateManagedIdentityNotFoundToZero
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
+/**
+ * The `IdentityNative.resumeIdentityWithExistingAssetLock` call, a seam for the JVM tests.
+ * [waitResultOut] is null, or a one-element array that receives the write's evidence.
+ */
 internal fun interface ResumeIdentityNativeCall {
     fun call(
         walletHandle: Long,
@@ -29,7 +37,22 @@ internal fun interface ResumeIdentityNativeCall {
         signerHandle: Long,
         coreSignerHandle: Long,
         consumeInvitationVoucher: Boolean,
+        waitResultOut: Array<String?>?,
     ): IdentityRegistrationNativeResult
+}
+
+/** The `IdentityNative.registerIdentityWithFunding` call, a seam for the JVM tests. */
+internal fun interface RegisterWithFundingNativeCall {
+    fun call(
+        walletHandle: Long,
+        amountDuffs: Long,
+        accountIndex: Int,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray
 }
 
 internal fun interface ClaimInvitationNativeCall {
@@ -119,6 +142,18 @@ internal fun interface RegisterFromAddressesAutoNativeCall {
     ): ByteArray
 }
 
+/** The `IdentityNative.registerDpnsName` call, a seam for the JVM tests. */
+internal fun interface RegisterDpnsNameNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        maxContestFund: Long,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+}
+
 /** The `P2pqkhFundingNative.registerIdentity` call, a seam for the JVM tests. */
 internal fun interface RegisterFromAccountAddressesNativeCall {
     fun call(
@@ -129,6 +164,7 @@ internal fun interface RegisterFromAccountAddressesNativeCall {
         resolverHandle: Long,
         accountIndex: Int,
         amountCredits: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 }
 
@@ -142,6 +178,26 @@ internal fun interface RegisterFromAccountAddressesNativeCall {
  * — `PlatformWalletManager` owns the `signerHandle` /
  * `mnemonicResolverHandle`, and `ManagedPlatformWallet` owns the wallet
  * handle.
+ *
+ * A registration whose `_with_wait_result` C function the reference Swift
+ * app calls has a `...WithWaitResult` form beside its plain one, as Swift's
+ * `ManagedPlatformWallet` has: the same call, refusing, failing and
+ * succeeding exactly as the plain form does, that also hands back the
+ * evidence of its waits beside the identity id ([WalletWriteResult]). The
+ * plain form asks for none and reads none. A returned result means the
+ * identity was registered; a thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery], [DashSdkError.isRetryable]) and resolve the
+ * wallet's pending operation
+ * ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+ * before registering again.
+ *
+ * The native call cannot observe cancellation, so a registration can complete
+ * after its caller was cancelled. Each registration with a twin, plain form
+ * and twin alike, then still returns the identity id to the immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
+ * the calling coroutine stays cancelled, so record the id before suspending
+ * again.
  */
 class IdentityRegistration internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
@@ -190,6 +246,10 @@ class IdentityRegistration internal constructor(
         ProvisionNewIdentityNativeCall(IdentityNative::provisionNewIdentity),
     private val releaseProvisionedIdentitySlotNative: ReleaseProvisionedIdentitySlotNativeCall =
         ReleaseProvisionedIdentitySlotNativeCall(IdentityNative::releaseProvisionedIdentitySlot),
+    private val registerWithFundingNative: RegisterWithFundingNativeCall =
+        RegisterWithFundingNativeCall(IdentityNative::registerIdentityWithFunding),
+    private val registerDpnsNameNative: RegisterDpnsNameNativeCall =
+        RegisterDpnsNameNativeCall(IdentityNative::registerDpnsName),
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -293,7 +353,39 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        resumeRegistration(walletHandle, lock, identityIndex, keys, signerHandle, coreSignerHandle, null)
+    }
+
+    /**
+     * [resumeWithExistingAssetLock] with the evidence of its waits beside the identity id:
+     * the same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
+     * (`consumeInvitationVoucher: false`). See [IdentityRegistration] for what a returned
+     * result and a thrown error mean.
+     */
+    suspend fun resumeWithExistingAssetLockWithWaitResult(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val identityId = resumeRegistration(walletHandle, lock, identityIndex, keys, signerHandle, coreSignerHandle, out)
+        walletWriteResult(out, handbackFailure) { identityId }
+    }
+
+    private fun resumeRegistration(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(lock.fundingType == TrackedAssetLock.FundingType.IDENTITY_REGISTRATION) {
             "registration recovery requires funding type 0, got ${lock.fundingType.raw}"
         }
@@ -308,13 +400,14 @@ class IdentityRegistration internal constructor(
                 signerHandle = signerHandle,
                 coreSignerHandle = coreSignerHandle,
                 consumeInvitationVoucher = false,
+                waitResultOut = waitResultOut,
             )
         }
         // The registration already went through: a result Kotlin cannot read
         // carries Rust's handback class. The standalone handle is only an FFI
         // result (the identity is already folded into Rust's manager and
         // Room), released here whatever the read does.
-        readingRegisteredIdentity(native.managedIdentityHandle) {
+        return readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native registration returned a null managed-identity handle"
             }
@@ -355,7 +448,45 @@ class IdentityRegistration internal constructor(
         keys: RegistrationKeySet,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        reclaimAsNewIdentity(
+            walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, coreSignerHandle, null,
+        )
+    }
+
+    /**
+     * [reclaimInvitationAsNewIdentity] with the evidence of its waits beside the identity id:
+     * the same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
+     * (`consumeInvitationVoucher: true`). See [IdentityRegistration] for what a returned
+     * result and a thrown error mean.
+     */
+    suspend fun reclaimInvitationAsNewIdentityWithWaitResult(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val identityId = reclaimAsNewIdentity(
+            walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, coreSignerHandle, out,
+        )
+        walletWriteResult(out, handbackFailure) { identityId }
+    }
+
+    private fun reclaimAsNewIdentity(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(outPointTxid.size == 32) {
             "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
         }
@@ -374,13 +505,14 @@ class IdentityRegistration internal constructor(
                 signerHandle = signerHandle,
                 coreSignerHandle = coreSignerHandle,
                 consumeInvitationVoucher = true,
+                waitResultOut = waitResultOut,
             )
         }
         // The registration already went through: a result Kotlin cannot read
         // carries Rust's handback class. The standalone handle is only an FFI
         // result (the identity is already folded into Rust's manager and
         // Room), released here whatever the read does.
-        readingRegisteredIdentity(native.managedIdentityHandle) {
+        return readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native reclaim returned a null managed-identity handle"
             }
@@ -899,12 +1031,46 @@ class IdentityRegistration internal constructor(
         keys: List<IdentityPubkey>,
         signerHandle: Long,
         coreSignerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        registerFunded(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, coreSignerHandle, null)
+    }
+
+    /**
+     * [registerWithWalletFunding] with the evidence of its waits beside the identity id: the
+     * same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.registerIdentityWithFundingWithWaitResult`. See
+     * [IdentityRegistration] for what a returned result and a thrown error mean.
+     */
+    suspend fun registerWithWalletFundingWithWaitResult(
+        walletHandle: Long,
+        amountDuffs: Long,
+        accountIndex: Int,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val identityId =
+            registerFunded(walletHandle, amountDuffs, accountIndex, identityIndex, keys, signerHandle, coreSignerHandle, out)
+        walletWriteResult(out, handbackFailure) { identityId }
+    }
+
+    private fun registerFunded(
+        walletHandle: Long,
+        amountDuffs: Long,
+        accountIndex: Int,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
-        mapNativeErrors {
-            IdentityNative.registerIdentityWithFunding(
+        return mapNativeErrors {
+            registerWithFundingNative.call(
                 walletHandle,
                 amountDuffs,
                 accountIndex,
@@ -912,6 +1078,7 @@ class IdentityRegistration internal constructor(
                 IdentityPubkeyCodec.encode(keys),
                 signerHandle,
                 coreSignerHandle,
+                waitResultOut,
             )
         }
     }
@@ -1031,17 +1198,46 @@ class IdentityRegistration internal constructor(
         accountIndex: Int,
         amountCredits: Long,
     ): ByteArray = gate.opReturningCompletedResult {
-        mapNativeErrors {
-            registerFromAccountAddressesNative.call(
-                walletHandle,
-                identityIndex,
-                IdentityPubkeyCodec.encode(keys),
-                checkNotNull(managerSignerHandle) { "this IdentityRegistration has no manager signer" }(),
-                checkNotNull(managerMnemonicResolverHandle) { "this IdentityRegistration has no manager resolver" }(),
-                accountIndex,
-                amountCredits,
-            )
-        }
+        registerFromAccount(walletHandle, identityIndex, keys, accountIndex, amountCredits, null)
+    }
+
+    /**
+     * [registerFromAccountAddresses] with the evidence of its waits beside the identity id:
+     * the same call, refusing, failing and succeeding exactly as it does, and returned to a
+     * cancelled caller as it is. Port of Swift's
+     * `registerIdentityFromAccountAddressesWithWaitResult` (`ManagedPlatformWalletAccountAddressRegistration.swift`).
+     * See [IdentityRegistration] for what a returned result and a thrown error mean.
+     */
+    suspend fun registerFromAccountAddressesWithWaitResult(
+        walletHandle: Long,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val identityId = registerFromAccount(walletHandle, identityIndex, keys, accountIndex, amountCredits, out)
+        walletWriteResult(out, handbackFailure) { identityId }
+    }
+
+    private fun registerFromAccount(
+        walletHandle: Long,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        accountIndex: Int,
+        amountCredits: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray = mapNativeErrors {
+        registerFromAccountAddressesNative.call(
+            walletHandle,
+            identityIndex,
+            IdentityPubkeyCodec.encode(keys),
+            checkNotNull(managerSignerHandle) { "this IdentityRegistration has no manager signer" }(),
+            checkNotNull(managerMnemonicResolverHandle) { "this IdentityRegistration has no manager resolver" }(),
+            accountIndex,
+            amountCredits,
+            waitResultOut,
+        )
     }
 
     /**
@@ -1075,6 +1271,10 @@ class IdentityRegistration internal constructor(
      *   the contest a contested name joins, and the identity must hold it;
      *   `null` states the current fund to join, read just before signing. A name that joins no contest
      *   ignores it. Mirrors Swift `ManagedPlatformWallet.registerDpnsName`.
+     *
+     * A registration that completes after its caller was cancelled still returns the name
+     * to the immediate caller
+     * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]).
      */
     suspend fun registerDpnsName(
         walletHandle: Long,
@@ -1082,18 +1282,64 @@ class IdentityRegistration internal constructor(
         label: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
-    ): String = gate.op {
+    ): String = gate.opReturningCompletedResult {
+        sendRegisterDpnsName(walletHandle, identityId, label, signerHandle, maxContestFund, null)
+    }
+
+    /**
+     * [registerDpnsName] with the evidence of its waits beside the full domain name: the same
+     * call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * `ManagedPlatformWallet.registerDpnsNameWithWaitResult`.
+     *
+     * A registration sends up to three state transitions, and its evidence lists them in the
+     * order they were sent:
+     * 1. [WriteStep.DpnsExpiringPreorderDelete][org.dashfoundation.dashsdk.batch.WriteStep.DpnsExpiringPreorderDelete],
+     *    only when a pending preorder about to expire was deleted first;
+     * 2. [WriteStep.DpnsPreorder][org.dashfoundation.dashsdk.batch.WriteStep.DpnsPreorder];
+     * 3. [WriteStep.DpnsDomain][org.dashfoundation.dashsdk.batch.WriteStep.DpnsDomain].
+     *
+     * The preorder step is absent with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * when a pending preorder an earlier registration left was revealed again: this call sent no
+     * preorder and waited for none. Every other step holds what its wait established, and no
+     * step gives another absent reason. Look a step up by its name
+     * ([WalletWriteEvidence.waitEvidenceFor][org.dashfoundation.dashsdk.batch.WalletWriteEvidence.waitEvidenceFor]),
+     * never by its position: the delete is there only when one was sent.
+     *
+     * A returned result means the name was registered. A thrown error is the plain form's, and
+     * does not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [DashSdkError.isRetryable]) and resolve the wallet's pending
+     * operation ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+     * before registering again. A panic in the native call is such an error, classed as
+     * possibly sent. An evidence with no steps means this call holds no result of a wait; it
+     * never means that nothing was sent.
+     */
+    suspend fun registerDpnsNameWithWaitResult(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        signerHandle: Long,
+        maxContestFund: Long? = null,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendRegisterDpnsName(walletHandle, identityId, label, signerHandle, maxContestFund, out)
+        }
+    }
+
+    /** The body [registerDpnsName] and its twin share. */
+    private fun sendRegisterDpnsName(
+        walletHandle: Long,
+        identityId: ByteArray,
+        label: String,
+        signerHandle: Long,
+        maxContestFund: Long?,
+        waitResultOut: Array<String?>?,
+    ): String {
         require(maxContestFund == null || maxContestFund >= 0) {
             "maxContestFund must be non-negative, got $maxContestFund"
         }
-        mapNativeErrors {
-            IdentityNative.registerDpnsName(
-                walletHandle,
-                identityId,
-                label,
-                maxContestFund ?: 0L,
-                signerHandle,
-            )
+        return mapNativeErrors {
+            registerDpnsNameNative.call(walletHandle, identityId, label, maxContestFund ?: 0L, signerHandle, waitResultOut)
         }
     }
 }

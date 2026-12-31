@@ -59,7 +59,7 @@ final class UnfinishedLockWarningTests: XCTestCase {
         for delivery: PlatformPaymentDelivery in [.notSent, .lockHeld(outPoint(1))] {
             let failure = PaymentFailure(refused(naming: [1, 2], delivery: delivery))
             XCTAssertEqual(failure.unfinishedLocks, [outPoint(1).outPointHex, outPoint(2).outPointHex])
-            XCTAssertEqual(failure.title, "Earlier payment unfinished")
+            XCTAssertEqual(failure.title, "Not sent")
             XCTAssertTrue(failure.message.contains("Nothing was sent"), failure.message)
         }
         for error in [

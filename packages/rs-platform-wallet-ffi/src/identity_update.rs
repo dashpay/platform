@@ -38,7 +38,9 @@ use crate::identity_registration_with_signer::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Owned C representation of one public key carried by a parsed
 /// `IdentityUpdateTransition`.
@@ -341,6 +343,94 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
     signer_handle: *mut SignerHandle,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity(
+                wallet_handle,
+                identity_id,
+                add_public_keys,
+                add_public_keys_count,
+                external_key_ids,
+                external_key_ids_count,
+                disable_public_key_ids,
+                disable_public_key_ids_count,
+                signer_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_update_identity_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_update_identity_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    add_public_keys: *const IdentityPubkeyFFI,
+    add_public_keys_count: usize,
+    external_key_ids: *const u32,
+    external_key_ids_count: usize,
+    disable_public_key_ids: *const u32,
+    disable_public_key_ids_count: usize,
+    signer_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity(
+                wallet_handle,
+                identity_id,
+                add_public_keys,
+                add_public_keys_count,
+                external_key_ids,
+                external_key_ids_count,
+                disable_public_key_ids,
+                disable_public_key_ids_count,
+                signer_handle,
+                mnemonic_resolver_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_update_identity_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn update_identity(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    add_public_keys: *const IdentityPubkeyFFI,
+    add_public_keys_count: usize,
+    external_key_ids: *const u32,
+    external_key_ids_count: usize,
+    disable_public_key_ids: *const u32,
+    disable_public_key_ids_count: usize,
+    signer_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     let external_ids: Vec<KeyID> = if external_key_ids_count == 0 {
         Vec::new()
@@ -432,7 +522,7 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
         })
     });
     let result = unwrap_option_or_return!(option);
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 

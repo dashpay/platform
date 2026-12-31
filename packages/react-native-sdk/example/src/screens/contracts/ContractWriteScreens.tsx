@@ -9,10 +9,12 @@
 import React, { useState } from 'react';
 import {
   createDataContract,
+  createDataContractWithWaitResult,
   fetchDataContract,
   previewDataContractUpdate,
   splitDataContractUpdateSource,
   updateDataContract,
+  updateDataContractWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { CreateDataContractArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -196,6 +198,14 @@ export function RegisterContractScreen() {
           onChange={setSections}
         />
       </Action>
+
+      <Action
+        call="createDataContractWithWaitResult"
+        note="The same contract create with the fields above, returning the new contract's id with the evidence of its wait (value and evidence). It is a contract create of its own: press one of the two."
+        run={() =>
+          createDataContractWithWaitResult(managerId, walletId, sectionArgs(owner, sections))
+        }
+      />
     </>
   );
 }
@@ -298,6 +308,21 @@ export function UpdateContractScreen({ params }: ScreenProps) {
           onChangeText={setExpected}
         />
       </Action>
+
+      <Action
+        call="updateDataContractWithWaitResult"
+        note="The same contract update with the fields above, returning the contract's id with the evidence of its wait (value and evidence). It is a contract update of its own: press one of the two."
+        run={() =>
+          updateDataContractWithWaitResult(
+            managerId,
+            walletId,
+            withoutOmitted({
+              ...args(),
+              expectedCurrentVersion: numberArg(expected),
+            }),
+          )
+        }
+      />
 
       <Action
         call="refreshContract"

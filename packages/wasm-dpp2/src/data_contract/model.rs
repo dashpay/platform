@@ -349,7 +349,8 @@ export type FeeShareReleaseRule = {
 
 /**
  * A block time in milliseconds: a `bigint` in `DataContract.config`, and in JSON a number, or
- * a decimal string past `Number.MAX_SAFE_INTEGER`.
+ * a decimal string past `Number.MAX_SAFE_INTEGER`. The network refuses one before 9 September
+ * 2001 or after 20 November 2286, which a time in seconds or microseconds would be.
  */
 export type FeeShareTime = number | bigint | string;
 

@@ -44,7 +44,7 @@ use platform_encryption::{auto_accept_proof_expiry, AutoAcceptKey, AUTO_ACCEPT_L
 use super::contact_requests::bounded;
 use super::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactRequestIntent, ContactRequestOutcome,
-    ContactRequestRoute, DashPayView,
+    ContactRequestRoute, DashPayView, ShieldedAddressChoice,
 };
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -268,6 +268,7 @@ impl DashPayView<'_> {
         sender_identity_id: &Identifier,
         code: &str,
         intent: ContactRequestIntent,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
     ) -> WalletResult<ContactRequestOutcome>
@@ -291,6 +292,7 @@ impl DashPayView<'_> {
             sender_identity_id,
             &recipient_id,
             before.asked_for(&recipient_id),
+            shielded_address_choice,
             None,
             older_proof(key),
             signer,

@@ -27,15 +27,16 @@ use std::collections::BTreeSet;
 
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use dash_sdk::platform::transition::fee_shares::fee_shares_requirement;
 use dash_sdk::platform::transition::put_contract::{
-    ensure_private_document_entries_fit, PutContract, CONTRACT_CREATE_SIGNING_LEVELS,
+    ensure_private_document_entries_fit, PutContractWithWaitResult, CONTRACT_CREATE_SIGNING_LEVELS,
     CONTRACT_UPDATE_SIGNING_LEVELS,
 };
 use dash_sdk::platform::Fetch;
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{WriteStep, Written};
 
 use super::signing_key::{reports_key_unavailable, SigningAttempts};
 use super::*;
@@ -129,9 +130,10 @@ impl IdentityWallet {
     ///      `DataContractInSerializationFormat` enum entry point,
     ///      and validates through `try_from_platform_versioned`.
     ///   4. Broadcasts via
-    ///      `DataContract::put_to_platform_and_wait_for_response`
+    ///      `DataContract::put_to_platform_and_wait_for_response_with_wait_result`
     ///      on the platform-wallet runtime.
-    ///   5. Returns the confirmed `DataContract` from Platform.
+    ///   5. Returns the confirmed `DataContract` from Platform, with what the wait
+    ///      for the create established ([`WriteStep::DataContractCreate`]).
     ///
     /// Every refusal before the contract is signed (a section that does not parse or build, a
     /// protocol version that does not admit it) is refused before dispatch (`NotSent`).
@@ -174,7 +176,7 @@ impl IdentityWallet {
         description: Option<&str>,
         config_json: Option<&str>,
         signer: &S,
-    ) -> WalletResult<DataContract>
+    ) -> WalletResult<Written<DataContract>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -341,7 +343,7 @@ impl IdentityWallet {
         .map_err(PlatformWalletError::before_dispatch)?;
 
         let data_contract = &data_contract;
-        let confirmed = signer
+        let waited = signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || {
@@ -354,7 +356,7 @@ impl IdentityWallet {
                 },
                 |signing_key| async move {
                     data_contract
-                        .put_to_platform_and_wait_for_response(
+                        .put_to_platform_and_wait_for_response_with_wait_result(
                             &self.core.sdk,
                             signing_key,
                             &SignerRef(signer),
@@ -368,7 +370,7 @@ impl IdentityWallet {
             )
             .await?;
 
-        Ok(confirmed)
+        Ok(Written::waited(WriteStep::DataContractCreate, waited))
     }
 
     /// Update an existing data contract owned by `owner_identity_id`
@@ -411,7 +413,9 @@ impl IdentityWallet {
     ///      validated through `try_from_platform_versioned`.
     ///   4. Fetches + bumps the identity-contract nonce, builds a
     ///      `DataContractUpdateTransition`, signs it via the external
-    ///      signer, broadcasts, and waits for the confirmed contract.
+    ///      signer, broadcasts, and waits for the confirmed contract, which
+    ///      it returns with what that wait established
+    ///      ([`WriteStep::DataContractUpdate`]).
     ///
     /// `expected_current_version` binds the update to the contract a caller reviewed (see
     /// `preview_data_contract_update`): when it is `Some` and the contract Platform now holds is at
@@ -452,7 +456,7 @@ impl IdentityWallet {
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
         signer: &S,
-    ) -> WalletResult<DataContract>
+    ) -> WalletResult<Written<DataContract>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -554,14 +558,25 @@ impl IdentityWallet {
             )
             .await?;
 
-        let confirmed = transition
-            .broadcast_and_wait_for_affected_state::<DataContract>(&self.core.sdk, None)
+        let waited = transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<DataContract>(
+                &self.core.sdk,
+                None,
+            )
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
-        self.register_contract_for_proof_verification(&confirmed);
+        Ok(self.settle_contract_update(waited))
+    }
 
-        Ok(confirmed)
+    /// Registers the contract an update's wait confirmed, for the proofs of later writes to
+    /// resolve it, and hands it back with what that wait established.
+    fn settle_contract_update(
+        &self,
+        waited: TypedWaitResult<DataContract>,
+    ) -> Written<DataContract> {
+        self.register_contract_for_proof_verification(&waited.value);
+        Written::waited(WriteStep::DataContractUpdate, waited)
     }
 
     /// Report what `update_data_contract_with_signer` would change, called

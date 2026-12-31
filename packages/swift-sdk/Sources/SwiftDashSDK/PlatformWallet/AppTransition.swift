@@ -236,26 +236,75 @@ extension ManagedPlatformWallet {
     /// is known to be the first submission of these bytes.
     ///
     /// Throwing means nothing was sent, for example because the wallet was
-    /// removed. After an identity update is
-    /// confirmed, call `refreshIdentity(identityId:)` so the wallet's own
-    /// copy follows.
+    /// removed, with one exception: a ``PlatformWalletError`` whose
+    /// `payment?.delivery` is `.maybeSent` (it is
+    /// `.transactionBroadcastUnconfirmed`) reports a panic in the wallet, and
+    /// the transition may have been sent. Read the class before treating a
+    /// thrown error as "not sent". That one is settled by a proved lookup,
+    /// never by rebuilding: treat it as ``AppTransitionOutcome/pending``,
+    /// submit the same signed bytes again with `mayHaveBeenSent: true`, and
+    /// neither pass `false` for these bytes again (a nonce refusal would then
+    /// read as ``AppTransitionOutcome/stale``) nor sign a new transition for
+    /// the same change before that. It is thrown only where a Rust panic
+    /// unwinds (a host build, for one); an iOS build still ends the process
+    /// on a panic.
+    ///
+    /// After an identity update is confirmed, call
+    /// `refreshIdentity(identityId:)` so the wallet's own copy follows.
     public func submitAppTransition(
         _ signedBytes: Data,
         mayHaveBeenSent: Bool
     ) async throws -> AppTransitionOutcome {
+        try await submitAppTransition(
+            signedBytes, mayHaveBeenSent: mayHaveBeenSent, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``submitAppTransition(_:mayHaveBeenSent:)`` with the evidence of its
+    /// wait (``WalletWriteEvidence``) beside the outcome. Throws and returns
+    /// exactly as the plain call does: a thrown error whose
+    /// `payment?.delivery` is `.maybeSent` means the transition may have been
+    /// sent, and is settled as that call says.
+    ///
+    /// The evidence has one step, ``WalletWriteStep/appTransition``, only when
+    /// the outcome is confirmed: what the wait established, or
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` when proved reads showed
+    /// that the transition executed. For any other outcome its steps are
+    /// empty: the transition is not known to have executed. Empty steps do
+    /// not mean nothing was sent (``AppTransitionOutcome/pending`` may have
+    /// reached a node): decide a retry from the outcome, as for the plain
+    /// call.
+    public func submitAppTransitionWithWaitResult(
+        _ signedBytes: Data,
+        mayHaveBeenSent: Bool
+    ) async throws -> WalletWriteResult<AppTransitionOutcome> {
+        let (value, evidence) = try await submitAppTransition(
+            signedBytes, mayHaveBeenSent: mayHaveBeenSent, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func submitAppTransition<Evidence>(
+        _ signedBytes: Data,
+        mayHaveBeenSent: Bool,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: AppTransitionOutcome, evidence: Evidence) {
         let bytes = [UInt8](signedBytes)
-        return try await Task.detached(priority: .userInitiated) { [self] in
-            try withExtendedLifetime(self) {
-                var out = AppTransitionOutcomeFFI()
-                let result = Self.withPointer(to: bytes) { pointer, count in
-                    platform_wallet_submit_app_transition(
-                        handle, pointer, count, mayHaveBeenSent, &out
-                    )
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: AppTransitionOutcome, evidence: Evidence) in
+            var out = AppTransitionOutcomeFFI()
+            // The wallet is pinned: its `deinit` destroys the handle the call uses.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime(self) {
+                    Self.withPointer(to: bytes) { pointer, count in
+                        platform_wallet_submit_app_transition_with_wait_result(
+                            handle, pointer, count, mayHaveBeenSent, &out, waitResultOut
+                        )
+                    }
                 }
-                try result.check()
+            }, value: {
                 defer { platform_wallet_app_transition_outcome_free(&out) }
                 return AppTransitionOutcome(ffi: out)
-            }
+            })
         }.value
     }
 

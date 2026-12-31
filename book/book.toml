@@ -12,6 +12,9 @@ build-dir = "book"
 default-theme = "navy"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/dashpay/platform"
+# The book is served under this path. The 404 page is one file for every missing address, so its
+# links and styles are resolved from here; without it they point at the root of the domain.
+site-url = "/platform/"
 additional-js = ["mermaid.min.js", "mermaid-init.js"]
 
 [preprocessor]

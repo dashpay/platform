@@ -297,7 +297,8 @@ extension PlatformWalletManager {
     /// a public request had arrived: it recorded that one and paid for
     /// nothing, and a call with `.again` sends a private request too.
     /// `intent` is the user's to say. The outcome says whether this call paid
-    /// for the request the contact now has.
+    /// for the request the contact now has, and why one it paid for carries no
+    /// shielded address. `shieldedAddress` is as for `sendContactRequest`.
     /// `.privateContactStoreNotRead` sent nothing; calling again continues
     /// the read. `.privateContactPaymentsNotRestored` and
     /// `.privateContactRecoveryUnsupported` refuse before the read.
@@ -308,6 +309,7 @@ extension PlatformWalletManager {
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
@@ -325,6 +327,7 @@ extension PlatformWalletManager {
             () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
+            var missingAddress = MissingShieldedAddressFFI()
             let resolverHandle = resolver.handle
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it: same rationale
@@ -343,12 +346,14 @@ extension PlatformWalletManager {
                                         senderPtr,
                                         recipientPtr,
                                         intent.ffi,
+                                        shieldedAddress.leavesOut,
                                         labelPtr,
                                         proofPtr,
                                         proofLen,
                                         signerHandle,
                                         &outHandle,
-                                        &outcome
+                                        &outcome,
+                                        &missingAddress
                                     ).check()
                                 }
                             }
@@ -358,7 +363,8 @@ extension PlatformWalletManager {
             }
             // The request may be paid for by now
             return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+                try ContactRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
             }
         }.value
     }
@@ -368,14 +374,16 @@ extension PlatformWalletManager {
     /// The reply carries an Orchard address the contact may pay us at
     /// privately, which the wallet derives for this contact alone. `signer`
     /// is the identity signer `acceptContactRequest` takes; it signs the
-    /// reply. It throws as `sendPrivateContactRequest` does.
+    /// reply. It throws as `sendPrivateContactRequest` does. Gives the contact, and
+    /// why a reply this call sent carries no shielded address.
     public func acceptPrivateContactRequest(
         walletId: Data,
         resolver: MnemonicResolver,
         account: UInt32 = 0,
         request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
-    ) async throws -> EstablishedContact {
+    ) async throws -> AcceptedContactRequest {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -386,9 +394,10 @@ extension PlatformWalletManager {
         defer { finishNativeOp() }
         let requestHandle = request.handle
         let signerHandle = signer.handle
-        let establishedHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> AcceptedContactRequest in
             var outHandle: Handle = NULL_HANDLE
+            var missingAddress = MissingShieldedAddressFFI()
             let resolverHandle = resolver.handle
             try withExtendedLifetime((resolver, signer, request)) {
                 try walletId.withFFIBytes { widPtr in
@@ -398,14 +407,18 @@ extension PlatformWalletManager {
                         resolverHandle,
                         account,
                         requestHandle,
+                        shieldedAddress.leavesOut,
                         signerHandle,
-                        &outHandle
+                        &outHandle,
+                        &missingAddress
                     ).check()
                 }
             }
-            return outHandle
+            // The reply may be paid for by now
+            return try PlatformWalletError.readingPaidOutput {
+                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+            }
         }.value
-        return EstablishedContact(handle: establishedHandle)
     }
 
     /// Accept a DashPay contact request replying the way it came: privately,
@@ -416,7 +429,8 @@ extension PlatformWalletManager {
     /// A private reply carries an Orchard address the contact may pay us at
     /// privately, which the wallet derives for this contact alone. A public
     /// or adopted reply needs neither shielded support nor a mnemonic read
-    /// for the payment.
+    /// for the payment. Gives the contact, and why a reply this call sent, of either
+    /// kind, carries no shielded address.
     /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` (or
     /// `.transactionBroadcastUnconfirmed`) when a private reply may already be
     /// on chain, or `.privateContactRequestPending` when
@@ -430,8 +444,9 @@ extension PlatformWalletManager {
         resolver: MnemonicResolver,
         account: UInt32 = 0,
         request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
-    ) async throws -> EstablishedContact {
+    ) async throws -> AcceptedContactRequest {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -442,9 +457,10 @@ extension PlatformWalletManager {
         defer { finishNativeOp() }
         let requestHandle = request.handle
         let signerHandle = signer.handle
-        let establishedHandle: Handle = try await Task.detached(priority: .userInitiated) {
-            () -> Handle in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> AcceptedContactRequest in
             var outHandle: Handle = NULL_HANDLE
+            var missingAddress = MissingShieldedAddressFFI()
             let resolverHandle = resolver.handle
             // Keep the resolver, the signer and the request alive across the
             // FFI call, whose vtable callbacks fire during it.
@@ -456,14 +472,18 @@ extension PlatformWalletManager {
                         resolverHandle,
                         account,
                         requestHandle,
+                        shieldedAddress.leavesOut,
                         signerHandle,
-                        &outHandle
+                        &outHandle,
+                        &missingAddress
                     ).check()
                 }
             }
-            return outHandle
+            // The reply may be paid for by now
+            return try PlatformWalletError.readingPaidOutput {
+                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+            }
         }.value
-        return EstablishedContact(handle: establishedHandle)
     }
 
     /// The manager handle of a private contact request call, refused before

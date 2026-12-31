@@ -11,7 +11,9 @@ import org.dashfoundation.dashsdk.ffi.ShieldP2pqkhNative
 import org.dashfoundation.dashsdk.ffi.SyncStatusNative
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodesNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
+import org.dashfoundation.dashsdk.wallet.P2pqkhDiscoveryStop
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -47,11 +49,11 @@ class SyncAndAddressSymbolsSmokeTest {
         }
         assertEquals(1001, noManager.code)
         val negativeAmount = assertThrows(DashSDKException::class.java) {
-            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), -1L, false, null, false, 0L, 1L)
+            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), -1L, false, null, false, 0L, 1L, null)
         }
         assertEquals(1, negativeAmount.code)
         val noResolver = assertThrows(DashSDKException::class.java) {
-            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), 1L, false, "yAddress", false, 0L, 0L)
+            MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), 1L, false, "yAddress", false, 0L, 0L, null)
         }
         assertEquals(1, noResolver.code)
     }
@@ -75,9 +77,9 @@ class SyncAndAddressSymbolsSmokeTest {
         assertEquals(1, code { TrackedMasternodesNative.capabilities(256) })
         assertEquals(1, code { TrackedMasternodesNative.capabilities(-1) })
         val key = "0".repeat(64).toByteArray()
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, -1L, 0, key, null) })
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 256, key, null) })
-        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 0, byteArrayOf(0x31, 0), null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, -1L, 0, key, null, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 256, key, null, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 0, byteArrayOf(0x31, 0), null, null) })
         assertEquals(1, code { TrackedMasternodesNative.locate(0L, byteArrayOf(0x31, 0), false) })
         assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, ByteArray(31), 0, key) })
         assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, hash, 256, key) })
@@ -158,7 +160,7 @@ class SyncAndAddressSymbolsSmokeTest {
         assertEquals(
             1,
             assertThrows(DashSDKException::class.java) {
-                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L)
+                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L, null)
             }.code,
         )
         assertEquals(
@@ -179,6 +181,39 @@ class SyncAndAddressSymbolsSmokeTest {
                 P2pqkhNative.preflightWithdrawalAmount(0L, 0, -1L, 144, 1L)
             }.code,
         )
+
+        // The search for the wallet's addresses and its stop. Bad input is
+        // refused at the boundary (code 1) before the manager, the stop or
+        // the resolver is looked at.
+        val keyType = defaults[0].toInt()
+        val walletId = ByteArray(32)
+        fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
+        refused { P2pqkhNative.discover(0L, walletId, 256, 1L, 0L) }
+        refused { P2pqkhNative.discover(0L, walletId, -1, 1L, 0L) }
+        refused { P2pqkhNative.discover(0L, ByteArray(31), keyType, 1L, 0L) }
+        refused { P2pqkhNative.discover(0L, walletId, keyType, 0L, 0L) }
+
+        // A stop is made, used and freed without a search. Freeing it twice
+        // is ignored; stopping a freed one, or none, is Rust's `NotFound`.
+        val notFound = 1098
+        val stop = P2pqkhNative.discoveryStopCreate()
+        assertNotEquals(0L, stop)
+        assertNotEquals(stop, P2pqkhNative.discoveryStopCreate().also(P2pqkhNative::discoveryStopDestroy))
+        P2pqkhNative.discoveryStop(stop)
+        P2pqkhNative.discoveryStop(stop)
+        P2pqkhNative.discoveryStopDestroy(stop)
+        P2pqkhNative.discoveryStopDestroy(stop)
+        P2pqkhNative.discoveryStopDestroy(0L)
+        assertEquals(notFound, assertThrows(DashSDKException::class.java) { P2pqkhNative.discoveryStop(stop) }.code)
+        assertEquals(notFound, assertThrows(DashSDKException::class.java) { P2pqkhNative.discoveryStop(0L) }.code)
+
+        // The Kotlin owner of a stop: stopping and closing it in any order,
+        // more than once, never throws.
+        P2pqkhDiscoveryStop().use { owned ->
+            owned.stop()
+            owned.close()
+            owned.stop()
+        }
     }
 
     @Test
@@ -186,13 +221,15 @@ class SyncAndAddressSymbolsSmokeTest {
         NativeLoader.ensureLoaded()
         fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
         val id = ByteArray(32)
-        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L) }
-        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L) }
-        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L, null) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L, null) }
+        // An evidence slot that is not a one-element array is refused before anything is sent.
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 1L, arrayOfNulls(2)) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L, null) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L, null) }
     }
 
     @Test

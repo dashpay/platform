@@ -101,6 +101,11 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl createDataContract:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)createDataContractWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createDataContractWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)previewDataContractUpdate:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl previewDataContractUpdate:managerId walletId:walletId args:args resolve:resolve reject:reject];
@@ -109,6 +114,11 @@ RCT_EXPORT_MODULE(DashSdkContracts)
 - (void)updateDataContract:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl updateDataContract:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)updateDataContractWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateDataContractWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)queryDocuments:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -151,14 +161,29 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl createDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)createDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)replaceDocument:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl replaceDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)replaceDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl replaceDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)deleteDocument:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl deleteDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)deleteDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl deleteDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)deleteDocumentByValues:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -171,9 +196,19 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl eraseDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)eraseDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl eraseDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)transferDocument:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl transferDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)transferDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)setDocumentPrice:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -181,9 +216,19 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl setDocumentPrice:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)setDocumentPriceWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setDocumentPriceWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)purchaseDocument:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl purchaseDocument:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)purchaseDocumentWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl purchaseDocumentWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)contractModerationStatus:(NSString *)managerId contractId:(NSString *)contractId identityId:(NSString *)identityId lists:(NSArray * _Nullable)lists resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -234,6 +279,51 @@ RCT_EXPORT_MODULE(DashSdkContracts)
 - (void)claimContractFees:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl claimContractFees:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)claimContractFeesWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl claimContractFeesWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)contractFeeShareHolding:(NSString *)managerId contractId:(NSString *)contractId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl contractFeeShareHolding:managerId contractId:contractId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)contractFeeShareHolders:(NSString *)managerId contractId:(NSString *)contractId options:(NSDictionary *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl contractFeeShareHolders:managerId contractId:contractId options:options resolve:resolve reject:reject];
+}
+
+- (void)contractFeeShareOffers:(NSString *)managerId contractId:(NSString *)contractId options:(NSDictionary *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl contractFeeShareOffers:managerId contractId:contractId options:options resolve:resolve reject:reject];
+}
+
+- (void)contractFeeShareOffer:(NSString *)managerId contractId:(NSString *)contractId sellerId:(NSString *)sellerId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl contractFeeShareOffer:managerId contractId:contractId sellerId:sellerId resolve:resolve reject:reject];
+}
+
+- (void)transferFeeShares:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl transferFeeShares:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)offerFeeShares:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl offerFeeShares:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)withdrawFeeShareOffer:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl withdrawFeeShareOffer:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)purchaseFeeShares:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl purchaseFeeShares:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)contractModerationOffer:(NSString *)managerId walletId:(NSString *)walletId contractId:(NSString *)contractId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

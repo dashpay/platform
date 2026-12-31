@@ -16,6 +16,7 @@ import { EventLog } from './components/EventLog';
 import { SessionBar } from './components/SessionBar';
 import { InFlightProvider } from './inflight';
 import { Navigator } from './navigation/Navigator';
+import { PostQuantumSearchesWatcher } from './screens/addresses/PostQuantumSearchesWatcher';
 import { StreamPlatformAddressesApplier } from './screens/sync/PlatformAddressStreaming';
 import { RequestLines } from './screens/dashpay/ContactRequestParts';
 import { DashPayStatus } from './screens/dashpay/DashPayStatus';
@@ -38,6 +39,7 @@ function Shell() {
       <SessionBar />
       <SyncIndicator />
       <StreamPlatformAddressesApplier />
+      <PostQuantumSearchesWatcher />
       <Navigator
         homeHeaders={{ dashpay: <RequestLines /> }}
         homeFooters={{ sync: <EventLog />, dashpay: <DashPayStatus /> }}

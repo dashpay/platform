@@ -1,3 +1,4 @@
+use super::test_steps::every_write_step;
 use super::test_waits::{full_wait, identity_with_balance, metadata, EXECUTED_AT};
 use super::*;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
@@ -110,6 +111,78 @@ fn should_carry_the_evidence_over_to_another_value() {
         mapped.evidence,
         WriteEvidence::waited(WriteStep::IdentityTopUp, expected_wait())
     );
+}
+
+/// A step is written by its name, which a host reads: no two steps share one, and a step
+/// keeps the name it has. This holds every step there is, the identity credit writes'
+/// included: [`every_write_step`] stops compiling when a step is added.
+#[test]
+fn should_give_each_write_step_a_name_of_its_own() {
+    let steps = every_write_step();
+
+    let names: BTreeSet<_> = steps.iter().map(|step| step.name()).collect();
+
+    assert_eq!(names.len(), steps.len(), "{names:?}");
+    // What is written today, pinned: a step keeps its name.
+    assert_eq!(
+        steps.iter().map(|step| step.name()).collect::<Vec<_>>(),
+        [
+            "identity_create",
+            "identity_create_from_addresses",
+            "identity_top_up",
+            "identity_top_up_from_addresses",
+            "identity_credit_transfer",
+            "identity_credit_transfer_to_addresses",
+            "identity_credit_withdrawal",
+            "document_create",
+            "document_replace",
+            "document_delete",
+            "document_erase",
+            "document_transfer",
+            "document_set_price",
+            "document_purchase",
+            "token_claim",
+            "token_mint",
+            "token_burn",
+            "token_freeze",
+            "token_unfreeze",
+            "token_destroy_frozen_funds",
+            "token_pause",
+            "token_resume",
+            "token_direct_purchase",
+            "token_set_price",
+            "token_transfer",
+            "token_config_update",
+            "data_contract_create",
+            "data_contract_update",
+            "contract_fee_claim",
+            "app_transition",
+            "identity_update",
+            "identity_key_limits_update",
+            "dpns_expiring_preorder_delete",
+            "dpns_preorder",
+            "dpns_domain",
+            "dpns_name_delete",
+            "dpns_name_tombstone",
+            "contract_user_moderation",
+            "masternode_vote",
+            "fee_share_transfer",
+            "fee_share_offer",
+            "fee_share_offer_withdrawal",
+            "fee_share_purchase",
+            "address_funds_transfer",
+            "address_credit_withdrawal",
+            "address_funding_from_asset_lock",
+        ]
+    );
+}
+
+#[test]
+fn should_have_no_step_for_a_call_that_holds_no_result_of_a_write() {
+    let none = WriteEvidence::none();
+
+    assert!(none.steps().is_empty());
+    assert_eq!(none.wait_of(WriteStep::DocumentErase), None);
 }
 
 /// Every reason. The match stops compiling when a reason is added, until it is listed here.

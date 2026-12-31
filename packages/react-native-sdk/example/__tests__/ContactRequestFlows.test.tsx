@@ -3938,16 +3938,18 @@ describe('every accept that is paid from the shielded balance', () => {
     await type(`${call}-senderIdentityId-input`, BOB);
     await type(`${call}-account-input`, '0');
   };
-  const paid: [string, () => Promise<void>][] = [
-    ['acceptContactRequest', onContacts('acceptContactRequest')],
+  // The older two also say whether the reply gives a shielded address.
+  const paid: [string, () => Promise<void>, null[]][] = [
+    ['acceptContactRequest', onContacts('acceptContactRequest'), [null]],
     [
       'acceptContactRequestThroughKeyExchange',
       onContacts('acceptContactRequestThroughKeyExchange'),
+      [],
     ],
-    ['acceptPrivateContactRequest', openRequest],
+    ['acceptPrivateContactRequest', openRequest, [null]],
   ];
 
-  test.each(paid)('should ask before %s, and send once', async (call, show) => {
+  test.each(paid)('should ask before %s, and send once', async (call, show, choice) => {
     requestWaits();
     cameAs(true);
     await show();
@@ -3958,8 +3960,19 @@ describe('every accept that is paid from the shielded balance', () => {
 
     await press(`${call}-question.accept`);
     expect(isShown(`${call}-question.accept`)).toBe(false);
-    expect(nativeCalls()[call]).toStrictEqual([['m', 'w', OURS, BOB, 0]]);
+    expect(nativeCalls()[call]).toStrictEqual([['m', 'w', OURS, BOB, 0, ...choice]]);
     expect(text(`${call}-status`)).toBe('ok');
+  });
+
+  test('should accept privately without a shielded address where the user says so', async () => {
+    requestWaits();
+    cameAs(true);
+    await openRequest();
+    await press('acceptPrivateContactRequest-shieldedAddress-leaveOut');
+    await pressPaidAccept('acceptPrivateContactRequest');
+    expect(nativeCalls().acceptPrivateContactRequest).toStrictEqual([
+      ['m', 'w', OURS, BOB, 0, 'leaveOut'],
+    ]);
   });
 
   test.each(paid)('should send nothing with %s after Cancel', async (call, show) => {
@@ -4003,7 +4016,7 @@ describe('every accept that is paid from the shielded balance', () => {
     came();
     await onContacts('acceptContactRequest')();
     await press('acceptContactRequest-button');
-    expect(publicly()).toStrictEqual([['m', 'w', OURS, BOB]]);
+    expect(publicly()).toStrictEqual([['m', 'w', OURS, BOB, null]]);
     expect(text('acceptContactRequest-status')).toBe('ok');
     expect(nativeCalls().acceptContactRequest).toBeUndefined();
   });
@@ -5261,8 +5274,11 @@ describe('a request from a contact code', () => {
     expect(isOff('dashpay.qr.send')).toBe(true);
 
     await press('sendContactRequestFromQr-button');
+    await press('sendContactRequestFromQr-shieldedAddress-leaveOut');
+    await press('sendContactRequestFromQr-button');
     expect(nativeCalls().sendContactRequestFromQr).toStrictEqual([
-      ['m', 'w', OURS, CODE, 'first'],
+      ['m', 'w', OURS, CODE, 'first', null],
+      ['m', 'w', OURS, CODE, 'first', 'leaveOut'],
     ]);
     expect(textContent(screen('dashpay-add-from-qr'))).not.toMatch(
       /with the proof|ordinary request/,

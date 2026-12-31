@@ -2,7 +2,11 @@
 //! Keep the typed cases stable across an SDK major version.
 
 use super::helpers::{action_status_to_string, doc_to_wasm};
-use crate::error::WasmDppError;
+use crate::data_contract::{
+    ContractFeeShareHoldingJs, ContractFeeShareOfferJs, fee_share_holding_to_js,
+    fee_share_offer_to_js,
+};
+use crate::error::{WasmDppError, WasmDppResult};
 use crate::platform_address::PlatformAddressWasm;
 use crate::state_transitions::batch::token_pricing_schedule::TokenPricingScheduleWasm;
 use crate::tokens::info::IdentityTokenInfoWasm;
@@ -110,7 +114,7 @@ pub struct BatchItemKindWasm(BatchItemKind);
 
 #[wasm_bindgen(js_class = BatchItemKind)]
 impl BatchItemKindWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'documentCreate' | 'documentReplace' | 'documentDelete' | 'documentTransfer' | 'documentUpdatePrice' | 'documentPurchase' | 'documentIndexOnlyDelete' | 'documentErase' | 'tokenBurn' | 'tokenMint' | 'tokenTransfer' | 'tokenFreeze' | 'tokenUnfreeze' | 'tokenDestroyFrozenFunds' | 'tokenClaim' | 'tokenEmergencyAction' | 'tokenConfigUpdate' | 'tokenDirectPurchase' | 'tokenSetPriceForDirectPurchase' | 'tokenShield' | 'tokenUnshield' | 'tokenShieldedTransfer' | 'tokenMintToPool' | 'tokenBurnFromPool' | 'tokenClaimToPool' | 'tokenDirectPurchaseToPool' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'documentCreate' | 'documentReplace' | 'documentDelete' | 'documentTransfer' | 'documentUpdatePrice' | 'documentPurchase' | 'documentIndexOnlyDelete' | 'documentErase' | 'tokenBurn' | 'tokenMint' | 'tokenTransfer' | 'tokenFreeze' | 'tokenUnfreeze' | 'tokenDestroyFrozenFunds' | 'tokenClaim' | 'tokenEmergencyAction' | 'tokenConfigUpdate' | 'tokenDirectPurchase' | 'tokenSetPriceForDirectPurchase' | 'tokenShield' | 'tokenUnshield' | 'tokenShieldedTransfer' | 'tokenMintToPool' | 'tokenBurnFromPool' | 'tokenClaimToPool' | 'tokenDirectPurchaseToPool' | 'shareTransfer' | 'shareSetPrice' | 'sharePurchase' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0 {
             BatchItemKind::DocumentCreate => "documentCreate",
@@ -139,6 +143,9 @@ impl BatchItemKindWasm {
             BatchItemKind::TokenBurnFromPool => "tokenBurnFromPool",
             BatchItemKind::TokenClaimToPool => "tokenClaimToPool",
             BatchItemKind::TokenDirectPurchaseToPool => "tokenDirectPurchaseToPool",
+            BatchItemKind::ShareTransfer => "shareTransfer",
+            BatchItemKind::ShareSetPrice => "shareSetPrice",
+            BatchItemKind::SharePurchase => "sharePurchase",
             _ => "other",
         }
         .into()
@@ -179,7 +186,7 @@ pub struct StateKeyWasm(Rc<StateKey>);
 
 #[wasm_bindgen(js_class = StateKey)]
 impl StateKeyWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'identityRevision' | 'addressBalance' | 'creditPoolNullifier' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'identityRevision' | 'addressBalance' | 'creditPoolNullifier' | 'feeShareHolding' | 'feeShareOffer' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateKey::Document { .. } => "document",
@@ -196,6 +203,8 @@ impl StateKeyWasm {
             StateKey::IdentityRevision { .. } => "identityRevision",
             StateKey::AddressBalance { .. } => "addressBalance",
             StateKey::CreditPoolNullifier { .. } => "creditPoolNullifier",
+            StateKey::FeeShareHolding { .. } => "feeShareHolding",
+            StateKey::FeeShareOffer { .. } => "feeShareOffer",
             _ => "other",
         }
         .into()
@@ -207,7 +216,9 @@ impl StateKeyWasm {
             StateKey::Document { contract_id, .. }
             | StateKey::IndexOnly { contract_id, .. }
             | StateKey::GroupActionSigner { contract_id, .. }
-            | StateKey::GroupActionStatus { contract_id, .. } => Some((*contract_id).into()),
+            | StateKey::GroupActionStatus { contract_id, .. }
+            | StateKey::FeeShareHolding { contract_id, .. }
+            | StateKey::FeeShareOffer { contract_id, .. } => Some((*contract_id).into()),
             _ => None,
         }
     }
@@ -272,13 +283,17 @@ impl StateKeyWasm {
         }
     }
 
+    /// The identity the key is of: the holder of a token balance or of a holding of fee
+    /// shares, the seller of an offer of fee shares, the identity of a balance or a revision.
     #[wasm_bindgen(getter = identityId)]
     pub fn identity_id(&self) -> Option<IdentifierWasm> {
         match self.0.as_ref() {
             StateKey::TokenBalance { identity_id, .. }
             | StateKey::TokenInfo { identity_id, .. }
             | StateKey::IdentityCreditBalance { identity_id }
-            | StateKey::IdentityRevision { identity_id } => Some((*identity_id).into()),
+            | StateKey::IdentityRevision { identity_id }
+            | StateKey::FeeShareHolding { identity_id, .. }
+            | StateKey::FeeShareOffer { identity_id, .. } => Some((*identity_id).into()),
             _ => None,
         }
     }
@@ -406,7 +421,7 @@ pub struct StateValueWasm(Rc<StateValue>);
 
 #[wasm_bindgen(js_class = StateValue)]
 impl StateValueWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'revision' | 'addressFunds' | 'rawBytes' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'revision' | 'addressFunds' | 'rawBytes' | 'feeShareHolding' | 'feeShareOffer' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateValue::Document(_) => "document",
@@ -419,6 +434,8 @@ impl StateValueWasm {
             StateValue::Revision(_) => "revision",
             StateValue::AddressFunds { .. } => "addressFunds",
             StateValue::RawBytes(_) => "rawBytes",
+            StateValue::FeeShareHolding(_) => "feeShareHolding",
+            StateValue::FeeShareOffer(_) => "feeShareOffer",
             _ => "other",
         }
         .into()
@@ -491,6 +508,25 @@ impl StateValueWasm {
         }
     }
 
+    /// A holding of a contract's fee shares: its shares, the index it is settled at and what
+    /// it has unclaimed.
+    #[wasm_bindgen(getter = feeShareHolding)]
+    pub fn fee_share_holding(&self) -> WasmDppResult<Option<ContractFeeShareHoldingJs>> {
+        match self.0.as_ref() {
+            StateValue::FeeShareHolding(holding) => fee_share_holding_to_js(holding).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// An offer of a contract's fee shares for sale: how many shares and the price of each.
+    #[wasm_bindgen(getter = feeShareOffer)]
+    pub fn fee_share_offer(&self) -> WasmDppResult<Option<ContractFeeShareOfferJs>> {
+        match self.0.as_ref() {
+            StateValue::FeeShareOffer(offer) => fee_share_offer_to_js(offer).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     #[wasm_bindgen(getter = memberPower)]
     pub fn member_power(&self) -> Option<u32> {
         match self.0.as_ref() {
@@ -519,6 +555,8 @@ impl StateValueWasm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contract::config::fee_shares::{ContractFeeShareHolding, ContractFeeShareOffer};
+    use dpp::prelude::Identifier;
 
     #[test]
     fn should_preserve_unmodeled_entry_payloads() {
@@ -534,6 +572,75 @@ mod tests {
         let fallback = EntryStateWasm::unmodeled(&state);
         assert_eq!(fallback.kind(), "other");
         assert_eq!(fallback.bytes.unwrap(), serde_json::to_vec(&state).unwrap());
+    }
+
+    #[test]
+    fn should_name_the_fee_share_items_keys_and_values() {
+        let contract_id = Identifier::new([1; 32]);
+        let identity_id = Identifier::new([2; 32]);
+        for (kind, name) in [
+            (BatchItemKind::ShareTransfer, "shareTransfer"),
+            (BatchItemKind::ShareSetPrice, "shareSetPrice"),
+            (BatchItemKind::SharePurchase, "sharePurchase"),
+        ] {
+            let kind = BatchItemKindWasm(kind);
+            assert_eq!(kind.kind(), name);
+            assert_eq!(kind.tag(), None);
+        }
+        for (key, name) in [
+            (
+                StateKey::FeeShareHolding {
+                    contract_id,
+                    identity_id,
+                },
+                "feeShareHolding",
+            ),
+            (
+                StateKey::FeeShareOffer {
+                    contract_id,
+                    identity_id,
+                },
+                "feeShareOffer",
+            ),
+        ] {
+            let key = StateKeyWasm(Rc::new(key));
+            assert_eq!(key.kind(), name);
+            // Both name the contract and the identity, and nothing of an unmodeled key.
+            assert_eq!(
+                key.contract_id().map(Identifier::from),
+                Some(contract_id),
+                "{name}"
+            );
+            assert_eq!(
+                key.identity_id().map(Identifier::from),
+                Some(identity_id),
+                "{name}"
+            );
+            assert!(key.path().is_none() && key.key().is_none());
+        }
+        for (value, name) in [
+            (
+                StateValue::FeeShareHolding(ContractFeeShareHolding {
+                    shares: 600_000,
+                    settled_index: 12,
+                    unclaimed: 7,
+                }),
+                "feeShareHolding",
+            ),
+            (
+                StateValue::FeeShareOffer(ContractFeeShareOffer {
+                    shares: 200_000,
+                    price_per_share: 1_000,
+                }),
+                "feeShareOffer",
+            ),
+        ] {
+            let value = StateValueWasm(Rc::new(value));
+            assert_eq!(value.kind(), name);
+            assert_eq!(value.tag(), None);
+            assert_eq!(value.bytes(), None);
+            assert_eq!(value.amount(), None);
+        }
     }
 
     #[test]

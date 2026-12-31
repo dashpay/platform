@@ -3,6 +3,11 @@
  * (`contactRequests`) and what the wallet holds. ← the notices of
  * KotlinExampleApp's `ContactRequestRuns.kt`.
  */
+import type {
+  AcceptedContactRequest,
+  ContactRequestResult,
+  MissingShieldedAddressReason,
+} from '@dashevo/react-native-sdk';
 import {
   hasNothingToFollow,
   holdsMessage,
@@ -84,11 +89,45 @@ export const alreadySentMessage = (kind: ContactRequest['kind']): string =>
 export const OLDER_REQUEST_INTENT_NOTE =
   'first finds a request that this identity sent to them before, and sends and pays nothing then. ' +
   'again sends another one and pays for it each time: use it when a contact cannot pay you. It ' +
-  'carries the same Dash addresses as before; only the shielded address in it is new.';
+  'carries the same Dash addresses as before; only the shielded address in it is new. ' +
+  'shieldedAddress leaveOut sends one without a shielded address, for a contact who is not to pay ' +
+  'you at one; an earlier one that they have from you is then taken away.';
 
-/** What the output of an older send says beside its outcome. */
-export const olderAlreadySentMessage = (outcome: unknown): string | null =>
-  outcome === 'alreadySent' ? ALREADY_SENT_MESSAGE : null;
+const NO_ADDRESS_REASONS: Record<MissingShieldedAddressReason, string> = {
+  networkDoesNotCarryIt: 'the network does not support it yet',
+  builtWithoutShielded: 'this app was built without shielded support',
+  shieldedNotSetUp:
+    "this wallet's shielded balance was not set up when the request was sent",
+  identityNotProved:
+    'this wallet could not confirm that the identity comes from its recovery phrase',
+  identityChanged: 'the identity changed while the request was being made',
+  noShieldedAccount: 'this identity has no shielded account',
+  notWanted: 'you chose not to give them one',
+};
+
+/**
+ * What the output of an accept with an older reply says beside its value: why the reply
+ * carries no shielded address, or `null` where there is nothing to tell. Rust says which
+ * reasons are news (`isExpected`).
+ */
+export function olderAcceptNote(
+  accepted: AcceptedContactRequest | undefined,
+): string | null {
+  const missing = accepted?.missingShieldedAddress;
+  return missing && !missing.isExpected
+    ? `This contact did not get a shielded address to pay you at, because ${
+        NO_ADDRESS_REASONS[missing.reason]
+      }.`
+    : null;
+}
+
+/** The same for an older send, which can also have sent nothing. */
+export const olderSendNote = (
+  result: ContactRequestResult | undefined,
+): string | null =>
+  result?.outcome === 'alreadySent'
+    ? ALREADY_SENT_MESSAGE
+    : olderAcceptNote(result);
 
 const NOT_READ_YET_MESSAGE =
   'The wallet has not read all requests to this contact yet. Sync private requests first.';

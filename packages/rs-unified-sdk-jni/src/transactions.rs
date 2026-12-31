@@ -48,10 +48,10 @@ use crate::support::{
     guard, net_from_ord, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
-use crate::wait_result::WaitResultOut;
+use crate::wait_result::{wanted_into, WaitResultOut};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
@@ -258,6 +258,8 @@ fn key_ids_from_ints(ints: &[jint]) -> Option<Vec<u32>> {
 /// Rust check an added post-quantum key against its slot, to store it with the
 /// slot's coordinates. Returns nothing on success (throws on
 /// error); Room learns of the change through the persistence changeset.
+/// Calls the `_with_wait_result` form and returns the write's evidence JSON
+/// when `wantWaitResult` is set and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_updateIdentity(
@@ -270,25 +272,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
     signer_handle: jlong,
     external_key_ids: jni::objects::JIntArray,
     mnemonic_resolver_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
 
         // Decode the add-rows into owned buffers that outlive the FFI call
         // (the FFI borrows every `pubkey_bytes` / `contract_bounds_*` pointer
         // for the call duration).
         let Some(decoded) = decode_update_pubkeys_blob(env, &add_pubkeys_blob) else {
-            return;
+            return ptr::null_mut();
         };
 
         let Some(disable_ids) = read_key_ids(env, &disable_public_key_ids, "disablePublicKeyIds")
         else {
-            return;
+            return ptr::null_mut();
         };
         let Some(external_ids) = read_key_ids(env, &external_key_ids, "externalKeyIds") else {
-            return;
+            return ptr::null_mut();
         };
 
         if decoded.is_empty() && disable_ids.is_empty() {
@@ -297,14 +300,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 1,
                 "updateIdentity needs at least one key to add or disable",
             );
-            return;
+            return ptr::null_mut();
         }
 
         // Build the FFI rows referencing the owned buffers in `decoded`.
         let ffi_rows: Vec<IdentityPubkeyFFI> = decoded.iter().map(|row| row.to_ffi()).collect();
 
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_update_identity_with_signer(
+            platform_wallet_ffi::platform_wallet_update_identity_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 if ffi_rows.is_empty() {
@@ -327,12 +331,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 disable_ids.len(),
                 signer_handle as *mut SignerHandle,
                 mnemonic_resolver_handle as *mut MnemonicResolverHandle,
+                evidence.slot(want_wait_result),
             )
         };
         // `decoded` / `ffi_rows` / `external_ids` / `disable_ids` own the
         // buffers the pointers reference; they stay in scope through the FFI
         // call above.
-        take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -415,7 +423,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
 /// Returns the confirmed document's canonical JSON (carrying the new
 /// `$price` / owner) as a JVM string; the 32-byte confirmed id is embedded
 /// in that JSON (`$id`) so Kotlin parses it from there rather than a second
-/// return. Null after throwing on error.
+/// return. Null after throwing on error. Calls the `_with_wait_result` forms:
+/// `wait_result_out` is null, or a `String?[1]` that receives the write's
+/// evidence JSON on success.
 #[allow(clippy::too_many_arguments)]
 fn document_price_op<'l>(
     env: &mut JNIEnv<'l>,
@@ -427,6 +437,7 @@ fn document_price_op<'l>(
     document_id: JByteArray,
     price: jlong,
     signer_handle: jlong,
+    wait_result_out: &JObjectArray,
 ) -> jstring {
     // Reject a negative price at the boundary rather than clamping: a price silently clamped
     // to 0 would not take the document off sale, it would list it for anyone to buy for free.
@@ -448,12 +459,16 @@ fn document_price_op<'l>(
     let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
         return ptr::null_mut();
     };
+    let Some(wanted) = wanted_into(env, wait_result_out) else {
+        return ptr::null_mut();
+    };
 
     let mut out_id = [0u8; 32];
     let mut out_json: *mut c_char = ptr::null_mut();
+    let mut evidence = WaitResultOut::wallet();
     let result = unsafe {
         if purchase {
-            platform_wallet_ffi::platform_wallet_document_purchase(
+            platform_wallet_ffi::platform_wallet_document_purchase_with_wait_result(
                 wallet_handle as Handle,
                 actor.as_ptr(),
                 contract.as_ptr(),
@@ -463,9 +478,10 @@ fn document_price_op<'l>(
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         } else {
-            platform_wallet_ffi::platform_wallet_document_set_price(
+            platform_wallet_ffi::platform_wallet_document_set_price_with_wait_result(
                 wallet_handle as Handle,
                 actor.as_ptr(),
                 contract.as_ptr(),
@@ -475,6 +491,7 @@ fn document_price_op<'l>(
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         }
     };
@@ -496,7 +513,9 @@ fn document_price_op<'l>(
         .into_owned();
     unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-    paid_jstring(env, &json)
+    let document = paid_jstring(env, &json);
+    evidence.deliver(env, wait_result_out);
+    document
 }
 
 /// Purchase for-sale `documentId` on `contractId`'s `documentType` for
@@ -516,6 +535,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_id: JByteArray,
     price: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         document_price_op(
@@ -528,6 +548,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_id,
             price,
             signer_handle,
+            &wait_result_out,
         )
     })
 }
@@ -549,6 +570,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_id: JByteArray,
     price: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         document_price_op(
@@ -561,6 +583,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_id,
             price,
             signer_handle,
+            &wait_result_out,
         )
     })
 }
@@ -598,6 +621,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     properties_json: JString,
     max_contest_fund: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         if max_contest_fund < 0 {
@@ -619,8 +643,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_create_document_with_signer(
+            platform_wallet_ffi::platform_wallet_create_document_with_signer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -630,6 +658,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -650,7 +679,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        paid_jstring(env, &json)
+        let document = paid_jstring(env, &json);
+        evidence.deliver(env, &wait_result_out);
+        document
     })
 }
 
@@ -681,6 +712,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_id: JByteArray,
     properties_json: JString,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
@@ -701,8 +733,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_document_replace(
+            platform_wallet_ffi::platform_wallet_document_replace_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -712,6 +748,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -732,7 +769,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        paid_jstring(env, &json)
+        let document = paid_jstring(env, &json);
+        evidence.deliver(env, &wait_result_out);
+        document
     })
 }
 
@@ -755,6 +794,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jni::sys::jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
@@ -771,8 +811,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         };
 
         let mut out_id = [0u8; 32];
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_document_delete(
+            platform_wallet_ffi::platform_wallet_document_delete_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -780,13 +824,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_id.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
 
-        paid_byte_array(env, &out_id)
+        let deleted = paid_byte_array(env, &out_id);
+        evidence.deliver(env, &wait_result_out);
+        deleted
     })
 }
 
@@ -872,6 +919,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(submitter) = read_id32(env, &submitting_identity_id, "submittingIdentityId")
@@ -887,9 +935,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         let Some(document_type) = read_cstring(env, &document_type, "documentType") else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let mut out = platform_wallet_ffi::DocumentEraseOutcomeFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_document_erase_and_observe(
+            platform_wallet_ffi::platform_wallet_document_erase_and_observe_with_wait_result(
                 wallet_handle as Handle,
                 submitter.as_ptr(),
                 contract.as_ptr(),
@@ -897,6 +949,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 document.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 &mut out,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -916,10 +969,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         };
         if submitted {
-            return paid_jstring(env, &json);
+            let outcome = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            return outcome;
         }
         match env.new_string(&json) {
-            Ok(string) => string.into_raw(),
+            Ok(string) => {
+                // An erase that submitted nothing has evidence too: no steps.
+                evidence.deliver(env, &wait_result_out);
+                string.into_raw()
+            }
             Err(_) => {
                 // Nothing was submitted: an ordinary output error, not a
                 // payment that may have been sent.
@@ -996,6 +1055,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_id: JByteArray,
     recipient_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
@@ -1016,8 +1076,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_document_transfer(
+            platform_wallet_ffi::platform_wallet_document_transfer_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
@@ -1027,6 +1091,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -1047,7 +1112,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        paid_jstring(env, &json)
+        let document = paid_jstring(env, &json);
+        evidence.deliver(env, &wait_result_out);
+        document
     })
 }
 
@@ -1339,10 +1406,11 @@ mod signer_vote_signature_tests {
                     "Long",      // signer_handle
                     "IntArray",  // external_key_ids
                     "Long",      // mnemonic_resolver_handle
+                    "Boolean",   // want_wait_result
                 ]
                 .map(String::from)
                 .to_vec(),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

@@ -181,6 +181,12 @@ extension PlatformWalletManager {
     /// `.masternodeWithdrawalUnconfirmed` carries the same do-NOT-retry
     /// contract as the wallet-scoped withdraw: re-read the claimable
     /// balance before anything else.
+    ///
+    /// The call is one of the manager's admitted native operations:
+    /// `shutdown()` waits for a running withdrawal before it destroys the
+    /// native manager. A withdrawal started once shutdown has begun throws
+    /// `PlatformWalletError.invalidParameter` (the manager is no longer
+    /// configured) and reaches no native call.
     public func trackedMasternodeWithdraw(
         proTxHash: Data,
         amountCredits: UInt64,
@@ -188,33 +194,71 @@ extension PlatformWalletManager {
         key: String,
         destinationAddress: String? = nil
     ) async throws -> UInt64 {
+        try await trackedMasternodeWithdraw(
+            proTxHash: proTxHash, amountCredits: amountCredits, role: role, key: key,
+            destinationAddress: destinationAddress, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``trackedMasternodeWithdraw(proTxHash:amountCredits:role:key:destinationAddress:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// new balance. Refuses, fails and succeeds exactly as the plain call
+    /// does, `.masternodeWithdrawalUnconfirmed` included.
+    ///
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func trackedMasternodeWithdrawWithWaitResult(
+        proTxHash: Data,
+        amountCredits: UInt64,
+        role: MasternodeKeyRole,
+        key: String,
+        destinationAddress: String? = nil
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await trackedMasternodeWithdraw(
+            proTxHash: proTxHash, amountCredits: amountCredits, role: role, key: key,
+            destinationAddress: destinationAddress, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func trackedMasternodeWithdraw<Evidence>(
+        proTxHash: Data,
+        amountCredits: UInt64,
+        role: MasternodeKeyRole,
+        key: String,
+        destinationAddress: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE, proTxHash.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "Manager not configured, or proTxHash not 32 bytes")
         }
-        let handle = self.handle
-        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+        let calls = nativeMasternodeWithdrawalCalls
+        // Admitted through the native call and the conversion of its result,
+        // the evidence included, as `castMasternodeContestedResourceVote` is:
+        // `shutdown()` waits for it instead of destroying the manager under
+        // it. The key text is captured by the admitted task and pinned by its
+        // `withCString` for the call.
+        return try await withAdmittedNativeOperation("trackedMasternodeWithdraw") {
+            handle -> (value: UInt64, evidence: Evidence) in
             var newBalance: UInt64 = 0
-            let ffiResult = proTxHash.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
-                let hashPtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                return key.withCString { cKey in
-                    if let destination = destinationAddress {
-                        return destination.withCString { cDest in
-                            platform_wallet_manager_tracked_masternode_withdraw(
-                                handle, hashPtr, amountCredits, role.rawValue, cKey, cDest,
-                                &newBalance)
+            return try waitEvidence.walletCall({ waitResultOut in
+                proTxHash.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
+                    let hashPtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    return key.withCString { cKey in
+                        if let destination = destinationAddress {
+                            return destination.withCString { cDest in
+                                calls.trackedWithdraw(
+                                    handle, hashPtr, amountCredits, role.rawValue, cKey, cDest,
+                                    &newBalance, waitResultOut)
+                            }
                         }
+                        return calls.trackedWithdraw(
+                            handle, hashPtr, amountCredits, role.rawValue, cKey, nil, &newBalance,
+                            waitResultOut)
                     }
-                    return platform_wallet_manager_tracked_masternode_withdraw(
-                        handle, hashPtr, amountCredits, role.rawValue, cKey, nil, &newBalance)
                 }
-            }
-            let result = PlatformWalletResult(ffiResult)
-            guard result.isSuccess else {
-                throw PlatformWalletError(result: result)
-            }
-            return newBalance
-        }.value
+            }, value: { newBalance })
+        }
     }
 
     /// Unban / update-service for a tracked masternode: broadcast a

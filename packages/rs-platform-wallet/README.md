@@ -55,6 +55,9 @@ The contracts are on the types they bind. These rules span more than one type:
   public or first-version private contact request of an identity whose slot the
   seed proves carries a shielded address, or is refused before it is sent. Only
   a network whose contract has no field for the address still takes one without.
+  A request that goes without says why (`MissingShieldedAddress`, in the result of the send or the
+  accept), and that value names no identity, key or account. A caller that wants none asks for
+  that with `ShieldedAddressChoice::LeaveOut`, for that request alone.
   A request waits for a first bind that runs. A host that binds in steps, or asks for the
   seed in between, holds `PlatformWallet::shielded_bind_begun` over all of it.
 - **What an identity is paid privately is in its own shielded account.** The wallet's shielded
@@ -116,8 +119,17 @@ The contracts are on the types they bind. These rules span more than one type:
   transition's block), or the reason this call has none (`AbsentWait`): the
   result of an earlier call was taken over, or proved reads showed the outcome
   after the wait returned nothing. The evidence is never read again from the
-  network and never made up. The identity credit writes (registration, top-up,
-  credit transfer, withdrawal) return it; the other writes follow.
+  network and never made up. A call that succeeds without a result of a write
+  (an erase that was not submitted, an app transition that is not confirmed,
+  a refund of an address funding that only had its record left to store)
+  has no step. A DPNS registration has a step for its preorder and one for its
+  domain. The identity credit writes (registration, top-up, credit transfer,
+  withdrawal), the identity and key limits updates, the document, token and
+  data contract writes, the DPNS, proposal, moderation, fee share and
+  masternode writes, the app transition and the Platform address writes
+  (transfer, withdrawal, funding from an asset lock) return it; the DashPay
+  and shielded writes follow. A batch hands out the evidence of its
+  one wait in its own form (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

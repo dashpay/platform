@@ -21,6 +21,7 @@ class IdentityTopUpRecoveryTest {
                     identityId: ByteArray,
                     coreSignerHandle: Long,
                     consumeInvitationVoucher: Boolean,
+                    waitResultOut: Array<String?>?,
                 ): Long {
                     calls += Triple(outpointVout, calls.size + 1, consumeInvitationVoucher)
                     return 123L
@@ -53,6 +54,7 @@ class IdentityTopUpRecoveryTest {
                     identityId: ByteArray,
                     coreSignerHandle: Long,
                     consumeInvitationVoucher: Boolean,
+                    waitResultOut: Array<String?>?,
                 ): Long {
                     called = true
                     return 0

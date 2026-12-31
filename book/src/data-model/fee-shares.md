@@ -87,12 +87,13 @@ The rules a declaration must keep:
 - There are 1 to 64 allocations, each of at least one share, and no identity appears twice.
 - The allocations add up to `total` exactly. Every share has a holder from the start.
 - A release rule has `start <= firstRelease <= end`.
+- Every time (`lockedUntil`, `start`, `firstRelease` and `end`) is from 1,000,000,000,000 (9 September 2001) to 9,999,999,999,999 (20 November 2286).
 
 A declaration that breaks one of them is refused without a fee (`InvalidContractFeeSharesError`, 10906). Its message says which rule. Every identity an allocation names must exist, or the block refuses the contract with a fee (`ContractFeeShareIdentityNotFoundError`, 41125). The owner signed the transition and is not looked up.
 
 A client library that reads a declaration from JSON refuses a key it does not know. A misspelled `lockedUntil` or `release` therefore cannot leave the contract without its lock.
 
-**Every time is in milliseconds, and no rule checks that a time is sensible.** A time written in seconds lies in January 1970, so it locks nothing. A time far in the future locks the shares until then. Neither can be corrected afterwards, so check `lockedUntil`, `start`, `firstRelease` and `end` before registering.
+**Every time is in milliseconds.** The range above is there to catch another unit: a time of today written in seconds, microseconds or nanoseconds lies outside it, and the declaration is refused. It does not catch a wrong date. A lock in the past locks nothing, and one in the wrong year locks the shares until then. Neither can be corrected afterwards, so check the four times before registering.
 
 **A declaration is made once and never changed.** A contract declares its fee shares when it is created, or one update adds them to a contract that has none. After that every update has to carry the same declaration, written the same way: the same allocations in another order count as a change. An update that changes or removes it is refused with a fee (`DataContractConfigUpdateError`, 40002). Nothing creates or destroys a share later, so no holder is ever diluted.
 
@@ -434,11 +435,12 @@ A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
 |---|---|---|
 | Shares of a contract | 1,000,000 | `total`, and the `shares` of a transfer, an offer and a purchase (`SystemLimits::max_contract_fee_shares`) |
 | Allocations of a declaration | 64 | `allocations` (`SystemLimits::max_contract_fee_share_allocations`) |
+| A time of a declaration, in milliseconds | 1,000,000,000,000 to 9,999,999,999,999 | `lockedUntil`, `start`, `firstRelease`, `end` (`SystemLimits::min_contract_fee_share_time_ms`, `max_contract_fee_share_time_ms`) |
 | Offers of one identity per contract | 1 | a new offer replaces the old one |
 | Price per share | at least 1 credit | `pricePerShare` |
 | Price of a whole offer, and an agreed total | at most 9,223,372,036,854,775,807 credits | `shares * pricePerShare`, `totalAgreedPrice` |
 | Items in one batch | 10 | all kinds together (`SystemLimits::max_transitions_in_documents_batch`) |
-| Holders in one page of a query | 100 | `getContractFeeShareHolders` |
+| Holders or offers in one page of a query | 100 | `getContractFeeShareHolders`, `getContractFeeShareOffers` |
 
 The number of holdings of a contract is not limited to its number of shares: a holding with no shares stays until its unclaimed credits are claimed.
 
@@ -503,7 +505,7 @@ In JSON, `$transition` names the kind and `$action` the action. `$identity-contr
 
 ## Queries
 
-Two queries read fee shares. Both take `prove`, and answer with the values or with a proof of them. Both refuse a contract that does not exist, and a node below protocol version 16 refuses both. The messages below are abridged from `platform.proto`.
+Three queries read fee shares. Each takes `prove`, and answers with the values or with a proof of them. Each refuses a contract that does not exist, and a node below protocol version 16 refuses all three. The messages below are abridged from `platform.proto`.
 
 ### `getContractFeeShareHolding`
 
@@ -552,18 +554,44 @@ message ContractFeeShareHolder {
 
 The response is a list of `ContractFeeShareHolder` or a `Proof`, with the response metadata. A page with fewer holders than its limit is the last one. To read the next page, pass the last identity id of this page as `start_after`. A proof shows that the page is complete, so a node cannot leave a holder out. A limit of 0 or above 100 is refused.
 
+### `getContractFeeShareOffers`
+
+The open offers of a contract, page by page, in the order of the seller's identity id.
+
+```proto
+message GetContractFeeShareOffersRequestV0 {
+  bytes contract_id = 1;
+  optional bytes start_after = 2;  // an identity id; unset for the first page
+  optional uint32 limit = 3;       // 1 to 100; unset asks for 100
+  bool prove = 4;
+}
+
+message ContractFeeShareOffer {
+  bytes seller_id = 1;
+  uint32 shares = 2;
+  uint64 price_per_share = 3;
+}
+```
+
+The response is a list of `ContractFeeShareOffer` or a `Proof`, with the response metadata. Pages work as those of `getContractFeeShareHolders` do. The offers are **not sorted by price**: a client that wants the cheapest one reads every page.
+
+To read the offer of one seller, ask for a page of 1 that starts right before the seller's id. The page holds the first offer at or after that id, so compare its `seller_id`: only when it is the seller's is the offer the seller's. A later seller's offer, or an empty page, shows that the seller has none.
+
+An offer can change or be gone by the time a purchase executes. See [Buying: `purchase`](#buying-purchase) for how `totalAgreedPrice` protects the buyer.
+
 ### What an empty answer means
 
-| Case | `getContractFeeShareHolding` | `getContractFeeShareHolders` |
+| Case | `getContractFeeShareHolding` | `getContractFeeShareHolders`, `getContractFeeShareOffers` |
 |---|---|---|
 | The contract does not exist | refused | refused |
 | The contract declares no fee shares | no `holding`, no `paid_out`, and the pot's credits | an empty page |
 | The contract declares them and the identity holds none | no `holding`; `paid_out` is set, 0 at first | not applicable |
-| `start_after` is past the last holder | not applicable | an empty page |
+| `start_after` is past the last holder or seller | not applicable | an empty page |
+| The contract declares them and nobody offers any | not applicable | an empty page of offers |
 
 `paid_out` tells a contract without fee shares from an identity without a holding: it is written with the first holdings and never removed.
 
-No query lists the offers of a contract on the code this page describes. An identity's own offer is in the proof of its `setPrice`, and the seller's offer is in the proof of a purchase.
+An identity's own offer is also in the proof of its `setPrice`, and the seller's offer is in the proof of a purchase.
 
 ## Proofs
 
@@ -665,7 +693,19 @@ In a batch of several items, an item refused with a fee undoes the items before 
 
 ## Client support
 
-This chapter describes what a node accepts and answers. The Rust SDK and the JavaScript SDKs already send the two queries. Their calls to claim a holding and to transfer and sell shares follow, and are not described here yet.
+This chapter describes what a node accepts and answers. Every SDK has the three queries and the four operations, from Platform 5.2.
+
+| Operation | Rust SDK (`dash-sdk`) | JavaScript (`js-evo-sdk`, `sdk.contracts`) | Swift, Kotlin and React Native |
+|---|---|---|---|
+| Claim | `Identity::claim_contract_fees`, with the `Owner` pot | `claimFees` | `claimContractFees` |
+| Transfer | `Sdk::fee_share_transfer` | `transferFeeShares` | `transferFeeShares` |
+| Offer, and withdraw the offer | `Sdk::fee_share_set_price` | `offerFeeShares`, `withdrawFeeShareOffer` | `offerFeeShares`, `withdrawFeeShareOffer` |
+| Buy | `Sdk::fee_share_purchase` | `purchaseFeeShares` | `purchaseFeeShares` |
+
+- **Reading one seller's offer.** `Sdk::fetch_contract_fee_share_offer` in Rust, `feeShareOffer` in `js-evo-sdk`, and `contractFeeShareOffer` in Swift and React Native (`contractFeeShares.offer` in Kotlin) ask for the page of one and compare the seller for you.
+- **What a holding is owed.** The mobile SDKs give it for the wallet's own identities, in `feeShareOwed` of `contractFeeClaimEligibility`. In JavaScript, `owed(contract)` of the state that `feeShareHolding` returns computes it.
+- **What a call returns.** A write returns the state its proof shows: the holdings, the offer and, for a purchase, the balances. In JavaScript the calls that transfer, offer, withdraw and buy return the result of the wait: that state is in `result`, and `executionProved` says whether the transition executed. No call names the amount a claim paid, because no proof shows it.
+- **A write that may have been sent.** When a call fails after the transition was signed, it may still execute. Do not send it again by itself: read the holding and the offer first, and remember that they show the state, not whether this transition executed.
 
 ## See also
 

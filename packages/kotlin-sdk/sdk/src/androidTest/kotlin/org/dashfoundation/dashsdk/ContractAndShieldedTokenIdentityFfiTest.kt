@@ -39,41 +39,41 @@ class ContractAndShieldedTokenIdentityFfiTest {
         NativeLoader.ensureLoaded()
         assertEquals(1, code { ContractModerationNative.feeClaimEligibility(1L, shortId) })
         assertEquals(1, code { ContractModerationNative.moderationOffer(1L, shortId) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L) })
-        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 256, 1L, null) })
+        assertEquals(1, code { ContractModerationNative.feeClaim(1L, id, id, 0, 0L, null) })
         assertEquals(
             1,
             code {
-                ContractModerationNative.userModerate(1L, id, id, id, -1, false, 0L, "", null, 1L)
+                ContractModerationNative.userModerate(1L, id, id, id, -1, false, 0L, "", null, 1L, null)
             },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.userModerate(1L, id, id, id, 0, false, 0L, "", shortId, 1L)
+                ContractModerationNative.userModerate(1L, id, id, id, 0, false, 0L, "", shortId, 1L, null)
             },
         )
         assertEquals(
             1,
-            code { ContractModerationNative.documentDelete(1L, id, id, "post", shortId, "", null, 1L) },
+            code { ContractModerationNative.documentDelete(1L, id, id, "post", shortId, "", null, 1L, null) },
         )
         assertEquals(
             1,
-            code { ContractModerationNative.documentRestore(1L, id, shortId, "post", byteArrayOf(1), 1L) },
+            code { ContractModerationNative.documentRestore(1L, id, shortId, "post", byteArrayOf(1), 1L, null) },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.documentChangeFields(1L, id, id, "post", id, "{\u0000}", "", null, 1L)
+                ContractModerationNative.documentChangeFields(1L, id, id, "post", id, "{\u0000}", "", null, 1L, null)
             },
         )
         assertEquals(
             1,
             code {
-                ContractModerationNative.documentProposeSettledDeletion(1L, id, id, "post", id, "", null, 0L)
+                ContractModerationNative.documentProposeSettledDeletion(1L, id, id, "post", id, "", null, 0L, null)
             },
         )
-        assertEquals(1, code { ContractModerationNative.teamActionApprove(1L, id, id, shortId, 1L) })
+        assertEquals(1, code { ContractModerationNative.teamActionApprove(1L, id, id, shortId, 1L, null) })
     }
 
     @Test

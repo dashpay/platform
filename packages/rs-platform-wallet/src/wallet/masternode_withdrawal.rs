@@ -54,6 +54,7 @@ use crate::wallet::identity::network::{
 use crate::wallet::platform_wallet::identity_withdrawal::{is_stored_by, read_withdrawal_document};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 /// Most reads of the document an executed withdrawal stores, while the nodes that answer are
 /// behind the block the result wait's proof is of.
@@ -473,12 +474,15 @@ impl PlatformWallet {
     /// MUST NOT be retried until the claimable balance is re-read: no proof backs an endpoint's
     /// answer, and the identity nonce was already taken for this attempt, so a blind retry would
     /// submit a second withdrawal with the next one.
+    ///
+    /// Returns the identity's balance after the withdrawal with what the wait for it
+    /// established ([`WriteStep::IdentityCreditWithdrawal`]).
     pub async fn masternode_withdraw<S: CoreSigner + ?Sized>(
         &self,
         request: MasternodeWithdrawalRequest,
         keys: &MasternodeWithdrawalKeys,
         signer: &S,
-    ) -> WalletResult<u64> {
+    ) -> WalletResult<Written<u64>> {
         let (path, expected_hash160, destination, expected_payout) = match request.signing_key {
             MasternodeWithdrawalKey::Owner => {
                 if request.destination.is_some() {
@@ -547,7 +551,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     destination: Option<DashAddress>,
     expected_payout: Option<&[u8]>,
     signer: &S,
-) -> WalletResult<u64> {
+) -> WalletResult<Written<u64>> {
     // What an executed withdrawal pays. The signed bytes of an owner withdrawal do not name it,
     // and signing refuses one whose payout is not the expected script.
     let payout_script = destination
@@ -727,7 +731,7 @@ async fn broadcast_masternode_withdrawal(
     identity_id: Identifier,
     amount_credits: u64,
     payout_script: &CoreScript,
-) -> WalletResult<u64> {
+) -> WalletResult<Written<u64>> {
     let delivery = broadcast_tracking_delivery(sdk, state_transition, None).await;
     settle_masternode_withdrawal(
         identity_id,
@@ -771,13 +775,18 @@ async fn stored_its_document(
 /// wait's own (a receipt, from protocol version 16), or else `stored_its_document`, given the
 /// block the wait's proof is of. The wait's state proof alone shows the balance at some block,
 /// which a node can prove whether or not the withdrawal executed.
+///
+/// The balance comes back with what the wait established
+/// ([`WriteStep::IdentityCreditWithdrawal`]). A withdrawal succeeds only with a result of its
+/// wait, so the evidence is always that wait's: when the stored document is what shows the
+/// execution, it shows it for the balance the wait proved.
 async fn settle_masternode_withdrawal<W, Fut>(
     identity_id: Identifier,
     amount_credits: u64,
     delivery: BroadcastDelivery,
     wait: W,
     stored_its_document: impl AsyncFnOnce(ResponseMetadata) -> WalletResult<bool>,
-) -> WalletResult<u64>
+) -> WalletResult<Written<u64>>
 where
     W: FnOnce() -> Fut,
     Fut: std::future::Future<
@@ -813,7 +822,13 @@ where
 
     let waited = wait().await.map_err(|e| unconfirmed(e.to_string()))?;
     let execution_proved = waited.is_execution_proved();
-    let StateTransitionProofResult::VerifiedPartialIdentity(partial) = waited.value else {
+    let (proved, wait) = split_typed_wait(waited);
+    let waited_at = wait.metadata.clone();
+    let withdrawn = |balance| Written {
+        value: balance,
+        evidence: WriteEvidence::waited(WriteStep::IdentityCreditWithdrawal, wait),
+    };
+    let StateTransitionProofResult::VerifiedPartialIdentity(partial) = proved else {
         return Err(unconfirmed(
             "the result proof did not carry the identity's balance".to_string(),
         ));
@@ -822,10 +837,10 @@ where
         .balance
         .ok_or_else(|| unconfirmed("the result proof carried no identity balance".to_string()))?;
     if execution_proved {
-        return Ok(balance);
+        return Ok(withdrawn(balance));
     }
-    match stored_its_document(waited.metadata).await {
-        Ok(true) => Ok(balance),
+    match stored_its_document(waited_at).await {
+        Ok(true) => Ok(withdrawn(balance)),
         Ok(false) => Err(unconfirmed(
             "a node answered with the identity's balance, and no proof shows that the \
              withdrawal executed"

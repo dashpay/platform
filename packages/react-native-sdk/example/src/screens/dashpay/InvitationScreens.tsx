@@ -33,7 +33,9 @@ import {
   invitations,
   parseInvitation,
   reclaimInvitationAsNewIdentity,
+  reclaimInvitationAsNewIdentityWithWaitResult,
   reclaimInvitationAsTopUp,
+  reclaimInvitationAsTopUpWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   CreateInvitationArgs,
@@ -273,6 +275,21 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="reclaimInvitationAsTopUpWithWaitResult"
+        note="The same reclaim into the identity above, returning its new balance with the evidence of its wait. It consumes the invitation as the plain reclaim does: press one of the two."
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          return trackReclaim(outPointTxid, vout, () =>
+            reclaimInvitationAsTopUpWithWaitResult(managerId, walletId, {
+              identityId: topUpIdentityId,
+              outPointTxid,
+              outPointVout: vout,
+            }),
+          );
+        }}
+      />
+
+      <Action
         call="prepareReclaimKeys"
         note={`Uses managerId and walletId. ${PREPARE_NOTE} A reclaim registers the identity's own keys only, as the reference apps do: withClassicalDashPayKeys false. Pressed again, it first gives back the slot of keys no reclaim was sent with (releaseProvisionedIdentitySlot).`}
         run={() => {
@@ -300,6 +317,25 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
             );
           // Without prepared keys the native module refuses the call before
           // the SDK sees it: no reclaim to mark.
+          return own === null ? reclaim() : trackReclaim(outPointTxid, vout, reclaim);
+        }}
+      />
+
+      <Action
+        call="reclaimInvitationAsNewIdentityWithWaitResult"
+        note="The same reclaim with the keys prepared above, returning the new identity's id with the evidence of its wait. It consumes the invitation and the prepared keys as the plain reclaim does: press one of the two."
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          const args = {
+            outPointTxid,
+            outPointVout: vout,
+            identityIndex: own?.identityIndex as number,
+            keys: own?.keys as IdentityKeys,
+          };
+          const reclaim = () =>
+            withPrepared(own, setPrepared, () =>
+              reclaimInvitationAsNewIdentityWithWaitResult(managerId, walletId, args),
+            );
           return own === null ? reclaim() : trackReclaim(outPointTxid, vout, reclaim);
         }}
       />
