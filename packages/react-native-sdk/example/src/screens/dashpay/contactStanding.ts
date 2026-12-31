@@ -101,17 +101,18 @@ export function standingFrom(
   if (answer === undefined || !answer.isCurrent) {
     return { kind: 'notAsked' };
   }
+  // First of all: it was read after the answer, which then may not know of payments that
+  // can still arrive.
+  const restoring = restoringText(answer);
+  if (restoring !== null) {
+    return { kind: 'restoring', text: restoring };
+  }
   const { latest, unsettled } = answer;
   if (latest !== null && isSettled(latest)) {
     return { kind: 'settled', latest };
   }
   if (latest?.rotation === 'notReadYet') {
     return { kind: 'notReadYet' };
-  }
-  // Until they are restored the wallet says "unsettled", or cannot say.
-  const restoring = restoringText(answer);
-  if (restoring !== null) {
-    return { kind: 'restoring', text: restoring };
   }
   return latest?.rotation === 'earlierUnsettled'
     ? { kind: 'unsettled', request: unsettled }
@@ -184,16 +185,24 @@ type Handles = [
   contactId: string,
 ];
 
-/** Which request the wallet waits for. A read that fails here frees nothing. */
-const unsettledRequest = (pair: Handles) =>
+const handlesOf = (pair: ContactPair): Handles => [
+  pair.managerId,
+  pair.walletId,
+  pair.identityId,
+  pair.contactId,
+];
+
+/** Which request the wallet waits for. A read that fails here frees nothing. Never rejects. */
+export const unsettledRequest = (pair: ContactPair) =>
   answerOr<UnsettledRequest>('notNamed', async () => {
-    if (await publicContactRequestUnconfirmed(...pair)) {
+    const handles = handlesOf(pair);
+    if (await publicContactRequestUnconfirmed(...handles)) {
       return 'public';
     }
-    if (await keyExchangeRequestPending(...pair)) {
+    if (await keyExchangeRequestPending(...handles)) {
       return 'throughKeyExchange';
     }
-    return (await privatePairHeld(...pair)) ? 'olderPrivate' : 'notNamed';
+    return (await privatePairHeld(...handles)) ? 'olderPrivate' : 'notNamed';
   });
 
 /** Asks the wallet about `pair`. `before`: what it said last. Never rejects. */
@@ -201,11 +210,10 @@ export async function askWallet(
   pair: ContactPair,
   before: WalletAnswer | undefined,
 ): Promise<WalletAnswer> {
-  const { managerId, walletId, identityId, contactId } = pair;
-  const handles: Handles = [managerId, walletId, identityId, contactId];
+  const { managerId, walletId, identityId } = pair;
   const latest = await answerOr<LatestContactRequests | null>(
     null,
-    async () => (await latestContactRequests(...handles)) ?? null,
+    async () => (await latestContactRequests(...handlesOf(pair))) ?? null,
   );
   // After it, as that question itself tries again to restore the private payments.
   // A readiness that could not be read keeps what the last one said.
@@ -222,7 +230,7 @@ export async function askWallet(
     known: latest ?? before?.known ?? null,
     unsettled:
       latest?.rotation === 'earlierUnsettled'
-        ? await unsettledRequest(handles)
+        ? await unsettledRequest(pair)
         : 'notNamed',
     readiness,
     restoreFailure:

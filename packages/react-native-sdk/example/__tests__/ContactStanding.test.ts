@@ -282,6 +282,13 @@ describe('the sentence beside them', () => {
 
   test.each([
     ['says "unsettled" meanwhile', () => answers('earlierUnsettled')],
+    // The readiness is read after the answer, so it can be the newer one.
+    ...['possible', 'nothingToFollow', 'referencesUsedUp', 'notReadYet'].map(
+      (rotation): [string, () => void] => [
+        `had answered ${rotation} right before`,
+        () => answers(rotation, 'keyExchange'),
+      ],
+    ),
     [
       'cannot say, as its shielded store is not configured',
       () =>
@@ -300,7 +307,7 @@ describe('the sentence beside them', () => {
       isRestored(false, 'disk full');
       await ask();
       expect(waitOf(standing())?.text).toBe(restoreFailedMessage('disk full'));
-      expect(offers().submit).toBe(false);
+      expect(offers()).toStrictEqual({ submit: false, rotation: false });
       // The wallet refuses such a call itself, and tries again to restore them.
       await expect(
         contactRequests.unlessBusy(pair, async () => 'made'),
@@ -478,6 +485,17 @@ describe('how the last call ended', () => {
     expect(offers().submit).toBe(true);
   });
 
+  test('should not say that a request did not arrive while private payments are being restored', async () => {
+    await ends('first', rejection(18, 'maybeSent'));
+    isRestored(false);
+    answers('nothingToFollow');
+    await ask();
+    expect(isUnsettled(state().ended[KEY])).toBe(true);
+    isRestored(true);
+    await ask();
+    expect(beside()?.text).toContain('did not arrive');
+  });
+
   test('should leave it to the answer to say that private payments are not restored', async () => {
     await ends('first', rejection(72, 'notSent'));
     expect(beside()).toBeNull();
@@ -502,7 +520,17 @@ describe('how the last call ended', () => {
       });
       answers('possible', 'keyExchange');
       await ask();
-      expect(page(failure).text).not.toContain(failure);
+      // What became of it stays, with why the sync failed below it, and is alone again later.
+      const became = page().text;
+      expect(became).toMatch(/Nothing is on its way|Nothing new was sent/);
+      expect(page(failure)).toStrictEqual({
+        kind: 'message',
+        text: `${became}\n${failure}`,
+        tone: 'error',
+        offersSync: true,
+      });
+      await ask();
+      expect(page().text).toBe(became);
       expect(offers().rotation).toBe(true);
     }
     // Nothing may be paid for: the button stays, with the sync beside it.

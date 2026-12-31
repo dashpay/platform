@@ -165,7 +165,9 @@ export function FirstRequestForm({
     setError(null);
     setCollision(null);
     requestSync.clearFailure();
-    contactRequests.forget(key);
+    if (ended?.end.kind !== 'settled') {
+      contactRequests.forget(key);
+    }
     setRoute({ kind: 'loading' });
     const isSameWallet = untilDeleted(walletId);
     // The wallet is asked again after the read that comes first.

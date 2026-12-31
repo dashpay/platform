@@ -10,6 +10,7 @@ import {
   isDashPaySyncing,
   isShieldedSyncing,
   lastShieldedSyncUnixSeconds,
+  syncContactRequestsReporting,
   syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
   syncShieldedNow,
@@ -22,6 +23,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { errorToJson } from '../../format';
 import { contactRequests, untilDeleted } from './contactRequests';
+import type { ContactPair } from './contactRequestRoutes';
 import { thenAskShown } from './contactRequestWatch';
 import {
   errorText,
@@ -238,9 +240,7 @@ const PASS_WAIT_MS = 60_000;
 type PassEnd = 'ran' | 'failed' | 'notRun';
 
 /** How the DashPay sync went that answered with `summary`. */
-function dashPayPassEnd(
-  summary: DashPaySyncSummary | undefined,
-): PassEnd {
+function dashPayPassEnd(summary: DashPaySyncSummary | undefined): PassEnd {
   if (
     summary?.syncUnixSeconds === undefined ||
     summary.syncUnixSeconds === '0'
@@ -267,7 +267,7 @@ async function shieldedPass(managerId: string): Promise<PassEnd> {
   while (before === String(Math.floor(Date.now() / 1000))) {
     await wait(PASS_POLL_MS);
   }
-  await syncShieldedNow(managerId);
+  await thenAskShown(() => syncShieldedNow(managerId));
   const after = await lastEnd();
   if (before === null || after === null) {
     return 'failed';
@@ -341,16 +341,18 @@ export async function runSettlingShieldedPass(
  * 4. The read of the requests through key exchanges has to reach the block of the
  *    last payment that the shielded sync found.
  *
- * Returns what the two reads left that the user should know, else why the shielded
- * sync did not end, or `null`.
+ * Returns what the reads left that the user should know, else why the shielded sync did
+ * not end, or `null`. `isPublic`: the contact waits for a public request. Only then the
+ * public ones are read once more, as the DashPay sync does not say why it did not reach
+ * them; beside a private one that needs no word.
  */
 export async function settleRequests(
-  managerId: string,
-  walletId: string,
+  { managerId, walletId, identityId }: ContactPair,
+  isPublic: boolean,
 ): Promise<string | null> {
   await runPass(
     () => isDashPaySyncing(managerId),
-    async () => dashPayPassEnd(await dashPaySyncNow(managerId)),
+    async () => dashPayPassEnd(await thenAskShown(() => dashPaySyncNow(managerId))),
   );
   const older = await readOlderPrivateRequests(managerId, walletId);
   const shieldedFailure = await runSettlingShieldedPass(managerId);
@@ -358,7 +360,19 @@ export async function settleRequests(
     managerId,
     walletId,
   );
-  const notices = [older.unread, throughKeyExchanges.unread]
+  const publicOnes = isPublic
+    ? unreadPublic(
+        await outcomeOfRead(() =>
+          thenAskShown(() => syncContactRequestsReporting(managerId, walletId)),
+        ),
+      )
+    : null;
+  const notices = [
+    publicOnes?.all ?? null,
+    ...(publicOnes?.byIdentity[identityId.toLowerCase()] ?? []),
+    older.unread,
+    throughKeyExchanges.unread,
+  ]
     .filter(entry => entry !== null)
     .map(entry => entry.notice);
   return notices.length === 0

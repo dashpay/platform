@@ -132,8 +132,9 @@ call that pays.
 - **These screens ask by themselves**, unlike most of this app: as one is shown with a
   whole contact id, when a call ended on any screen, and whenever a sync ended,
   whoever started it (`contactRequestWatch.ts`). The shielded and the DashPay sync
-  tell by their events. A DashPay pass of less than about a second sends none, so its
-  last time is read every five seconds, and only while such a screen is shown.
+  tell by their events, and the app asks after every sync that it starts itself. A
+  recurring DashPay pass of less than about a second sends no event, so its last time is
+  read every five seconds, and only while such a screen is shown.
 - **How a call ended is text alone.** After the call that pays was made, only the
   wallet's own `notSent` says that nothing went out; an error with no class counts as
   possibly sent, and is told so. Once the wallet says that nothing is on its way, what

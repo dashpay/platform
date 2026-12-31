@@ -1553,6 +1553,28 @@ describe('a page that is shown when a sync ends', () => {
     expect(asked()).toBe(1);
   });
 
+  /** Presses the button of a sync, and shows the page while it runs. No event comes at its end. */
+  test.each([
+    ['profiles', 'dashPaySyncNow'],
+    ['shielded', 'syncShieldedNow'],
+    ['contacts', 'syncContactRequests'],
+    ['contacts', 'syncContactRequestsReporting'],
+    ['contacts', 'syncPrivateContactRequests'],
+  ])(
+    'should end it with a sync that the app started itself, on %s with %s',
+    async (key, call) => {
+      const pass = deferred<unknown>();
+      nativeModule[call].mockReturnValueOnce(pass.promise);
+      await open(key);
+      await press(`${call}-button`);
+      await notReadYet();
+      await settle(() =>
+        pass.resolve({ success: 1, errors: 0, syncUnixSeconds: '7' }),
+      );
+      isOn();
+    },
+  );
+
   describe('that no event tells of', () => {
     beforeEach(() => {
       jest.useFakeTimers();
@@ -1581,6 +1603,28 @@ describe('a page that is shown when a sync ends', () => {
       const polls = nativeCalls().dashPayLastSyncUnixSeconds.length;
       await after(20_000);
       expect(nativeCalls().dashPayLastSyncUnixSeconds).toHaveLength(polls);
+    });
+
+    test('should be noticed at its end too where a sync of the app started no pass, as one ran', async () => {
+      nativeModule.dashPayLastSyncUnixSeconds.mockResolvedValue('5');
+      nativeModule.dashPaySyncNow.mockResolvedValue({
+        success: 0,
+        errors: 0,
+        syncUnixSeconds: '0',
+      });
+      latestRequest('keyExchange', 'notReadYet');
+      await open('dashpay-contact', { contactId: BOB });
+      await after(5_000);
+      await open('profiles');
+      await press('dashPaySyncNow-button');
+      await open('dashpay-contact', { contactId: BOB });
+      await after(5_000);
+      expect(isOff('dashpay.detail.rotate')).toBe(true);
+
+      latestRequest('keyExchange');
+      nativeModule.dashPayLastSyncUnixSeconds.mockResolvedValue('9');
+      await after(5_000);
+      isOn();
     });
 
     test('should notice that the private payments were restored', async () => {
@@ -2840,6 +2884,72 @@ describe('a sync that failed beside a request that is not settled', () => {
     expect(text('dashpay.detail.rotate.message')).toMatch(
       /^This may have gone through\./,
     );
+  });
+});
+
+describe('what a sync says beside what a contact waits for', () => {
+  const gone = rejection(6, 'notSent', 'no node answered');
+  const UNREAD = 'Contact requests could not be read: no node answered';
+
+  test('should be why the public requests could not be read, beside a public one', async () => {
+    isUnsettled();
+    nativeModule.publicContactRequestUnconfirmed.mockResolvedValue(true);
+    await openAddContact();
+    expect(text('dashpay.addContact.pending')).toContain('being checked');
+    nativeModule.syncContactRequestsReporting.mockRejectedValueOnce(gone);
+    await press('dashpay.addContact.syncPrivate');
+    expect(text('dashpay.addContact.error')).toBe(UNREAD);
+
+    nativeModule.syncContactRequestsReporting.mockResolvedValueOnce({
+      failedIdentityIds: [OURS],
+      degradedIdentityIds: [],
+      unpersistedIdentityIds: [],
+      identitiesAttempted: 1,
+      complete: false,
+      reachedNone: false,
+    });
+    await press('dashpay.addContact.syncPrivate');
+    expect(text('dashpay.addContact.error')).toContain(
+      'Platform did not answer for this identity.',
+    );
+    await press('dashpay.addContact.syncPrivate');
+    expect(isShown('dashpay.addContact.error')).toBe(false);
+  });
+
+  test('should be nothing of the public requests beside a private one', async () => {
+    heldThroughKeyExchange();
+    await openAddContact();
+    nativeModule.syncContactRequestsReporting.mockRejectedValue(gone);
+    nativeModule.dashPaySyncNow.mockRejectedValue(gone);
+    await press('dashpay.addContact.syncPrivate');
+    expect(isShown('dashpay.addContact.error')).toBe(false);
+    expect(nativeCalls().syncContactRequestsReporting).toBeUndefined();
+  });
+
+  test('should stand below what became of the last request, which stays, until the requests were read', async () => {
+    nativeModule.sendKeyExchangeContactRequest.mockImplementationOnce(
+      mayLand(rejection(18, 'maybeSent')),
+    );
+    await openAddContact();
+    await press('dashpay.addContact.send');
+    await press('dashpay.addContact.submitted.done');
+    latestRequest('none');
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValueOnce(gone);
+    await press('dashpay.addContact.syncPrivate');
+    expect(text('dashpay.addContact.error')).toBe(`${NOT_ARRIVED}\n${UNREAD}`);
+    expect(isOff('dashpay.addContact.send')).toBe(false);
+    nativeModule.syncKeyExchangeContactRequests.mockRejectedValueOnce(gone);
+    await press('dashpay.addContact.syncPrivate');
+    expect(text('dashpay.addContact.error')).toBe(`${NOT_ARRIVED}\n${UNREAD}`);
+
+    // By any screen
+    await open('contacts');
+    await press('syncKeyExchangeContactRequests-button');
+    await open('dashpay-add-contact');
+    await type('dashpay.addContact.idInput', BOB);
+    expect(text('dashpay.addContact.arrived')).toBe(NOT_ARRIVED);
+    await press('dashpay.addContact.check');
+    expect(text('dashpay.addContact.arrived')).toBe(NOT_ARRIVED);
   });
 });
 
@@ -4395,6 +4505,22 @@ describe('a request from a contact code', () => {
       'This may have gone through.',
     );
     expect(isOff('dashpay.qr.send')).toBe(true);
+  });
+
+  test('should be offered only once the wallet answered about its owner', async () => {
+    const answer = deferred<unknown>();
+    nativeModule.latestContactRequests.mockReturnValue(answer.promise);
+    await readCode();
+    expect(text('dashpay.qr.route.note')).toContain('bob');
+    expect(isOff('dashpay.qr.send')).toBe(true);
+    await settle(() =>
+      answer.resolve({
+        sent: 'none',
+        received: 'none',
+        rotation: 'nothingToFollow',
+      }),
+    );
+    expect(isOff('dashpay.qr.send')).toBe(false);
   });
 
   test('should be offered to nobody a request runs to, wherever that began', async () => {

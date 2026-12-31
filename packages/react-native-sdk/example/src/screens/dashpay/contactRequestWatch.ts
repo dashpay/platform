@@ -6,9 +6,9 @@
  *
  * - A shielded pass and a DashPay pass tell by their events (`addListener`).
  * - The package sends no event for a DashPay pass that took less than about a second,
- *   nor for a private store that was read. So the time of the last DashPay pass is read
- *   every few seconds, and what reads a store in this app says so (`askShown`,
- *   `thenAskShown`).
+ *   nor for a private store that was read. So every sync that this app starts says itself
+ *   that it ended (`thenAskShown`), and the time of the last DashPay pass is read every few
+ *   seconds, for the recurring one and one that ran already when the app asked for its own.
  * - A restoration of the private payments that the wallet put off ends with no event at
  *   all: while a contact waits for one, the wallet is asked every time.
  */

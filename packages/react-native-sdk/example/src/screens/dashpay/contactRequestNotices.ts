@@ -161,9 +161,11 @@ export function leftToSay(
       ? null
       : { text: syncFailure, tone: 'error', offersSync: true };
   const notice = ended === undefined ? null : noticeOf(ended);
-  if (ended?.end.kind === 'settled') {
-    // The sync that settled it may have left something all the same.
-    return notice;
+  if (ended?.end.kind === 'settled' && notice !== null) {
+    // What became of a request stays, whatever a later sync came to.
+    return failed === null
+      ? notice
+      : { ...failed, text: `${notice.text}\n${failed.text}` };
   }
   if (ended === undefined || notice === null || !isUnsettled(ended)) {
     return failed ?? notice;
@@ -295,8 +297,7 @@ export function rotationNotice(
   }
 
   const isHeld = speaksForEarlierRequest(standing);
-  const isSent =
-    ended?.end.kind === 'sent' && syncFailure === null && !isHeld;
+  const isSent = ended?.end.kind === 'sent' && syncFailure === null && !isHeld;
   const wait = rotationWait(standing);
   const answer: Notice | null = isSent
     ? { text: ROTATION_SENT_MESSAGE, tone: 'plain', offersSync: false }

@@ -32,6 +32,7 @@ import {
 import { askShown, useAsksWallet } from './contactRequestWatch';
 import type { ContactPair } from './contactRequestRoutes';
 import { idInText } from './contactRequestRuns';
+import { unsettledRequest } from './contactStanding';
 import { settleRequests } from './refresh';
 
 export function Message({
@@ -237,28 +238,28 @@ export function useIsMounted(): { readonly current: boolean } {
  */
 export function useRequestSync(pair: ContactPair): {
   isSyncing: boolean;
-  /** What the last sync of this pair left, or `null`. */
+  /** What the last sync of this pair left, until the requests were read, or `null`. */
   failure: string | null;
   clearFailure: () => void;
   sync: () => void;
 } {
   const key = pairKey(pair);
   const [syncing, setSyncing] = useState(0);
-  const [last, setLast] = useState<{ key: string; failure: string } | null>(
-    null,
+  const [failure, setFailure] = useUntilRead<string>(
+    `${pair.managerId}\n${key}`,
+    pair,
+    () => true,
   );
   const isMounted = useIsMounted();
   const sync = async () => {
     setSyncing(count => count + 1);
-    setLast(null);
+    setFailure(null);
     const before = contactRequests.current().ended[key];
-    const failure = await settleRequests(pair.managerId, pair.walletId);
+    const isPublic = (await unsettledRequest(pair)) === 'public';
+    const left = await settleRequests(pair, isPublic);
     await askShown({ also: pair });
-    if (
-      before !== undefined &&
-      (failure !== null || before.end.kind !== 'settled')
-    ) {
-      // What was said before the tap. What became of a request that was waited for stays.
+    // What was said before the tap. What became of a request stays.
+    if (before !== undefined && before.end.kind !== 'settled') {
       contactRequests.forget(key, before);
     }
     await contactRequestReads
@@ -266,13 +267,13 @@ export function useRequestSync(pair: ContactPair): {
       .catch(() => undefined);
     if (isMounted.current) {
       setSyncing(count => count - 1);
-      setLast(failure === null ? null : { key, failure });
+      setFailure(left);
     }
   };
   return {
     isSyncing: syncing > 0,
-    failure: last?.key === key ? last.failure : null,
-    clearFailure: () => setLast(null),
+    failure,
+    clearFailure: () => setFailure(null),
     sync: () => {
       sync();
     },

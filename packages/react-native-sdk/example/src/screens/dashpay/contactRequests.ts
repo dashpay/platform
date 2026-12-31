@@ -36,7 +36,6 @@ import type { ContactRequestOutcome } from './contactRequestOutcomes';
 import type { ContactPair, RouteRead } from './contactRequestRoutes';
 import {
   askWallet,
-  isSettled,
   offersRotation,
   offersSubmission,
   standingFrom,
@@ -247,8 +246,8 @@ export const saysThatCodeIsOver = (ended: EndedRequest | undefined) =>
   ended.end.outcome.isCodeOver === true;
 
 /**
- * The wallet, asked since the last call for the pair ended, answered `latest`. Where that
- * says that nothing is on its way any more, no text may go on saying that something is.
+ * The wallet, asked since the last call for the pair ended, answered `latest`: nothing is on
+ * its way any more, so no text may go on saying that something is.
  * ← SwiftExampleApp's `UnsettledAttempt.ending`.
  */
 function settledBy(
@@ -257,11 +256,7 @@ function settledBy(
   latest: LatestContactRequests,
 ): ContactRequestsState {
   const last = current.ended[key];
-  if (
-    last?.end.kind !== 'failed' ||
-    !isUnsettled(last) ||
-    !isSettled(latest)
-  ) {
+  if (last?.end.kind !== 'failed' || !isUnsettled(last)) {
     return current;
   }
   const { request, end } = last;
@@ -515,7 +510,11 @@ async function askOnce(key: string, pair: ContactPair): Promise<void> {
   }
   update(current => {
     const next = { ...current, answers: { ...current.answers, [key]: answer } };
-    return answer.latest === null ? next : settledBy(next, key, answer.latest);
+    // Not by an answer that does not count, as private payments are being restored.
+    const standing = standingFrom(answer);
+    return standing.kind === 'settled'
+      ? settledBy(next, key, standing.latest)
+      : next;
   });
 }
 
