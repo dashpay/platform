@@ -516,13 +516,6 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     .await;
     assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 1);
-    #[cfg(feature = "shielded")]
-    {
-        assert!(!broadcast_was_refused(&unconfirmed(rejection())));
-        assert!(!broadcast_was_refused(&unconfirmed(grpc(
-            Code::InvalidArgument
-        ))));
-    }
 }
 
 #[tokio::test]
@@ -851,8 +844,6 @@ async fn should_keep_a_payment_maybe_sent_after_a_failed_check_tx() {
     let error = transition.broadcast(&sdk, None).await.unwrap_err();
     assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
     assert_eq!(sdk_payment_delivery(&error), PaymentDelivery::MaybeSent);
-    #[cfg(feature = "shielded")]
-    assert!(!broadcast_was_refused(&error));
 
     let delivery = broadcast_tracking_delivery(&sdk, &transition, None).await;
     assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));

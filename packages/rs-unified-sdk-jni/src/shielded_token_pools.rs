@@ -390,7 +390,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
 /// fee paid from the account's credit pool notes: bridges
 /// `platform_wallet_manager_shielded_token_unshield_with_wait_result` (Type 27).
 /// Submitted, never confirmed, and the evidence handed back, exactly as for
-/// `transfer`.
+/// `transferV2`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_unshieldV2(

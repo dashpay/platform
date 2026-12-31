@@ -7,8 +7,8 @@ import org.junit.Test
 
 /**
  * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode,
- * fee share, Platform address, shielded, token pool and asset-lock shielded writes can return is a
- * step this SDK knows, never [WriteStep.Other], and is a name the wallet writes
+ * fee share, Platform address, shielded, token pool, asset-lock shielded and DashPay writes can
+ * return is a step this SDK knows, never [WriteStep.Other], and is a name the wallet writes
  * (`platform_wallet::WriteStep::name`). The steps per form are the ones the wallet's write builds
  * (`packages/rs-platform-wallet/src/wallet/`).
  */
@@ -126,6 +126,18 @@ class WalletWriteFormStepsTest {
             // One step per batch, every one of this name.
             "PlatformWalletManager.seedShieldedPoolNotesWithWaitResult" to listOf(WriteStep.ShieldFromAssetLock),
             "shieldedFundFromWalletDrainWithWaitResult" to listOf(WriteStep.ShieldFromAssetLock),
+            // Or no step, where the wallet tracked the request already.
+            "Dashpay.sendContactRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            "Dashpay.sendContactRequestFromQrWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            // An accept sends its reply as a contact request, or no step where the wallet tracked one.
+            "Dashpay.acceptContactRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            "Dashpay.acceptIncomingRequestWithWaitResult" to listOf(WriteStep.DashPayContactRequest),
+            // Or no step, where nothing was published.
+            "Dashpay.setContactInfoWithWaitResult" to
+                listOf(WriteStep.DashPayContactInfoCreate, WriteStep.DashPayContactInfoReplace),
+            "Dashpay.createOrUpdateProfileWithWaitResult" to
+                listOf(WriteStep.DashPayProfileCreate, WriteStep.DashPayProfileReplace),
+            "IdentityRegistration.claimInvitationWithWaitResult" to listOf(WriteStep.IdentityCreate),
         )
     }
 }

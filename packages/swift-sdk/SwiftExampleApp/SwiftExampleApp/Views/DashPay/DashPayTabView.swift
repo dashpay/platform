@@ -420,7 +420,7 @@ struct DashPayTabView: View {
             // without waiting for the background loop's next tick.
             // The Rust manager dedupes — an in-flight pass makes
             // this a no-op sentinel return.
-            _ = try? await walletManager.dashPaySyncNow()
+            await runDashPaySync(walletManager)
             loadOwnProfileFromCache()
             await resolveUsernameIfNeeded(for: activeIdentity)
             await resolveMissingKeys(for: activeIdentity)
@@ -981,7 +981,7 @@ struct DashPayTabView: View {
     /// `dashPaySyncIsSyncing` anyway.
     private func refresh() {
         Task { @MainActor in
-            _ = try? await walletManager.dashPaySyncNow()
+            await runDashPaySync(walletManager)
         }
     }
 

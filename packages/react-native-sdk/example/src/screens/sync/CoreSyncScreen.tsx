@@ -61,19 +61,17 @@ export function peerList(text: string): string[] {
 
 /**
  * The height the "last N blocks" rescans count back from, as
- * SwiftExampleApp picks it: the filters' height, else the filter headers',
- * else the headers'.
+ * SwiftExampleApp picks it from the progress: the filters' height, else the
+ * filter headers', else the headers'. `null` while none is known, as when SPV
+ * is stopped: not a height of 0, which would make them a full rescan.
  */
-export function rescanReferenceTip(progress: SpvSyncProgress | null): number {
-  const filters = progress?.filters?.currentHeight ?? 0;
-  if (filters > 0) {
-    return filters;
-  }
-  const filterHeaders = progress?.filterHeaders?.currentHeight ?? 0;
-  if (filterHeaders > 0) {
-    return filterHeaders;
-  }
-  return progress?.headers?.currentHeight ?? 0;
+export function rescanReferenceTip(
+  progress: SpvSyncProgress | null,
+): number | null {
+  const known = [progress?.filters, progress?.filterHeaders, progress?.headers]
+    .map(part => part?.currentHeight ?? 0)
+    .find(height => height > 0);
+  return known ?? null;
 }
 
 export function CoreSyncScreen() {
@@ -126,6 +124,11 @@ export function CoreSyncScreen() {
   const restrictToConfiguredPeers =
     restrict === 'auto' ? peerValues.length > 0 : restrict === 'true';
   const tipHeight = rescanReferenceTip(progress);
+  const fillLastBlocks = (blocks: number) => {
+    if (tipHeight !== null) {
+      setFromHeight(String(Math.max(0, tipHeight - blocks)));
+    }
+  };
 
   return (
     <>
@@ -282,17 +285,23 @@ export function CoreSyncScreen() {
         />
         <Section
           title="Fill fromHeight"
-          note={`Counted back from height ${tipHeight.toLocaleString('en-US')}: the filters', else the filter headers', else the headers' height (as SwiftExampleApp does).`}
+          note={
+            tipHeight === null
+              ? "The last blocks are counted back from the sync progress, which is not known: start SPV, or enter a height."
+              : `Counted back from height ${tipHeight.toLocaleString('en-US')}: the filters', else the filter headers', else the headers' height.`
+          }
         >
           <Button
             testID="rescanSpvFilters-last1000-button"
             title="Last 1,000 blocks"
-            onPress={() => setFromHeight(String(Math.max(0, tipHeight - 1000)))}
+            disabled={tipHeight === null}
+            onPress={() => fillLastBlocks(1000)}
           />
           <Button
             testID="rescanSpvFilters-last10000-button"
             title="Last 10,000 blocks"
-            onPress={() => setFromHeight(String(Math.max(0, tipHeight - 10000)))}
+            disabled={tipHeight === null}
+            onPress={() => fillLastBlocks(10000)}
           />
           <Button
             testID="rescanSpvFilters-everything-button"

@@ -187,6 +187,17 @@ pub(crate) enum ResolveError {
     Store(OutboxStoreError),
 }
 
+/// Why an operation was not given up on. Its record is as it was.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GiveUpError {
+    /// What giving up leaves in the wallet's state could not be written.
+    #[error(transparent)]
+    NotWritten(#[from] ApplyError),
+    /// The record refused it, or the store failed.
+    #[error(transparent)]
+    Store(#[from] OutboxStoreError),
+}
+
 /// What the reads said of a dispatched operation.
 enum Finding {
     /// Its outcome.
@@ -316,6 +327,42 @@ impl Outbox {
             }
             Err(error) => Ok(Resolution::NotApplied { outcome, error }),
         }
+    }
+
+    /// Give up on a dispatched operation ([`Self::abandon`]) once what that
+    /// leaves in the wallet's state is written, as every outcome is before its
+    /// record is closed: nothing would write it afterwards, so a stop in
+    /// between would leave the activity row of a shield pending for good.
+    ///
+    /// An operation this build cannot read tells nothing to write.
+    pub(crate) async fn give_up(
+        &self,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<(), GiveUpError> {
+        match self.store().get(id) {
+            Ok(Some(mut record)) if record.wallet_id == wallet.wallet_id() => {
+                record
+                    .abandon(now())
+                    .map_err(|refused| OutboxStoreError::not_allowed(id, refused))?;
+                let generation = wallet.core().generation_payment_guard().await;
+                if !wallet.core().is_current_generation().await {
+                    return Err(ApplyError::WalletRemoved.into());
+                }
+                record
+                    .kind
+                    .apply(
+                        HandlerContext { wallet },
+                        &record,
+                        &record.state,
+                        &generation,
+                    )
+                    .await?;
+            }
+            Ok(_) | Err(OutboxStoreError::Unreadable(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(self.abandon(wallet.wallet_id(), id)?)
     }
 
     /// Send the stored bytes of a dispatched operation once more, when

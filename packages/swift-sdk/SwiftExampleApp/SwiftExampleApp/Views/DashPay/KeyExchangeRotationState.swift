@@ -3,7 +3,8 @@ import SwiftDashSDK
 import SwiftData
 
 /// What a contact's page says and offers of a rotation, from what runs or ended
-/// for the contact (`ContactRequestActivity`) and what the wallet holds.
+/// for the contact (`ContactRequestActivity`) and how the wallet says that its requests
+/// stand.
 struct KeyExchangeRotationState: Equatable {
     /// The kind of `text`, by which a test finds it on the page.
     enum Kind: String {
@@ -23,22 +24,15 @@ struct KeyExchangeRotationState: Equatable {
     let mark: FailureMark?
     /// Whether the sync that the text asks for is offered beside it.
     let offersSync: Bool
-    /// Whether the wallet was asked yet what it holds.
+    /// Whether the wallet was asked yet how the requests stand.
     let isRead: Bool
 
-    /// `latest`: what the wallet says of the requests between the two. It alone
-    /// says whether a rotation can follow, except while one of this session runs, and
-    /// until the user had the wallet asked again after one that may be on its way.
+    /// `standing` alone says whether a rotation can follow, except while an attempt of this
+    /// session runs.
     @MainActor
-    init(
-        of pair: ContactRequestPair, activity: ContactRequestActivity, holds: PrivateRepliesPendingSnapshot,
-        latest: LatestRequestsRead
-    ) {
-        isRead = (holds.covered.contains(pair.contactId) || holds.isUnavailable) && latest.isAsked(about: pair)
-        let readiness = latest.current(of: pair, activity)?.rotation
-        let isPossible = readiness == .possible
-        let told = activity.unsettledRotationText(of: pair)
-        offersRotation = isPossible && told == nil && !activity.isRunning(pair)
+    init(of pair: ContactRequestPair, activity: ContactRequestActivity, standing: ContactStanding, isRead: Bool) {
+        self.isRead = isRead
+        offersRotation = standing.offersRotation && !activity.isRunning(pair)
         if let running = activity.runningNote(of: pair) {
             (kind, text, mark, offersSync) = (.running, running, nil, false)
             return
@@ -49,67 +43,42 @@ struct KeyExchangeRotationState: Equatable {
             (kind, text, mark, offersSync) = (.alreadySent, ending.text, nil, true)
             return
         }
-        // The wallet holds the contact for a payment that never landed too, and
-        // that one is in the way of none. So its hold says nothing beside "possible"
-        let wait = isPossible ? nil : holds.wait(of: pair.contactId, isSubmitting: false)
         // A button that is off never stands without a word
-        let note = wait.map { Note(text: $0.text, mark: .unsettled, offersSync: $0.control == .syncPrivate) }
-            ?? told.map { Note(text: $0, mark: .unsettled) }
-            ?? (latest.hasFailed(for: pair)
-                ? Note(text: PrivateRepliesPendingSnapshot.unavailableMessage, mark: .unsettled)
-                : readiness.flatMap(Note.init))
-        // How the last sync failed, which another one is offered for
-        let isFailedSync = ending?.asksForSync == true
-        offersSync = note?.offersSync == true || isFailedSync
-        let isSent = ending?.isSuccess == true && wait == nil
+        let note = Self.note(of: standing)
+        let answer = ending?.shown(beside: standing)
+        offersSync = note?.control != nil || answer?.offersSync == true
+        let isSent = answer?.isSuccess == true && !standing.speaksForEarlierRequest
         kind = isSent ? .sent : .message
         let lines: [String?]
-        if let note, note.mark == .unsettled, !isSent {
+        if let note, note.mark == .unsettled, !isSent, answer?.unsettled == nil {
             // One that may be paid for comes before everything else. A hold says
             // enough beside a rotation that sent nothing
             mark = .unsettled
-            lines = [note.text, wait == nil || isFailedSync ? ending?.text : nil]
+            let isAnswered = !standing.speaksForEarlierRequest || answer?.offersSync == true
+            lines = [note.text, isAnswered ? answer?.wholeText : nil]
         } else {
-            mark = ending?.mark
+            mark = answer?.mark
             // The answer to a tap can say it already
-            let isSaid = note.map { ending?.text.contains($0.text) == true } ?? true
-            lines = [ending?.text, isSaid ? nil : note?.text]
+            let isSaid = note.map { answer?.text.contains($0.text) == true } ?? true
+            lines = [answer?.wholeText, isSaid ? nil : note?.text]
         }
         text = lines.contains { $0 != nil } ? lines.compactMap { $0 }.joined(separator: "\n") : nil
     }
 
     /// What the contact waits for, or why the wallet says that no rotation can
     /// follow.
-    private struct Note {
-        let text: String
-        let mark: FailureMark?
-        let offersSync: Bool
-
-        init(text: String, mark: FailureMark?, offersSync: Bool = true) {
-            (self.text, self.mark, self.offersSync) = (text, mark, offersSync)
-        }
-
-        init?(_ readiness: KeyExchangeRotationReadiness) {
-            switch readiness {
-            case .possible, .nothingToFollow:
-                return nil
-            case .earlierUnsettled:
-                self.init(text: KeyExchangeRotationState.earlierUnsettledMessage, mark: .unsettled)
-            case .referencesUsedUp:
-                self.init(
-                    text: PlatformRefusalText.message(for: .keyExchangeRequestsUsedUp, sentNothing: false),
-                    mark: nil, offersSync: false)
-            case .notReadYet:
-                self.init(text: KeyExchangeRotationState.notReadYetMessage, mark: nil)
-            }
+    private static func note(of standing: ContactStanding) -> ContactRequestWait? {
+        switch standing {
+        case .notReadYet:
+            return ContactRequestWait(text: ContactStanding.notReadYetMessage, control: .syncPrivate, mark: nil)
+        case .settled(let latest) where latest.rotation == .referencesUsedUp:
+            return ContactRequestWait(
+                text: PlatformRefusalText.message(for: .keyExchangeRequestsUsedUp, sentNothing: false),
+                control: nil, mark: nil)
+        case .notAsked, .unknown, .restoring, .unsettled, .settled:
+            return standing.wait
         }
     }
-
-    static let notReadYetMessage = "The wallet has not read all requests to this contact yet. Sync private "
-        + "requests first."
-
-    static let earlierUnsettledMessage = "An earlier request to this contact is not settled yet. Sync private "
-        + "requests to check."
 }
 
 /// A row of the contact page's rotation section, by which the page scrolls to it.

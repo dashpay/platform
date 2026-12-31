@@ -80,12 +80,12 @@ pub(super) const SHIELDED_OPERATIONS: &[ShieldedOperation] = &[
     ShieldedOperation {
         export: "platform_wallet_manager_shielded_shield_from_identity",
         constant: "SHIELD_FROM_IDENTITY_OPERATION",
-        seen_by_hosts: "shielded shield from identity",
+        seen_by_hosts: "shielded deposit from identity",
     },
     ShieldedOperation {
         export: "platform_wallet_manager_shielded_shield_from_identity_to_recipient",
         constant: "SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION",
-        seen_by_hosts: "shielded shield from identity to recipient",
+        seen_by_hosts: "shielded deposit from identity to recipient",
     },
     ShieldedOperation {
         export: "platform_wallet_manager_shielded_identity_top_up_from_pool",

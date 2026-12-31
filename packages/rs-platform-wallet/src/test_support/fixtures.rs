@@ -271,7 +271,80 @@ mod shielded {
     use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote};
     use crate::wallet::shielded::{FileBackedShieldedStore, OrchardKeySet};
     use dashcore::Network;
+    use drive_proof_verifier::types::ShieldedEncryptedNote;
+    use grovedb_commitment_tree::{
+        DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
+        OrchardNoteEncryption, OutgoingViewingKey, PaymentAddress, RandomSeed, Rho,
+        ValueCommitTrapdoor, ValueCommitment,
+    };
+    use rand::{rngs::OsRng, RngCore};
     use std::path::Path;
+
+    /// `value` paid to `address` as a bundle carries it on the wire, with a memo of zeros:
+    /// the owner of `address` decrypts it, and the payer finds it again by `ovk`. The action
+    /// that carries it spends `spends`, a dummy nullifier when `None`.
+    pub(crate) fn encrypted_note(
+        address: PaymentAddress,
+        ovk: &OutgoingViewingKey,
+        value: u64,
+        spends: Option<[u8; 32]>,
+    ) -> (ShieldedEncryptedNote, Note) {
+        let mut rng = OsRng;
+        let (nf, rho) = match spends {
+            Some(nf) => (nf, Rho::from_bytes(&nf).into_option().unwrap()),
+            None => random_rho(),
+        };
+        let rseed = loop {
+            let mut b = [0u8; 32];
+            rng.fill_bytes(&mut b);
+            if let Some(rseed) = RandomSeed::from_bytes(b, &rho).into_option() {
+                break rseed;
+            }
+        };
+        let note_value = NoteValue::from_raw(value);
+        let note = Note::from_parts(address, note_value, rho, rseed)
+            .into_option()
+            .unwrap();
+        let cmx = ExtractedNoteCommitment::from(note.commitment());
+        let rcv = loop {
+            let mut b = [0u8; 32];
+            rng.fill_bytes(&mut b);
+            if let Some(rcv) = ValueCommitTrapdoor::from_bytes(b).into_option() {
+                break rcv;
+            }
+        };
+        let cv = ValueCommitment::derive(note_value - NoteValue::from_raw(0), rcv);
+        let encryption = OrchardNoteEncryption::<DashMemo>::new(Some(ovk.clone()), note, [0; 36]);
+        let epk = OrchardDomain::<DashMemo>::epk_bytes(encryption.epk());
+        let mut encrypted_note = epk.0.to_vec();
+        encrypted_note.extend_from_slice(encryption.encrypt_note_plaintext().as_ref());
+        encrypted_note
+            .extend_from_slice(&encryption.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng));
+        (
+            ShieldedEncryptedNote {
+                cmx: cmx.to_bytes().to_vec(),
+                nullifier: nf.to_vec(),
+                cv_net: cv.to_bytes().to_vec(),
+                encrypted_note,
+            },
+            note,
+        )
+    }
+
+    /// A nullifier no note of a test has, also as the `rho` of the note its action creates.
+    pub(crate) fn random_rho() -> ([u8; 32], Rho) {
+        let mut rng = OsRng;
+        loop {
+            let mut b = [0u8; 32];
+            rng.fill_bytes(&mut b);
+            if let (Some(_), Some(rho)) = (
+                Nullifier::from_bytes(&b).into_option(),
+                Rho::from_bytes(&b).into_option(),
+            ) {
+                return (b, rho);
+            }
+        }
+    }
 
     #[track_caller]
     pub(crate) fn open_store(path: impl AsRef<Path>) -> FileBackedShieldedStore {

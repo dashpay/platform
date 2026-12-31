@@ -26,6 +26,7 @@ use super::{
     out_point_gate, probe, stored, storing_probe, transition, ScriptedStore,
 };
 use crate::broadcast_outcome::test_sdks::sdk_refusing_connections;
+use crate::changeset::PersistenceErrorKind;
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
 use crate::manager::WalletWorker;
@@ -481,6 +482,7 @@ async fn should_send_nothing_more_and_keep_looking_once_an_attempt_failed_paid()
     fixture
         .manager
         .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .await
         .expect("abandoned");
 
     let listed = fixture.listed();
@@ -703,7 +705,8 @@ async fn should_give_up_on_a_dispatched_operation_only_when_the_user_acknowledge
 
     let refused = fixture
         .manager
-        .abandon_pending_operation(&fixture.wallet_id, id.0, false);
+        .abandon_pending_operation(&fixture.wallet_id, id.0, false)
+        .await;
 
     assert!(
         matches!(&refused, Err(PlatformWalletError::PendingOperationNotAbandoned { operation, .. })
@@ -720,6 +723,7 @@ async fn should_give_up_on_a_dispatched_operation_only_when_the_user_acknowledge
     fixture
         .manager
         .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .await
         .expect("abandoned");
 
     // Closed without an outcome, holding nothing, its bytes kept.
@@ -754,6 +758,49 @@ async fn should_give_up_on_a_dispatched_operation_only_when_the_user_acknowledge
         .expect("the intent and the gate are free");
 }
 
+/// What the kind leaves in the wallet's state is written before the record is closed: while the host
+/// refuses it, and while the wallet is being removed, the operation stays open and nobody is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_up_only_once_what_that_leaves_is_written() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+    let give_up = async || {
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+            .await
+    };
+    let refused = |result: Result<(), PlatformWalletError>, why: &str| {
+        assert!(
+            matches!(&result, Err(PlatformWalletError::PendingOperationNotAbandoned { reason, .. })
+                if reason.contains(why)),
+            "{result:?}"
+        );
+        assert_eq!(
+            stored(fixture.store(), id).state,
+            OperationState::Dispatched
+        );
+        assert!(!fixture.gate_is_free());
+        assert!(fixture.events.seen().is_empty());
+    };
+
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+    refused(give_up().await, "could not write what giving up leaves");
+    fixture.persister.refuse_stores(None);
+
+    let removing = fixture.wallet.core().generation().teardown_guard().await;
+    refused(give_up().await, "the wallet is busy");
+    drop(removing);
+
+    let stores = fixture.persister.stored().len();
+    give_up().await.expect("abandoned");
+
+    assert_eq!(fixture.persister.stored().len(), stores + 1);
+    assert_eq!(stored(fixture.store(), id).state, OperationState::Abandoned);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_the_wallets() {
     let fixture = Fixture::in_memory().await;
@@ -775,11 +822,12 @@ async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_t
             vec![gate(2)],
         )
         .expect("reserved");
-    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
-        &fixture.wallet_id,
-        signing.id().0,
-        true
-    )));
+    assert!(not_abandoned(
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, signing.id().0, true)
+            .await
+    ));
 
     // Its outcome is known and only waits to be written.
     let decided = fixture.dispatched();
@@ -787,11 +835,12 @@ async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_t
         .store()
         .set_outcome(decided, LANDED)
         .expect("outcome");
-    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
-        &fixture.wallet_id,
-        decided.0,
-        true
-    )));
+    assert!(not_abandoned(
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, decided.0, true)
+            .await
+    ));
     assert_eq!(stored(fixture.store(), decided).state, LANDED);
 
     // Another wallet's operation, and one that does not exist.
@@ -800,20 +849,22 @@ async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_t
         super::OTHER_WALLET,
         probe(Attribution::Unknown),
     );
-    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
-        &fixture.wallet_id,
-        other.0,
-        true
-    )));
+    assert!(not_abandoned(
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, other.0, true)
+            .await
+    ));
     assert_eq!(
         stored(fixture.store(), other).state,
         OperationState::Dispatched
     );
-    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
-        &fixture.wallet_id,
-        [9; 16],
-        true
-    )));
+    assert!(not_abandoned(
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, [9; 16], true)
+            .await
+    ));
     assert!(fixture.events.seen().is_empty());
 }
 
@@ -856,6 +907,7 @@ async fn should_list_and_give_up_on_an_operation_this_build_cannot_read() {
     fixture
         .manager
         .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .await
         .expect("abandoned");
 
     assert!(fixture.gate_is_free());
@@ -867,7 +919,8 @@ async fn should_list_and_give_up_on_an_operation_this_build_cannot_read() {
     assert!(matches!(
         fixture
             .manager
-            .abandon_pending_operation(&fixture.wallet_id, id.0, true),
+            .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+            .await,
         Err(PlatformWalletError::PendingOperationNotAbandoned { .. })
     ));
 }

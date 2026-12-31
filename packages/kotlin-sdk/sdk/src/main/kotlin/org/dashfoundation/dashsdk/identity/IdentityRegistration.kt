@@ -63,6 +63,7 @@ internal fun interface ClaimInvitationNativeCall {
         pubkeysBlob: ByteArray,
         signerHandle: Long,
         nowUnix: Long,
+        waitResultOut: Array<String?>?,
     ): IdentityRegistrationNativeResult
 }
 
@@ -205,7 +206,7 @@ class IdentityRegistration internal constructor(
         ResumeIdentityNativeCall(IdentityNative::resumeIdentityWithExistingAssetLock),
     private val claimInvitationNative: ClaimInvitationNativeCall =
         ClaimInvitationNativeCall(
-            org.dashfoundation.dashsdk.ffi.DashpayNative::claimInvitation,
+            org.dashfoundation.dashsdk.ffi.DashpayNative::claimInvitationV2,
         ),
     private val destroyManagedIdentity: ManagedIdentityDestroyCall =
         ManagedIdentityDestroyCall(TokensNative::managedIdentityDestroy),
@@ -546,6 +547,10 @@ class IdentityRegistration internal constructor(
      * The [uri] is a bearer credential (it embeds the one-time voucher
      * key) — this wrapper never logs it and callers must not either.
      *
+     * Cancellation: a claim that completed after its caller was cancelled
+     * still returns the new id ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]).
+     * Handle the result before the next suspension point.
+     *
      * @return the 32-byte identity id of the newly-registered invitee
      *   identity (already folded into Rust's manager and Room).
      */
@@ -557,7 +562,63 @@ class IdentityRegistration internal constructor(
         signerHandle: Long,
         // Long for the same 2038 reason as Dashpay.createInvitation.
         nowUnix: Long = System.currentTimeMillis() / 1000L,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        claim(walletHandle, uri, identityIndex, keys, signerHandle, nowUnix, null)
+    }
+
+    /**
+     * [claimInvitation] with the evidence of its wait beside the identity id: the same call,
+     * refusing, failing and succeeding exactly as it does. The evidence form of Swift's
+     * `ManagedPlatformWallet.claimInvitation`.
+     *
+     * A claim is one state transition, the identity create the voucher pays for, under
+     * [WriteStep.IdentityCreate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreate]. Where a
+     * submission of this call created the identity, the step holds what the wait for it
+     * established. Where the wallet adopted a claim that had landed already (Platform refused this
+     * one because the voucher is spent, and a proved read found, at the invitation's id, an identity
+     * carrying exactly the keys submitted), nothing was waited for, and the step carries the reason
+     * instead:
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * where this call's one submission was refused outright, and
+     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]
+     * where the refusal came after a submission of this call whose result is not known. Either read
+     * shows that such an identity exists, and not which state transition created it. Whether the
+     * second case gets a reason of its own is open
+     * (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads the
+     * reason as the wallet writes it, and a reason this version does not know reads as
+     * [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     *
+     * A returned result means the claim succeeded. A thrown error is the plain form's, and does not
+     * by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before claiming again. A
+     * panic in the native call comes back as
+     * [TransactionBroadcastUnconfirmed][DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * (maybe sent, not retryable): read the invitation's claim status before claiming again, as the
+     * identity it names is there once a claim went through.
+     */
+    suspend fun claimInvitationWithWaitResult(
+        walletHandle: Long,
+        uri: String,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        nowUnix: Long = System.currentTimeMillis() / 1000L,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val identityId = claim(walletHandle, uri, identityIndex, keys, signerHandle, nowUnix, out)
+        walletWriteResult(out, handbackFailure) { identityId }
+    }
+
+    @Suppress("LongParameterList")
+    private fun claim(
+        walletHandle: Long,
+        uri: String,
+        identityIndex: Int,
+        keys: RegistrationKeySet,
+        signerHandle: Long,
+        nowUnix: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
         require(keys.identityIndex == identityIndex) {
             "claim keys use identityIndex ${keys.identityIndex}, expected $identityIndex"
@@ -570,13 +631,14 @@ class IdentityRegistration internal constructor(
                 pubkeysBlob = IdentityPubkeyCodec.encode(keys.rows),
                 signerHandle = signerHandle,
                 nowUnix = nowUnix,
+                waitResultOut = waitResultOut,
             )
         }
         // The registration already went through: a result Kotlin cannot read
         // carries Rust's handback class. The standalone handle is only an FFI
         // result (the identity is already folded into Rust's manager and
         // Room), released here whatever the read does.
-        readingRegisteredIdentity(native.managedIdentityHandle) {
+        return readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native claim returned a null managed-identity handle"
             }

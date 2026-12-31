@@ -291,9 +291,15 @@ internal object TokensNative {
      * the number of a
      * [org.dashfoundation.dashsdk.tokens.MissingShieldedAddress.Reason], 0 for
      * none, and 1 where that reason is expected.
+     *
+     * Calls `platform_wallet_send_contact_request_with_signer_with_wait_result`: [waitResultOut]
+     * is null for no evidence, or a one-element array that receives the write's evidence text on
+     * success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from `sendContactRequest` when
+     * the evidence slot was added, so a stale native library fails with `UnsatisfiedLinkError`
+     * instead of receiving mismatched arguments on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun sendContactRequest(
+    external fun sendContactRequestV2(
         walletHandle: Long,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
@@ -303,6 +309,7 @@ internal object TokensNative {
         autoAcceptProof: ByteArray?,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
@@ -310,14 +317,21 @@ internal object TokensNative {
      * reciprocal send + external-account registration through
      * [coreSignerHandle]. Returns three longs: a native `EstablishedContact`
      * handle (release via [establishedContactDestroy]), then the last two of
-     * [sendContactRequest], of the reply that was sent.
+     * [sendContactRequestV2], of the reply that was sent.
+     *
+     * Calls `platform_wallet_accept_contact_request_with_signer_with_wait_result`: [waitResultOut]
+     * is null for no evidence, or a one-element array that receives the write's evidence text on
+     * success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from `acceptContactRequest` when
+     * the evidence slot was added, so a stale native library fails with `UnsatisfiedLinkError`
+     * instead of receiving mismatched arguments on a paid write.
      */
-    external fun acceptContactRequest(
+    external fun acceptContactRequestV2(
         walletHandle: Long,
         requestHandle: Long,
         leaveOutShieldedAddress: Boolean,
         signerHandle: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): LongArray?
 
     /**
@@ -356,10 +370,10 @@ internal object TokensNative {
      */
     external fun contactRequestHasContactCodeProof(handle: Long): Boolean
 
-    /** Release a `ContactRequest` handle from [sendContactRequest]. Safe on 0. */
+    /** Release a `ContactRequest` handle from [sendContactRequestV2]. Safe on 0. */
     external fun contactRequestDestroy(handle: Long)
 
-    /** Release an `EstablishedContact` handle from [acceptContactRequest]. Safe on 0. */
+    /** Release an `EstablishedContact` handle from [acceptContactRequestV2]. Safe on 0. */
     external fun establishedContactDestroy(handle: Long)
 
     /**
@@ -446,7 +460,7 @@ internal object TokensNative {
 
     /**
      * The incoming `ContactRequest` handle for [senderId] (fed into
-     * [acceptContactRequest]), or 0 when not in local state. Release via
+     * [acceptContactRequestV2]), or 0 when not in local state. Release via
      * [contactRequestDestroy].
      */
     external fun getIncomingContactRequest(identityHandle: Long, senderId: ByteArray): Long
