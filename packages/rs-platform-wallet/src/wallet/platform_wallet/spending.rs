@@ -1344,6 +1344,15 @@ impl PlatformWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// # The evidence
+    ///
+    /// The id comes with what the create's wait established
+    /// ([`WriteStep::IdentityCreateFromShieldedPool`](crate::WriteStep::IdentityCreateFromShieldedPool)).
+    /// When that wait returned no result and proved reads then found an identity at the id the
+    /// create derives holding every submitted key, the step carries
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) and no wait.
+    /// Those reads show that such an identity exists, not which transition created it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(
         &self,

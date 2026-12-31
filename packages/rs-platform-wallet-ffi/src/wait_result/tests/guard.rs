@@ -448,8 +448,7 @@ fn guarded_operation(body: &str) -> Option<&str> {
 /// writes it: the constant with the name its family reported under before the helper, for an
 /// address write and a shielded one, and for any other its own name in quotes.
 fn known_operation(plain: &str) -> String {
-    #[cfg(feature = "shielded")]
-    if let Some(constant) = super::shielded::named_operation(plain) {
+    if let Some(constant) = super::shielded_operations::named_operation(plain) {
         return constant.to_string();
     }
     super::platform_addresses::operation_of(plain)

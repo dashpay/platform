@@ -60,8 +60,9 @@
 //!
 //! An identity create paid from the shielded pool
 //! (`platform_wallet_manager_shielded_identity_create_from_pool`) whose wait returned no
-//! result, and whose identity proved reads then found at the id the create derives, carries
-//! `proved_by_later_read` on its one step.
+//! result carries `proved_by_later_read` on its one step when proved reads then found an
+//! identity at the id the create derives, holding every submitted key. The reads show that
+//! such an identity exists; they do not show which transition created it.
 //!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
@@ -85,10 +86,14 @@
 //! - a moderation write;
 //! - a transfer between Platform addresses and a withdrawal from them;
 //! - a funding of Platform addresses from an asset lock, its resumes and its refund
-//!   ([`WritePanic::funding`]).
+//!   ([`WritePanic::funding`]);
+//! - a shielded write that spends the credit pool's notes or shields into it: the code of a
+//!   spend whose outcome is not known and the guidance its own guard gave
+//!   (`shielded_send::spend_panic`, `SPEND_PANIC_GUIDANCE`).
 //!
-//! The panic is named for the plain form, or, for a Platform address write, for the operation
-//! it has always reported under, which one constant per operation holds.
+//! The panic is named for the plain form, or, for a Platform address write and a shielded
+//! one, for the operation it has always reported under, which one constant per operation
+//! holds.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in
@@ -146,9 +151,9 @@ impl WritePanic {
         }
     }
 
-    /// The report of a write that builds, resumes or consumes an asset lock, as
-    /// [`catch_funding_panic`](crate::error::catch_funding_panic) reports it: the lock may
-    /// have been broadcast, and the guidance names its resume.
+    /// The report of a write that builds, resumes or consumes an asset lock, which
+    /// [`catch_funding_panic`](crate::error::catch_funding_panic) takes from here: the lock
+    /// may have been broadcast, and the guidance names its resume.
     pub(crate) fn funding() -> Self {
         Self::maybe_sent(FUNDING_PANIC_GUIDANCE)
     }

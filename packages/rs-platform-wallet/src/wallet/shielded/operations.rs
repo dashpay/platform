@@ -2927,8 +2927,11 @@ pub(in crate::wallet) async fn withdraw_dispatched<S: ShieldedStore, P: OrchardP
 ///
 /// The identity comes with the evidence of the create
 /// ([`WriteStep::IdentityCreateFromShieldedPool`]): what its wait established, or, when that
-/// wait returned no result and the identity was then found by proved reads at the id the
-/// create derives, the reason there is none ([`AbsentWait::ProvedByLaterRead`]).
+/// wait returned no result and proved reads then found an identity at the id the create
+/// derives that holds every submitted key, the reason there is none
+/// ([`AbsentWait::ProvedByLaterRead`]). Those reads show that such an identity exists. They do
+/// not show which transition created it: the id commits to the spent notes, so another device
+/// with the same seed that spends the same notes for the same keys makes the same identity.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_create_from_shielded_pool<S, P, IS>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -3358,8 +3361,8 @@ async fn broadcast_identity_create(
     .await
 }
 
-/// [`read_created_identity`], for the identity this create made only: one that does not hold
-/// each of the submitted keys was made by another transition.
+/// [`read_created_identity`], for an identity that holds each of the submitted keys only: one
+/// that does not was made by another transition.
 ///
 /// The id commits to the spent nullifiers, not to the keys. A bundle of two or more notes has
 /// no padding, so another device with the same seed that spends the same notes makes the same
@@ -3482,8 +3485,9 @@ async fn read_created_identity(
                     if identity.public_keys().is_empty() {
                         identity.set_public_keys(submitted_public_keys);
                     }
-                    // The wait returned no result; proved reads made after it found the
-                    // identity this create made.
+                    // The wait returned no result. Proved reads made after it found an
+                    // identity at the derived id; the caller keeps it only when it holds every
+                    // submitted key. The reads do not show which transition created it.
                     Ok(Written {
                         value: (identity.id(), identity),
                         evidence: WriteEvidence::absent(
