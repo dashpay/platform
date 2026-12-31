@@ -149,56 +149,47 @@ pub struct PendingOperationFFI {
 
 impl From<&PendingOperationInfo> for PendingOperationFFI {
     fn from(info: &PendingOperationInfo) -> Self {
-        let (kind, kind_tag, identity_id, counterparty_id) = match info.kind {
+        let (kind, kind_tag, identity_id) = match info.kind {
             PendingOperationKind::IdentityTopUpFromAddresses { identity_id } => (
                 PendingOperationKindFFI::IdentityTopUpFromAddresses,
                 0,
                 identity_id.to_buffer(),
-                [0; 32],
             ),
             PendingOperationKind::IdentityCreditWithdrawal { identity_id } => (
                 PendingOperationKindFFI::IdentityCreditWithdrawal,
                 0,
                 identity_id.to_buffer(),
-                [0; 32],
             ),
-            PendingOperationKind::IdentityCreditTransfer {
-                identity_id,
-                recipient_id,
-            } => (
+            PendingOperationKind::IdentityCreditTransfer { identity_id, .. } => (
                 PendingOperationKindFFI::IdentityCreditTransfer,
                 0,
                 identity_id.to_buffer(),
-                recipient_id.to_buffer(),
             ),
-            PendingOperationKind::AddressFundsTransfer { .. } => (
-                PendingOperationKindFFI::AddressFundsTransfer,
-                0,
-                [0; 32],
-                [0; 32],
-            ),
-            PendingOperationKind::AddressCreditWithdrawal { .. } => (
-                PendingOperationKindFFI::AddressCreditWithdrawal,
-                0,
-                [0; 32],
-                [0; 32],
-            ),
+            PendingOperationKind::AddressFundsTransfer { .. } => {
+                (PendingOperationKindFFI::AddressFundsTransfer, 0, [0; 32])
+            }
+            PendingOperationKind::AddressCreditWithdrawal { .. } => {
+                (PendingOperationKindFFI::AddressCreditWithdrawal, 0, [0; 32])
+            }
             PendingOperationKind::ShieldFromIdentity { identity_id } => (
                 PendingOperationKindFFI::ShieldFromIdentity,
                 0,
                 identity_id.to_buffer(),
-                [0; 32],
             ),
             // A registration paid by an asset lock and a shield from Platform addresses have no
             // value of their own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
             | PendingOperationKind::ShieldFromAddresses { .. }
-            | PendingOperationKind::Unknown { .. }) => (
-                PendingOperationKindFFI::Unknown,
-                kind.stored_tag(),
-                [0; 32],
-                [0; 32],
-            ),
+            | PendingOperationKind::Unknown { .. }) => {
+                (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
+            }
+        };
+        let counterparty_id = match info.kind {
+            PendingOperationKind::IdentityCreditTransfer { recipient_id, .. } => {
+                recipient_id.to_buffer()
+            }
+            // A new kind that has a counterparty needs an arm of its own above.
+            _ => [0; 32],
         };
         let (status, height, error_code) = match info.status {
             PendingOperationStatus::Recorded => (PendingOperationStatusFFI::Recorded, 0, 0),
@@ -637,6 +628,7 @@ mod tests {
         assert_eq!(row.kind as u32, 23);
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
     }
 
     #[test]
