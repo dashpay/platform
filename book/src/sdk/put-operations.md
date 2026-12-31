@@ -100,8 +100,9 @@ only when all of this holds:
 - every node that was sent the transition refused it, for a nonce used already;
 - the nonce came from the cache and went to no other transition;
 - a proof shows the nonce used, and the node asked does not know the refused bytes;
-- the document it changes, if any, is still at the revision the write was built on,
-  as Platform charges for refusing a write made from an older one.
+- the document it changes, if any, is still there and at the revision the write was
+  built on, as Platform charges for refusing the write otherwise. An erase, and a
+  delete of an `indexOnly` entry, are never sent again.
 
 In every other case, and for a transition the caller signed, the refusal is
 returned as it is.

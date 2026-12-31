@@ -1,8 +1,10 @@
 //! A write refused because another client used its nonce, through the SDK's own writes.
 
 use super::*;
+use crate::platform::documents::transitions::DocumentDeleteTransitionBuilder;
 use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use crate::platform::transition::put_document::{prepare_document_state_transition, PutDocument};
+use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::transition::vote::PutVote;
 use crate::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use crate::sdk::put_test_support::{
@@ -25,9 +27,11 @@ use dapi_grpc::tonic::metadata::MetadataValue;
 use dapi_grpc::tonic::Status;
 use dpp::consensus::basic::document::NonceOutOfBoundsError;
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::signer;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::document::DocumentV0Setters;
@@ -39,6 +43,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -79,8 +84,9 @@ fn used_already(identity_id: Identifier, nonce: IdentityNonce) -> ConsensusError
     )
 }
 
-/// The status of a node that refuses a transition with `cause` when it arrives.
-fn refused_with(cause: &ConsensusError) -> Status {
+/// The status of a node that refuses a transition with `cause` when it arrives, with the index
+/// of the refused item when the transition is a batch, as DAPI sends it.
+fn refused_with(cause: &ConsensusError, in_batch: bool) -> Status {
     let bytes = cause
         .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
         .expect("the cause serializes");
@@ -89,6 +95,12 @@ fn refused_with(cause: &ConsensusError) -> Status {
         "dash-serialized-consensus-error-bin",
         MetadataValue::from_bytes(&bytes),
     );
+    let code = cause.code().to_string().parse().expect("a header value");
+    status.metadata_mut().insert("code", code);
+    if in_batch {
+        let index = "0".parse().expect("a header value");
+        status.metadata_mut().insert("dash-batch-item-index", index);
+    }
     status
 }
 
@@ -105,7 +117,10 @@ async fn refuse(
         &transition.broadcast_request_for_state_transition().unwrap(),
         Err(ExecutionError {
             possibly_accepted,
-            inner: DapiClientError::Transport(TransportError::Grpc(refused_with(cause))),
+            inner: DapiClientError::Transport(TransportError::Grpc(refused_with(
+                cause,
+                matches!(transition, StateTransition::Batch(_)),
+            ))),
             address: None,
             retries: 0,
         }),
@@ -128,12 +143,16 @@ async fn accept(sdk: &Sdk, transition: &StateTransition) {
 
 /// Answers what a node saw of `transition` with `seen`.
 async fn seen_as(sdk: &Sdk, transition: &StateTransition, seen: Seen) {
+    seen_id_as(sdk, transition.transaction_id().unwrap(), seen).await;
+}
+
+async fn seen_id_as(sdk: &Sdk, id: [u8; 32], seen: Seen) {
     answer(
         sdk,
         &GetRecentStateTransitionStatusRequest {
             version: Some(StatusRequestVersion::V0(
                 GetRecentStateTransitionStatusRequestV0 {
-                    state_transition_hash: transition.transaction_id().unwrap().to_vec(),
+                    state_transition_hash: id.to_vec(),
                 },
             )),
         },
@@ -289,7 +308,7 @@ async fn sign(sdk: &Sdk, fixture: &PutFixture) -> StateTransition {
     prepare_document_state_transition(
         &fixture.document,
         sdk,
-        fixture.document_type.clone(),
+        &fixture.document_type,
         None,
         fixture.key.clone(),
         None,
@@ -611,6 +630,172 @@ async fn should_never_replace_a_transition_the_caller_signed() {
     write
         .assert_sent_once(Err(error), "signed by the caller")
         .await;
+}
+
+async fn sign_delete(sdk: &Sdk, fixture: &PutFixture) -> Result<StateTransition, Error> {
+    DocumentDeleteTransitionBuilder::from_document(
+        Arc::new(fixture.contract.clone()),
+        fixture.document_type.name().clone(),
+        &fixture.document,
+    )
+    .sign(sdk, &fixture.key, &fixture.signer, sdk.version())
+    .await
+}
+
+/// A delete names no revision, so it goes through whatever the other client wrote, as long as
+/// the document is there: Platform charges for refusing the delete of one that is gone.
+#[tokio::test]
+async fn should_send_a_delete_once_more_only_while_the_document_is_there() {
+    for (case, stored, sent_again) in [("changed", Some(7), 1), ("deleted", None, 0)] {
+        let mut write = Write::new().await;
+        document_stored_at(&mut write.fixture, stored).await;
+        let fixture = &write.fixture;
+        let mut signed = Vec::new();
+        for nonce in [USED, NEXT] {
+            let other = PutFixture::new().await;
+            for _ in 1..nonce {
+                next_contract_nonce(&other.sdk, fixture).await;
+            }
+            signed.push(
+                sign_delete(&other.sdk, fixture)
+                    .await
+                    .expect("the delete is signed"),
+            );
+        }
+        let [first, again] = &signed[..] else {
+            unreachable!("two were signed")
+        };
+        refuse(
+            &fixture.sdk,
+            first,
+            &used_already(write.owner(), USED),
+            false,
+        )
+        .await;
+        seen_as(&fixture.sdk, first, Seen::Unknown(Unknown {})).await;
+        accept(&fixture.sdk, again).await;
+
+        let result = fixture
+            .sdk
+            .sign_and_broadcast(PutFixture::settings(), || {
+                sign_delete(&fixture.sdk, fixture)
+            })
+            .await;
+
+        assert_eq!(result.is_ok(), sent_again == 1, "{case}: {result:?}");
+        assert_eq!(times_sent(&fixture.sdk, first).await, 1, "{case}");
+        assert_eq!(times_sent(&fixture.sdk, again).await, sent_again, "{case}");
+    }
+}
+
+/// Signs with an ECDSA key, as the split form checks each signature, and counts.
+#[derive(Clone, Debug)]
+struct RealSignatures(Vec<u8>, Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for RealSignatures {
+    async fn sign(&self, _: &IdentityPublicKey, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(signer::sign(data, &self.0)?.to_vec().into())
+    }
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<dpp::address_funds::AddressWitness, ProtocolError> {
+        panic!("an identity key signs")
+    }
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// From protocol version 16 a credit transfer is sent in the split form, by an intent the call
+/// makes for itself: refused for its nonce, it is made anew, once.
+#[tokio::test]
+async fn should_send_a_split_credit_transfer_once_more_when_another_client_used_its_nonce() {
+    const AMOUNT: u64 = 1_000_000;
+    let version = PlatformVersion::latest();
+    let recipient = Identifier::new([6; 32]);
+    let (key, private_key) =
+        IdentityPublicKey::random_masternode_transfer_key(0, Some(7), version).unwrap();
+    let mut identity = Identity::create_basic_identity(Identifier::new([5; 32]), version).unwrap();
+    identity.add_public_key(key.clone());
+    let signatures = Arc::new(AtomicUsize::new(0));
+    let signer = RealSignatures(private_key.to_vec(), signatures.clone());
+    let (identity, key, signer) = (&identity, &key, &signer);
+    let request = |nonce| async move {
+        let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
+            identity,
+            recipient,
+            AMOUNT,
+            0,
+            signer,
+            Some(key),
+            nonce,
+            version,
+        )
+        .expect("the transfer is prepared");
+        let intent = IdentityTransitionIntent::sign(unsigned, key, signer, None, version)
+            .await
+            .expect("the transfer is signed");
+        assert!(intent.first_attempt().witness.is_some(), "the split form");
+        (
+            intent
+                .first_attempt()
+                .broadcast_request_for_state_transition()
+                .unwrap(),
+            intent.first_attempt().id(),
+        )
+    };
+    let ((first, first_id), (again, _)) = (request(USED).await, request(NEXT).await);
+    let sdk = sdk_behind_on(identity.id()).await;
+    answer(
+        &sdk,
+        &first,
+        Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(refused_with(
+                &used_already(identity.id(), USED),
+                false,
+            ))),
+            address: None,
+            retries: 0,
+        }),
+    )
+    .await;
+    seen_id_as(&sdk, first_id, Seen::Unknown(Unknown {})).await;
+    answer(
+        &sdk,
+        &again,
+        Ok(ExecutionResponse {
+            inner: BroadcastStateTransitionResponse {},
+            retries: 0,
+            address: "http://127.0.0.1".parse().unwrap(),
+        }),
+    )
+    .await;
+
+    signatures.store(0, Ordering::SeqCst);
+    let error = identity
+        .transfer_credits(
+            &sdk,
+            recipient,
+            AMOUNT,
+            Some(key),
+            signer.clone(),
+            PutFixture::settings(),
+        )
+        .await
+        .expect_err("the mock answers no wait");
+
+    assert!(
+        error.is_state_transition_result_unconfirmed(),
+        "the second one was sent: {error:?}"
+    );
+    assert_eq!(broadcast_count(&sdk, &first).await, 1);
+    assert_eq!(broadcast_count(&sdk, &again).await, 1);
+    assert_eq!(signatures.load(Ordering::SeqCst), 2);
 }
 
 /// Signs once, and refuses the second time, as a user who dismisses a second prompt.

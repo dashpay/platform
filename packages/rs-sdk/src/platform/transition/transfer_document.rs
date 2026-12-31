@@ -68,7 +68,7 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
                 self,
                 recipient_id,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
                 signer,
@@ -141,7 +141,7 @@ impl<S: Signer<IdentityPublicKey>> TransferDocumentWithWaitResult<S> for Documen
                 self,
                 recipient_id,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
                 signer,
@@ -158,7 +158,7 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
     document: &Document,
     recipient_id: Identifier,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
     signer: &S,
@@ -178,7 +178,7 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
         .unwrap_or_default()
         .batch_owner_id(document_type.as_ref(), document.owner_id(), sdk.version())?;
     let contract_id = document_type.data_contract_id();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         signer_id,
         contract_id,
@@ -227,7 +227,7 @@ mod submission_tests {
                 &fixture.document,
                 Identifier::new([9; 32]),
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 fixture.key.clone(),
                 None,
                 &fixture.signer,
@@ -280,7 +280,7 @@ mod submission_tests {
             &fixture.document,
             Identifier::new([9; 32]),
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             fixture.key.clone(),
             None,
             &fixture.signer,

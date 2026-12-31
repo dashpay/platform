@@ -1084,7 +1084,7 @@ impl<S: Signer<IdentityPublicKey>> ContactRequestWrite<S> {
         prepare_document_state_transition(
             &self.document,
             sdk,
-            self.document_type.clone(),
+            &self.document_type,
             Some(self.entropy),
             self.identity_public_key.clone(),
             None, // token payment info

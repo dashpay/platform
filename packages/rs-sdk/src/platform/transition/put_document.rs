@@ -160,7 +160,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             prepare_document_state_transition(
                 self,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 document_state_transition_entropy,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
@@ -280,7 +280,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocumentWithWaitResult<S> for Document {
             prepare_document_state_transition(
                 self,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 document_state_transition_entropy,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
@@ -377,7 +377,7 @@ fn ensure_entropy_matches_document_id(
 pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     document_state_transition_entropy: Option<[u8; 32]>,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
@@ -391,7 +391,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let document = prepare_document_for_transition(document, &document_type);
+    let document = prepare_document_for_transition(document, document_type);
     let is_replacement = is_replacement(&document);
     // A replace may be signed by an identity other than the document's owner, and reserves
     // that identity's nonce; a create naming one is refused
@@ -414,7 +414,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
     };
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         signer_id,
         contract_id,
@@ -670,7 +670,7 @@ mod submission_tests {
                 let prepared = prepare_document_state_transition(
                     &fixture.document,
                     &fixture.sdk,
-                    fixture.document_type.clone(),
+                    &fixture.document_type,
                     None,
                     fixture.key.clone(),
                     None,
@@ -790,7 +790,7 @@ mod submission_tests {
         let prepared = prepare_document_state_transition(
             &fixture.document,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             None,
             fixture.key.clone(),
             None,
@@ -895,7 +895,7 @@ mod submission_tests {
         let prepared = prepare_document_state_transition(
             &fixture.document,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             None,
             fixture.key.clone(),
             None,

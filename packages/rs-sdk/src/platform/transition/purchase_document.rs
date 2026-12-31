@@ -77,7 +77,7 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
                 self,
                 price,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 purchaser_id,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
@@ -155,7 +155,7 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocumentWithWaitResult<S> for Documen
                 self,
                 price,
                 sdk,
-                document_type.clone(),
+                &document_type,
                 purchaser_id,
                 identity_public_key.clone(),
                 token_payment_info.clone(),
@@ -173,7 +173,7 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     price: Credits,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     purchaser_id: Identifier,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
@@ -190,7 +190,7 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
 
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         purchaser_id,
         contract_id,
@@ -239,7 +239,7 @@ mod submission_tests {
                 &fixture.document,
                 10,
                 &fixture.sdk,
-                fixture.document_type.clone(),
+                &fixture.document_type,
                 Identifier::new([9; 32]),
                 fixture.key.clone(),
                 None,
@@ -276,7 +276,7 @@ mod submission_tests {
             &fixture.document,
             10,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             Identifier::new([9; 32]),
             fixture.key.clone(),
             None,

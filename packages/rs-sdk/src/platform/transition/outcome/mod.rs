@@ -45,7 +45,6 @@ use dpp::identity::identity_nonce::{
     MergeIdentityNonceResult,
 };
 use dpp::prelude::IdentityNonce;
-use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::{
@@ -54,7 +53,7 @@ use drive_proof_verifier::types::{
     TokenShieldedNullifiersQuery, TokenShieldedPoolQuery,
 };
 use futures::future::try_join_all;
-use inputs::{NonceInput, PoolSpend, ShieldedPool, TransitionInputs};
+use inputs::{voter_identity_nonce, NonceInput, PoolSpend, ShieldedPool, TransitionInputs};
 use judge::{anchor_deadline, judge_nonces, judge_shielded, AnchorRead, InputRead, InputsVerdict};
 use rs_dapi_client::transport::sleep;
 use std::collections::{BTreeMap, BTreeSet};
@@ -651,11 +650,6 @@ async fn read_anchor_deadline<R: PoolReads + ?Sized>(
     ))
 }
 
-/// Whether an identity or identity-contract nonce can no longer be used: the network refuses it
-/// as already present, at the tip or in the past, or as too far in the past to fill. The
-/// network's own merge rule decides, with the stored value the nonce validator reads. A nonce
-/// that was never stored has taken nothing, and one too far in the future may still become
-/// usable.
 /// The one identity nonce a transition takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SignedNonce {
@@ -669,18 +663,16 @@ pub(super) struct SignedNonce {
 
 impl SignedNonce {
     /// The nonce `transition` was signed with, when it takes exactly one and that is an
-    /// identity's. For a masternode vote it is the voter identity's, as the SDK signs it.
+    /// identity's. For a masternode vote it is the voter identity's, as the SDK signs it
+    /// ([`voter_identity_nonce`]). `None` for a batch of several items: only a batch the caller
+    /// builds and keeps holds more than one.
     pub(super) fn of(transition: &StateTransition) -> Option<Self> {
-        if let StateTransition::MasternodeVote(vote) = transition {
-            return Some(Self {
-                identity_id: vote.voter_identity_id(),
-                contract_id: None,
-                nonce: vote.nonce(),
-                in_batch: false,
-            });
-        }
-        let Ok(TransitionInputs::Nonces(nonces)) = TransitionInputs::of(transition) else {
-            return None;
+        let nonces = match transition {
+            StateTransition::MasternodeVote(vote) => vec![voter_identity_nonce(vote)],
+            _ => match TransitionInputs::of(transition) {
+                Ok(TransitionInputs::Nonces(nonces)) => nonces,
+                _ => return None,
+            },
         };
         let (identity_id, contract_id, nonce) = match *nonces.as_slice() {
             [NonceInput::Identity { identity_id, nonce }] => (identity_id, None, nonce),
@@ -736,6 +728,11 @@ impl SignedNonce {
     }
 }
 
+/// Whether an identity or identity-contract nonce can no longer be used: the network refuses it
+/// as already present, at the tip or in the past, or as too far in the past to fill. The
+/// network's own merge rule decides, with the stored value the nonce validator reads. A nonce
+/// that was never stored has taken nothing, and one too far in the future may still become
+/// usable.
 fn identity_nonce_taken(
     stored: Option<IdentityNonce>,
     nonce: IdentityNonce,

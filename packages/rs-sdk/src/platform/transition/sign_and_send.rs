@@ -240,7 +240,7 @@ impl Sdk {
     /// - a node asked for the refused bytes does not know them, so they are not what used it.
     ///   That answer is unproved, and so it only ever stops the second send: the three before
     ///   it are what allows one;
-    /// - the document it changes, if it changes one, is still at the revision it was built on
+    /// - the document it changes, if it changes one, is still as the write needs it
     ///   ([`Self::document_is_where_it_was`]).
     async fn another_client_used_its_nonce(
         &self,
@@ -299,8 +299,11 @@ impl Sdk {
         true
     }
 
-    /// Whether the document `transition` replaces, transfers, prices or buys is proved to be at
-    /// the revision before the one it writes. `true` for any other transition.
+    /// Whether the document `transition` changes is proved to be as the write needs it: at the
+    /// revision before the one a replace, a transfer, a price or a purchase writes, and there at
+    /// all for a delete. `true` for a write that changes no stored document; a create has a new
+    /// id. `false` for a delete of an indexOnly entry and an erase, which a read of the document
+    /// by its id does not answer.
     ///
     /// The client that used the nonce may have changed that very document. The write can then
     /// not succeed on any nonce, and Platform charges for refusing it, where the refusal of its
@@ -313,13 +316,21 @@ impl Sdk {
         let StateTransition::Batch(batch) = transition else {
             return Ok(true);
         };
+        // Its only item: a batch of several is never sent again ([`SignedNonce::of`]).
         let Some(BatchedTransitionRef::Document(document)) = batch.first_transition() else {
             return Ok(true);
         };
-        let revision = match (document, document.revision()) {
-            (DocumentTransition::Create(_), _) | (_, None) => return Ok(true),
-            (_, Some(revision)) => revision,
-        };
+        match document {
+            DocumentTransition::Create(_) => return Ok(true),
+            DocumentTransition::IndexOnlyDelete(_) | DocumentTransition::Erase(_) => {
+                return Ok(false)
+            }
+            DocumentTransition::Replace(_)
+            | DocumentTransition::Delete(_)
+            | DocumentTransition::Transfer(_)
+            | DocumentTransition::UpdatePrice(_)
+            | DocumentTransition::Purchase(_) => {}
+        }
         let contract_id = document.data_contract_id();
         let contract = self
             .context_provider_arc()
@@ -335,9 +346,14 @@ impl Sdk {
             settings.unwrap_or_default().request_settings,
         )
         .await?;
-        Ok(stored
-            .and_then(|stored| stored.revision())
-            .is_some_and(|stored| stored.checked_add(1) == Some(revision)))
+        Ok(match (stored, document.revision()) {
+            (None, _) => false,
+            // A delete names no revision.
+            (Some(_), None) => true,
+            (Some(stored), Some(revision)) => stored
+                .revision()
+                .is_some_and(|stored| stored.checked_add(1) == Some(revision)),
+        })
     }
 }
 
