@@ -441,6 +441,10 @@ pub unsafe extern "C" fn platform_wallet_submit_app_transition(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// A confirmed submission whose wait returned no verified result carries no wait and
+/// `proved_by_later_read`: a proved block holds exactly the submitted bytes with result code
+/// 0, so the read pins this transition and no other.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.

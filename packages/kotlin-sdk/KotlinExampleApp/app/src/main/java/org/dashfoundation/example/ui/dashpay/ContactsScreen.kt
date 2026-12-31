@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -125,18 +126,7 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
         }
     }
 
-    val filtered = remember(established, searchText) {
-        val trimmed = searchText.trim()
-        if (trimmed.isEmpty()) {
-            established
-        } else {
-            established.filter { contact ->
-                contact.displayName.contains(trimmed, ignoreCase = true) ||
-                    contact.dpnsName?.contains(trimmed, ignoreCase = true) == true ||
-                    contact.contactId.toHex().startsWith(trimmed.lowercase())
-            }
-        }
-    }
+    val filtered = rememberSearchedContacts(established, searchText)
 
     fun refresh() {
         scope.launch {
@@ -188,17 +178,12 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
                             onClear = { searchText = "" },
                         )
                     }
-                    items(filtered, key = { it.contactId.toHex() }) { contact ->
-                        ContactRow(
-                            contact = contact,
-                            onClick = {
-                                navController.navigate(
-                                    DashPayContactDetail(
-                                        identityIdHex = identityIdHex,
-                                        contactIdHex = contact.contactId.toHex(),
-                                    ),
-                                )
-                            },
+                    contactItems(filtered) { contact ->
+                        navController.navigate(
+                            DashPayContactDetail(
+                                identityIdHex = identityIdHex,
+                                contactIdHex = contact.contactId.toHex(),
+                            ),
                         )
                     }
                     if (hasHiddenContacts) {
@@ -218,18 +203,45 @@ fun ContactsScreen(identityIdHex: String, navController: NavHostController) {
     }
 }
 
-/** UI model for one established contact row. */
-data class EstablishedContact(
+/**
+ * UI model for one established contact row. Its equality must cover every
+ * field the row shows: the open list is drawn again only when it differs from
+ * the last one. The contact id alone is the row's key ([contactItems]).
+ */
+internal data class EstablishedContact(
     val contactId: ByteArray,
     val displayName: String,
     val avatarUrl: String?,
     val dpnsName: String?,
     val paymentChannelBroken: Boolean,
-) {
-    override fun equals(other: Any?): Boolean =
-        other is EstablishedContact && contactId.contentEquals(other.contactId)
+)
 
-    override fun hashCode(): Int = contactId.contentHashCode()
+/** The contacts of [established] that match [searchText] by name, DPNS name or start of the id; all when it is blank. */
+@Composable
+internal fun rememberSearchedContacts(
+    established: List<EstablishedContact>,
+    searchText: String,
+): List<EstablishedContact> = remember(established, searchText) {
+    val trimmed = searchText.trim()
+    if (trimmed.isEmpty()) {
+        established
+    } else {
+        established.filter { contact ->
+            contact.displayName.contains(trimmed, ignoreCase = true) ||
+                contact.dpnsName?.contains(trimmed, ignoreCase = true) == true ||
+                contact.contactId.toHex().startsWith(trimmed.lowercase())
+        }
+    }
+}
+
+/** One row per contact, kept by its id while what the row shows changes. */
+internal fun LazyListScope.contactItems(
+    contacts: List<EstablishedContact>,
+    onOpen: (EstablishedContact) -> Unit,
+) {
+    items(contacts, key = { it.contactId.toHex() }) { contact ->
+        ContactRow(contact = contact, onClick = { onOpen(contact) })
+    }
 }
 
 @Composable

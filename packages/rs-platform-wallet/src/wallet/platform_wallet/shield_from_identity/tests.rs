@@ -6,9 +6,9 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use dash_sdk::query_types::{IdentityBalance, ShieldedNullifierStatus};
+use dash_sdk::query_types::IdentityBalance;
 use dpp::serialization::PlatformSerializable;
-use dpp::shielded::{compute_shielded_identity_balance_write_fee, SerializedAction};
+use dpp::shielded::compute_shielded_identity_balance_write_fee;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
@@ -37,8 +37,12 @@ use crate::wallet::platform_wallet::identity_credit_spend::fixture::{
     insufficient_balance, insufficient_balance_refusal, proved_identity, Fixture as SpendFixture,
     NONCE_ON_PLATFORM,
 };
+use crate::wallet::platform_wallet::recorded_shield::fixture::{
+    activity_rows, expect_nullifiers, recipients, statuses_given, timed_out, unproved_actions,
+    SEED, SHIELDED_ACCOUNT,
+};
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
-use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedStore};
+use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityStatus, ShieldedStore};
 use crate::write_evidence::test_waits::{metadata, waited_at};
 use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
@@ -47,29 +51,6 @@ const AMOUNT: Credits = 30_000_000;
 const CREDITS_ON_PLATFORM: Credits = 900_000_000_000;
 /// The nonce the first transition of [`Fixture`] signs.
 const FIRST_NONCE: u64 = NONCE_ON_PLATFORM + 1;
-/// The seed of the wallet of [`SpendFixture`].
-const SEED: [u8; 64] = [7; 64];
-const ACCOUNT: u32 = 0;
-
-fn own_keys() -> AccountViewingKeys {
-    fixtures::orchard_keys(&SEED, ACCOUNT).viewing_keys()
-}
-
-/// The address of another wallet.
-fn third_party() -> PaymentAddress {
-    fixtures::orchard_keys(&[0x43; 64], 0).default_address
-}
-
-/// Who a shield pays: the wallet itself, or another one.
-fn recipients() -> [Option<PaymentAddress>; 2] {
-    [None, Some(third_party())]
-}
-
-fn timed_out() -> SpendAnswer {
-    SpendAnswer::Waited(Err(dash_sdk::Error::Generic(
-        "the wait timed out".to_string(),
-    )))
-}
 
 /// The wallet of [`SpendFixture`] bound on a shielded coordinator, over a host that records what
 /// it is given.
@@ -105,7 +86,7 @@ impl Fixture {
                     start
                         .shielded
                         .per_subwallet
-                        .entry(SubwalletId::new(wallet_id, ACCOUNT))
+                        .entry(SubwalletId::new(wallet_id, SHIELDED_ACCOUNT))
                         .or_default()
                         .activity = rows.clone();
                     start
@@ -134,7 +115,7 @@ impl Fixture {
 
     async fn bind(&self) {
         self.wallet()
-            .bind_shielded(&SEED, &[ACCOUNT], &self.coordinator)
+            .bind_shielded(&SEED, &[SHIELDED_ACCOUNT], &self.coordinator)
             .await
             .unwrap();
         self.host.clear_stored();
@@ -145,13 +126,13 @@ impl Fixture {
     }
 
     fn id(&self) -> SubwalletId {
-        SubwalletId::new(self.wallet().wallet_id(), ACCOUNT)
+        SubwalletId::new(self.wallet().wallet_id(), SHIELDED_ACCOUNT)
     }
 
     fn request(&self, recipient: Option<PaymentAddress>) -> ShieldRequest<'_> {
         ShieldRequest {
             coordinator: &self.coordinator,
-            account: ACCOUNT,
+            account: SHIELDED_ACCOUNT,
             recipient,
             identity_id: self.spend.identity_id,
             amount: AMOUNT,
@@ -160,7 +141,7 @@ impl Fixture {
     }
 
     /// The transition of a shield to `recipient`, signed for real over a bundle that is not
-    /// proved: an action that pays, and one whose output nobody sees.
+    /// proved.
     async fn signed_shield(
         &self,
         recipient: Option<PaymentAddress>,
@@ -169,30 +150,10 @@ impl Fixture {
         proof_len: usize,
         version: &PlatformVersion,
     ) -> WalletResult<StateTransition> {
-        let keys = own_keys();
-        let stranger = fixtures::orchard_keys(&[0x44; 64], 0).viewing_keys();
-        let action = |address, ovk, value| {
-            let (note, _) = fixtures::encrypted_note(address, ovk, value, None);
-            SerializedAction {
-                nullifier: note.nullifier.try_into().unwrap(),
-                rk: [2; 32],
-                cmx: note.cmx.try_into().unwrap(),
-                encrypted_note: note.encrypted_note,
-                cv_net: note.cv_net.try_into().unwrap(),
-                spend_auth_sig: [6; 64],
-            }
-        };
         ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
             identity,
             AMOUNT,
-            vec![
-                action(
-                    recipient.unwrap_or(keys.default_address),
-                    &keys.outgoing_viewing_key,
-                    AMOUNT,
-                ),
-                action(stranger.default_address, &stranger.outgoing_viewing_key, 0),
-            ],
+            unproved_actions(recipient, AMOUNT),
             [7; 32],
             vec![8; proof_len],
             [9; 64],
@@ -291,35 +252,13 @@ impl Fixture {
 
     /// Platform proves which of the nullifiers of `record`'s bundle are recorded.
     async fn expect_nullifiers(&mut self, record: &PendingOperation, recorded: [bool; 2]) {
-        let own: Vec<[u8; 32]> = signed_identity_shield(record)
-            .expect("the stored bytes are the shield")
-            .actions()
-            .iter()
-            .map(|action| action.nullifier)
-            .collect();
-        let statuses = own
-            .iter()
-            .zip(recorded)
-            .map(|(nullifier, is_spent)| ShieldedNullifierStatus {
-                nullifier: *nullifier,
-                is_spent,
-            })
-            .collect();
-        self.spend
-            .sdk
-            .mock()
-            .expect_fetch::<ShieldedNullifierStatuses, _>(
-                ShieldedNullifiersQuery(own),
-                Some(ShieldedNullifierStatuses(statuses)),
-            )
-            .await
-            .unwrap();
+        let signed = signed_identity_shield(record).expect("the stored bytes are the shield");
+        expect_nullifiers(&mut self.spend.sdk, signed.actions(), recorded).await;
     }
 
     /// The account's activity rows.
     async fn rows(&self) -> Vec<ShieldedActivityEntry> {
-        let store = self.coordinator.store().read().await;
-        store.get_activity(self.id(), 0, 10).unwrap()
+        activity_rows(&self.coordinator, self.wallet()).await
     }
 
     /// The status of the account's one activity row.
@@ -342,15 +281,6 @@ impl Fixture {
             .unwrap()
             .is_empty());
     }
-}
-
-fn statuses_given(host: &RecordingPersister) -> Vec<ShieldedActivityStatus> {
-    host.stored_changesets()
-        .into_iter()
-        .flat_map(|changes| changes.shielded)
-        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
-        .map(|row| row.status)
-        .collect()
 }
 
 #[test]

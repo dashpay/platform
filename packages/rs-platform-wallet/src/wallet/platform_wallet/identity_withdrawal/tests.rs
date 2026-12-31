@@ -564,7 +564,9 @@ async fn should_return_the_evidence_of_an_executed_withdrawals_wait() {
 }
 
 /// A node that refuses the withdrawal as it arrives is not waited on. When proved reads show
-/// that it executed all the same, the call succeeds and says that it holds no wait.
+/// that it executed all the same, the call succeeds and says that it holds no wait. No block
+/// was found to hold the withdrawal: its nonce is used and Platform stores its withdrawal
+/// document, which is its effect, so the step carries the weaker reason.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_say_an_executed_withdrawal_has_no_wait_when_its_node_refused_it() {
     let mut fixture = Fixture::new().await;
@@ -573,6 +575,30 @@ async fn should_say_an_executed_withdrawal_has_no_wait_when_its_node_refused_it(
 
     let withdrawn = fixture
         .withdraw_refused(&ScriptedReads::answering(consumed_by(0)))
+        .await
+        .expect("the withdrawal executed");
+
+    assert_eq!(
+        withdrawn.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditWithdrawal,
+            AbsentWait::EffectProvedByLaterRead
+        )
+    );
+}
+
+/// The result wait returned nothing verified, and a proved block holds the withdrawal's own
+/// transition: the read pins this call's transition, and the step carries the strong reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_a_proved_block_holds_a_withdrawal_whose_wait_failed() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let withdrawn = fixture
+        .withdraw_with(
+            &ScriptedReads::in_block(0, 0),
+            Err(dash_sdk::Error::Generic("the wait timed out".to_string())),
+        )
         .await
         .expect("the withdrawal executed");
 
@@ -628,11 +654,12 @@ async fn should_succeed_when_the_withdrawal_is_proved_and_its_balance_is_not_sto
         .expect("the withdrawal is proved executed");
 
     // The wait returned nothing verified, so there is no evidence of it, and none is made up.
+    // What proved the withdrawal is its document in proved state, its effect.
     assert_eq!(
         withdrawn.evidence,
         WriteEvidence::absent(
             WriteStep::IdentityCreditWithdrawal,
-            AbsentWait::ProvedByLaterRead
+            AbsentWait::EffectProvedByLaterRead
         )
     );
     assert_matches!(

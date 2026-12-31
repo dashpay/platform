@@ -1881,14 +1881,15 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
     }
     .expect("the create is confirmed");
     // The node of this test answers the read of the identity and no wait: the create is
-    // confirmed by that read, and its evidence says so instead of naming a wait.
+    // confirmed by that read, and its evidence says so instead of naming a wait. The read
+    // shows an identity with the submitted keys at the derived id, not which create made it.
     assert_eq!(
         created.evidence,
         WriteEvidence::absent(
             WriteStep::IdentityCreateFromShieldedPool,
-            AbsentWait::ProvedByLaterRead
+            AbsentWait::EffectProvedByLaterRead
         ),
-        "one transition, confirmed by a read made after its wait returned nothing"
+        "one transition, whose effect a read made after its wait returned nothing proved"
     );
     let identity_id = created.value;
 

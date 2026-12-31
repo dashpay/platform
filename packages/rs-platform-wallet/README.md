@@ -33,10 +33,11 @@ The contracts are on the types they bind. These rules span more than one type:
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
 - **A payment from Platform addresses counts from the first step of its call.**
-  A transfer, a withdrawal to Core and a top-up of an identity from addresses
-  are begun before anything is awaited for them, the host's recovery phrase
-  included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
-  `PlatformWallet::begin_top_up_from_account_addresses`). When another call for
+  A transfer, a withdrawal to Core, a top-up of an identity and a shield from
+  addresses are begun before anything is awaited for them, the host's recovery
+  phrase included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
+  `PlatformWallet::begin_top_up_from_account_addresses`,
+  `begin_shield_from_account`). When another call for
   the same request executes meanwhile, this one is refused with
   `EarlierOperationExecuted`, so a payment asked for twice at once goes out
   once. A binding begins the call before it asks the host for anything.
@@ -145,7 +146,12 @@ The contracts are on the types they bind. These rules span more than one type:
   verified receipt and, from protocol version 16, the state before the
   transition's block), or the reason this call has none (`AbsentWait`): the
   result of an earlier call was taken over, or proved reads showed the outcome
-  after the wait returned nothing. The evidence is never read again from the
+  after the wait returned nothing. Those reads have two reasons, by what they
+  show: `proved_by_later_read` when a proved block holds this call's own
+  transition, and `effect_proved_by_later_read` when they show the state the
+  transition writes and cannot tell it from another that writes the same. The
+  reason is chosen by how success was proved, never by which write it is, and
+  in doubt it is the weaker one. The evidence is never read again from the
   network and never made up. A call that succeeds without a result of a write
   (an erase that was not submitted, an app transition that is not confirmed,
   a refund of an address funding that only had its record left to store)

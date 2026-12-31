@@ -47,7 +47,8 @@ impl PlatformWallet {
     /// ([`WriteStep::IdentityCreditTransfer`](crate::WriteStep::IdentityCreditTransfer)) is what
     /// that wait established when it returned a verified result, and
     /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it
-    /// returned none.
+    /// returned none: only a proved block that holds the transfer's own transition, with
+    /// result code 0, shows a transfer executed, so the read pins this call's transition.
     ///
     /// [`IdentityWallet::unadmitted_nonce`]: crate::IdentityWallet::unadmitted_nonce
     pub async fn transfer_identity_credits<S>(

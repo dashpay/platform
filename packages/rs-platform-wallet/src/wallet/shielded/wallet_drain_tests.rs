@@ -2824,9 +2824,10 @@ async fn should_complete_a_resumed_drain_from_the_proved_outpoint_without_submit
 /// A resumed drain whose submission a node refuses as spending a lock that is already consumed
 /// completes once Platform proves the lock consumed, and its evidence says how: this call sent
 /// the transition, no wait of it returned a result, and a read made afterwards proved the lock
-/// consumed. Before the submission the read of the lock had no answer.
+/// consumed. That is the effect, proved, and not which submission consumed the lock, so the
+/// step carries the weaker reason. Before the submission the read of the lock had no answer.
 #[tokio::test]
-async fn should_say_a_drain_refused_as_consumed_was_proved_by_a_later_read() {
+async fn should_say_a_later_read_proved_the_effect_of_a_drain_refused_as_consumed() {
     let drain = ResumableDrain::with_lock_state(None).await;
     drain
         .wallet
@@ -2855,7 +2856,7 @@ async fn should_say_a_drain_refused_as_consumed_was_proved_by_a_later_read() {
         completed.evidence,
         WriteEvidence::absent(
             WriteStep::ShieldFromAssetLock,
-            AbsentWait::ProvedByLaterRead
+            AbsentWait::EffectProvedByLaterRead
         )
     );
     drain

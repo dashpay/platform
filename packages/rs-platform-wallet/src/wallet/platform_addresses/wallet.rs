@@ -351,7 +351,7 @@ impl PlatformAddressWallet {
         // accessor on the provider.
         //
         // Required by spend paths that enumerate funded addresses
-        // (e.g. `shielded_shield_from_account`): without this, after
+        // (e.g. a shield): without this, after
         // a restart they read `available = 0` until the first BLAST
         // sync repopulates the in-memory map, even though SwiftData
         // reports a real balance to the UI.

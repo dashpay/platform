@@ -22,6 +22,7 @@ use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AddressCreditWithdrawal, AddressFundsTransfer};
 use crate::outbox::record::PendingOperation;
 use crate::outbox::resolve::{OutcomeSource, Resolution};
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::pinned_mock_sdk_on_network_at;
 use crate::test_support::prelude::*;
@@ -36,7 +37,7 @@ use crate::PlatformAddressChangeSet;
 /// What a spend of the tests moves.
 pub(crate) const AMOUNT: Credits = 1_000_000_000;
 /// What each input holds before it.
-const FUNDS: Credits = 5 * AMOUNT;
+pub(crate) const FUNDS: Credits = 5 * AMOUNT;
 /// What each input holds after it.
 pub(crate) const FUNDS_AFTER: Credits = 3_900_000_000;
 /// The nonce Platform holds for each input; the next spend signs the one after it.
@@ -127,8 +128,18 @@ impl Fixture {
         let store = Arc::new(
             RecordingPersister::new().attesting(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES),
         );
+        Self::stored_by(sdk, store, Arc::new(InMemoryOutboxStore::new())).await
+    }
+
+    /// The wallet on `sdk`, over the host `store` and with its pending operations in `operations`.
+    pub(crate) async fn stored_by(
+        sdk: dash_sdk::Sdk,
+        store: Arc<RecordingPersister>,
+        operations: Arc<dyn OutboxStore>,
+    ) -> Self {
         let (manager, wallet) = WalletScenario::on(sdk.clone())
             .persisting_to(Arc::clone(&store))
+            .pending_operations(operations)
             .build()
             .await;
         let platform = wallet.platform();
@@ -170,7 +181,7 @@ impl Fixture {
         self.expect_addresses(after).await;
     }
 
-    /// Platform answers what the first input holds after a withdrawal from it.
+    /// Platform answers what the first input holds after a withdrawal or a shield from it.
     pub(crate) async fn expect_input_after(&mut self) {
         let [input, _] = self.after();
         self.expect_addresses([input]).await;
