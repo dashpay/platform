@@ -933,10 +933,26 @@ impl NetworkShieldedCoordinator {
         self.watches_now(id).await
     }
 
-    /// [`Self::watches`] without waiting for an install that is running. Takes no lock that is held
-    /// while the store's is waited for, so it can be asked under the store's.
-    pub(in crate::wallet::shielded) async fn watches_now(&self, id: SubwalletId) -> bool {
+    async fn watches_now(&self, id: SubwalletId) -> bool {
         self.accounts.read().await.contains_key(&id) && self.is_hydrated_locked(id.wallet_id).await
+    }
+
+    /// [`Self::watches`] for a caller that holds the store, which must wait for nothing here: others
+    /// hold the install lock or the registry while they wait for the store. So the answer is also
+    /// false while an install is running, whose end decides it.
+    pub(in crate::wallet::shielded) fn watches_without_waiting(&self, id: SubwalletId) -> bool {
+        let Ok(_no_install) = self.lifecycle.try_lock() else {
+            return false;
+        };
+        let registered = self
+            .accounts
+            .try_read()
+            .is_ok_and(|accounts| accounts.contains_key(&id));
+        registered
+            && self
+                .hydrated
+                .try_read()
+                .is_ok_and(|hydrated| hydrated.contains(&id.wallet_id))
     }
 
     async fn is_hydrated_locked(&self, wallet_id: WalletId) -> bool {

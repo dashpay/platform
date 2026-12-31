@@ -5983,6 +5983,9 @@ async fn should_take_a_missing_row_of_a_shield_for_a_cleared_one_only_while_its_
     assert!(!settle(cleared).await, "its rows are not restored yet");
     coordinator.mark_hydrated(id.wallet_id, true).await;
     assert!(settle(cleared).await, "bound and restored: it was cleared");
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(!settle(cleared).await, "a bind is running");
+    drop(install);
 
     let other = BTreeMap::from([(
         1u32,
@@ -5995,6 +5998,47 @@ async fn should_take_a_missing_row_of_a_shield_for_a_cleared_one_only_while_its_
     coordinator.mark_hydrated(id.wallet_id, true).await;
     assert!(!settle(row.id).await, "its account was dropped");
     assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A prune of a removed wallet's transfers holds the registry while it waits for the store, and a
+/// wallet that is being removed waits for the registry behind it. A shield's row that is settled
+/// first, with the store, waits for neither of them: it would never end, and nor would they.
+#[tokio::test]
+async fn should_not_wait_for_the_registry_while_it_settles_the_row_of_a_shield() {
+    let dir = temp_dir("settle_beside_a_removal");
+    let (coordinator, host) = coordinator_with_host(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let (missing, recorded) = ([0xEE; 32], HashSet::new());
+
+    let held = coordinator.store().write().await;
+    let settle = settle_shield_row(
+        &coordinator,
+        &persister,
+        id,
+        &missing,
+        ShieldedActivityStatus::Failed,
+    );
+    let prune = coordinator.drop_transfers_pruned_by(Vec::new(), &recorded, 0);
+    let removal = coordinator.unregister_wallet(id.wallet_id);
+    futures::pin_mut!(settle, prune, removal);
+    assert!(futures::poll!(settle.as_mut()).is_pending());
+    assert!(futures::poll!(prune.as_mut()).is_pending());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    drop(held);
+
+    let (settled, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(settle, prune, removal)
+    })
+    .await
+    .expect("none of the three waits for another for good");
+
+    assert!(
+        !settled,
+        "the account is being removed, so its row tells nothing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

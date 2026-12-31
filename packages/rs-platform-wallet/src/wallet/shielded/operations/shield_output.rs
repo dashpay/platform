@@ -151,7 +151,8 @@ pub(in crate::wallet) fn shield_row_ids(
 ///
 /// A row the account `id` does not have was cleared, and does not come back. That holds only while
 /// the account is bound and its rows are restored, which is asked under the lock the row was looked
-/// for: an account that is dropped leaves the registry before its rows go.
+/// for: an account that is dropped leaves the registry before its rows go. A bind or a removal that
+/// is running is not waited for there. The row is then not settled, and a later look asks again.
 pub(in crate::wallet) async fn settle_shield_row(
     coordinator: &NetworkShieldedCoordinator,
     persister: &WalletPersister,
@@ -162,7 +163,7 @@ pub(in crate::wallet) async fn settle_shield_row(
     let mut saved = coordinator.store().write().await;
     let row = match saved.get_activity_by_entry_id(id, entry_id) {
         Ok(Some(row)) => row,
-        Ok(None) => return coordinator.watches_now(id).await,
+        Ok(None) => return coordinator.watches_without_waiting(id),
         Err(error) => {
             warn!(
                 entry_id = %hex::encode(entry_id),
