@@ -89,12 +89,15 @@
 //! which submission consumed it.
 //!
 //! The writes the wallet sends as a pending operation (an identity's credit transfer,
-//! withdrawal and shield, a transfer and a withdrawal from Platform addresses, a registration
-//! paid by an asset lock) name the reason by what their record keeps of the landing:
-//! `proved_by_later_read` where a proved block holds the write's own transition, and
+//! withdrawal and shield, a transfer, a withdrawal and a shield from Platform addresses, a
+//! registration paid by an asset lock) name the reason by what their record keeps of the
+//! landing: `proved_by_later_read` where a proved block holds the write's own transition, and
 //! `effect_proved_by_later_read` where only its effect was recognised in proved state. A
-//! credit transfer and the two address writes are shown executed by their block alone, so
-//! they carry only the first.
+//! credit transfer, and a transfer and a withdrawal from Platform addresses, are shown
+//! executed by their block alone, so they carry only the first. A shield, from an identity
+//! or from Platform addresses, is also recognised by the nullifiers of its bundle, a
+//! withdrawal by its withdrawal document and a registration by the identity at its lock's id,
+//! so these can carry either.
 //!
 //! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
 //! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they

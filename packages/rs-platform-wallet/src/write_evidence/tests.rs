@@ -393,8 +393,8 @@ const WHERE_THE_GUARDED_NAMES_ARE_WRITTEN: &[(&str, &str, usize, &str)] = &[
         "of_sent_and_landed",
         1,
         "the spends sent as a pending operation (an identity's credit transfer, withdrawal and \
-         shield, a transfer and a withdrawal from Platform addresses): given what the record \
-         keeps of the landing",
+         shield, a transfer, a withdrawal and a shield from Platform addresses): given what the \
+         record keeps of the landing",
     ),
     (
         "wallet/platform_wallet/identity_registration.rs",
