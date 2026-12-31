@@ -158,4 +158,6 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_referenced_contracts_per_document: None, // read only from protocol version 16
     max_contract_fee_shares: 1_000_000, // read only by validate_fee_shares 0
     max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
+    min_contract_fee_share_time_ms: None,
+    max_contract_fee_share_time_ms: None,
 };

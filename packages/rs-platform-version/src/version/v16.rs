@@ -1424,8 +1424,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 61. **Fee shares**. A contract's config may declare shares of its owner fee pot
 ///     (`feeShares`), from this version on: it selects `validate_fee_shares` 0 (dpp), which holds
-///     a declaration to its pure-data rules. Every earlier version leaves it `None`, and a
-///     contract create or update declaring fee shares is refused there, unpaid, as not active:
+///     a declaration to its pure-data rules, among them that each time it names is one in
+///     milliseconds (`min_contract_fee_share_time_ms` to `max_contract_fee_share_time_ms`):
+///     a declaration never changes, so one in seconds would leave the contract without its lock
+///     for good. Every earlier version leaves it `None`, and a contract create or update
+///     declaring fee shares is refused there, unpaid, as not active:
 ///     only a version 3 config holds a declaration, and only a format 3 contract carries one,
 ///     which no version before this one takes. The generations that judge and store a
 ///     declaration are selected here. For any other contract they bill and write what the
