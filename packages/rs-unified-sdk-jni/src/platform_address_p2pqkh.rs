@@ -26,8 +26,9 @@ use crate::platform_address_amounts::{
     serialize_to_jstring, with_address_wallet,
 };
 use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::wait_result::{wanted_into, WaitResultOut};
 use crate::wallet_manager::run_address_funding;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jbyteArray, jint, jlong, jlongArray, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResult};
@@ -778,6 +779,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
 /// resolverHandle): ByteArray`: [`withdraw`] with no inputs, refused before
 /// anything is signed when it would keep more than `maxFeeCredits` for the
 /// transition fee. Returns the changeset blob (P2PKH addresses only).
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 ///
 /// [`withdraw`]: Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
 #[no_mangle]
@@ -792,8 +795,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
     max_fee_credits: jlong,
     signer_handle: jlong,
     resolver_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(account) = non_negative_u32(env, account_index, "accountIndex") else {
             return ptr::null_mut();
         };
@@ -810,8 +817,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
         if !signers(env, signer_handle, resolver_handle) {
             return ptr::null_mut();
         }
-        run_address_funding(env, wallet_handle, |handle, changeset| unsafe {
-            platform_wallet_ffi::platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver(
+        let mut evidence = WaitResultOut::wallet();
+        let slot = evidence.slot(wanted);
+        let changeset = run_address_funding(env, wallet_handle, |handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver_with_wait_result(
                 handle,
                 account,
                 address.as_ptr(),
@@ -820,8 +829,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
                 signer_handle as *mut SignerHandle,
                 resolver_handle as *mut MnemonicResolverHandle,
                 changeset,
+                slot,
             )
-        })
+        });
+        // A failed withdrawal leaves its exception pending, and `deliver` then
+        // hands back nothing.
+        evidence.deliver(env, &wait_result_out);
+        changeset
     })
 }
 

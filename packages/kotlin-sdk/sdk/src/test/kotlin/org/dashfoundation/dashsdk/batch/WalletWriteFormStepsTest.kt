@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode
- * and fee share writes can return is a step this SDK knows, never [WriteStep.Other], and is a
- * name the wallet writes (`platform_wallet::WriteStep::name`). The steps per form are the ones
- * the wallet's write builds (`packages/rs-platform-wallet/src/wallet/`).
+ * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode,
+ * fee share and Platform address writes can return is a step this SDK knows, never
+ * [WriteStep.Other], and is a name the wallet writes (`platform_wallet::WriteStep::name`). The
+ * steps per form are the ones the wallet's write builds (`packages/rs-platform-wallet/src/wallet/`).
  */
 class WalletWriteFormStepsTest {
     @Test
@@ -83,6 +83,16 @@ class WalletWriteFormStepsTest {
             "offerFeeSharesWithWaitResult" to listOf(WriteStep.FeeShareOffer),
             "withdrawFeeShareOfferWithWaitResult" to listOf(WriteStep.FeeShareOfferWithdrawal),
             "purchaseFeeSharesWithWaitResult" to listOf(WriteStep.FeeSharePurchase),
+            "ManagedPlatformWallet.fundFromAssetLockToDestinationsWithWaitResult" to
+                listOf(WriteStep.AddressFundingFromAssetLock),
+            "ManagedPlatformWallet.resumeFundFromAssetLockToDestinationsWithWaitResult" to
+                listOf(WriteStep.AddressFundingFromAssetLock),
+            "ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipientsWithWaitResult" to
+                listOf(WriteStep.AddressFundingFromAssetLock),
+            // Or no step at all, for a refund retried after its record could not be stored.
+            "ManagedPlatformWallet.refundUnpayableExternalFundingWithWaitResult" to
+                listOf(WriteStep.AddressFundingFromAssetLock),
+            "withdrawWithP2pqkhWithWaitResult" to listOf(WriteStep.AddressCreditWithdrawal),
         )
     }
 }

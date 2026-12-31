@@ -34,7 +34,10 @@ object ShieldedProver {
         /** Unshield (base + the flat balance-to-address output cost). */
         Unshield(1),
 
-        /** ShieldedWithdrawal (base + the flat Core withdrawal-document cost). */
+        /**
+         * ShieldedWithdrawal (base + the flat Core withdrawal-document cost and, from protocol
+         * version 16, the charge for the quorum's threshold signature).
+         */
         Withdrawal(2),
 
         /**

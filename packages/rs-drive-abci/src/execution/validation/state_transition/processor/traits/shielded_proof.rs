@@ -338,8 +338,8 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
 ///   is carved out of `unshielding_amount` — `compute_shielded_unshield_fee` (the base fee plus
 ///   the flat `AddBalanceToAddress` output-write storage cost) for Unshield, and
 ///   `compute_shielded_withdrawal_fee` (the base fee plus the flat Core withdrawal-document
-///   storage cost) for ShieldedWithdrawal — and the recipient/net receives
-///   `unshielding_amount - fee`. Requiring `unshielding_amount >= min_fee` guarantees that net
+///   storage cost and, from protocol version 16, the charge for the quorum's threshold signature)
+///   for ShieldedWithdrawal — and the recipient/net receives `unshielding_amount - fee`. Requiring `unshielding_amount >= min_fee` guarantees that net
 ///   amount is non-negative.
 /// - ShieldedWithdrawal additionally requires the net (`unshielding_amount - min_fee`) to
 ///   fall within `[min_withdrawal_amount, max_withdrawal_amount]` — the same two-sided range
@@ -370,7 +370,8 @@ enum ShieldedMinFeeKind {
     Base,
     /// `compute_shielded_unshield_fee` — Unshield (base + the flat `AddBalanceToAddress` cost).
     Unshield,
-    /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (base + the flat withdrawal-document cost).
+    /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (base + the flat withdrawal-document cost
+    /// and, from protocol version 16, the charge for the quorum's threshold signature).
     Withdrawal,
     /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool (base + the consensus
     /// identity-create floor `identity_create_base_cost + num_keys × identity_key_in_creation_cost`,
@@ -650,7 +651,8 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                 // - Unshield carves `compute_shielded_unshield_fee` (= the base PLUS the flat
                 //   `AddBalanceToAddress` output-write storage cost).
                 // - ShieldedWithdrawal carves `compute_shielded_withdrawal_fee` (= the base PLUS the
-                //   flat Core withdrawal-document storage cost).
+                //   flat Core withdrawal-document storage cost and, from protocol version 16, the
+                //   charge for the quorum's threshold signature).
                 // All three use the same checked computations the carving sites use. See
                 // `dpp::shielded::compute_minimum_shielded_fee` /
                 // `dpp::shielded::compute_shielded_unshield_fee` /
@@ -2531,6 +2533,46 @@ mod tests {
                 .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(result.is_valid());
+        }
+
+        /// The transition signs the gross amount, not a fee, so a withdrawal built with the fee
+        /// of protocol version 15 is not refused for that: the charge for the quorum's
+        /// signature comes out of its net. Only one whose gross no longer covers the fee, or
+        /// whose net falls below the minimum, is refused.
+        #[test]
+        fn should_take_the_signing_charge_from_the_net_of_a_withdrawal_built_without_it() {
+            let platform_version = PlatformVersion::latest();
+            let signing = platform_version
+                .fee_version
+                .processing
+                .perform_network_threshold_signing;
+            let fee_without_signing =
+                dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
+                    .expect("fee computation should not overflow")
+                    - signing;
+
+            let result = shielded_withdrawal_with_amount(fee_without_signing + 2 * signing)
+                .validate_minimum_shielded_fee(0, platform_version)
+                .expect("should not error");
+            assert!(
+                result.is_valid(),
+                "a net of twice the charge covers it; got {:?}",
+                result.errors
+            );
+
+            let result = shielded_withdrawal_with_amount(fee_without_signing + signing - 1)
+                .validate_minimum_shielded_fee(0, platform_version)
+                .expect("should not error");
+            assert!(
+                matches!(
+                    result.errors.first(),
+                    Some(ConsensusError::StateError(
+                        StateError::InsufficientShieldedFeeError(_)
+                    ))
+                ),
+                "a net below the charge does not cover it; got {:?}",
+                result.errors
+            );
         }
 
         #[test]

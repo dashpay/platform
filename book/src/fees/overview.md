@@ -34,6 +34,8 @@ All fee constants in the codebase are denominated in credits.
 ## Cost Components
 
 A transition can pay for state storage, block storage and processing.
+[What Moving Credits Costs](moving-credits-cost.md) gives the measured total of each way to
+move credits, and what each part of the fee pays for.
 
 ### Storage Fees
 
@@ -154,6 +156,29 @@ Like every charge of the signature check, it is paid only by a transition whose
 signature verifies: a refused signature costs the identity nothing. A masternode
 vote on a poll pays a fixed amount from the poll's fund, and a vote on an
 emergency switch is free; this changes neither.
+
+### Withdrawals pay for the quorum's signature
+
+A withdrawal asks one thing of the validators that no other transition does.
+Each withdrawal becomes one asset unlock transaction of its own (pooling
+several into one is refused), and the validator quorum makes a threshold
+signature on each one before Core accepts it. A block signs at most 4 new
+ones (`withdrawal_transactions_per_block_limit`).
+
+That signature is charged as processing:
+`fee_version.processing.perform_network_threshold_signing`, 100,000,000
+credits (0.001 Dash), once per withdrawal. Only a withdrawal that goes on pays
+it. A refused one does not.
+
+| Withdrawal | Pays the charge | How |
+|---|---|---|
+| `IdentityCreditWithdrawal` | Since withdrawals exist (protocol version 4) | A validation operation, metered with the rest of the processing |
+| `AddressCreditWithdrawal` | From protocol version 16 | The same validation operation (`transform_into_action` 2) |
+| `ShieldedWithdrawal` | From protocol version 16 | Inside its flat fee (`compute_shielded_withdrawal_fee` 1), see [Shielded Fees](shielded-fees.md#fee-extraction-by-transition-type) |
+
+All three read the one number, so they cannot drift apart. Through protocol
+version 15 an address withdrawal and a shielded withdrawal did not pay it,
+although they queue the same document and are signed the same way.
 
 ## Minimum Fees
 

@@ -5,7 +5,7 @@ package org.dashfoundation.dashsdk.ffi
  * (`platform_wallet_manager_list_masternodes_v2`,
  * `platform_wallet_manager_masternode_withdrawal_keys`,
  * `platform_wallet_manager_identity_withdrawal_amounts`,
- * `platform_wallet_manager_masternode_withdraw`), implemented in
+ * `platform_wallet_manager_masternode_withdraw_with_wait_result`), implemented in
  * `rs-unified-sdk-jni/src/masternodes.rs`. The method descriptors there are
  * checked only at runtime: change both sides together and keep
  * `FfiSmokeTest.shouldBindTheMasternodeSymbolsAndRejectInvalidInput` passing.

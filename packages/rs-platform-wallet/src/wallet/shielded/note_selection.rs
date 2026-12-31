@@ -340,7 +340,8 @@ impl PrivateDocumentTargetSizes {
 /// carved with [`compute_minimum_shielded_fee`] (the base), Unshield with
 /// [`compute_shielded_unshield_fee`] (the base PLUS the flat `AddBalanceToAddress` output-write
 /// cost), and ShieldedWithdrawal with [`compute_shielded_withdrawal_fee`] (the base PLUS the flat
-/// Core withdrawal-document storage cost). Note selection must reserve against the SAME formula the
+/// Core withdrawal-document storage cost and, from protocol version 16, the charge for the quorum's
+/// threshold signature). Note selection must reserve against the SAME formula the
 /// builder/consensus will charge, otherwise it under-funds the spend (the builder then rejects
 /// it, or — in debug — the `fee_used == exact_fee` assertion fails).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,7 +350,8 @@ pub enum ShieldedFeeKind {
     Base,
     /// `compute_shielded_unshield_fee` — Unshield (adds the flat `AddBalanceToAddress` output-write cost).
     Unshield,
-    /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost).
+    /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost
+    /// and, from protocol version 16, the charge for the quorum's threshold signature).
     Withdrawal,
     /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool.
     IdentityCreate {
@@ -672,7 +674,7 @@ pub fn select_notes(
 ///
 /// `fee_kind` selects which consensus fee formula to reserve against: pass
 /// [`ShieldedFeeKind::Withdrawal`] for a ShieldedWithdrawal (so the flat Core
-/// withdrawal-document cost is reserved too), [`ShieldedFeeKind::Unshield`] for an Unshield (so the
+/// withdrawal-document cost and the quorum's signing charge are reserved too), [`ShieldedFeeKind::Unshield`] for an Unshield (so the
 /// flat `AddBalanceToAddress` output-write cost is reserved too), and [`ShieldedFeeKind::Base`] for
 /// ShieldedTransfer. The preview assumes a PQ address or a standard P2PKH Core
 /// output. Reservation supplies the actual fields for the final quote.

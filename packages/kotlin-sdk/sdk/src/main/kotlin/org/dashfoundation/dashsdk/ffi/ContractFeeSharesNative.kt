@@ -52,7 +52,7 @@ internal object ContractFeeSharesNative {
     /** One seller's open offer; null when it has none (`dash_sdk_contract_get_fee_share_offer`). */
     external fun getOffer(sdk: Long, contractId: String, sellerId: String): String?
 
-    /** `platform_wallet_contract_fee_share_transfer`. */
+    /** `platform_wallet_contract_fee_share_transfer_with_wait_result`. */
     external fun transfer(
         walletHandle: Long,
         senderIdentityId: ByteArray,
@@ -63,7 +63,7 @@ internal object ContractFeeSharesNative {
         waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_offer`. */
+    /** `platform_wallet_contract_fee_share_offer_with_wait_result`. */
     external fun offer(
         walletHandle: Long,
         sellerIdentityId: ByteArray,
@@ -74,7 +74,7 @@ internal object ContractFeeSharesNative {
         waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_withdraw_offer`. */
+    /** `platform_wallet_contract_fee_share_withdraw_offer_with_wait_result`. */
     external fun withdrawOffer(
         walletHandle: Long,
         sellerIdentityId: ByteArray,
@@ -83,7 +83,10 @@ internal object ContractFeeSharesNative {
         waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_fee_share_purchase`; [totalAgreedPrice] is the caller's own limit. */
+    /**
+     * `platform_wallet_contract_fee_share_purchase_with_wait_result`; [totalAgreedPrice] is the
+     * caller's own limit.
+     */
     external fun purchase(
         walletHandle: Long,
         buyerIdentityId: ByteArray,
