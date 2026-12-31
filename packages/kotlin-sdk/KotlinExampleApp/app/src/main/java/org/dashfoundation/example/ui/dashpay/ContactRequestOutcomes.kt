@@ -1,7 +1,6 @@
 package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
@@ -503,7 +502,7 @@ object PrivatePaymentsRecovery {
     suspend fun waitForRecheck(
         after: Dashpay.PrivateContactReadiness?,
         attempt: Int,
-        sleep: suspend (Long) -> Unit = { delay(it) },
+        sleep: suspend (Long) -> Unit,
     ): Boolean {
         val pause = recheckDelayMs(after, attempt) ?: return false
         sleep(pause)

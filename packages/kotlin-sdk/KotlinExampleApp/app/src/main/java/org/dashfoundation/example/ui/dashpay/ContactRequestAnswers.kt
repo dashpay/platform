@@ -485,7 +485,8 @@ internal fun rememberContactRequestAnswers(
 
 /** Asks again on the timer of [PrivatePaymentsRecovery] while the private payments of any identity are not restored. */
 internal suspend fun ContactRequestAnswers.recheckWhileRestoring(
-    sleep: suspend (Long) -> Unit = { delay(it) },
+    // Not a lambda: the compiler (2.1.20) can fail on a suspend lambda as a default value.
+    sleep: suspend (Long) -> Unit = ::delay,
     ask: suspend () -> Unit,
 ) {
     var rechecks = 0
