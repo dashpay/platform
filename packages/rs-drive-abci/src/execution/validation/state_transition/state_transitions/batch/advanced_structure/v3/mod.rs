@@ -31,6 +31,7 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::state_transitions::batch::advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
 use crate::execution::validation::state_transition::state_transitions::batch::pattern_matching::charge_pattern_matching;
+use crate::execution::validation::state_transition::state_transitions::batch::rule_list_reads::charge_rule_list_reads;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStructureValidationV3
 {
@@ -68,6 +69,11 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
     /// documents and their types, so a batch that is then refused for anything else has
     /// paid it, as one whose documents hold. The refusal pays for the group memberships the
     /// transformer read, as any refusal here does.
+    ///
+    /// A batch within that limit is then charged for the list elements the `contains`
+    /// conditions of the rules judging its document actions may look through
+    /// ([`charge_rule_list_reads`]), before v1 judges any of them, and so whether they hold
+    /// or not.
     fn validate_advanced_structure_from_state_v3(
         &self,
         block_info: &BlockInfo,
@@ -115,6 +121,9 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
             }
             return refuse_with_nonce_bump(self, error);
         }
+        // And for the list elements the rules judging its document actions may look
+        // through, before v1 judges any
+        charge_rule_list_reads(action, execution_context, platform_version)?;
 
         let result = self.validate_advanced_structure_from_state_v2(
             block_info,

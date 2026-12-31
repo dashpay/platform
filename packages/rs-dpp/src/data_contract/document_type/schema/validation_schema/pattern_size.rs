@@ -203,6 +203,8 @@ mod tests {
             pattern_match_credits_per_text_byte: 100,
             pattern_match_credits_per_step_byte: 4,
             pattern_match_credits_per_class_byte: 8,
+            // Not a price of matching: nothing here reads it
+            rule_list_credits_per_element: 0,
         }
     }
 

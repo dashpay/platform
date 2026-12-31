@@ -99,6 +99,7 @@ pub const CONTRACT_VERSIONS_V3: DPPContractVersions = DPPContractVersions {
             validate_encrypted_property_shapes: None,
             validate_max_bytes: None,
             validate_property_constraints: None,
+            property_constraint_list_reads: None,
             canonical_contested_index_values: None,
             fill_generated_properties: None,
             validate_generated_from: None,

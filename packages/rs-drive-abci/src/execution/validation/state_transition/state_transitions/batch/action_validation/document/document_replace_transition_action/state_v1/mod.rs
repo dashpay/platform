@@ -4,8 +4,8 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::document_type::property_constraints::{
-    data_with_stored_properties, DocumentSystemValues, PropertyConstraint, StoredDocument,
-    StoredSystemValues, StoredVersion,
+    condition_list_reads, data_with_stored_properties, DocumentSystemValues, PropertyConstraint,
+    StoredDocument, StoredSystemValues, StoredVersion,
 };
 use std::collections::BTreeMap;
 use dpp::identifier::Identifier;
@@ -20,6 +20,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::batch::charge_list_reads;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{DocumentReferenceValidation, ReferencedContracts};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::state_v0::DocumentReplaceTransitionActionStateValidationV0;
 use crate::platform_types::platform::PlatformStateRef;
@@ -121,6 +122,15 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
                     let (data, system) = judged.get_or_insert_with(|| {
                         self.condition_inputs(owner_id, signer_id, self.stored_system_values())
                     });
+                    // Charged for the list elements the condition may look through, before
+                    // it is judged. In place, inert before protocol version 16, where the
+                    // count is 0
+                    charge_list_reads(
+                        condition_list_reads(condition, data, platform_version)
+                            .map_err(Error::Protocol)?,
+                        execution_context,
+                        platform_version,
+                    );
                     if !condition.holds(data, system).unwrap_or(true) {
                         continue;
                     }
@@ -209,16 +219,32 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
                 .values()
                 .filter(|rule| rule.reads_referenced()),
         );
+        let system = DocumentSystemValues {
+            aggregates: Some(self.property_constraint_aggregates().clone()),
+            consensus: true,
+            stored,
+            ..system
+        };
+        // The replace is charged for the list elements those rules may look through, in its
+        // own lists, the stored version's and those of the documents referenced, before any
+        // is judged. In place, inert before protocol version 16, where the count is 0
+        charge_list_reads(
+            document_type
+                .referencing_property_constraint_list_reads(
+                    self.data(),
+                    &referenced_documents,
+                    &system,
+                    platform_version,
+                )
+                .map_err(Error::Protocol)?,
+            execution_context,
+            platform_version,
+        );
         let result = document_type
             .validate_referencing_property_constraints(
                 self.data(),
                 referenced_documents,
-                DocumentSystemValues {
-                    aggregates: Some(self.property_constraint_aggregates().clone()),
-                    consensus: true,
-                    stored,
-                    ..system
-                },
+                system,
                 platform_version,
             )
             .map_err(Error::Protocol)?;

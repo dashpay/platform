@@ -1281,7 +1281,9 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
                         original_document,
                         owner_id,
                         bar,
-                    ) {
+                        execution_context,
+                        platform_version,
+                    )? {
                         return Self::failed_per_transition_action(
                             document_replace_transition.base(),
                             owner_id,
