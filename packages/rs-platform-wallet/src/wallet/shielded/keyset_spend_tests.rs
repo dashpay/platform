@@ -2018,6 +2018,7 @@ async fn should_gate_rebroadcast_of_a_keyset_token_transfer_through_the_dispatch
         id,
         &recorded,
         0,
+        &|| true,
         &cancel,
     )
     .await;
@@ -2057,6 +2058,7 @@ async fn should_gate_rebroadcast_of_a_keyset_token_transfer_through_the_dispatch
         id,
         &recorded,
         0,
+        &|| true,
         &cancel,
     )
     .await;
