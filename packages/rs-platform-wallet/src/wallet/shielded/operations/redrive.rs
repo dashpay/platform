@@ -836,6 +836,11 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
         debug!("redrive: the record was retired or changed since it was read; not re-broadcast");
         return None;
     };
+    // A release that landed since the pass read the record is seen before anything is sent.
+    if store.is_transfer_released(id, &live.activity_id) {
+        debug!("redrive: the transfer's hold was released; not re-broadcast");
+        return None;
+    }
     if let Some(context) = &live.spend_context {
         if !recovery_context_holds(sdk, context, live.nullifiers.len(), live.st_bytes.len()) {
             warn!(
@@ -1024,6 +1029,15 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             return;
         }
         if redrive.nullifiers.is_empty() {
+            continue;
+        }
+        // The user released its hold and may have paid again: it is kept for a proof to settle,
+        // and not sent again.
+        if store
+            .read()
+            .await
+            .is_transfer_released(id, &redrive.activity_id)
+        {
             continue;
         }
         if !recorded.contains(&redrive.anchor)

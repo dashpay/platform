@@ -89,6 +89,19 @@ class ShieldedIdentityFlowsFfiTest {
                     ShieldedTransferHold(emptyList(), false),
                     manager.shieldedTransferHold(id),
                 )
+                // A release needs the user's word, and one of a transfer that is not on
+                // file is no error: nothing holds for it.
+                try {
+                    manager.releaseShieldedTransferHold(id, 0u, activityId, false)
+                    fail("a release without the user's acknowledgement must be refused")
+                } catch (_: DashSdkError) {
+                }
+                manager.releaseShieldedTransferHold(id, 0u, activityId, true)
+                try {
+                    manager.releaseUnreadableShieldedTransferHold(id, false)
+                    fail("a release without the user's acknowledgement must be refused")
+                } catch (_: DashSdkError) {
+                }
 
                 try {
                     manager.abandonShieldedIdentityDebit(id, 0u, activityId, true)

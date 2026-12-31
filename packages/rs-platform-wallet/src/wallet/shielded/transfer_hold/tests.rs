@@ -467,16 +467,8 @@ async fn should_refuse_a_payment_into_the_pool_only_for_the_recipient_of_an_unre
     // From Platform addresses.
     let from_addresses = async |recipient: &[u8; 43]| {
         wallet
-            .shielded_shield_from_account_to_recipient(
-                &coordinator,
-                0,
-                0,
-                recipient,
-                1_000,
-                [0; 36],
-                &signer,
-                UnreachableProver,
-            )
+            .begin_shield_from_account(0, 0, Some(recipient), 1_000, [0; 36], None)?
+            .send_with_p2pqkh_seed(&coordinator, None, &signer, UnreachableProver)
             .await
             .map(drop)
     };
@@ -883,4 +875,228 @@ async fn should_drop_a_removed_wallets_expired_transfer_in_a_pass_with_no_wallet
             dropped
         );
     }
+}
+
+#[tokio::test]
+async fn should_end_the_hold_of_a_transfer_the_user_released_and_keep_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, wallet, payer) = bound_wallet(&coordinator).await;
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
+    let paid = keys_of(2, 0).default_address;
+    let record = anchored_transfer(&payer, paid);
+    let activity_id = record.activity_id;
+    let spent = record.nullifiers[0];
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .save_activity(id, &history_row(&record, raw(paid)))
+            .unwrap();
+        arm_spend(&mut store, id, record.clone());
+    }
+    assert_held(
+        transfer_to(&wallet, &coordinator, &raw(paid)).await,
+        "before the release",
+    );
+
+    // The user's word is required, and nothing changes without it.
+    assert_matches!(
+        wallet
+            .release_shielded_transfer_hold(&coordinator, 0, activity_id, false)
+            .await,
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    assert!(wallet
+        .shielded_transfer_hold(&coordinator)
+        .await
+        .unwrap()
+        .is_held());
+
+    wallet
+        .release_shielded_transfer_hold(&coordinator, 0, activity_id, true)
+        .await
+        .unwrap();
+
+    // The hold is over, for a transfer and for a payment into the pool for the same recipient.
+    assert_eq!(
+        wallet.shielded_transfer_hold(&coordinator).await.unwrap(),
+        ShieldedTransferHold::default()
+    );
+    assert_not_held(
+        transfer_to(&wallet, &coordinator, &raw(paid)).await,
+        "after the release",
+    );
+    wallet
+        .ensure_no_unresolved_transfer_to(&coordinator, &raw(paid))
+        .await
+        .unwrap();
+
+    // The transfer is not forgotten: its record and its note's reservation stay for a proof to
+    // settle, no pass sends it again, and its row reads unknown.
+    let store = coordinator.store().read().await;
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
+    assert!(store.is_transfer_released(id, &activity_id));
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    assert_eq!(
+        store
+            .get_activity_by_entry_id(id, &activity_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        ShieldedActivityStatus::Unknown
+    );
+    drop(store);
+
+    // A second release, and one of a transfer that is settled, are no error.
+    wallet
+        .release_shielded_transfer_hold(&coordinator, 0, activity_id, true)
+        .await
+        .unwrap();
+    let mut store = coordinator.store().write().await;
+    assert!(store.mark_spent(id, &spent).unwrap());
+    assert!(!store.is_transfer_released(id, &activity_id));
+    drop(store);
+    wallet
+        .release_shielded_transfer_hold(&coordinator, 0, activity_id, true)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn should_keep_a_release_across_a_restart_a_resave_and_the_wallets_removal() {
+    let (mut store, path) = store_at("hold_release_durable");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let keys = BTreeMap::from([(0, payer.clone())]);
+    let record = anchored_transfer(&payer, keys_of(2, 0).default_address);
+    arm_spend(&mut store, id, record.clone());
+    assert!(!store.is_transfer_released(id, &record.activity_id));
+    // Nothing to release under another id.
+    assert!(!store.release_transfer(id, &[9; 32]).unwrap());
+
+    assert!(store.release_transfer(id, &record.activity_id).unwrap());
+    assert!(!transfer_hold(&store, WALLET, Some(&keys))
+        .unwrap()
+        .is_held());
+
+    // Saved again (a recorded anchor height, a claimed re-broadcast), it stays released.
+    store.arm_redrive(id, record.clone()).unwrap();
+    assert!(store.is_transfer_released(id, &record.activity_id));
+
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert!(store.is_transfer_released(id, &record.activity_id));
+    assert!(!transfer_hold(&store, WALLET, Some(&keys))
+        .unwrap()
+        .is_held());
+
+    // The record outlives the wallet's removal, and so does the user's release of it.
+    store.purge_wallet(WALLET).unwrap();
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![record.clone()]);
+    assert!(store.is_transfer_released(id, &record.activity_id));
+    assert!(!transfer_hold(&store, WALLET, Some(&keys))
+        .unwrap()
+        .is_held());
+}
+
+#[tokio::test]
+async fn should_release_the_hold_of_a_spend_that_does_not_read_back_only_on_the_users_word() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (manager, wallet, payer) = bound_wallet(&coordinator).await;
+    let wallet_id = wallet.wallet_id();
+    let id = SubwalletId::new(wallet_id, 0);
+    let paid = keys_of(2, 0).default_address;
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(
+            id,
+            PendingRedrive {
+                st_bytes: vec![0xAB; 96],
+                ..anchored_transfer(&payer, paid)
+            },
+        )
+        .unwrap();
+    assert_held(
+        transfer_to(&wallet, &coordinator, &raw(paid)).await,
+        "a spend that does not read back",
+    );
+
+    assert_matches!(
+        wallet
+            .release_unreadable_shielded_transfer_hold(&coordinator, false)
+            .await,
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    assert!(
+        wallet
+            .shielded_transfer_hold(&coordinator)
+            .await
+            .unwrap()
+            .unreadable
+    );
+
+    wallet
+        .release_unreadable_shielded_transfer_hold(&coordinator, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        wallet.shielded_transfer_hold(&coordinator).await.unwrap(),
+        ShieldedTransferHold::default()
+    );
+    assert_not_held(
+        transfer_to(&wallet, &coordinator, &raw(paid)).await,
+        "after the release",
+    );
+    // It releases nothing but what does not read: a transfer saved later holds as any other.
+    coordinator
+        .store()
+        .write()
+        .await
+        .arm_redrive(id, anchored_transfer(&payer, paid))
+        .unwrap();
+    assert_held(
+        transfer_to(&wallet, &coordinator, &raw(paid)).await,
+        "a readable transfer saved after it",
+    );
+
+    // The release goes with the wallet.
+    drop(wallet);
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    coordinator.unregister_wallet(wallet_id).await;
+    assert!(!coordinator
+        .store()
+        .read()
+        .await
+        .unreadable_spends_released(wallet_id));
+}
+
+#[tokio::test]
+async fn should_refuse_a_release_while_a_transfer_is_being_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let (_manager, wallet, _payer) = bound_wallet(&coordinator).await;
+    let in_flight = wallet
+        .claim_transfer_in_flight(&raw(keys_of(2, 0).default_address))
+        .unwrap();
+
+    assert_matches!(
+        wallet
+            .release_shielded_transfer_hold(&coordinator, 0, [1; 32], true)
+            .await,
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    assert_matches!(
+        wallet
+            .release_unreadable_shielded_transfer_hold(&coordinator, true)
+            .await,
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    drop(in_flight);
+    wallet
+        .release_shielded_transfer_hold(&coordinator, 0, [1; 32], true)
+        .await
+        .unwrap();
 }

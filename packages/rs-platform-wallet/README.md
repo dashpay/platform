@@ -191,6 +191,15 @@ The contracts are on the types they bind. These rules span more than one type:
   from the saved records and has no state of its own, so a restart restores it;
   a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no
   copy. Shielded tips keep their own rule, by recipient.
+- **Two things end that hold.** The wallet's proof does, by itself: the record
+  goes when the transfer is seen executed or is proven unable to execute. So
+  does the user's release (`release_shielded_transfer_hold`), which takes the
+  user's acknowledgement that the transfer may have executed or may still, and
+  cancels nothing: the record and the reservations of its notes stay until the
+  proof arrives, no sync sends the transfer again, and its history row reads
+  unknown until then. A saved spend that does not read back has no proof to
+  wait for, so only `release_unreadable_shielded_transfer_hold` ends its hold.
+  Nothing else ends it: not a balance, not a restart, not the wallet's removal.
 - **Removing a wallet keeps its open shielded transfers.** A removal does not
   cancel a transfer that may have been sent, so its record stays in the shielded
   store under the wallet's id, with the reservations of the notes it spends;

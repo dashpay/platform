@@ -3120,6 +3120,43 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     assert_eq!(left[0].attempts, 1);
 }
 
+/// A transfer whose hold the user released is kept for a proof to settle and is not sent
+/// again: the user may have paid a second time since.
+#[tokio::test]
+async fn should_not_rebroadcast_a_transfer_whose_hold_the_user_released() {
+    let (mut sdk, handle) = pinned_v13_sdk();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(RwLock::new(fixtures::open_store(
+        dir.path().join("tree.sqlite"),
+    )));
+    let id = SubwalletId::new([0x62; 32], 0);
+    let (transition, record) = saved_transfer(0, Some(transfer_context(13, None, 0)));
+    let activity_id = record.activity_id;
+    {
+        let mut store = store.write().await;
+        store.arm_redrive(id, record).unwrap();
+        assert!(store.release_transfer(id, &activity_id).unwrap());
+    }
+    let recorded = [SPEND_ANCHOR].into_iter().collect();
+
+    redrive_pending_spends(
+        &handle,
+        &store,
+        None,
+        id,
+        &recorded,
+        SPEND_ANCHOR_HEIGHT,
+        &CancellationToken::new(),
+    )
+    .await;
+
+    let request = transition.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    let left = store.read().await.pending_redrives(id).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].attempts, 0);
+}
+
 #[tokio::test]
 async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_during_the_first() {
     use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};

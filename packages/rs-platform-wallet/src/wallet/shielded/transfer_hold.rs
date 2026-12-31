@@ -18,6 +18,20 @@
 //! restart restores it with the records, and it ends when its record does. A host reads it with
 //! [`PlatformWallet::shielded_transfer_hold`] and keeps no copy.
 //!
+//! # What ends it
+//!
+//! - The wallet's proof, by itself: the record goes when the transfer is seen executed or is
+//!   proven unable to execute, and the hold with it.
+//! - The user's release ([`PlatformWallet::release_shielded_transfer_hold`]), for one who
+//!   checked and does not wait for the proof. It takes the user's acknowledgement that the
+//!   transfer may have executed or may still, and it cancels nothing. The record and the
+//!   reservations of its notes stay until the proof arrives, no sync sends the transfer again,
+//!   and its history row reads unknown until then. A saved spend that does not read back has no
+//!   proof to wait for, so its hold ends only by
+//!   [`PlatformWallet::release_unreadable_shielded_transfer_hold`].
+//!
+//! Nothing else ends it: not a balance, not a restart, not the wallet's removal.
+//!
 //! # A wallet that is removed
 //!
 //! Removing a wallet does not cancel a transfer that may have been sent, so the record of an open
@@ -212,9 +226,15 @@ pub(crate) fn transfer_hold(
             hold.unreadable = true;
             continue;
         }
+        // One the user released holds no more. Its record stays for a proof to settle.
+        if store.is_transfer_released(id, &record.activity_id) {
+            continue;
+        }
         hold.transfers
             .push(unresolved_transfer(store, id, &record, &transition, keys));
     }
+    // The user released what does not read back.
+    hold.unreadable = hold.unreadable && !store.unreadable_spends_released(wallet_id);
     hold.transfers
         .sort_by_key(|transfer| (transfer.account_index, transfer.activity_id));
     Ok(hold)
@@ -295,6 +315,71 @@ impl PlatformWallet {
             || self.shielded_transfer_hold(coordinator).await?.is_held()
         {
             return Err(PlatformWalletError::ShieldedTransferUnresolved);
+        }
+        Ok(())
+    }
+
+    /// Release the hold of the shielded transfer `(account_index, activity_id)`, one of
+    /// [`ShieldedTransferHold::transfers`], on the user's word. The proof that settles a
+    /// transfer ends its hold by itself; this is for the user who checked and does not want to
+    /// wait for it.
+    ///
+    /// It DOES NOT cancel the transfer: it may have executed, or may still, so a payment made
+    /// after the release can pay a second time. `acknowledge_possible_execution` must be `true`
+    /// ([`PlatformWalletError::InvalidParameter`] otherwise): the host obtains the user's
+    /// informed acknowledgement first, after a shielded sync, since a sync may settle the
+    /// transfer and end the hold with no risk.
+    ///
+    /// After a release the transfer's record and the reservations of its notes stay until a
+    /// proof settles it, no sync sends it again, and its history row reads unknown until then.
+    /// Refused while a transfer from this wallet is being sent. A transfer that is settled
+    /// already is no error.
+    pub async fn release_shielded_transfer_hold(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account_index: u32,
+        activity_id: [u8; 32],
+        acknowledge_possible_execution: bool,
+    ) -> WalletResult<()> {
+        self.ensure_release_acknowledged(acknowledge_possible_execution)?;
+        coordinator
+            .release_transfer_hold(self.wallet_id(), account_index, activity_id)
+            .await
+    }
+
+    /// Release the hold that this wallet's saved shielded spends that do not read back put on
+    /// it ([`ShieldedTransferHold::unreadable`]), on the user's word. No sync can settle a
+    /// record it cannot read, so this is the one way out of that hold.
+    ///
+    /// What such a record pays is not known: it may be a payment that executed, or one that
+    /// still may, so a payment made after the release can pay a second time.
+    /// `acknowledge_possible_execution` must be `true`, as for
+    /// [`Self::release_shielded_transfer_hold`]. The release lasts until the wallet is removed.
+    pub async fn release_unreadable_shielded_transfer_hold(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        acknowledge_possible_execution: bool,
+    ) -> WalletResult<()> {
+        self.ensure_release_acknowledged(acknowledge_possible_execution)?;
+        coordinator
+            .release_unreadable_transfer_hold(self.wallet_id())
+            .await
+    }
+
+    fn ensure_release_acknowledged(&self, acknowledged: bool) -> WalletResult<()> {
+        if !acknowledged {
+            return Err(PlatformWalletError::InvalidParameter(
+                "releasing the hold requires acknowledgement that the earlier shielded transfer \
+                 may already have executed or could still execute"
+                    .to_owned(),
+            ));
+        }
+        if self.shielded().transfer_in_flight.recipient().is_some() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a shielded transfer from this wallet is being sent; its hold can be released \
+                 once that call has returned"
+                    .to_owned(),
+            ));
         }
         Ok(())
     }

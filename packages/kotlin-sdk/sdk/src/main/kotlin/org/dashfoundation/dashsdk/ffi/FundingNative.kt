@@ -32,6 +32,28 @@ internal object FundingNative {
         walletId: ByteArray,
     ): ShieldedTransferHoldData
 
+    /**
+     * `platform_wallet_manager_release_shielded_transfer_hold`: the user's
+     * release of one shielded transfer's hold. Cancels nothing.
+     */
+    external fun releaseShieldedTransferHold(
+        managerHandle: Long,
+        walletId: ByteArray,
+        accountIndex: Int,
+        activityId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    )
+
+    /**
+     * `platform_wallet_manager_release_unreadable_shielded_transfer_hold`:
+     * the user's release of the hold of saved spends that do not read back.
+     */
+    external fun releaseUnreadableShieldedTransferHold(
+        managerHandle: Long,
+        walletId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    )
+
     external fun abandonShieldedIdentityDebit(
         managerHandle: Long,
         walletId: ByteArray,

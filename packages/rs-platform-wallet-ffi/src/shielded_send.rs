@@ -44,6 +44,7 @@
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
+use std::sync::Arc;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::fee::Credits;
@@ -6542,8 +6543,11 @@ unsafe fn platform_wallet_manager_shielded_seed_pool_notes_inner(
 ///
 /// An entry leaves the list when a shielded sync sees its transfer executed or
 /// proves that it can never execute. Its row in the shielded history, under
-/// the same `activity_id`, then says which. Read the list again after a
-/// shielded sync and after every send.
+/// the same `activity_id`, then says which. It also leaves when the user
+/// releases it (`platform_wallet_manager_release_shielded_transfer_hold`), and
+/// `out_unreadable` turns false when the user releases that
+/// (`platform_wallet_manager_release_unreadable_shielded_transfer_hold`). Read
+/// the list again after a shielded sync and after every send.
 ///
 /// Removing the wallet does not end the hold: the transfer's record stays, and
 /// a wallet added again under the same id is held by it. Read this before a
@@ -6611,6 +6615,98 @@ pub unsafe extern "C" fn platform_wallet_shielded_transfer_hold_free(
         drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
             transfers, count,
         )));
+    }
+}
+
+/// Release the hold of one shielded transfer, selected by
+/// `(wallet_id_bytes, account_index, activity_id_bytes)` from
+/// `platform_wallet_manager_shielded_transfer_hold`, on the user's word. The
+/// wallet's own proof ends the hold by itself; this is for the user who
+/// checked and does not wait for it.
+///
+/// This DOES NOT cancel the transfer. It may have executed, or may still, so a
+/// payment made after the release can pay a second time.
+/// `acknowledge_possible_execution` is mandatory and must be true; false is an
+/// invalid parameter. The caller obtains the user's informed acknowledgement
+/// first, after a shielded sync: a sync may settle the transfer and end the
+/// hold with no risk.
+///
+/// After a release the transfer's record and the reservations of its notes
+/// stay until a proof settles it, no sync sends it again, and its row in the
+/// shielded history reads unknown until then. Refused as an invalid parameter
+/// while a shielded transfer from this wallet is being sent. A transfer that
+/// is settled already is no error.
+///
+/// # Safety
+/// Both id pointers must address 32 readable bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_release_shielded_transfer_hold(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account_index: u32,
+    activity_id_bytes: *const u8,
+    acknowledge_possible_execution: bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(activity_id_bytes);
+    let mut wallet_id = [0u8; 32];
+    let mut activity_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    std::ptr::copy_nonoverlapping(activity_id_bytes, activity_id.as_mut_ptr(), 32);
+    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    match block_on_worker(async move {
+        wallet
+            .release_shielded_transfer_hold(
+                &coordinator,
+                account_index,
+                activity_id,
+                acknowledge_possible_execution,
+            )
+            .await
+    }) {
+        Ok(()) => PlatformWalletFFIResult::ok(),
+        Err(error) => error.into(),
+    }
+}
+
+/// Release the hold that the wallet's saved shielded spends that do not read
+/// back put on it (`out_unreadable` of
+/// `platform_wallet_manager_shielded_transfer_hold`), on the user's word. No
+/// sync can settle a record it cannot read, so this is the one way out of
+/// that hold.
+///
+/// What such a record pays is not known: it may be a payment that executed, or
+/// one that still may, so a payment made after the release can pay a second
+/// time. `acknowledge_possible_execution` is mandatory and must be true; false
+/// is an invalid parameter. The release lasts until the wallet is removed.
+/// Refused as an invalid parameter while a shielded transfer from this wallet
+/// is being sent.
+///
+/// # Safety
+/// `wallet_id_bytes` must address 32 readable bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_release_unreadable_shielded_transfer_hold(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    acknowledge_possible_execution: bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    match block_on_worker(async move {
+        wallet
+            .release_unreadable_shielded_transfer_hold(&coordinator, acknowledge_possible_execution)
+            .await
+    }) {
+        Ok(()) => PlatformWalletFFIResult::ok(),
+        Err(error) => error.into(),
     }
 }
 

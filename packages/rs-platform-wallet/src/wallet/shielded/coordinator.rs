@@ -622,6 +622,68 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
+    /// Release the hold that `wallet_id`'s shielded transfer `(account_index, activity_id)` puts
+    /// on it (`transfer_hold`), on the user's word. The transfer is not cancelled: it may have
+    /// executed, or may still. Its record and the reservations of its notes stay until a proof
+    /// settles it, no pass sends it again, and its history row reads unknown until then. A
+    /// transfer already settled, or one that is not this wallet's, is no error: nothing holds
+    /// for it.
+    pub(crate) async fn release_transfer_hold(
+        &self,
+        wallet_id: WalletId,
+        account_index: u32,
+        activity_id: [u8; 32],
+    ) -> WalletResult<()> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let persister = self.persisters.read().await.get(&wallet_id).cloned();
+        let id = SubwalletId::new(wallet_id, account_index);
+        let mut store = self.store.write().await;
+        let is_open_transfer = store
+            .pending_redrives(id)
+            .map_err(PlatformWalletError::from)?
+            .iter()
+            .any(|record| record.activity_id == activity_id && record.is_open_shielded_transfer());
+        if !is_open_transfer
+            || !store
+                .release_transfer(id, &activity_id)
+                .map_err(PlatformWalletError::from)?
+        {
+            return Ok(());
+        }
+        if let Some(mut entry) = store
+            .get_activity_by_entry_id(id, &activity_id)
+            .map_err(PlatformWalletError::from)?
+        {
+            if entry.status == ShieldedActivityStatus::Pending {
+                entry.status = ShieldedActivityStatus::Unknown;
+                store
+                    .save_activity(id, &entry)
+                    .map_err(PlatformWalletError::from)?;
+                super::operations::queue_shielded_changeset(
+                    persister.as_ref(),
+                    wallet_id,
+                    super::activity_recorder::changeset_for_entry(id, entry),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Release the hold that `wallet_id`'s saved shielded spends that do not read back put on it
+    /// (`transfer_hold`), on the user's word. Nothing can settle such a record by reading it, so
+    /// this is the one way out. The records stay as they are.
+    pub(crate) async fn release_unreadable_transfer_hold(
+        &self,
+        wallet_id: WalletId,
+    ) -> WalletResult<()> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.store
+            .write()
+            .await
+            .release_unreadable_spends(wallet_id)
+            .map_err(PlatformWalletError::from)
+    }
+
     pub(crate) async fn begin_install(&self, wallet_id: WalletId) -> ShieldedInstall<'_> {
         ShieldedInstall {
             coordinator: self,
@@ -1369,6 +1431,12 @@ impl NetworkShieldedCoordinator {
                 let mut entry = entry.clone();
                 if abandoned.contains(&entry.id)
                     && entry.status != ShieldedActivityStatus::Confirmed
+                {
+                    entry.status = ShieldedActivityStatus::Unknown;
+                }
+                // A released transfer's row reads unknown, also where the host lost that write.
+                if entry.status == ShieldedActivityStatus::Pending
+                    && store.is_transfer_released(*id, &entry.id)
                 {
                     entry.status = ShieldedActivityStatus::Unknown;
                 }

@@ -845,6 +845,14 @@ pub trait ShieldedStore: Send + Sync + 'static {
         attempts: u32,
     ) -> Result<bool, Self::Error>;
 
+    /// Whether the user released the hold of `id`'s shielded transfer `activity_id`
+    /// (`transfer_hold`): its record and the reservations of its notes stay until a proof settles
+    /// it, but no pass sends it again and it holds the wallet no more. A store that keeps no such
+    /// mark answers `false`.
+    fn is_transfer_released(&self, _id: SubwalletId, _activity_id: &[u8; 32]) -> bool {
+        false
+    }
+
     /// Drop the redrive record keyed by `activity_id`: the spend executed (it was seen on chain).
     /// A tip recipient staged with it is confirmed in the same write
     /// ([`Self::arm_tip_redrive`]). Implementations also drop the record implicitly when

@@ -1098,7 +1098,13 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
             }
         }
         match store.get_activity_by_entry_id(*id, activity_id) {
-            Ok(Some(entry)) if entry.status == ShieldedActivityStatus::Pending => {
+            // A row the user's release left unknown is settled by this proof as a pending one is.
+            // One with a height was seen on chain, and keeps what it says.
+            Ok(Some(entry))
+                if entry.status == ShieldedActivityStatus::Pending
+                    || (entry.status == ShieldedActivityStatus::Unknown
+                        && entry.block_height.is_none()) =>
+            {
                 let failed = with_status(&entry, ShieldedActivityStatus::Failed, None);
                 if let Err(e) = store.save_activity(*id, &failed) {
                     warn!(

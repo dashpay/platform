@@ -1563,7 +1563,9 @@ pub enum PlatformWalletFFIResultCode {
     /// sending: `platform_wallet_manager_shielded_transfer_hold` lists what
     /// holds the wallet, and a host keeps no record of its own. It ends when a
     /// shielded sync sees the earlier transfer executed or proves that it can
-    /// never execute. Not the "may have left the wallet" code
+    /// never execute, or when the user releases it
+    /// (`platform_wallet_manager_release_shielded_transfer_hold`). Not the "may
+    /// have left the wallet" code
     /// ([`Self::ErrorShieldedSpendUnconfirmed`], 18): that one is what the
     /// earlier transfer returned.
     ///

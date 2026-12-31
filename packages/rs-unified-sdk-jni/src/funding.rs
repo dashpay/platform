@@ -1198,6 +1198,63 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     })
 }
 
+/// The user's release of one shielded transfer's hold. The acknowledgement is
+/// forwarded without a default; the wallet owns the rule and what a release does.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_releaseShieldedTransferHold(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    account_index: jint,
+    activity_id: JByteArray,
+    acknowledge_possible_execution: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return;
+        };
+        let Some(activity) = read_id32(env, &activity_id, "activityId") else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_release_shielded_transfer_hold(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                account_index as u32,
+                activity.as_ptr(),
+                acknowledge_possible_execution != 0,
+            )
+        };
+        take_pwffi_error(env, result);
+    })
+}
+
+/// The user's release of the hold of saved spends that do not read back. The
+/// acknowledgement is forwarded without a default.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_releaseUnreadableShieldedTransferHold(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    acknowledge_possible_execution: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_release_unreadable_shielded_transfer_hold(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                acknowledge_possible_execution != 0,
+            )
+        };
+        take_pwffi_error(env, result);
+    })
+}
+
 /// Explicit acknowledgement is forwarded without a default; the wallet owns
 /// validation, durable archival and serialization against new identity debits.
 #[no_mangle]

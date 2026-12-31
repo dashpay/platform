@@ -679,6 +679,62 @@ impl FileBackedShieldedStore {
         .and_then(|started| u64::try_from(started).ok())
     }
 
+    /// Mark `id`'s shielded transfer `activity_id` as released by the user, durably
+    /// ([`ShieldedStore::is_transfer_released`]). Returns whether there is such a record. The
+    /// mark stays with the record, also when it is saved again.
+    pub(crate) fn release_transfer(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<bool, FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        conn.execute(
+            "UPDATE shielded_pending_spends SET transfer_released = 1 \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice()
+            ],
+        )
+        .map(|changed| changed > 0)
+        .map_err(|e| FileShieldedStoreError::Storage(format!("release a transfer: {e}")))
+    }
+
+    fn unreadable_spends_released_key(wallet_id: WalletId) -> String {
+        format!("unreadable_spends_released:{}", hex::encode(wallet_id))
+    }
+
+    /// Whether the user released the hold that `wallet_id`'s saved spends that do not read back
+    /// put on it ([`Self::release_unreadable_spends`]). A failed read answers `false`: held.
+    pub(crate) fn unreadable_spends_released(&self, wallet_id: WalletId) -> bool {
+        let Ok(conn) = Self::lock_recovery(&self.pending_conn) else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shielded_store_meta WHERE key = ?1)",
+            rusqlite::params![Self::unreadable_spends_released_key(wallet_id)],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+    }
+
+    /// Release, durably, the hold that `wallet_id`'s saved spends that do not read back put on
+    /// it. It lasts until the wallet is removed: a spend that stops reading back later is not
+    /// held for again.
+    pub(crate) fn release_unreadable_spends(
+        &mut self,
+        wallet_id: WalletId,
+    ) -> Result<(), FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO shielded_store_meta (key, value) VALUES (?1, 1)",
+            rusqlite::params![Self::unreadable_spends_released_key(wallet_id)],
+        )
+        .map(drop)
+        .map_err(|e| FileShieldedStoreError::Storage(format!("release unreadable spends: {e}")))
+    }
+
     /// The records that outlived the removal of their wallet ([`ShieldedStore::purge_wallet`]),
     /// by account and activity id: the shielded transfers that were open when it was removed.
     /// A record stays marked after its wallet is added again.
@@ -1014,6 +1070,21 @@ impl FileBackedShieldedStore {
             pending_conn
                 .execute(
                     "ALTER TABLE shielded_pending_spends ADD COLUMN started_at_ms INTEGER",
+                    [],
+                )
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
+                })?;
+        }
+        // Whether the user released the hold of this shielded transfer (`transfer_hold`).
+        if !columns
+            .iter()
+            .any(|existing| existing == "transfer_released")
+        {
+            pending_conn
+                .execute(
+                    "ALTER TABLE shielded_pending_spends \
+                     ADD COLUMN transfer_released INTEGER NOT NULL DEFAULT 0",
                     [],
                 )
                 .map_err(|e| {
@@ -2152,6 +2223,26 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
+    fn is_transfer_released(&self, id: SubwalletId, activity_id: &[u8; 32]) -> bool {
+        let Ok(conn) = Self::lock_recovery(&self.pending_conn) else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT transfer_released FROM shielded_pending_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice()
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    }
+
     fn clear_unexecuted_redrive(
         &mut self,
         id: SubwalletId,
@@ -2369,6 +2460,14 @@ impl ShieldedStore for FileBackedShieldedStore {
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("mark the kept open transfers: {e}"))
+            })?;
+            // The unreadable rows this release was given for are deleted above.
+            tx.execute(
+                "DELETE FROM shielded_store_meta WHERE key = ?1",
+                rusqlite::params![Self::unreadable_spends_released_key(wallet_id)],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("forget the unreadable release: {e}"))
             })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))

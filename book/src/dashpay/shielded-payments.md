@@ -117,6 +117,29 @@ Two results mean the payment may still happen. Treat them as pending, never as f
 
 Every other error means the call sent nothing.
 
+### After a transfer of unknown outcome, the wallet holds itself
+
+A shielded transfer that ended unconfirmed holds its wallet until it is settled. The wallet
+keeps this hold itself, from the record it saved before sending. An app shows it and keeps no
+record of its own.
+
+- **What is refused.** Another shielded transfer from the wallet, whoever it pays, and a payment
+  into the pool (from Platform addresses, an identity or a Core asset lock) for the address the
+  open transfer pays. Both fail with `shieldedTransferUnresolved` (code 133) and send nothing. A
+  payment to an address of the wallet itself goes through.
+- **How to show it.** Read the hold (`shielded_transfer_hold` in Rust,
+  `platform_wallet_manager_shielded_transfer_hold` in C, `shieldedTransferHold` in Kotlin). It
+  lists each open transfer with its recipient, amount, start time and history id. Read it again
+  after a shielded sync and after every send.
+- **What ends it.** The wallet's own proof does, with nothing to tap: a sync sees the transfer
+  execute, or proves that it never can. The user can also release it
+  (`release_shielded_transfer_hold`) after acknowledging that the transfer may have executed or
+  may still. Ask for that only after a sync. A release cancels nothing, so a payment made after
+  it can pay twice.
+- **What does not end it.** A balance, a restart, or deleting the wallet. A wallet that is
+  deleted and added again from its phrase is still held, so read the hold before a wallet is
+  deleted and tell the user.
+
 ## Get funds into the pool
 
 A wallet that holds only Core funds shields some first. Each of these is one call in the
