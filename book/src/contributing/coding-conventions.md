@@ -681,6 +681,39 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### An SDK bridges an FFI function only for a named caller
+
+The Swift and Kotlin SDKs follow one rule. Wrap an FFI function (one that
+`rs-sdk-ffi` or `rs-platform-wallet-ffi` exports over the C interface) only
+when something calls the wrapper. That caller is one of the example apps
+(`SwiftExampleApp`, `KotlinExampleApp`), another package in this repository
+such as `@dashevo/react-native-sdk`, which calls both SDKs, or an outside host
+wallet built on the SDK. Do not bridge a function because it might be needed
+later.
+
+Why: nobody runs a wrapper that has no caller, but it is still reviewed, and
+it still has to follow every change to its Rust function. A named caller keeps
+each SDK's public calls to the ones an app uses. The SDKs serve the React
+Native package and host wallets as well as their own example apps. So a caller
+outside the example apps counts, on both platforms alike.
+
+How: when a host's example app has no full screen for a capability (its
+`example_app` in `docs/sdk/sdk-parity-manifest.json` is anything but
+`supported`), name the caller in that host's `caller` field, `hosts.swift.caller`
+or `hosts.kotlin.caller`. For an outside host wallet, say what the wallet uses
+the call for. `scripts/check_sdk_parity_manifest.py` refuses a `caller` on a
+host whose SDK bridges nothing, and on one whose example app has the full
+screen. Calls bridged before this rule may have no `caller` yet. Their callers
+are filled in over time.
+
+No example app screen runs such a bridge, so automatic checks hold it to its
+Rust side.
+Swift calls the C header that cbindgen writes, so the Swift SDK build fails on
+a wrong signature. JNI binds an export by its name only when the app runs, so
+on Android a mismatch builds without error. There, the binding check in
+`rs-unified-sdk-jni` compares every Kotlin `external fun` with the Rust export
+of that name.
+
 ### Native bindings are our own, never UniFFI's
 
 Do not use [UniFFI](https://mozilla.github.io/uniffi-rs/) in any crate or
