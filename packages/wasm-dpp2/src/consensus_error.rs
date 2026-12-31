@@ -2,7 +2,6 @@ use crate::error::WasmDppResult;
 use crate::identifier::IdentifierWasm;
 use crate::impl_wasm_type_info;
 use dpp::consensus::ConsensusError;
-use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::document::document_action_not_permitted_error::{
     DocumentActionNotPermittedError, DocumentActionRefusal,
@@ -726,16 +725,7 @@ impl ConsensusErrorWasm {
     /// Zero-based wire index of the offending batch item, or `undefined` for other errors.
     #[wasm_bindgen(getter = "batchItemIndex")]
     pub fn batch_item_index(&self) -> Option<u16> {
-        let ConsensusError::BasicError(error) = &self.0 else {
-            return None;
-        };
-        match error {
-            BasicError::NonIncreasingBatchNonceError(e) => Some(e.item_index()),
-            BasicError::MultipleBatchShieldedBundlesError(e) => Some(e.item_index()),
-            BasicError::BatchDocumentEraseError(e) => Some(e.item_index()),
-            BasicError::BatchMintMissingRecipientError(e) => Some(e.item_index()),
-            _ => None,
-        }
+        self.0.batch_item_index()
     }
 
     /// The claim error, or undefined for an unrelated consensus error.
@@ -777,6 +767,7 @@ impl_wasm_type_info!(ConsensusErrorWasm, ConsensusError);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::consensus::basic::BasicError;
     use dpp::consensus::basic::document::{
         BatchDocumentEraseError, BatchMintMissingRecipientError,
         DocumentReferencePreimageInvalidError, MultipleBatchShieldedBundlesError,

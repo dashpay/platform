@@ -7,6 +7,8 @@ use crate::data_contract::document_type::DocumentTypeRef;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
 use crate::document::errors::DocumentError;
+#[cfg(feature = "state-transitions")]
+use crate::document::factory_batch::{self, BatchNonces};
 use crate::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
 use chrono::Utc;
 use std::collections::BTreeMap;
@@ -31,7 +33,7 @@ use crate::state_transition::batch_transition::{
         document_transition_action_type::DocumentTransitionActionType, DocumentCreateTransition,
         DocumentDeleteTransition, DocumentIndexOnlyDeleteTransition, DocumentReplaceTransition,
     },
-    BatchTransition, BatchTransitionV0,
+    BatchTransition,
 };
 use itertools::Itertools;
 #[cfg(feature = "state-transitions")]
@@ -223,11 +225,16 @@ impl DocumentFactoryV0 {
             .into());
         }
 
+        // Client construction only. Select a supported wire size before assigning any nonces.
+        let count = documents.iter().map(|(_, docs)| docs.len()).sum();
+        factory_batch::check_size(count, platform_version)?;
+
+        let mut nonces = BatchNonces::new(nonce_counter);
         let transitions: Vec<_> = documents
             .into_iter()
             .map(|(action, documents)| match action {
                 DocumentTransitionActionType::Create => {
-                    Self::document_create_transitions(documents, nonce_counter, platform_version)
+                    Self::document_create_transitions(documents, &mut nonces, platform_version)
                 }
                 DocumentTransitionActionType::Delete => Self::document_delete_transitions(
                     documents
@@ -236,7 +243,7 @@ impl DocumentFactoryV0 {
                             (document, document_type, token_payment_info)
                         })
                         .collect(),
-                    nonce_counter,
+                    &mut nonces,
                     platform_version,
                 ),
                 DocumentTransitionActionType::Replace => Self::document_replace_transitions(
@@ -246,7 +253,7 @@ impl DocumentFactoryV0 {
                             (document, document_type, token_payment_info)
                         })
                         .collect(),
-                    nonce_counter,
+                    &mut nonces,
                     platform_version,
                 ),
                 _ => Err(ProtocolError::InvalidStateTransitionType(
@@ -262,14 +269,8 @@ impl DocumentFactoryV0 {
             return Err(DocumentError::NoDocumentsSuppliedError.into());
         }
 
-        Ok(BatchTransitionV0 {
-            owner_id,
-            transitions,
-            user_fee_increase: 0,
-            signature_public_key_id: 0,
-            signature: Default::default(),
-        }
-        .into())
+        nonces.commit();
+        Ok(factory_batch::from_documents(owner_id, transitions))
     }
 
     #[cfg(feature = "extended-document")]
@@ -369,7 +370,7 @@ impl DocumentFactoryV0 {
     #[cfg(feature = "state-transitions")]
     fn document_create_transitions(
         documents: Vec<(Document, DocumentTypeRef, Bytes32, Option<TokenPaymentInfo>)>,
-        nonce_counter: &mut BTreeMap<(Identifier, Identifier), u64>, //IdentityID/ContractID -> nonce
+        nonces: &mut BatchNonces<'_>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<DocumentTransition>, ProtocolError> {
         documents
@@ -390,22 +391,18 @@ impl DocumentFactoryV0 {
                         .into());
                     }
                 }
-                let nonce = nonce_counter
-                    .entry((document.owner_id(), document_type.data_contract_id()))
-                    .or_default();
+                let nonce = nonces.take(document.owner_id(), document_type.data_contract_id())?;
 
                 let transition = DocumentCreateTransition::from_document(
                     document,
                     document_type,
                     entropy.to_buffer(),
                     token_payment_info,
-                    *nonce,
+                    nonce,
                     platform_version,
                     None,
                     None,
                 )?;
-
-                *nonce += 1;
 
                 Ok(transition.into())
             })
@@ -415,7 +412,7 @@ impl DocumentFactoryV0 {
     #[cfg(feature = "state-transitions")]
     fn document_replace_transitions(
         documents: Vec<(Document, DocumentTypeRef, Option<TokenPaymentInfo>)>,
-        nonce_counter: &mut BTreeMap<(Identifier, Identifier), u64>, //IdentityID/ContractID -> nonce
+        nonces: &mut BatchNonces<'_>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<DocumentTransition>, ProtocolError> {
         documents
@@ -437,21 +434,17 @@ impl DocumentFactoryV0 {
                 document.increment_revision()?;
                 document.set_updated_at(Some(Utc::now().timestamp_millis() as TimestampMillis));
 
-                let nonce = nonce_counter
-                    .entry((document.owner_id(), document_type.data_contract_id()))
-                    .or_default();
+                let nonce = nonces.take(document.owner_id(), document_type.data_contract_id())?;
 
                 let transition = DocumentReplaceTransition::from_document(
                     document,
                     document_type,
                     token_payment_info,
-                    *nonce,
+                    nonce,
                     platform_version,
                     None,
                     None,
                 )?;
-
-                *nonce += 1;
 
                 Ok(transition.into())
             })
@@ -500,7 +493,7 @@ impl DocumentFactoryV0 {
     #[cfg(feature = "state-transitions")]
     fn document_delete_transitions(
         documents: Vec<(Document, DocumentTypeRef, Option<TokenPaymentInfo>)>,
-        nonce_counter: &mut BTreeMap<(Identifier, Identifier), u64>, //IdentityID/ContractID -> nonce
+        nonces: &mut BatchNonces<'_>,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<DocumentTransition>, ProtocolError> {
         documents
@@ -520,20 +513,17 @@ impl DocumentFactoryV0 {
                 // carry no revision (there is no stored row to revise), so
                 // the revision gate only applies to the by-id path.
                 if document_type.index_only() {
-                    let nonce = nonce_counter
-                        .entry((document.owner_id(), document_type.data_contract_id()))
-                        .or_default();
+                    let nonce =
+                        nonces.take(document.owner_id(), document_type.data_contract_id())?;
                     let transition = DocumentIndexOnlyDeleteTransition::from_document(
                         document,
                         document_type,
                         token_payment_info,
-                        *nonce,
+                        nonce,
                         platform_version,
                         None,
                         None,
                     )?;
-
-                    *nonce += 1;
 
                     return Ok(transition.into());
                 }
@@ -545,20 +535,16 @@ impl DocumentFactoryV0 {
                     .into());
                 };
 
-                let nonce = nonce_counter
-                    .entry((document.owner_id(), document_type.data_contract_id()))
-                    .or_default();
+                let nonce = nonces.take(document.owner_id(), document_type.data_contract_id())?;
                 let transition = DocumentDeleteTransition::from_document(
                     document,
                     document_type,
                     token_payment_info,
-                    *nonce,
+                    nonce,
                     platform_version,
                     None,
                     None,
                 )?;
-
-                *nonce += 1;
 
                 Ok(transition.into())
             })
@@ -581,6 +567,7 @@ mod test {
     use crate::data_contract::config::DataContractConfig;
     use crate::data_contract::document_type::DocumentType;
     use crate::document::document_factory::DocumentFactoryV0;
+    use crate::document::factory_batch::BatchNonces;
     use crate::document::{Document, DocumentV0};
     use crate::identifier::Identifier;
     use crate::state_transition::batch_transition::batched_transition::document_index_only_delete_transition::v0::v0_methods::DocumentIndexOnlyDeleteTransitionV0Methods;
@@ -636,7 +623,7 @@ mod test {
         // Try to create the delete transition in the factory
         let result = DocumentFactoryV0::document_delete_transitions(
             documents,
-            &mut nonce_counter,
+            &mut BatchNonces::new(&mut nonce_counter),
             platform_version,
         );
 
@@ -749,7 +736,7 @@ mod test {
         let mut nonce_counter = BTreeMap::new();
         let transitions = DocumentFactoryV0::document_delete_transitions(
             vec![(document, document_type_ref, None)],
-            &mut nonce_counter,
+            &mut BatchNonces::new(&mut nonce_counter),
             platform_version,
         )
         .expect("the delete transition builds");

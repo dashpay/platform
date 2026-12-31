@@ -19,9 +19,9 @@ final class TokenBalanceNetworkPersistenceTests: XCTestCase {
     private func persistBalance(
         _ handler: PlatformWalletPersistenceHandler,
         balance: UInt64
-    ) {
+    ) throws {
         handler.beginChangeset(walletId: sentinelWalletId)
-        handler.persistTokenBalances(
+        try handler.persistTokenBalances(
             walletId: sentinelWalletId,
             upserts: [.init(identityId: identityId, tokenId: tokenId, balance: balance)],
             removals: []
@@ -40,7 +40,7 @@ final class TokenBalanceNetworkPersistenceTests: XCTestCase {
         let handler = PlatformWalletPersistenceHandler(
             modelContainer: container, network: .mainnet)
 
-        persistBalance(handler, balance: 42)
+        try persistBalance(handler, balance: 42)
 
         let row = try storedBalance(container)
         XCTAssertEqual(row.network, .mainnet)
@@ -54,7 +54,7 @@ final class TokenBalanceNetworkPersistenceTests: XCTestCase {
         try context.save()
         let handler = PlatformWalletPersistenceHandler(modelContainer: container)
 
-        persistBalance(handler, balance: 42)
+        try persistBalance(handler, balance: 42)
 
         XCTAssertEqual(try storedBalance(container).network, .mainnet)
     }
@@ -76,7 +76,7 @@ final class TokenBalanceNetworkPersistenceTests: XCTestCase {
         let handler = PlatformWalletPersistenceHandler(
             modelContainer: container, network: .mainnet)
 
-        persistBalance(handler, balance: 7)
+        try persistBalance(handler, balance: 7)
 
         let row = try storedBalance(container)
         XCTAssertEqual(row.network, .mainnet)
