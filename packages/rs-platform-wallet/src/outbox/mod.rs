@@ -645,7 +645,10 @@ impl Outbox {
 
     /// Record an operation before it is signed, taking its intent key and
     /// its gates, or refuse it while an open operation holds one of them.
-    pub(crate) fn reserve(
+    ///
+    /// Private to the outbox: a request records with [`Self::reserve_admitted`], so that no call
+    /// overlapping it can record the same one.
+    fn reserve(
         &self,
         wallet_id: WalletId,
         kind: OperationKind,

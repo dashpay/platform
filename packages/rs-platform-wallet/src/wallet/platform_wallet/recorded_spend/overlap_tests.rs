@@ -1,20 +1,18 @@
 //! Two calls for one request, the second beginning before the first has recorded anything: the
 //! request is paid once.
 
-use std::fmt::Debug;
-use std::future::Future;
-use std::pin::{pin, Pin};
+use std::pin::pin;
 use std::time::Duration;
 
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
-use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::AddressFundsTransfer;
 use crate::test_support::outbox::{still_possible, ScriptedReads};
+use crate::test_support::overlap::{assert_waits, Pause};
 use crate::test_support::prelude::*;
 use crate::wallet::identity::network::{signed_credit_transfer, signed_withdrawal};
 use crate::wallet::platform_addresses::AddressSpend;
@@ -23,50 +21,12 @@ use crate::wallet::platform_wallet::identity_credit_spend::fixture::{
     Fixture as IdentityFixture, NONCE_ON_PLATFORM,
 };
 
-/// Long enough for a call to run to its end over the mock, were nothing to hold it.
-const HELD: Duration = Duration::from_millis(300);
-
 fn timed_out() -> dash_sdk::Error {
     dash_sdk::Error::Generic("the wait timed out".to_string())
 }
 
 fn unanswered() -> SpendAnswer {
     SpendAnswer::Waited(Err(timed_out()))
-}
-
-/// A place in a call where the test holds it.
-#[derive(Default)]
-struct Pause {
-    reached: Notify,
-    released: Notify,
-}
-
-impl Pause {
-    /// What the call runs there.
-    async fn hold(&self) {
-        self.reached.notify_one();
-        self.released.notified().await;
-    }
-
-    /// Run `call` until it is held here.
-    async fn reached_by<T: Debug>(&self, call: Pin<&mut impl Future<Output = T>>) {
-        tokio::select! {
-            biased;
-            ended = call => panic!("ended before it was held: {ended:?}"),
-            () = self.reached.notified() => {}
-        }
-    }
-
-    fn release(&self) {
-        self.released.notify_one();
-    }
-}
-
-/// `call` goes no further while the test holds the one before it.
-async fn assert_waits<T: Debug>(call: Pin<&mut impl Future<Output = T>>) {
-    if let Ok(ended) = timeout(HELD, call).await {
-        panic!("did not wait for the call before it: {ended:?}");
-    }
 }
 
 /// The second call waits until the first is recorded, and no longer: it is refused by the first
