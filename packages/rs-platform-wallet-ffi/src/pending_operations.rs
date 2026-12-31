@@ -319,8 +319,9 @@ pub unsafe extern "C" fn platform_wallet_pending_operations_free(
 /// Taken only for an operation whose `can_abandon` is set, and only once the
 /// wallet wrote what giving up leaves in its state (the activity row of a
 /// shield then reads as unknown). Every refusal leaves the operation as it
-/// was and returns `ErrorPendingOperationNotAbandoned`; one because the
-/// wallet is busy comes after a second at most.
+/// was and returns `ErrorPendingOperationNotAbandoned`. The call waits a
+/// second at most for a busy wallet; a write to the host's storage or to the
+/// store of the operations, once started, is not cut off.
 ///
 /// # Safety
 /// - `wallet_id`, when not null, must point to 32 readable bytes.

@@ -48,7 +48,8 @@ use crate::wallet::PlatformWallet;
 const RESUME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// How long giving up on an operation waits for the wallet. A host may call it
-/// on its UI thread, and the work itself is short.
+/// on its UI thread, and the work itself is short. It does not cut off a write
+/// to a store that has started.
 const GIVE_UP_WAIT: Duration = Duration::from_secs(1);
 
 /// The operations a pass found still open, wallet by wallet, and whether

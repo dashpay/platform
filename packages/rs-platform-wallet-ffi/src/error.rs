@@ -1183,11 +1183,14 @@ pub enum PlatformWalletFFIResultCode {
     ErrorPendingOperationStore = 103,
 
     /// Maps `PlatformWalletError::PendingOperationNotAbandoned`:
-    /// `platform_wallet_manager_abandon_pending_operation` changed nothing,
-    /// because the wallet holds no such open operation, the operation is
-    /// not one that can be given up on, the possible execution was not
-    /// acknowledged, or the wallet could not write what giving up leaves in
-    /// its state (it is busy, or its shielded keys are not bound).
+    /// `platform_wallet_manager_abandon_pending_operation` was refused and the
+    /// operation is as it was, because the wallet holds no such open
+    /// operation, the operation is not one that can be given up on, the
+    /// possible execution was not acknowledged, or the wallet could not write
+    /// what giving up leaves in its state (it is not loaded or busy, its
+    /// shielded keys are not bound, or the host refused the change). After a
+    /// change the host refused, the activity row of a shield can read as
+    /// unknown all the same.
     ErrorPendingOperationNotAbandoned = 104,
 
     /// Maps `PlatformWalletError::NewIdentityClassicalDashPayKeys`: a new
