@@ -373,7 +373,9 @@ pub struct ShieldedUnresolvedTransferFFI {
     pub has_started_at_ms: bool,
     /// When the wallet recorded it, in milliseconds since the epoch.
     pub started_at_ms: u64,
-    /// How many times a shielded sync claimed a re-broadcast of it.
+    /// How far the re-broadcasts of it have come: 0 until a shielded sync
+    /// claimed the first one. Not a number of sendings: a sync after a long
+    /// absence sends once and moves this past every sending it missed.
     pub rebroadcasts: u32,
 }
 

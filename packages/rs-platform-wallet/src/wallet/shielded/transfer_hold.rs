@@ -94,8 +94,9 @@ pub struct UnresolvedShieldedTransfer {
     /// row, or, with no row on file, when its record was first saved. `None` when neither
     /// gives it (a record an older build saved, with its row gone).
     pub started_at_ms: Option<u64>,
-    /// How many times a shielded sync claimed a re-broadcast of it
-    /// ([`PendingRedrive::attempts`]).
+    /// How far the re-broadcasts of it have come ([`PendingRedrive::attempts`]): 0 until a
+    /// shielded sync claimed the first one. Not a number of sendings: a sync after a long
+    /// absence sends once and moves this past every sending it missed.
     pub rebroadcasts: u32,
 }
 
