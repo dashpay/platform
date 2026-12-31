@@ -222,6 +222,10 @@ fn should_give_each_write_step_a_name_of_its_own() {
             "dashpay_contact_info_replace",
             "dashpay_profile_create",
             "dashpay_profile_replace",
+            "dashpay_private_contact_request",
+            "dashpay_key_exchange_contact_request",
+            "key_exchange",
+            "private_document_create",
         ]
     );
 }

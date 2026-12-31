@@ -27,6 +27,8 @@ use std::os::raw::c_char;
 use std::ptr;
 
 mod dashpay;
+#[cfg(feature = "shielded")]
+mod dashpay_shielded_paid;
 mod documents_tokens_contracts;
 mod guard;
 mod keys_names_teams;
@@ -34,6 +36,7 @@ mod platform_addresses;
 #[cfg(feature = "shielded")]
 mod shielded;
 mod shielded_operations;
+mod success_exits;
 
 fn metadata(height: u64) -> ResponseMetadata {
     ResponseMetadata {

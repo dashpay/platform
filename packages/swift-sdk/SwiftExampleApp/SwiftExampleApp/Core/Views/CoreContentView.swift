@@ -517,7 +517,7 @@ var body: some View {
                         Spacer()
                         Button {
                             Task {
-                                _ = try? await walletManager.dashPaySyncNow()
+                                await runDashPaySync(walletManager)
                                 refreshDashPayLastSync()
                             }
                         } label: {

@@ -171,6 +171,9 @@ pub enum PlatformWalletFFIResultCode {
     /// as is any broadcast that may have been delivered. Any note
     /// reservations were released, with the spend's recovery record, and the
     /// caller is free to retry.
+    /// A shield from an identity also reports it once it is proved not to have
+    /// executed: classed `MaybeSent` when a block holds it with an error, as it
+    /// was sent and paid its fee.
     /// For identity-create, the new identity does NOT exist and
     /// `out_identity_id` is left untouched (still zeroed).
     ErrorShieldedBroadcastFailed = 16,
@@ -201,13 +204,17 @@ pub enum PlatformWalletFFIResultCode {
     /// notes the wallet intentionally KEEPS the notes reserved and its
     /// recovery record, saved before the broadcast and restored after a
     /// restart: a nullifier sync that sees the spend promotes them to spent, and the redrive and anchor-prune passes release them once it
-    /// provably never can. A shield from Platform addresses reserves nothing
-    /// and keeps no record: its activity row stays pending until the scan
-    /// sees its note. The host must NOT auto-retry: a retry would select
-    /// different unreserved notes, or sign a second shield with the inputs'
-    /// next nonces, and could double-send if the original landed. When the only
-    /// node the transition was sent to refused it, the result carries that
-    /// refusal in `consensus_code` and comes back without the result wait.
+    /// provably never can. A shield from an identity reserves nothing and is a
+    /// pending operation of the wallet, which settles by itself: the host waits
+    /// for it, and hears of its outcome through
+    /// `on_pending_operation_resolved_fn`. A shield from Platform addresses
+    /// reserves nothing and keeps no record: its activity row stays pending
+    /// until the scan sees its note. The host must NOT auto-retry: a retry
+    /// would select different unreserved notes, or sign a second shield with
+    /// the inputs' next nonces, and could double-send if the original landed.
+    /// When the only node the transition was sent to refused it, the result
+    /// carries that refusal in `consensus_code` and comes back without the
+    /// result wait.
     ErrorShieldedSpendUnconfirmed = 18,
     /// Maps `PlatformWalletError::ShieldedNoRecordedAnchor`. The wallet could
     /// not build the spend against any Platform-recorded anchor yet: its local
@@ -660,6 +667,10 @@ pub enum PlatformWalletFFIResultCode {
     /// earlier debit before starting another shield from this identity.
     /// Distinct from `ErrorShieldedSpendUnconfirmed`, which describes the
     /// outcome of the request that was submitted.
+    ///
+    /// For a shield of credits that earlier debit is one an older build sent:
+    /// this build's are pending operations, and one of them that is not
+    /// resolved refuses the next with [`Self::ErrorPendingOperationInProgress`].
     ErrorShieldedIdentityDebitPending = 55,
 
     /// A durable shielded recovery record is malformed or invalid.
@@ -1174,8 +1185,9 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::PendingOperationNotAbandoned`:
     /// `platform_wallet_manager_abandon_pending_operation` changed nothing,
     /// because the wallet holds no such open operation, the operation is
-    /// not one that can be given up on, or the possible execution was not
-    /// acknowledged.
+    /// not one that can be given up on, the possible execution was not
+    /// acknowledged, or the wallet could not write what giving up leaves in
+    /// its state (it is busy, or its shielded keys are not bound).
     ErrorPendingOperationNotAbandoned = 104,
 
     /// Maps `PlatformWalletError::NewIdentityClassicalDashPayKeys`: a new
@@ -7201,7 +7213,7 @@ mod payment_delivery_tests {
                     | PlatformWalletFFIResultCode::ErrorUnknown
             ) {
                 let mut spent =
-                    map_spend_result(Err(refused(index).0), "shielded shield from identity");
+                    map_spend_result(Err(refused(index).0), "shielded deposit from identity");
                 assert_eq!(spent.code, code, "{rendered}");
                 assert_eq!(
                     spent.payment_delivery,

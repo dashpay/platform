@@ -68,8 +68,7 @@ fn consensus_metadata_rejection() -> dash_sdk::Error {
 }
 
 #[test]
-fn should_read_a_consensus_rejection_as_a_refusal_and_never_as_a_failed_spend() {
-    assert!(broadcast_was_refused(&consensus_metadata_rejection()));
+fn should_never_read_a_consensus_rejection_as_a_failed_spend() {
     let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection(), None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
@@ -80,36 +79,6 @@ fn grpc_err(code: dash_sdk::dapi_grpc::tonic::Code) -> dash_sdk::Error {
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
         dash_sdk::dapi_grpc::tonic::Status::new(code, "boom"),
     )))
-}
-
-#[test]
-fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
-    assert!(broadcast_was_refused(&grpc_err(Code::Unavailable)));
-    assert!(broadcast_was_refused(&grpc_err(Code::ResourceExhausted)));
-    assert!(broadcast_was_refused(&grpc_err(Code::InvalidArgument)));
-}
-
-#[test]
-fn broadcast_no_response_shapes_are_inconclusive() {
-    assert!(!broadcast_was_refused(&grpc_err(Code::DeadlineExceeded)));
-    assert!(!broadcast_was_refused(&grpc_err(Code::Internal)));
-    assert!(!broadcast_was_refused(&dash_sdk::Error::TimeoutReached(
-        std::time::Duration::from_secs(30),
-        "broadcast".to_string(),
-    )));
-    assert!(!broadcast_was_refused(&dash_sdk::Error::Generic(
-        "transport error: connection reset".to_string()
-    )));
-    assert!(!broadcast_was_refused(
-        &dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(grpc_err(Code::DeadlineExceeded)))
-    ));
-}
-
-#[test]
-fn broadcast_already_exists_is_in_flight() {
-    assert!(!broadcast_was_refused(&dash_sdk::Error::AlreadyExists(
-        "state transition already in mempool".to_string()
-    )));
 }
 
 #[test]

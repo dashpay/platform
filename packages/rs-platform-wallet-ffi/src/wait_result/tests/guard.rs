@@ -536,7 +536,7 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     );
     assert_eq!(
         through_the_helper.len(),
-        128,
+        136,
         "the pairs on the helper: {through_the_helper:?}"
     );
 }

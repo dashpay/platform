@@ -596,45 +596,15 @@ fn should_hand_out_a_step_for_each_batch_of_a_seed_pool_run() {
 /// `kept_...`. So no export has a success tail of its own that the tests above do not reach.
 #[test]
 fn should_keep_the_evidence_of_a_shielded_write_only_in_a_shared_success_exit() {
-    const KEEP: &str = "keep(evidence";
-    let mut exits = std::collections::BTreeSet::new();
-    for file in [
+    let exits = super::success_exits::shared_success_exits(&[
         "shielded_send.rs",
         "shielded_tip.rs",
         "shielded_token_deposit.rs",
         "shielded_token_identity_spend.rs",
         "shielded_wallet_drain.rs",
-    ] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join(file);
-        let source = std::fs::read_to_string(&path)
-            .expect("a source file is readable")
-            .replace("\r\n", "\n");
-        let exports = source.split("#[cfg(test)]").next().unwrap_or_default();
-        let mut searched = 0;
-        while let Some(at) = exports[searched..].find(KEEP) {
-            let at = searched + at;
-            searched = at + KEEP.len();
-            let function = exports[..at]
-                .rmatch_indices("fn ")
-                .map(|(start, _)| &exports[start + 3..])
-                .find_map(|rest| {
-                    let name = rest.split(['(', '<']).next()?;
-                    name.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        .then_some(name)
-                })
-                .expect("a function holds the call");
-            assert!(
-                function.starts_with("kept_"),
-                "{file}: {function} keeps the evidence of a write outside a shared success exit"
-            );
-            exits.insert(function.to_string());
-        }
-    }
+    ]);
     assert_eq!(
-        exits.into_iter().collect::<Vec<_>>(),
+        exits,
         [
             "kept_asset_lock_funding_result",
             "kept_identity_create_result",

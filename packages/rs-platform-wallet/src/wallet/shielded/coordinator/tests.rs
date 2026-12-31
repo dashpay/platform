@@ -8,8 +8,9 @@ use crate::wallet::shielded::{
     dispatch::tests::RecordingHook,
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
-        record_charged_fee, record_pending_private_document_create, record_pending_token_purchase,
-        settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+        record_activity_status_by_id, record_charged_fee, record_pending_private_document_create,
+        record_pending_token_purchase, settle_affected_state_spend, shielded_actions,
+        PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
     store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote, TipStage},
@@ -3424,6 +3425,36 @@ async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A scan that confirmed a row while the host is still being given its older status would have its
+/// own row overwritten there: it cannot write before the host has the older one.
+#[tokio::test]
+async fn should_give_the_host_an_outcome_before_a_scan_can_confirm_the_row() {
+    let id = SubwalletId::new([0x11; 32], 0);
+    let recorder = Arc::new(RecordingPersistence::default());
+    let persister = WalletPersister::new(id.wallet_id, recorder.clone());
+    let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    let pending = fixtures::outgoing([0xF1; 32], ShieldedActivityKind::Shield, 1_000);
+    store.write().await.save_activity(id, &pending).unwrap();
+    let a_scan_can_write = Arc::new(std::sync::Mutex::new(None));
+    *recorder.1.lock().unwrap() = Some(Box::new({
+        let (store, a_scan_can_write) = (Arc::clone(&store), Arc::clone(&a_scan_can_write));
+        move || *a_scan_can_write.lock().unwrap() = Some(store.try_write().is_ok())
+    }));
+
+    record_activity_status_by_id(
+        &store,
+        Some(&persister),
+        id.wallet_id,
+        id,
+        &pending.id,
+        ShieldedActivityStatus::Unknown,
+    )
+    .await;
+
+    assert_eq!(*a_scan_can_write.lock().unwrap(), Some(false));
+    assert!(store.try_write().is_ok());
 }
 
 #[tokio::test]

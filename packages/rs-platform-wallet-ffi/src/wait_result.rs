@@ -94,6 +94,12 @@
 //! with a proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`,
 //! and only where the request it returns is the one that read found.
 //!
+//! A DashPay write paid from the shielded pool that paid for nothing, because its request or
+//! its reply was sent before (a private contact request, a request through a key exchange, and
+//! the accepts of either), is told the same way. Where a proved read of this call returned the
+//! very request it hands out, a public one, the step is `dashpay_contact_request` with
+//! `earlier_result_adopted`; where the wallet only tracked it, the evidence is `{"steps": []}`.
+//!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!
 //! # A panic
@@ -124,11 +130,15 @@
 //!   lock ([`WritePanic::funding`]). The wallet drain keeps a guard of its own inside its
 //!   body as well, with the same report, so that its outcome is written after a caught panic;
 //! - a DashPay profile write, which also keeps the code its own guard gave;
-//! - a claim of an invitation.
+//! - a claim of an invitation;
+//! - a DashPay write paid from the shielded pool (a private contact request, a request through
+//!   a key exchange, their accepts, a key exchange and a private document entry), which reports
+//!   as the shielded writes do. An accept that replies in kind does so too where the build has
+//!   shielded support, and as the public accept where it has none.
 //!
-//! The panic is named for the plain form, or, for a Platform address write, a shielded one and
-//! a DashPay profile write, for the operation it has always reported under. A constant holds
-//! the name for those and for every DashPay write.
+//! The panic is named for the plain form, or, for a Platform address write, a shielded one, a
+//! DashPay profile write and a DashPay write paid from the shielded pool, for the operation it
+//! has always reported under. A constant holds the name for those and for every DashPay write.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in

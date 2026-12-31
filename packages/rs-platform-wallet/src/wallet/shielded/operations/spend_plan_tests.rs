@@ -1891,7 +1891,7 @@ async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_
         PlatformVersion::latest().protocol_version,
     )
     .await;
-    let error = private_document_create_from_pool_with_metadata(
+    let error = private_document_create_from_pool_waited(
         &case.sdk,
         &case.store,
         None,

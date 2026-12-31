@@ -1653,19 +1653,26 @@ mod paid {
         reference
     }
 
+    /// [`paying_for`] as an export runs it: under the guard both of its forms share.
+    fn paying_for_under_the_guard(
+        call: impl FnOnce(&Cell<bool>) -> PlatformWalletFFIResult,
+    ) -> PlatformWalletFFIResult {
+        unsafe { guarded_write("test", spend_panic(), ptr::null_mut(), |_| paying_for(call)) }
+    }
+
     /// Only a failure before the wallet is asked to pay is the boundary's to call not sent. After
     /// that the class is the wallet's, and a panic is never read as a refusal.
     #[test]
     fn should_call_a_failure_not_sent_only_before_the_wallet_is_asked_to_pay() {
         let failure =
             || PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorWalletOperation, "");
-        let before = paying_for("test", |_| failure());
+        let before = paying_for_under_the_guard(|_| failure());
         assert_eq!(
             before.payment_delivery,
             PlatformWalletFFIPaymentDelivery::NotSent
         );
 
-        let after = paying_for("test", |asked_to_pay| {
+        let after = paying_for_under_the_guard(|asked_to_pay| {
             asked_to_pay.set(true);
             failure()
         });
@@ -1674,7 +1681,7 @@ mod paid {
             PlatformWalletFFIPaymentDelivery::Unknown
         );
 
-        let paid_and_pending = paying_for("test", |asked_to_pay| {
+        let paid_and_pending = paying_for_under_the_guard(|asked_to_pay| {
             asked_to_pay.set(true);
             map_spend_result(
                 Err(PlatformWalletError::PaymentAlreadyDispatched {
@@ -1694,7 +1701,7 @@ mod paid {
             )
         );
 
-        let panicked = paying_for("test", |_| panic!("the proof panicked"));
+        let panicked = paying_for_under_the_guard(|_| panic!("the proof panicked"));
         assert_eq!(
             (panicked.code, panicked.payment_delivery),
             (
@@ -1704,7 +1711,7 @@ mod paid {
         );
         assert!(!panicked.retryable);
 
-        let done = paying_for("test", |_| PlatformWalletFFIResult::ok());
+        let done = paying_for_under_the_guard(|_| PlatformWalletFFIResult::ok());
         assert_eq!(
             done.payment_delivery,
             PlatformWalletFFIPaymentDelivery::None

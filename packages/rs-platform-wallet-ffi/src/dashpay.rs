@@ -476,6 +476,24 @@ pub(crate) unsafe fn kept_contact_request(
     PlatformWalletFFIResult::ok()
 }
 
+/// The end every form of an accept with a reply of DashPay's older types shares, once the wallet
+/// answered. An accept that succeeded keeps the evidence of its reply's wait first, where it is
+/// wanted, and then hands out the contact ([`hand_out_accepted_contact`]). One that failed hands
+/// out nothing and keeps no evidence: the error is the caller's to report.
+///
+/// # Safety
+/// The out pointers must be valid and writable.
+pub(crate) unsafe fn kept_accepted_contact(
+    evidence: &mut WaitEvidence,
+    accepted: Written<AcceptedContactRequest>,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+) -> PlatformWalletFFIResult {
+    let accepted = keep(evidence, accepted);
+    unsafe { hand_out_accepted_contact(accepted, out_established_handle, out_missing_address) };
+    PlatformWalletFFIResult::ok()
+}
+
 /// Hands an accept with a reply of DashPay's older types to the host: the contact as a handle, and
 /// why the reply that was sent carries no shielded address.
 ///
@@ -1157,9 +1175,15 @@ unsafe fn accept_contact_request(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let accepted = keep(evidence, unwrap_result_or_return!(result));
-    unsafe { hand_out_accepted_contact(accepted, out_established_handle, out_missing_address) };
-    PlatformWalletFFIResult::ok()
+    let accepted = unwrap_result_or_return!(result);
+    unsafe {
+        kept_accepted_contact(
+            evidence,
+            accepted,
+            out_established_handle,
+            out_missing_address,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------

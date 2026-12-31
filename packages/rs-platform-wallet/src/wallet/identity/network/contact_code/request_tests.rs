@@ -120,7 +120,8 @@ async fn should_prove_a_request_only_with_a_key_for_one_through_a_key_exchange()
                 land(&chain, targets, started)
             })
             .await
-            .expect("sent");
+            .expect("sent")
+            .value;
 
         let again = sender.send(&chain, &bob, First, nothing_paid).await;
         let again = again.expect("already sent");
