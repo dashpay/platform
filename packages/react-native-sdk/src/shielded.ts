@@ -701,14 +701,16 @@ export function shieldedIdentityCreateFromPool(
  * reason as it comes.
  *
  * A rejection with `delivery: 'maybeSent'` is one of two things, told apart
- * by its wallet `code`, and neither is to be sent again. An unconfirmed
- * create (wallet code 17 or 18) may still execute:
- * show the identity as pending; its note stays reserved until a shielded
- * sync settles it. A create whose inputs are consumed (code 91) can never
- * execute: proved reads showed every note it spends already spent and the
- * identity absent, so do not show an identity as pending for it. It stays
- * `maybeSent` because the notes may have been used; they stay reserved until
- * a shielded sync sees them spent.
+ * by its wallet `code`, and neither is to be sent again. A create whose
+ * inputs are consumed (code 91) can never execute: proved reads showed every
+ * note it spends already spent and the identity absent, so do not show an
+ * identity as pending for it. It stays `maybeSent` because the notes may
+ * have been used; they stay reserved until a shielded sync sees them spent.
+ * Any other one is an unconfirmed create, which may still execute: show the
+ * identity as pending; its note stays reserved until a shielded sync settles
+ * it. Rust reports an unconfirmed create as wallet code 17; code 18, which
+ * the other shielded spends use, reaches this call only for a panic in the
+ * native call on Android.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
