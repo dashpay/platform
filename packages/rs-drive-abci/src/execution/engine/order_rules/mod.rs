@@ -608,6 +608,17 @@ pub(crate) mod tests {
         bill.owed[0].asked
     }
 
+    /// What `check_tx` asks for, and what it takes to pay for sure, of each who may have to pay for a
+    /// valid transaction: the signer, a budgeted key of it, and its sponsors.
+    pub(crate) fn owed<C: CoreRPCLike>(
+        platform: &Platform<C>,
+        transaction: &[u8],
+    ) -> Vec<(Credits, Credits)> {
+        assert_eq!(check(platform, transaction, false).0, 0);
+        let bill = platform.bills.get(&hash_single(transaction)).unwrap();
+        bill.owed.iter().map(|one| (one.asked, one.needs)).collect()
+    }
+
     /// Checks transactions. Those that are not valid count as such that somebody pays for: this is
     /// for tests that look at something else.
     fn learn<'a, C: CoreRPCLike>(

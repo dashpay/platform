@@ -1,6 +1,8 @@
 //! Orders with batches of several items, of which all are done or none.
 
 use super::*;
+use crate::execution::engine::order_rules::tests::owed;
+use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
 use dpp::consensus::basic::state_transition::{
     StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
 };
@@ -9,7 +11,9 @@ use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
 use dpp::data_contract::config::fee_shares::{
     ContractFeeShareAllocation, ContractFeeShareOffer, ContractFeeShares,
 };
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::document::DocumentV0Getters;
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
 use dpp::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
 use dpp::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
@@ -18,6 +22,7 @@ use dpp::state_transition::batch_transition::share_purchase_transition::SharePur
 use dpp::state_transition::batch_transition::share_set_price_transition::v0::ShareSetPriceTransitionV0;
 use dpp::state_transition::batch_transition::share_set_price_transition::ShareSetPriceTransition;
 use dpp::ProtocolError;
+use drive::drive::system::block_schedule::{BlockRulesV0, BlockSchedule, BlockScheduleV0};
 use drive::drive::RootTree;
 use drive::util::batch::drive_op_batch::ContractFeePotOperationType;
 use drive::util::batch::DriveOperation;
@@ -663,6 +668,162 @@ async fn should_need_all_that_a_buyer_of_shares_agreed_to_pay() {
     assert_eq!(standing(&p, &dearer), Standing::Funded);
     assert_eq!(order_and_run(&p, &[purchase.clone()], 0), (1, 0));
     assert_eq!(order_and_run(&p, &[dearer, purchase], 0), (2, 1));
+}
+
+/// Posts whose rarity the next block draws, or that may name one.
+fn posts_with_a_rarity(p: &Platform, is_drawn: bool) -> DataContract {
+    let mut rarity = json!({ "type": "integer", "minimum": 1, "maximum": 100, "position": 1 });
+    if is_drawn {
+        rarity["generatedFrom"] = json!({ "function": "sys.random.uniform", "params": [] });
+    }
+    let id = Identifier::from([5 + u8::from(is_drawn); 32]);
+    let content = json!({
+        "$formatVersion": "1", "id": id, "ownerId": id, "version": 1,
+        "documentSchemas": { "post": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "maxLength": 9, "position": 0 },
+                "rarity": rarity,
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+        } },
+    });
+    let contract = DataContract::from_json(content, true, PlatformVersion::latest()).unwrap();
+    let post = contract.document_type_for_name("post").unwrap();
+    assert_eq!(post.random_draw_work() > 0, is_drawn);
+    p.drive
+        .insert_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+    contract
+}
+
+/// Somebody whose key may pay so much.
+fn with_a_budget(p: &Platform, seed: u64, credits: Credits, budget: Credits) -> Sender {
+    let (mut identity, signer, key) = setup_identity_without_adding_it(seed, credits);
+    identity.add_public_key(key.clone().with_limits(Some(budget), None));
+    let block = BlockInfo::default();
+    p.drive
+        .add_new_identity(
+            identity.clone(),
+            false,
+            &block,
+            true,
+            None,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+    Sender {
+        identity,
+        signer,
+        critical_key: key.clone(),
+        transfer_key: key,
+    }
+}
+
+/// A batch pays a fixed price for the seed of each draw. Whoever signs it needs that once for each, however
+/// much it adds to be first, and so does its key.
+#[tokio::test]
+async fn should_need_the_price_of_each_seed_once() {
+    let mut p = platform_with_lock();
+    // The next blocks belong to the same term, or nothing could be drawn.
+    let rules = [1; 4].map(|term| BlockRulesV0 {
+        term,
+        ..Default::default()
+    });
+    let schedule = BlockSchedule::V0(BlockScheduleV0 {
+        block_times_ms: vec![0],
+        rules,
+        term_since_ms: 0,
+    });
+    p.drive
+        .store_block_schedule(&schedule, None, PlatformVersion::latest())
+        .unwrap();
+    let [plain, drawn] = [false, true].map(|is_drawn| posts_with_a_rarity(&p, is_drawn));
+    let seed_price = PlatformVersion::latest().fee_version.random_draw.seed_price;
+    let funds = dash_to_credits!(5.0);
+    let rich = with_a_budget(&p, 45, funds, funds);
+    let mut seed = 60;
+    for count in [1, 2] {
+        let price = count * seed_price;
+        let names: Vec<_> = (0..count).map(|name| format!("n{name}")).collect();
+        for increase in [0, 100] {
+            let batch = async |contract: &DataContract, who: &Sender| {
+                let items = post_items(contract, who, &names, 1).await;
+                signed_with(who, items, increase).await
+            };
+            let without = owed(&p, &batch(&plain, &rich).await);
+            let with = owed(&p, &batch(&drawn, &rich).await);
+            assert_eq!(
+                (without.len(), with.len()),
+                (2, 2),
+                "the signer and its key"
+            );
+            for (without, with) in without.iter().zip(&with) {
+                // The rest is the work of the draw.
+                let is_price = |more| (price..price + seed_price / 10).contains(&more);
+                assert!(is_price(with.0 - without.0), "{without:?} {with:?}");
+                assert!(is_price(with.1 - without.1), "{without:?} {with:?}");
+            }
+
+            let [(least, enough), (least_budget, enough_budget)] = with[..] else {
+                panic!("the signer and its key");
+            };
+            let cases = [
+                ((enough, funds), Some(Standing::Funded)),
+                ((enough - 1, funds), Some(Standing::Doubtful)),
+                ((least - 1, funds), None),
+                ((enough - price, funds), None),
+                ((funds, enough_budget), Some(Standing::Funded)),
+                ((funds, least_budget - 1), None),
+                ((funds, enough_budget - price), None),
+            ];
+            for ((balance, budget), expected) in cases {
+                seed += 15;
+                let who = with_a_budget(&p, seed, balance, budget);
+                let one = batch(&drawn, &who).await;
+                match expected {
+                    Some(expected) => {
+                        assert_eq!(standing(&p, &one), expected, "{balance} {budget}")
+                    }
+                    None => assert_ne!(check_transaction(&p, &one, false).0, 0, "{balance}"),
+                }
+            }
+        }
+        // The balance covers one batch and not both.
+        let who = sender(&mut p, 1_000 + 15 * count, 0);
+        let both = async |who: &Sender| {
+            let mut both = Vec::new();
+            for first in [1, 1 + count as u8] {
+                let items = post_items(&drawn, who, &names, first).await;
+                both.push(signed(who, items).await);
+            }
+            both
+        };
+        let enough = cost(&p, &both(&rich).await[0]);
+        let add = |amount| {
+            let (id, block) = (who.identity.id().to_buffer(), BlockInfo::default());
+            let added = p.drive.add_to_identity_balance(
+                id,
+                amount,
+                &block,
+                true,
+                None,
+                PlatformVersion::latest(),
+            );
+            added.unwrap();
+        };
+        add(enough);
+        assert_eq!(picks(&p, &both(&who).await, &[], &[]), [true, false]);
+        add(enough);
+        assert_eq!(picks(&p, &both(&who).await, &[], &[]), [true, true]);
+    }
 }
 
 /// Batches that fail cost the others no more than a part of the order.

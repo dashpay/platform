@@ -6,6 +6,11 @@ use crate::execution::validation::state_transition::processor::v1::tests::{
 use dpp::balances::credits::SignedCredits;
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use dpp::data_contract::document_type::DocumentType;
+use dpp::identity::SecurityLevel;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::tokens::calculate_token_id;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy::ContractOwner;
 use dpp::util::hash::hash_single;
@@ -548,4 +553,101 @@ async fn should_put_a_sponsor_last_that_may_have_paid_already() {
     assert_eq!(choose(&game, 1, &offered, &[&open[0]]), [1]);
     assert_eq!(tests::check(&game.platform, &open[0], false), (0, 0));
     assert_eq!(choose(&game, 1, &offered, &[&open[0]]), [0]);
+}
+
+/// A sponsor needs the price of the seed of each card that it pays for once, too.
+#[tokio::test]
+async fn should_need_the_price_of_each_seed_that_a_sponsor_pays_for_once() {
+    let version = PlatformVersion::latest();
+    let seed_price = version.fee_version.random_draw.seed_price;
+    let mut owed = Vec::new();
+    for is_drawn in [false, true] {
+        let customize = |contract: &mut DataContract| add_a_rarity(contract, is_drawn);
+        let game = Sponsorship::build_customized(
+            version,
+            ContractOwner,
+            false,
+            RICH,
+            RICH,
+            15,
+            None,
+            customize,
+        );
+        let mut game = game;
+        let user = player(&mut game, 100, RICH);
+        let cards = cards(&game, &user, 0, 2, ContractOwner).await;
+        let items = cards.iter().flat_map(|card| {
+            let StateTransition::Batch(batch) = tests::decoded(card) else {
+                panic!("a card is a batch");
+            };
+            let items = batch
+                .transitions_iter()
+                .map(|item| item.to_owned_transition());
+            items.collect::<Vec<_>>()
+        });
+        let mut both = StateTransition::from(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: user.identity.id(),
+            transitions: items.collect(),
+            ..Default::default()
+        }));
+        let level: Option<fn(_, _) -> _> = Some(|_, _| Ok(SecurityLevel::HIGH));
+        both.sign_external(&user.critical_key, &user.signer, level)
+            .await
+            .unwrap();
+        let both = both.serialize_to_bytes().unwrap();
+        owed.push([&cards[0], &both].map(|one| tests::owed(&game.platform, one)));
+    }
+    let [without, with] = &owed[..] else {
+        panic!("two games");
+    };
+    for (count, (without, with)) in (1..).zip(without.iter().zip(with)) {
+        assert_eq!(
+            (without.len(), with.len()),
+            (2, 2),
+            "the signer and the sponsor"
+        );
+        let price = count * seed_price;
+        let is_price = |more| (price..price + seed_price / 10).contains(&more);
+        let (without, with) = (without[1], with[1]);
+        assert!(is_price(with.0 - without.0), "{without:?} {with:?}");
+        assert!(is_price(with.1 - without.1), "{without:?} {with:?}");
+    }
+}
+
+/// Gives the cards a rarity, which the next block draws or the user may name.
+fn add_a_rarity(contract: &mut DataContract, is_drawn: bool) {
+    let (id, config, tokens) = (
+        contract.id(),
+        contract.config().clone(),
+        contract.tokens().clone(),
+    );
+    let card = contract.document_types_mut().get_mut("card").unwrap();
+    let mut schema = card.schema().clone();
+    let position = schema["properties"].as_map().unwrap().len() as u32;
+    let mut rarity =
+        platform_value!({ "type": "integer", "minimum": 1, "maximum": 100, "position": position });
+    if is_drawn {
+        let function = platform_value!({ "function": "sys.random.uniform", "params": [] });
+        rarity
+            .insert("generatedFrom".to_string(), function)
+            .unwrap();
+    }
+    schema["properties"]
+        .insert("rarity".to_string(), rarity)
+        .unwrap();
+    let parsed = DocumentType::try_from_schema(
+        id,
+        1,
+        config.version(),
+        "card",
+        schema,
+        None,
+        &tokens,
+        &config,
+        true,
+        &mut vec![],
+        PlatformVersion::latest(),
+    );
+    *card = parsed.unwrap();
+    assert_eq!(card.random_draw_work() > 0, is_drawn);
 }
