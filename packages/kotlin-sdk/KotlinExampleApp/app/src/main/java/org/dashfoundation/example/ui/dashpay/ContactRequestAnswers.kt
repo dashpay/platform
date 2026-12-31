@@ -90,7 +90,7 @@ internal sealed interface ContactStanding {
      * read everything yet: each of them reads the requests first and is refused where
      * something is left that matters, and the older kinds do not need every read.
      */
-    val offersSubmission: Boolean 
+    val offersSubmission: Boolean
         get() = this is Settled || this == NotReadYet || this == NothingPublicOnItsWay
 
     /** Whether another request may follow the latest one. */
