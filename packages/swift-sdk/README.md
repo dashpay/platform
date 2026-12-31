@@ -153,9 +153,10 @@ proof holds the wait of that submission. A shielded write has one step too:
 `shield` (to the wallet or to a recipient), `shieldFromIdentity`,
 `shieldedTransfer` (a tip included), `unshield`, `shieldedWithdrawal`,
 `identityCreateFromShieldedPool` or `identityTopUpFromShieldedPool`. Each holds
-what its wait established, except that a shield (from Platform addresses or
-from an identity) and an identity create from the pool can carry a reason a
-later read gave, as listed below.
+what its wait established, except that a shield (`shield` and
+`shieldFromIdentity`) and an identity create from the pool can succeed though
+the wait returned nothing. The step then carries a reason a later read gave
+instead of a wait, as the table below lists for each write.
 
 A token pool write has one step too (`tokenPurchaseFromShieldedPool`,
 `tokenShieldedTransferWithShieldedFee`, `tokenUnshieldWithShieldedFee`,
@@ -296,8 +297,8 @@ for a twin as for the plain call: read the error's payment class
 is `.notSent` and `isRetryable` is true. Under `.maybeSent` the payment may
 execute or already has; under `.lockHeld` it goes on only by resuming that
 asset lock; an unclassified error (`payment == nil`) is not proven safe to
-retry. A credit transfer, a withdrawal or a shield from an identity whose
-outcome is not known stays a pending operation
+retry. A credit transfer, a withdrawal or a shield (from an identity or from
+Platform addresses) whose outcome is not known stays a pending operation
 (`PlatformWalletManager.pendingOperations(walletId:)`): resolve it before
 sending another. A shielded write whose wait failed throws
 `.shieldedSpendUnconfirmed` (an identity create from the pool

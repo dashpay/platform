@@ -56,15 +56,14 @@ extension PlatformWalletManager {
     /// P2PQKH address of the account holds proven credits, this behaves like
     /// [`shieldedShield`]: Rust does not ask `storage` for the mnemonic.
     ///
-    /// Throws what [`shieldedShield`] throws, `.shieldedSpendUnconfirmed`
-    /// included (do NOT retry). With nothing sent it also throws
+    /// It is a pending operation as [`shieldedShield`] is, and throws what that
+    /// one throws, `.shieldedSpendUnconfirmed` included (do NOT shield again).
+    /// Rust notes the call before it asks for the mnemonic, so a shield of the
+    /// same account that executes meanwhile refuses this one with
+    /// `.earlierOperationExecuted`. With nothing sent it also throws
     /// `.walletOperation` when the mnemonic cannot be read or is not this
     /// wallet's, and `.shieldedInsufficientBalance` for an amount above the
     /// preflight's maximum (a shortfall of the payment account, not of notes).
-    ///
-    /// The balances of the addresses spent from are not written back by the
-    /// shield: run a Platform address sync, or `refreshP2pqkhAddresses(_:)`
-    /// for the P2PQKH ones, before the next preflight.
     ///
     /// Admitted until its result is delivered, as [`shieldedShield`] is.
     ///
@@ -96,15 +95,13 @@ extension PlatformWalletManager {
     /// with the evidence of its wait (``WalletWriteEvidence``), or why the
     /// call handed out none (``WalletWriteEvidenceError``): returning at all
     /// means the shield succeeded. Refuses, fails and succeeds exactly as
-    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
-    /// which it must not be sent again.
+    /// the plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
     /// Its one step, ``WalletWriteStep/shield``, holds what the wait
-    /// established. A shield from Platform addresses is a pending operation,
-    /// and it succeeds once it is proved executed, by its wait or by proved
-    /// reads. Where the wait returned no verified result and proved reads
-    /// then showed the shield executed, the step carries no wait and one of
-    /// two reasons, by what those reads showed:
+    /// established. Where the wait returned no verified result and proved
+    /// reads then showed the shield executed, the step carries no wait and
+    /// one of two reasons, by what those reads showed:
     /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
     /// holds this call's own transition with result code 0, and
     /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonces it
@@ -196,15 +193,13 @@ extension PlatformWalletManager {
     /// with the evidence of its wait (``WalletWriteEvidence``), or why the
     /// call handed out none (``WalletWriteEvidenceError``): returning at all
     /// means the shield succeeded. Refuses, fails and succeeds exactly as
-    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
-    /// which it must not be sent again.
+    /// the plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
     /// Its one step, ``WalletWriteStep/shield``, holds what the wait
-    /// established. A shield from Platform addresses is a pending operation,
-    /// and it succeeds once it is proved executed, by its wait or by proved
-    /// reads. Where the wait returned no verified result and proved reads
-    /// then showed the shield executed, the step carries no wait and one of
-    /// two reasons, by what those reads showed:
+    /// established. Where the wait returned no verified result and proved
+    /// reads then showed the shield executed, the step carries no wait and
+    /// one of two reasons, by what those reads showed:
     /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
     /// holds this call's own transition with result code 0, and
     /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonces it
