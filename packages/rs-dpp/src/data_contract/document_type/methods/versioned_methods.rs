@@ -1030,6 +1030,28 @@ pub trait DocumentTypeV0MethodsVersioned:
     where
         Self: DocumentTypeV2Getters,
     {
+        self.first_broken_property_constraint(
+            self.property_constraints_judging_a_write(data, system),
+            data,
+            system
+                .stored_properties_given()
+                .then_some(&|| system.judged_data(data)),
+            system,
+        )
+    }
+
+    /// The rules of `propertyConstraints` a write of a document whose properties are `data`
+    /// is judged against with `system`, in name order: what
+    /// [`Self::validate_property_constraints_v0`] judges and
+    /// [`Self::property_constraint_list_reads_v0`] counts.
+    fn property_constraints_judging_a_write<'a>(
+        &'a self,
+        data: &Value,
+        system: &'a DocumentSystemValues,
+    ) -> impl Iterator<Item = (&'a String, &'a PropertyConstraint)> + 'a
+    where
+        Self: DocumentTypeV2Getters,
+    {
         // A client does not know a property generated from state that the data leaves out,
         // as the transition builders leave every one out: a rule reading one is not judged.
         // Consensus generates them before it judges the write.
@@ -1040,10 +1062,9 @@ pub trait DocumentTypeV0MethodsVersioned:
         };
         // A rule reading a referenced document waits for the values, and no
         // total of it is read before
-        let rules = self
-            .property_constraints()
+        self.property_constraints()
             .iter()
-            .filter(|(_, constraint)| {
+            .filter(move |(_, constraint)| {
                 constraint.is_judged_with(system)
                     && system
                         .changed_fields
@@ -1052,15 +1073,74 @@ pub trait DocumentTypeV0MethodsVersioned:
                     && !unknown
                         .iter()
                         .any(|(path, _)| constraint.reads_property_at(path))
-            });
-        self.first_broken_property_constraint(
-            rules,
-            data,
+            })
+    }
+
+    /// `property_constraint_list_reads` version 0: the list elements the rules
+    /// [`Self::validate_property_constraints_v0`] judges may look through
+    /// ([`list_reads_of`]), a rule reading the stored version's properties counted with them
+    /// under `$old` as it is judged with them. The data is copied only when a rule of the
+    /// type holds a `contains`.
+    fn property_constraint_list_reads_v0(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        most_in_a_list: u64,
+    ) -> u64
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        if !self
+            .property_constraints()
+            .values()
+            .any(PropertyConstraint::looks_through_a_list)
+        {
+            return 0;
+        }
+        let data = Value::from(data.clone());
+        list_reads_of(
+            self.property_constraints_judging_a_write(&data, system),
+            &data,
             system
                 .stored_properties_given()
-                .then_some(&|| system.judged_data(data)),
-            system,
+                .then_some(&|| system.judged_data(&data)),
+            most_in_a_list,
         )
+    }
+
+    /// `referencing_property_constraint_list_reads` version 0: the list elements the rules
+    /// [`Self::validate_referencing_property_constraints_v0`] judges may look through, in the
+    /// document's own lists, the stored version's and those of the documents its references
+    /// point at, `referenced`. The data is copied only when such a rule holds a `contains`.
+    fn referencing_property_constraint_list_reads_v0(
+        &self,
+        data: &BTreeMap<String, Value>,
+        referenced: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        most_in_a_list: u64,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        let mut rules = self
+            .property_constraints()
+            .iter()
+            .filter(|(_, constraint)| {
+                constraint.reads_referenced() && constraint.looks_through_a_list()
+            })
+            .peekable();
+        if rules.peek().is_none() {
+            return Ok(0);
+        }
+        let data = data_with_referenced_documents(data, referenced.clone())?;
+        Ok(list_reads_of(
+            rules,
+            &data,
+            system
+                .stored_properties_given()
+                .then_some(&|| system.judged_data(&data)),
+            most_in_a_list,
+        ))
     }
 
     /// `validate_referencing_property_constraints` version 0: every rule of the document
@@ -1133,6 +1213,16 @@ pub trait DocumentTypeV0MethodsVersioned:
         Ok(SimpleConsensusValidationResult::default())
     }
 
+    /// `delete_constraint_list_reads` version 0: the list elements the rules
+    /// [`Self::validate_delete_constraints_v0`] judges, every one of `deleteConstraints`, may
+    /// look through in the stored document's `data`.
+    fn delete_constraint_list_reads_v0(&self, data: &Value, most_in_a_list: u64) -> u64
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        list_reads_of(self.delete_constraints(), data, None, most_in_a_list)
+    }
+
     /// An error when consensus judges the write and `system` lacks a total the rule `name`
     /// reads, what it reads of the stored version, or the actor it reads, which would
     /// otherwise leave the rule unjudged.
@@ -1187,11 +1277,7 @@ pub trait DocumentTypeV0MethodsVersioned:
         Self: DocumentTypeV2Getters,
     {
         let mut changed_rules = self
-            .property_constraints()
-            .iter()
-            .filter(|(_, constraint)| {
-                constraint.reads_change(change) && constraint.is_judged_with(system)
-            })
+            .property_constraints_a_change_can_break(system, change)
             .peekable();
         if changed_rules.peek().is_none() {
             return Ok(SimpleConsensusValidationResult::default());
@@ -1202,6 +1288,54 @@ pub trait DocumentTypeV0MethodsVersioned:
             &data,
             Some(&|| Cow::Owned(data_with_stored_properties(data.clone(), data.clone()))),
             system,
+        )
+    }
+
+    /// The rules of `propertyConstraints` `change` can break that are judged with `system`,
+    /// in name order: what [`Self::validate_property_constraints_for_system_change_v0`]
+    /// judges and [`Self::property_constraint_list_reads_for_system_change_v0`] counts.
+    fn property_constraints_a_change_can_break<'a>(
+        &'a self,
+        system: &'a DocumentSystemValues,
+        change: SystemChange,
+    ) -> impl Iterator<Item = (&'a String, &'a PropertyConstraint)> + 'a
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        self.property_constraints()
+            .iter()
+            .filter(move |(_, constraint)| {
+                constraint.reads_change(change) && constraint.is_judged_with(system)
+            })
+    }
+
+    /// `property_constraint_list_reads_for_system_change` version 0: the list elements the
+    /// rules [`Self::validate_property_constraints_for_system_change_v0`] judges may look
+    /// through. The change writes no property, so a list read through `$old.` is the
+    /// document's own. The data is copied only when such a rule holds a `contains`.
+    fn property_constraint_list_reads_for_system_change_v0(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        change: SystemChange,
+        most_in_a_list: u64,
+    ) -> u64
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        let mut rules = self
+            .property_constraints_a_change_can_break(system, change)
+            .filter(|(_, constraint)| constraint.looks_through_a_list())
+            .peekable();
+        if rules.peek().is_none() {
+            return 0;
+        }
+        let data = Value::from(data.clone());
+        list_reads_of(
+            rules,
+            &data,
+            Some(&|| Cow::Owned(data_with_stored_properties(data.clone(), data.clone()))),
+            most_in_a_list,
         )
     }
 
@@ -1258,6 +1392,36 @@ impl DocumentTypeV0MethodsVersioned for DocumentTypeV2 {}
 impl DocumentTypeV0MethodsVersioned for DocumentType {}
 
 impl DocumentTypeV0MethodsVersioned for DocumentTypeRef<'_> {}
+
+/// The list elements the `contains` conditions of `rules` may look through
+/// ([`PropertyConstraint::list_elements_read`]) when they are judged against `data`, a rule
+/// reading a property of the stored version against `with_stored_properties`, the data with
+/// them under `$old`, built once, for the first such rule holding a `contains`: the data
+/// `first_broken_property_constraint` judges each rule against. A rule reading the stored
+/// version where none is given counts its other lists alone. No list counts more than
+/// `most_in_a_list` elements.
+fn list_reads_of<'r, 'd>(
+    rules: impl IntoIterator<Item = (&'r String, &'r PropertyConstraint)>,
+    data: &'d Value,
+    with_stored_properties: Option<&dyn Fn() -> Cow<'d, Value>>,
+    most_in_a_list: u64,
+) -> u64 {
+    let mut with_stored: Option<Cow<'d, Value>> = None;
+    let mut elements = 0u64;
+    for (_, constraint) in rules {
+        if !constraint.looks_through_a_list() {
+            continue;
+        }
+        let judged = match with_stored_properties {
+            Some(with_stored_properties) if constraint.reads_stored_properties() => {
+                &**with_stored.get_or_insert_with(with_stored_properties)
+            }
+            _ => data,
+        };
+        elements = elements.saturating_add(constraint.list_elements_read(judged, most_in_a_list));
+    }
+    elements
+}
 
 /// The key a property of `property_type` gives `value` in an index, refused when longer than an
 /// index key may be ([`MAX_INDEX_SIZE`]). An identifier written as a base 58 text longer than

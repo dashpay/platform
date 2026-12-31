@@ -375,6 +375,7 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         Scenarios::default(),
         0,
         0,
+        0,
         &assumptions,
         version,
     )
@@ -530,6 +531,79 @@ fn should_price_transient_fields_in_archive_without_storing_them() {
         long.archive_credits.expect("long archive quote"),
         short.archive_credits.expect("short archive quote") + 10 * 6_750
     );
+}
+
+/// A create pays for the list elements the rules of its type look through from protocol
+/// version 16: two quotes of a document holding the same two lists the other way round
+/// store the same bytes and differ by the elements of the list its rule looks in, once for
+/// each `contains` of the rule.
+#[test]
+fn should_price_the_lists_the_rules_look_through_from_protocol_version_16() {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position
+        })
+    };
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": { "ruled": labels(0), "free": labels(1) },
+            "propertyConstraints": {
+                "plain": {
+                    "not": {
+                        "anyOf": [
+                            { "contains": ["ruled", { "const": "used" }] },
+                            { "contains": ["ruled", { "const": "aged" }] }
+                        ]
+                    }
+                }
+            },
+            "required": ["ruled", "free"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |ruled, free, platform_version| {
+        let choice = |length| FieldChoice {
+            length: Some(length),
+            ..Default::default()
+        };
+        document_type_create_cost(
+            &contract,
+            note,
+            &BTreeMap::from([
+                ("ruled".to_string(), choice(ruled)),
+                ("free".to_string(), choice(free)),
+            ]),
+            &CostAssumptions::new(platform_version),
+            platform_version,
+        )
+        .expect("document create quote")
+    };
+    let lists = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "ruleLists")
+            .cloned()
+    };
+    let latest = PlatformVersion::latest();
+    let long = quote(60, 3, latest);
+    let short = quote(3, 60, latest);
+    assert_eq!(long.document_bytes, short.document_bytes);
+    assert_eq!(long.storage_bytes, short.storage_bytes);
+    let long_lists = lists(&long).expect("the lists of the long quote");
+    let short_lists = lists(&short).expect("the lists of the short quote");
+    assert!(long_lists.exact);
+    assert_eq!(long_lists.credits.new_values, 2 * 60 * 100);
+    assert_eq!(short_lists.credits.new_values, 2 * 3 * 100);
+
+    // A document whose rules look through no element pays nothing for them
+    assert_eq!(lists(&quote(0, 3, latest)), None);
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(lists(&quote(60, 3, version_15)), None);
 }
 
 /// A create pays for matching its texts against patterns from protocol version 16, whether

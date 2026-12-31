@@ -225,6 +225,52 @@ The longest name the mainnet DPNS contract admits, 63 characters, is charged
 179,944 credits. No document of a type registered on mainnet or testnet can
 come to a tenth of the limit.
 
+## Looking Through a Document's Lists for Its Rules
+
+A `contains` condition of a document type's rules looks for one value among the
+elements of an array, which takes time in proportion to the array's length. From
+protocol version 16 a document write is charged for it, as processing: for every
+`contains` of every rule that judges the write, 100 credits for each element of
+the array it names (`rule_list_credits_per_element`, in the `document_validation`
+group of the fee schedule). Earlier versions charge nothing.
+
+Every `contains` of a rule that judges the write counts, whether or not the
+judging reaches it: an `anyOf` that holds at its first condition is charged for
+the `contains` of its others too. The charge is made before the rules are
+judged, so a write they refuse pays it.
+
+| Rule | Array | Charge (credits) |
+|---|---|---|
+| one `contains` | 10 elements | 1,000 |
+| one `contains` | 100 elements | 10,000 |
+| ten `contains` over one array | 1,024 elements, the most an array may hold | 1,024,000 |
+
+The array is the document's own, that of the version it replaces (read through
+`$old.`), or that of a document one of its references points at (read through
+`referenced`). The rules charged are the ones that judge the write:
+
+- on a create and a replace, the rules of `propertyConstraints`, the `when` of
+  each `immutable` entry a replace changes the property of, and a
+  `retractedWhen` judged on the replace of a barred owner;
+- on a transfer, a purchase and a price update, the rules of
+  `propertyConstraints` the action can break: those reading the owner, or a time
+  or height the action sets;
+- on a delete, the rules of `deleteConstraints`;
+- on any action a document type's `permissions` decide, the `when` of each rule
+  the decision judges;
+- on a moderator's change of a document's fields and on a restore, the rules
+  judged against it.
+
+There is no limit of its own: a document type declares at most 16 rules of 32
+nodes each in `propertyConstraints`, a `contains` takes three nodes, and an
+array holds at most 1,024 elements, so those rules charge one document for
+163,840 elements at most, 16,384,000 credits.
+
+Check tx does not read the state a rule is judged against once the write's
+references and stored document are read, so for each `contains` of such a rule
+it holds the payer's balance to the charge for an array of 1,024 elements. The
+block charges for the elements the array holds.
+
 ## Minimum Fees
 
 Every state transition type has a minimum: an amount its payer must be able to

@@ -99,6 +99,8 @@ A `contains` looks the other way round, for one value among an array's elements:
 - `{ "contains": ["participants", "$ownerId"] }` holds the owner to the participants, and since it reads `$ownerId`, a transfer or purchase to someone else is refused;
 - `{ "contains": ["tiers", "quantity"] }` holds the quantity to one of the tiers the document lists.
 
+From protocol version 16 a write pays for the lists its rules look through: 100 credits for each element of the array every `contains` of a rule judging it names, whether or not the judging reaches that `contains`. See [Looking through a document's lists for its rules](../fees/overview.md#looking-through-a-documents-lists-for-its-rules).
+
 The kind of the array's elements decides what the value is: a `{ "const": "sale" }` is a string among strings and a base58 identifier among identifiers.
 
 ## Expressions

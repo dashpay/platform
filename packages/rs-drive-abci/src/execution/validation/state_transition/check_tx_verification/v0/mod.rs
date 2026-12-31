@@ -35,7 +35,9 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::TransitionForm;
-use crate::execution::validation::state_transition::batch::charge_pattern_matching;
+use crate::execution::validation::state_transition::batch::{
+    charge_pattern_matching, charge_rule_list_reads, rule_list_read_reservation,
+};
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
@@ -1311,6 +1313,13 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     )? {
                         return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
                     }
+                    // And for the list elements the rules judging its documents may look
+                    // through, charged by the same validation.
+                    charge_rule_list_reads(
+                        batch_action,
+                        &mut state_transition_execution_context,
+                        platform_version,
+                    )?;
                 }
 
                 // As on the first check, for a batch whose state was not validated
@@ -1362,6 +1371,9 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// A contract create or update reserves the reads that judge the fee shares it declares
 /// (`fee_shares_reservation`), and a fee share item of a batch the reads of its state rules
 /// (`share_transition_reservation`).
+/// Each document action also reserves, from protocol version 16, the most the rules judged
+/// once its state is read may be charged for the lists they look through
+/// (`rule_list_read_reservation`).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -1471,6 +1483,8 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     // takes on protocol versions up to 15: decoding refuses one carrying such an item as not
     // active there
     reserved.extend(share_transition_reservation(action, platform_version)?);
+    // Reserves nothing before protocol version 16, where a rule's lists are not charged
+    reserved.extend(rule_list_read_reservation(action, platform_version));
     Ok(reserved)
 }
 

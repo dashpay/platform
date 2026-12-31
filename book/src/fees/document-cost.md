@@ -77,6 +77,11 @@ before each insert.
   `generatedFrom` text is priced as what its function gives for the texts it
   reads. In Rust the estimate needs Drive's `document-create-cost` feature
   outside a node, which the SDKs turn on.
+  And, for a type whose rules hold a `contains`, looking through the document's
+  lists for them (`ruleLists`); see
+  [Looking through a document's lists for its rules](overview.md#looking-through-a-documents-lists-for-its-rules).
+  It is exact for the lists of the document priced. A list of a document one of
+  its references points at is not counted: its length is that document's.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

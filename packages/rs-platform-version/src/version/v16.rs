@@ -1632,6 +1632,37 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - A contract registered before protocol version 15 keeps the patterns it registered
 ///       with. The charge is read from the pattern as stored, so the same limit holds for
 ///       its documents.
+///
+/// 66. **A document write pays for the list elements its type's rules look through**. A
+///     `contains` condition looks for one value among the elements of an array, which takes
+///     time in proportion to the array's length, and a document type may declare many.
+///     Earlier versions charge nothing for it.
+///     - `DataContract::validate_document` 3 (`CONTRACT_VERSIONS_V8`, which alone selects
+///       it) judges `maxBytes`, `generatedFrom` and `propertyConstraints` once the schema
+///       check has passed, where it computed them before that check and reported them after
+///       it. Every document gets the same verdict and, refused, the same error. Every value
+///       a rule reads then has the type its property declares, and no array holds more
+///       elements than its `maxItems`.
+///     - `property_constraint_list_reads` `Some(0)` (`CONTRACT_VERSIONS_V8`, `None` before)
+///       counts, for every `contains` of every rule that judges a write, the elements of the
+///       array it names, whether or not the judging reaches it, an array counting at most
+///       `max_typed_array_items` elements. The write is charged
+///       `rule_list_credits_per_element` for each (100 credits, in the `document_validation`
+///       group of `FEE_VERSION5`, which every schedule carries and none before this version
+///       reads), as processing, before the rules are judged, so a write they refuse has paid.
+///     - The batch `advanced_structure` 3 (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) charges a
+///       batch for the rules of `propertyConstraints` that judge its creates, replaces and
+///       indexOnly deletes, and for those a transfer, a purchase or a price update can
+///       break, before it checks any of them. A recheck counts the charge too.
+///     - The rules judged once the state is read are charged where they are judged, in
+///       place, the count being 0 before this version: those reading a document a reference
+///       points at, over its lists too (create state validation 2, replace state validation
+///       1), `deleteConstraints` (delete state validation 1), the `when` of an `immutable`
+///       entry (replace state validation 1), a `retractedWhen` (the batch transformer), the
+///       `when` of a permission rule (the permission resolver), and the rules a moderator's
+///       change of fields or restore is judged against (contract user moderation state 0).
+///       Check tx, which does not validate that state, reserves for each `contains` of those
+///       rules the charge for the longest array a typed array may be.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58); the document_validation group is read: a document write pays for matching its texts against patterns (note 65); an identity credit withdrawal must cover 340,000,000 credits beside its amount (note 63)
@@ -1661,7 +1692,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: document_pattern_match_fee Some(0) counts what matching a document's texts against patterns is charged (note 65), validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54); validate_added_tokens Some(0) checks the tokens an update adds (note 56)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: property_constraint_list_reads Some(0) counts the list elements the rules judging a write look through, which it is charged for, and validate_document 3 judges those rules once the schema check has passed (note 66), document_pattern_match_fee Some(0) counts what matching a document's texts against patterns is charged (note 65), validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54); validate_added_tokens Some(0) checks the tokens an update adds (note 56)
         methods: DPP_METHOD_VERSIONS_V5, // changed: compute_shielded_withdrawal_fee 1 adds the charge for the quorum's signature to a shielded withdrawal's flat fee (note 62); max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)

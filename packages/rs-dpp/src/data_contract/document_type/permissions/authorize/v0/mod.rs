@@ -368,7 +368,8 @@ fn is_listed(document: &Document) -> bool {
 }
 
 /// Whether the `when` of `rule` holds for `judged`, the totals it reads read once through
-/// `resolver`. A `when` reading a value it is not given, or faulting, does not hold.
+/// `resolver`, which is told the list elements it may look through before it is judged. A
+/// `when` reading a value it is not given, or faulting, does not hold.
 fn when_holds<R>(
     rule_name: &str,
     rule: &PermissionRule,
@@ -393,6 +394,9 @@ where
     if !reads_every_input(when, judged.data, &system) {
         return Ok(false);
     }
+    // The acted-on document is stored or passed its schema check: no list of it is longer
+    // than its type allows, so every element counts
+    resolver.list_elements_read(when.list_elements_read(judged.data, u64::MAX))?;
     Ok(when.holds(judged.data, &system).unwrap_or(false))
 }
 

@@ -56,7 +56,8 @@ pub enum TotalsMoment {
 
 /// What a permission decision reads from state: who holds a role, and the totals a `when`
 /// reads. The caller bills and remembers each read; a decision asks at most once per role, and
-/// once per `when` and moment.
+/// once per `when` and moment. It also tells the caller the list elements each `when` it
+/// judges may look through, which the caller bills.
 pub trait SubjectResolver {
     /// What a read that fails returns: a failure of the node, never a refusal.
     type Error;
@@ -80,6 +81,12 @@ pub trait SubjectResolver {
         condition: &PropertyConstraint,
         moment: TotalsMoment,
     ) -> Result<BTreeMap<AggregateRead, i128>, Self::Error>;
+
+    /// Told, before the `when` of a rule is judged, how many list elements its `contains`
+    /// conditions may look through (`PropertyConstraint::list_elements_read`), 0 for a `when`
+    /// holding none: the caller charges the decision for them. Told once for each time a
+    /// `when` is judged.
+    fn list_elements_read(&mut self, elements: u64) -> Result<(), Self::Error>;
 }
 
 /// What a replace of a listed document does to its price.

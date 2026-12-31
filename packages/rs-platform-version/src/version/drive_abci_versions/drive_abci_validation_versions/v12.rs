@@ -98,6 +98,9 @@ use super::{
 ///   their document types (`DataContract::document_pattern_match_fee`), and refuses, with a
 ///   fee and before it is matched, a document that would take the batch past
 ///   `max_state_transition_pattern_match_fee`.
+///   It then charges the batch for the list elements the `contains` conditions of the rules
+///   judging its document actions may look through
+///   (`DocumentTypeV0Methods::property_constraint_list_reads`), before any is judged.
 /// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
 ///   deletion on a document type with permissions carries the bar on.
 /// - the batch create structure validation, 3 rather than 2: a create on a document type with
@@ -337,7 +340,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 token_config_update_transition_structure_validation: 1, // a change follows the rule of a new token it touches
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
-                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it; a batch pays for matching its documents' texts against patterns, up to a limit
+                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it; a batch pays for matching its documents' texts against patterns, up to a limit, and for the list elements the rules judging its documents look through
                 transform_into_action: 3, // the per-document generation 1 on types with permissions and indexOnly types
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
                 document_create_transition_structure_validation: 3, // the read-free create refusal

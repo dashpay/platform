@@ -125,12 +125,14 @@ use crate::document::property_names::{
 };
 use crate::document::{Document, DocumentV0Getters, INITIAL_REVISION};
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision, TimestampMillis};
+use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use platform_value::{Identifier, Value, ValueMapHelper};
 use platform_version::version::PlatformVersion;
 use serde::{Serialize, Serializer};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::ops::ControlFlow;
@@ -382,6 +384,47 @@ fn with_reserved_entry(
     Value::Map(entries)
 }
 
+/// The elements a `contains` looks among: those of the array at the dotted path
+/// `array` in `data`, none when `data` leaves it out or holds anything else
+/// there.
+fn contained_elements<'a>(data: &'a Value, array: &'a str) -> &'a [Value] {
+    match data.get_optional_value_at_path(array) {
+        Ok(Some(Value::Array(elements))) => elements.as_slice(),
+        _ => &[],
+    }
+}
+
+/// The list elements judging `condition` against `data` may look through
+/// ([`PropertyConstraint::list_elements_read`]), for a condition judged on its
+/// own: the `when` of an `immutable` entry or of a permission rule, and a
+/// type's `retractedWhen`. Versioned with the counts of the rules a write is
+/// judged against (`DocumentTypeV0Methods::property_constraint_list_reads`):
+/// 0 wherever no write is charged for them, at every protocol version before 16.
+pub fn condition_list_reads(
+    condition: &PropertyConstraint,
+    data: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<u64, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .methods
+        .property_constraint_list_reads
+    {
+        None => Ok(0),
+        Some(0) => Ok(condition.list_elements_read(
+            data,
+            u64::from(platform_version.system_limits.max_typed_array_items),
+        )),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "condition_list_reads".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
 /// Whether `text` spells `identifier` in base58, as a constant compared with an
 /// identifier is written: decoded in place, 32 bytes exactly.
 pub(crate) fn spells_identifier(text: &str, identifier: &[u8; 32]) -> bool {
@@ -417,6 +460,99 @@ fn spelled_by(value: &Value, constant: &str) -> bool {
         value => value
             .as_bytes_slice()
             .is_ok_and(|bytes| spells_bytes(constant, bytes)),
+    }
+}
+
+/// A string constant a `contains` looks for among the values of a referenced
+/// document, read once for the whole list: the identifier and the bytes the
+/// constant spells are each decoded the first time an element of that kind is
+/// met, and every element after it is compared with them.
+///
+/// [`Self::spells`] answers as [`spelled_by`] does for every value and every
+/// constant: [`spells_identifier`] holds exactly when the constant decodes
+/// from base58 to 32 bytes that are the identifier, and [`spells_bytes`]
+/// exactly when it decodes from hex, in either case, to the bytes.
+struct SpelledConstant<'a> {
+    text: &'a str,
+    identifier: OnceCell<Option<[u8; 32]>>,
+    bytes: OnceCell<Option<Vec<u8>>>,
+}
+
+impl<'a> SpelledConstant<'a> {
+    fn new(text: &'a str) -> Self {
+        SpelledConstant {
+            text,
+            identifier: OnceCell::new(),
+            bytes: OnceCell::new(),
+        }
+    }
+
+    /// Whether `value` is the one the constant spells ([`spelled_by`]).
+    fn spells(&self, value: &Value) -> bool {
+        match value {
+            Value::Text(text) => text == self.text,
+            Value::Identifier(identifier) => {
+                self.identifier
+                    .get_or_init(|| {
+                        let mut decoded = [0u8; 32];
+                        matches!(bs58::decode(self.text).onto(&mut decoded), Ok(32))
+                            .then_some(decoded)
+                    })
+                    .as_ref()
+                    == Some(identifier)
+            }
+            value => value.as_bytes_slice().is_ok_and(|bytes| {
+                self.bytes
+                    .get_or_init(|| hex::decode(self.text).ok())
+                    .as_deref()
+                    == Some(bytes)
+            }),
+        }
+    }
+}
+
+/// An identifier a `contains` looks for among an array's elements, compared
+/// with each element as the element is held, without building an identifier
+/// out of it.
+///
+/// [`Self::is`] answers as `element.to_identifier().ok() == Some(identifier)`
+/// does for every element. A string is an identifier's exactly when it is the
+/// identifier's base58 form: decoding gives one zero byte for each leading `1`
+/// and the shortest bytes of the number the other characters write, so no two
+/// strings decode to the same bytes, and encoding gives that one string back.
+/// The form is written once, the first time a string is met.
+struct IdentifierNeedle<'a> {
+    bytes: &'a [u8; 32],
+    base58: OnceCell<String>,
+}
+
+impl<'a> IdentifierNeedle<'a> {
+    fn new(bytes: &'a [u8; 32]) -> Self {
+        IdentifierNeedle {
+            bytes,
+            base58: OnceCell::new(),
+        }
+    }
+
+    /// Whether `element` holds the identifier.
+    fn is(&self, element: &Value) -> bool {
+        match element {
+            Value::Identifier(bytes) | Value::Bytes32(bytes) => bytes == self.bytes,
+            Value::Bytes(bytes) => bytes.as_slice() == self.bytes,
+            Value::Array(items) => {
+                items.len() == self.bytes.len()
+                    && items
+                        .iter()
+                        .zip(self.bytes)
+                        .all(|(item, byte)| item.to_integer::<u8>().ok() == Some(*byte))
+            }
+            Value::Text(text) => {
+                text == self
+                    .base58
+                    .get_or_init(|| bs58::encode(self.bytes).into_string())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -2039,10 +2175,7 @@ impl PropertyConstraint {
                 (Some(bytes), Some(affix)) if position.holds_bytes(&bytes, &affix)
             )),
             PropertyConstraint::Contains { array, needle } => {
-                let elements = match data.get_optional_value_at_path(array) {
-                    Ok(Some(Value::Array(elements))) => elements.as_slice(),
-                    _ => &[],
-                };
+                let elements = contained_elements(data, array);
                 Ok(match needle {
                     ContainsNeedle::Integer(expression) => {
                         let value = expression.evaluate(data, system)?;
@@ -2051,13 +2184,17 @@ impl PropertyConstraint {
                         })
                     }
                     // Among the identifiers or byte arrays of a referenced
-                    // document as the constant spells them
+                    // document as the constant spells them, read once for the
+                    // list
                     ContainsNeedle::TextConstant(value) => {
-                        let referenced = array.starts_with(REFERENCED_DOCUMENT_PREFIX);
-                        elements.iter().any(|element| {
-                            element.as_text() == Some(value.as_str())
-                                || (referenced && spelled_by(element, value))
-                        })
+                        if array.starts_with(REFERENCED_DOCUMENT_PREFIX) {
+                            let constant = SpelledConstant::new(value);
+                            elements.iter().any(|element| constant.spells(element))
+                        } else {
+                            elements
+                                .iter()
+                                .any(|element| element.as_text() == Some(value.as_str()))
+                        }
                     }
                     ContainsNeedle::TextProperty(property) => {
                         property.value(data).is_some_and(|value| {
@@ -2066,14 +2203,16 @@ impl PropertyConstraint {
                                 .any(|element| element.as_text() == Some(value))
                         })
                     }
-                    ContainsNeedle::IdentifierConstant(value) => elements
-                        .iter()
-                        .any(|element| element.to_identifier().ok() == Some(*value)),
+                    // Each element is compared as it is held: none is copied,
+                    // collected or decoded
+                    ContainsNeedle::IdentifierConstant(value) => {
+                        let needle = IdentifierNeedle::new(value.as_bytes());
+                        elements.iter().any(|element| needle.is(element))
+                    }
                     ContainsNeedle::IdentifierProperty(path) => {
                         identifier_value(data, system, path).is_some_and(|value| {
-                            elements
-                                .iter()
-                                .any(|element| element.to_identifier().ok() == Some(value))
+                            let needle = IdentifierNeedle::new(value.as_bytes());
+                            elements.iter().any(|element| needle.is(element))
                         })
                     }
                 })
@@ -2220,6 +2359,91 @@ impl PropertyConstraint {
             }
             // The `in`'s own nodes, the negation adding none
             PropertyConstraint::NotIn(condition) => condition.node_count() - 1,
+        }
+    }
+
+    /// The list elements judging the rule may look through for a document whose
+    /// properties are `data`: for every `contains` of the rule, the elements of
+    /// the array it looks in, as `data` holds it ([`Self::holds`] reads the same
+    /// array), one it leaves out holding none. Every `contains` counts, whether
+    /// or not the judging reaches it, so the count is the most it reads and is
+    /// known before the rule is judged: an `anyOf` that holds at its first
+    /// condition counts the `contains` of its others all the same.
+    ///
+    /// `data` is what the rule is judged against, with the stored version's
+    /// properties under [`STORED_DOCUMENT_KEY`] and the values of the documents
+    /// the type's references point at under [`REFERENCED_DOCUMENT_KEY`] where
+    /// the rule reads them, so a list of either counts as the document's own
+    /// does. What a document write is charged for
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`).
+    ///
+    /// An array counts at most `most_in_a_list` elements, the most a typed array
+    /// may hold (`SystemLimits::max_typed_array_items`): a write is charged
+    /// before its schema is checked, and a longer array is refused by that
+    /// check, so no rule looks through it. For a document that passed the check
+    /// or is stored, no array is longer and the count is exact.
+    pub fn list_elements_read(&self, data: &Value, most_in_a_list: u64) -> u64 {
+        let mut elements = 0u64;
+        self.visit_contained_arrays(&mut |array| {
+            let in_the_list = contained_elements(data, array).len() as u64;
+            elements = elements.saturating_add(in_the_list.min(most_in_a_list));
+        });
+        elements
+    }
+
+    /// How many `contains` the rule holds, each of which may look through one
+    /// list ([`Self::list_elements_read`]): with the most elements an array may
+    /// hold, the most the rule may look through whatever the document.
+    pub fn contains_count(&self) -> u64 {
+        let mut count = 0u64;
+        self.visit_contained_arrays(&mut |_| count = count.saturating_add(1));
+        count
+    }
+
+    /// Whether the rule holds a `contains`, and so may look through a list
+    /// ([`Self::list_elements_read`]).
+    pub fn looks_through_a_list(&self) -> bool {
+        self.contains_count() > 0
+    }
+
+    /// Visits the array each `contains` of the rule looks in, by its dotted
+    /// path, in declared order, a `contains` in a branch the judging may not
+    /// take included.
+    fn visit_contained_arrays<'a>(&'a self, visit: &mut dyn FnMut(&'a str)) {
+        match self {
+            PropertyConstraint::Contains { array, .. } => visit(array),
+            PropertyConstraint::AnyOf(conditions) | PropertyConstraint::AllOf(conditions) => {
+                for condition in conditions {
+                    condition.visit_contained_arrays(visit);
+                }
+            }
+            PropertyConstraint::Not(condition) | PropertyConstraint::NotIn(condition) => {
+                condition.visit_contained_arrays(visit)
+            }
+            PropertyConstraint::IfThen {
+                condition,
+                then,
+                otherwise,
+            } => {
+                condition.visit_contained_arrays(visit);
+                then.visit_contained_arrays(visit);
+                if let Some(otherwise) = otherwise {
+                    otherwise.visit_contained_arrays(visit);
+                }
+            }
+            // None of these looks through a list
+            PropertyConstraint::Compare { .. }
+            | PropertyConstraint::In { .. }
+            | PropertyConstraint::TextCompare { .. }
+            | PropertyConstraint::TextCompareProperties { .. }
+            | PropertyConstraint::TextIn { .. }
+            | PropertyConstraint::IdentifierCompare { .. }
+            | PropertyConstraint::IdentifierCompareProperties { .. }
+            | PropertyConstraint::IdentifierIn { .. }
+            | PropertyConstraint::TextAffix { .. }
+            | PropertyConstraint::BytesAffix { .. }
+            | PropertyConstraint::Present(_)
+            | PropertyConstraint::Absent(_) => {}
         }
     }
 

@@ -44,6 +44,9 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::property_constraints::{
+    DocumentSystemValues, StoredVersion,
+};
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -423,6 +426,7 @@ fn document_create_cost_validated_as(
         ephemeral_bytes,
         document_bytes,
         pattern_match_fee(contract, document_type, sent, platform_version)?,
+        rule_list_fee(document_type, sent, platform_version)?,
         assumptions,
         platform_version,
     )?;
@@ -512,6 +516,37 @@ fn pattern_match_fee(
              `document-create-cost` feature",
         ))),
     }
+}
+
+/// What a create of `sent` is charged for the list elements the rules of its document type
+/// look through in it (protocol version 16,
+/// `DocumentTypeV0Methods::property_constraint_list_reads`), 0 at a protocol version that
+/// charges nothing for them and for a type whose rules look through no list. The rules are
+/// those a create is judged against before its state is read: a list of a document one of
+/// its references points at, which a rule reading that document looks through once the
+/// reference is read, is not counted, since its length is the referenced document's.
+fn rule_list_fee(
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    let elements = document_type.property_constraint_list_reads(
+        sent.properties(),
+        // As batch advanced structure validation counts a create: consensus judges it, and
+        // it replaces no stored version
+        &DocumentSystemValues {
+            consensus: true,
+            stored: Some(StoredVersion::Absent),
+            ..Default::default()
+        },
+        platform_version,
+    )?;
+    Ok(elements.saturating_mul(
+        platform_version
+            .fee_version
+            .document_validation
+            .rule_list_credits_per_element,
+    ))
 }
 
 /// The trees from the root of the state down to a document type's tree: the documents
@@ -951,6 +986,7 @@ fn processing_costs(
     ephemeral_bytes: Scenarios,
     document_bytes: u64,
     pattern_match_fee: Credits,
+    rule_list_fee: Credits,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<ProcessingCost>, Error> {
@@ -1035,6 +1071,14 @@ fn processing_costs(
             code: "patternMatching",
             text: "matching the document's texts against the patterns of its type".to_string(),
             credits: exact(pattern_match_fee),
+            exact: true,
+        });
+    }
+    if rule_list_fee > 0 {
+        parts.push(ProcessingCost {
+            code: "ruleLists",
+            text: "looking through the document's lists for the rules of its type".to_string(),
+            credits: exact(rule_list_fee),
             exact: true,
         });
     }
