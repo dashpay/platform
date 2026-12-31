@@ -18,10 +18,20 @@ const IOS = path.join(__dirname, '..', 'ios');
  * Files that still pass the signer as a temporary, to be converted in a change
  * of their own. A file leaves this list once it has none.
  */
-const NOT_YET_CONVERTED = ['DashSdkDashPayImpl.swift', 'DashSdkImpl.swift', 'DashSdkTokensImpl.swift'];
+const NOT_YET_CONVERTED = [
+  'DashSdkAddressesImpl.swift',
+  'DashSdkDashPayImpl.swift',
+  'DashSdkImpl.swift',
+  'DashSdkShieldedImpl.swift',
+  'DashSdkTokensImpl.swift',
+];
 
-/** A signer built in an argument: `signer:`, `addressSigner:` and the like. */
-const TEMPORARY = /\b\w*[sS]igner: *(?:Self\.signer\(|KeychainSigner\()/;
+/**
+ * A signer built in an argument: `signer:`, `addressSigner:`, `identitySigner:`
+ * and the like, from any `Self.*signer(` helper or a `KeychainSigner(`, with or
+ * without a `try`.
+ */
+const TEMPORARY = /\b\w*[sS]igner: *(?:try )?(?:Self\.\w*[sS]igner\(|KeychainSigner\()/;
 
 const swiftFiles = readdirSync(IOS).filter(name => name.endsWith('.swift'));
 const source = (name: string) => readFileSync(path.join(IOS, name), 'utf8');
