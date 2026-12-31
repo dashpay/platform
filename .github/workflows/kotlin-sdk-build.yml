@@ -125,16 +125,18 @@ jobs:
           clean: false
 
       # Every version and dependency set leaves several GB of its own libraries
-      # in target/. A build from scratch takes 10 GB and a few minutes.
-      - name: Remove an oversized Rust target directory
+      # here. Only this folder: some runners share target/ with the Rust jobs,
+      # which prune it themselves.
+      - name: Remove an oversized Android Rust build
         env:
+          ANDROID_TARGET: target/x86_64-linux-android
           MAX_GIB: "60"
         run: |
-          used_kib=$( { du -sk target 2>/dev/null || true; } | cut -f1)
-          echo "target/ uses $(( ${used_kib:-0} / 1024 )) MiB (limit ${MAX_GIB} GiB)"
+          used_kib=$( { du -sk "$ANDROID_TARGET" 2>/dev/null || true; } | cut -f1)
+          echo "$ANDROID_TARGET uses $(( ${used_kib:-0} / 1024 )) MiB (limit ${MAX_GIB} GiB)"
           if (( ${used_kib:-0} > MAX_GIB * 1024 * 1024 )); then
-            echo "::notice::Removing target/, so this build starts from scratch."
-            rm -rf target
+            echo "::notice::Removing $ANDROID_TARGET, so this build starts from scratch."
+            rm -rf "${ANDROID_TARGET:?}"
           fi
 
       # The persistent runner image is the versioned CI environment. Keep
