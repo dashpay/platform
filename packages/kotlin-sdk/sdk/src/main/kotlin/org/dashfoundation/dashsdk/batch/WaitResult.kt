@@ -5,12 +5,49 @@ import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 
 /**
- * The evidence a native write returned when asked for it (`dash_sdk_*_with_wait_result`).
- * A successful call always returns it; a missing or unreadable one is a failure to hand
- * back the outcome of a write that may already have executed.
+ * The evidence a successful typed write handed back (`dash_sdk_*_with_wait_result`, the votes),
+ * or why there is none to read, as [walletWriteEvidenceOf] reads a wallet write's:
+ * [WalletWriteEvidenceResult.NotWritten] for no text, [WalletWriteEvidenceResult.Unreadable] for
+ * text that is not the object the contract describes. It never throws for the evidence: the
+ * write's success is its result code's.
  */
-internal fun waitEvidenceOf(json: String?): WaitEvidence = readingPaidOutput("wait evidence") {
-    BatchJson.waitEvidence(checkNotNull(json) { "the write succeeded but returned no wait evidence" })
+internal fun waitEvidenceResultOf(json: String?): WaitEvidenceResult {
+    if (json == null) return WalletWriteEvidenceResult.NotWritten
+    return try {
+        WaitEvidenceResult.Available(BatchJson.waitEvidence(json))
+    } catch (e: Throwable) {
+        WalletWriteEvidenceResult.Unreadable(e.toString())
+    }
+}
+
+/**
+ * The evidence of a successful typed write, from the text its native call returned, read as
+ * [waitEvidenceResultOf] reads it. Built inside the handback guard ([readingPaidOutput]): only a
+ * failure to build the result itself (the heap cannot hold it) is thrown, with Rust's handback
+ * class ([failure]), since the write already went through.
+ */
+internal fun waitEvidenceResult(
+    json: String?,
+    failure: (String, Throwable) -> DashSdkError = ::handbackFailure,
+): WaitEvidenceResult = readingPaidOutput("the write's evidence", failure) { waitEvidenceResultOf(json) }
+
+/**
+ * The evidence, or, for a missing or unreadable one, a failure with the classification a typed
+ * write's `...WithWaitResult` call threw before it returned a [WaitEvidenceResult]: Rust's
+ * handback failure for an outcome that went through (possibly sent, not retryable, not
+ * Platform's refusal), whose message starts "wait evidence: ". For a caller that keeps that
+ * throwing behaviour; the React Native bridge does until its own forms change.
+ *
+ * For a missing evidence it is the failure the call threw before. For an unreadable one only
+ * the text differs: the message carries [WalletWriteEvidenceResult.Unreadable.reason] (the
+ * exception's class and message), and the suppressed cause is an `IllegalStateException` with
+ * that reason, not the original parse exception, which the result does not keep.
+ */
+fun WaitEvidenceResult.evidenceOrThrow(): WaitEvidence = when (this) {
+    is WaitEvidenceResult.Available -> evidence
+    WalletWriteEvidenceResult.NotWritten ->
+        throw handbackFailure("wait evidence", IllegalStateException("the write succeeded but returned no wait evidence"))
+    is WalletWriteEvidenceResult.Unreadable -> throw handbackFailure("wait evidence", IllegalStateException(reason))
 }
 
 /**

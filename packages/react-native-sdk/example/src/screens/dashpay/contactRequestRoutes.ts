@@ -18,7 +18,8 @@ import type {
   ContactRequestRoute,
   KeyExchangeContactSyncReport,
 } from '@dashevo/react-native-sdk';
-import { contactRequests } from './contactRequests';
+import { contactRequests, untilDeleted } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import {
   addKeysFirstMessage,
   errorText,
@@ -47,15 +48,10 @@ export interface FailedRead {
 
 /** What one read of the route gave. */
 export type RouteRead =
-  /** `isUnread`: the read of the requests before it failed. */
-  | { kind: 'loaded'; route: ContactRequestRoute; isUnread?: true }
+  | { kind: 'loaded'; route: ContactRequestRoute }
   | ({ kind: 'failed' } & FailedRead);
 
 export type RouteState = { kind: 'loading' } | RouteRead;
-
-/** Whether nothing failed that was to bring the wallet up to date (`contactRequests.readHolds`). */
-export const isAskedBy = (read: RouteRead) =>
-  read.kind === 'loaded' && read.isUnread !== true;
 
 export const PRIVATE_AND_PAID_NOTE =
   "This request is private and paid from this wallet's shielded balance. Nothing on chain names " +
@@ -198,18 +194,19 @@ export async function readContactRequestRoute(
   let unfinished: FailedRead | null;
   // Also on a network without key exchanges, where there is nothing to read.
   let gotAll = true;
-  let hasFailed = false;
+  const isSameWallet = untilDeleted(pair.walletId);
   try {
-    const report = await syncKeyExchangeContactRequests(
-      pair.managerId,
-      pair.walletId,
+    const report = await thenAskShown(() =>
+      syncKeyExchangeContactRequests(pair.managerId, pair.walletId),
     );
     unfinished = unfinishedRead(report);
     gotAll = report?.disposition === 'complete';
   } catch (error) {
     // A network without key exchanges is expected: the older requests go out.
-    hasFailed = walletCode(error) !== WALLET_CODES.protocolVersionNotActive;
-    unfinished = hasFailed ? couldNotBeRead(error) : null;
+    unfinished =
+      walletCode(error) === WALLET_CODES.protocolVersionNotActive
+        ? null
+        : couldNotBeRead(error);
   }
   try {
     const route = await contactRequestRoute(
@@ -218,12 +215,10 @@ export async function readContactRequestRoute(
       pair.identityId,
       pair.contactId,
     );
-    if (gotAll && unfinished === null) {
+    if (gotAll && unfinished === null && isSameWallet()) {
       contactRequests.wereRead(pair.managerId, pair.walletId);
     }
-    return hasFailed
-      ? { kind: 'loaded', route, isUnread: true }
-      : { kind: 'loaded', route };
+    return { kind: 'loaded', route };
   } catch (error) {
     return {
       kind: 'failed',

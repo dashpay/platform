@@ -13,6 +13,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
+import org.dashfoundation.dashsdk.wallet.LatestContactRequest
+import org.dashfoundation.dashsdk.wallet.LatestContactRequests
 import org.dashfoundation.example.ui.components.ScreenLeftEffect
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
@@ -54,26 +57,37 @@ class ContactRequestNoticesTest {
         line.assertDoesNotExist()
     }
 
-    /** Beside the button that is off until then. */
+    /** It may have been sent, and the wallet settled that since: what became of it takes the place of the text. */
     @Test
-    fun `should say until it is dismissed that a request landed after all`() {
+    fun `should say what became of a request once the wallet settled it`() {
         val key = Key("aa", "01")
-        compose.setContent {
-            val state by coordinator.state.collectAsState()
-            ContactRequestNotices(listOfNotNull(state.landedNotice(key)), onDismiss = coordinator::told)
-        }
-        ended(
+        compose.setContent { Lines() }
+        fun mayHaveBeenSent() = ended(
             ContactRequestEnd.Failed(
                 ContactRequestSubmissionOutcome.MayHaveGoneThrough,
                 ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
-                isHeld = false,
             ),
         )
+        fun settle(sent: LatestContactRequest) = coordinator.settle(
+            key,
+            LatestContactRequests(sent, LatestContactRequest.NONE, KeyExchangeRotation.POSSIBLE),
+            askedAt = coordinator.state.value.moment,
+        )
+        mayHaveBeenSent()
+        coordinator.told(key)
         line.assertDoesNotExist()
-        coordinator.landed(listOf(key))
+        settle(LatestContactRequest.NONE)
         compose.mainClock.advanceTimeBy(180_000)
-        line.assertTextEquals(sent)
+        line.assertTextEquals(
+            "Your private reply to bob did not arrive, and nothing is on its way any more. You can send it again.",
+        )
         compose.onNodeWithTag("dashpay.privateRequest.dismiss").performClick()
+        line.assertDoesNotExist()
+
+        mayHaveBeenSent()
+        settle(LatestContactRequest.KEY_EXCHANGE)
+        line.assertTextEquals(sent)
+        compose.mainClock.advanceTimeBy(65_000)
         line.assertDoesNotExist()
     }
 

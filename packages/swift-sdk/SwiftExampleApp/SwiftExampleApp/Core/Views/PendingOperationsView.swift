@@ -184,6 +184,8 @@ struct PendingOperationsView: View {
             return "Platform address transfer"
         case .platformAddressWithdrawal:
             return "Platform address withdrawal to Core"
+        case .shieldFromIdentity(let identityId):
+            return "Shield from identity ← \(identityId.toBase58String().prefix(8))…"
         case .unknown(let tag):
             return "Unknown operation (kind \(tag))"
         }

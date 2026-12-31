@@ -2,6 +2,7 @@
 //! whose documents can not be deleted, the one replace a barred owner may still make.
 
 use super::*;
+use dpp::fee::fee_result::FeeResult;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 
 const MESSAGE: &str = "message";
@@ -354,4 +355,105 @@ async fn should_keep_the_bar_when_the_retraction_condition_faults() {
     .await;
     assert_success(&setup.process(&met, &transaction));
     setup.commit(transaction);
+}
+
+/// A listing its author can not delete, retracted by labelling it `gone`: the condition looks
+/// through `ruled` once, and never through `free`
+fn listing_schema() -> Value {
+    let labels = |position: u32| {
+        platform_value!({
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "maxLength": 4 },
+            "position": position,
+        })
+    };
+    platform_value!({
+        "type": "object",
+        "canBeDeleted": false,
+        "properties": { "ruled": labels(0), "free": labels(1) },
+        "additionalProperties": false,
+        "retractedWhen": { "contains": ["ruled", { "const": "gone" }] },
+    })
+}
+
+/// What a banned author pays for a replace that writes these many labels, none of them `gone`,
+/// and is refused with the bar
+async fn barred_listing_replace_fees(
+    platform_version: &PlatformVersion,
+    ruled: usize,
+    free: usize,
+) -> FeeResult {
+    const LISTING: &str = "listing";
+    let setup = Setup::new_at_with(
+        Some(moderation(true, true, THE_MODERATOR)),
+        platform_version,
+        |contract| add_document_type(contract, LISTING, listing_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (listing, create) = setup
+        .create_document_of_type_with(&setup.user, LISTING, |document| {
+            document.properties_mut().clear();
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    let ban = setup
+        .moderate(&setup.owner, ban_action(setup.user.id()))
+        .await;
+    assert_success(&setup.process(&ban, &transaction));
+
+    let labels = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|label| Value::Text(format!("{label:04}")))
+                .collect(),
+        )
+    };
+    let edit = replace(
+        &setup,
+        &setup.user,
+        LISTING,
+        &listing,
+        platform_value!({ "ruled": labels(ruled), "free": labels(free) }),
+    )
+    .await;
+    match setup.process(&edit, &transaction) {
+        StateTransitionExecutionResult::PaidConsensusError {
+            error, actual_fees, ..
+        } => {
+            assert_eq!(error.code(), CONTRACT_USER_BANNED);
+            actual_fees
+        }
+        other => panic!("expected the bar, got {other:?}"),
+    }
+}
+
+/// A barred author's replace is charged for every list element its type's `retractedWhen` looks
+/// through. The condition is judged before the schema of the document is checked, so a list
+/// longer than its `maxItems`, and than any typed array may be, is charged in full. Nothing is
+/// charged at protocol version 15.
+#[tokio::test]
+async fn should_charge_a_barred_authors_replace_for_every_list_element_it_has_looked_through() {
+    let latest = PlatformVersion::latest();
+    let element = latest
+        .fee_version
+        .document_validation
+        .rule_list_credits_per_element;
+    assert!(1_500 > usize::from(latest.system_limits.max_typed_array_items));
+    for long in [60, 1_500] {
+        let ruled = barred_listing_replace_fees(latest, long, 3).await;
+        let free = barred_listing_replace_fees(latest, 3, long).await;
+        assert_eq!(
+            ruled.processing_fee - free.processing_fee,
+            (long as u64 - 3) * element,
+            "{long} labels"
+        );
+    }
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    assert_eq!(
+        barred_listing_replace_fees(version_15, 60, 3).await,
+        barred_listing_replace_fees(version_15, 3, 60).await
+    );
 }

@@ -18,6 +18,7 @@ import {
   refreshDashPayPayments,
   sendDashPayPayment,
   setContactInfo,
+  setContactInfoWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ReceivedShieldedPayments,
@@ -63,6 +64,16 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     params.hidden === 'true' ? 'true' : 'false',
   );
 
+  /** The contact info save's arguments, from the fields below. */
+  const contactInfoArgs = () =>
+    withoutOmitted<SetContactInfoArgs>({
+      identityId,
+      contactId,
+      alias: optionalText(alias),
+      note: optionalText(note),
+      hidden: hidden === 'true',
+    });
+
   // Null until they were read
   const [payments, setPayments] = useState<StoredDashPayPayment[] | null>(null);
   const withContact = useMemo(
@@ -97,7 +108,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
     <>
       <Section
         title="Contact"
-        note="The contact this screen is about. The session's identityId is ours. Check asks the wallet how your latest request to them went: where it went through a key exchange, Private address follows below."
+        note="The contact this screen is about. The session's identityId is ours. The page asks the wallet how your latest request to them went, as it opens and whenever a sync ended: where it went through a key exchange, Private address follows below. Check asks once more."
       >
         <TextField
           testID="contact-contactId-input"
@@ -115,25 +126,13 @@ export function ContactDetailScreen({ params }: ScreenProps) {
         </Buttons>
       </Section>
 
-      <RotationSection pair={pair} isChecking={isChecking} />
+      <RotationSection pair={pair} />
 
       <Action
         call="setContactInfo"
         pays
         note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
-        run={() =>
-          setContactInfo(
-            managerId,
-            walletId,
-            withoutOmitted<SetContactInfoArgs>({
-              identityId,
-              contactId,
-              alias: optionalText(alias),
-              note: optionalText(note),
-              hidden: hidden === 'true',
-            }),
-          )
-        }
+        run={() => setContactInfo(managerId, walletId, contactInfoArgs())}
       >
         <TextField
           testID="setContactInfo-alias-input"
@@ -155,6 +154,13 @@ export function ContactDetailScreen({ params }: ScreenProps) {
           onChange={setHidden}
         />
       </Action>
+
+      <Action
+        call="setContactInfoWithWaitResult"
+        pays
+        note="The same save with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_contact_info_create or dashpay_contact_info_replace, when it published; no steps when it published nothing (deferredUntilTwoContacts, skippedWatchOnly), and there nothing was sent. Press one of the two. A maybeSent rejection may have published it. The edit is stored locally either way, so matching details do not prove it was published: sync and read the contact before deciding to save again."
+        run={() => setContactInfoWithWaitResult(managerId, walletId, contactInfoArgs())}
+      />
 
       <Section
         title="Payments"

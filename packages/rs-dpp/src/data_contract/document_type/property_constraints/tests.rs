@@ -2822,56 +2822,6 @@ fn should_take_the_system_values_of_a_create_and_of_a_document() {
 
 // ── contains ────────────────────────────────────────────────────────────
 
-/// A constant is read once for a whole list, and each element once. Neither may change what a rule
-/// says.
-#[test]
-fn should_find_in_a_list_what_a_look_at_each_element_finds() {
-    let identifiers = [[4; 32], [0; 32], [255; 32], {
-        let mut leading_zeros = [7; 32];
-        leading_zeros[..3].fill(0);
-        leading_zeros
-    }]
-    .map(Identifier::new);
-    let base58 = identifiers.map(|identifier| identifier.to_string(Encoding::Base58));
-    let bytes = vec![4; 32];
-    let mut texts: Vec<String> = base58.to_vec();
-    texts.extend(
-        ["", "sale", "0a0B", "0a0b", "0a0", "+a", "é0", "1", " 1"].map(ToString::to_string),
-    );
-    texts.push(format!("1{}", base58[0]));
-    texts.push(format!(" {}", base58[0]));
-    texts.push(hex::encode(&bytes));
-    texts.push(hex::encode_upper(&bytes));
-
-    let mut values: Vec<Value> = texts.iter().cloned().map(Value::Text).collect();
-    values.extend(identifiers.map(|identifier| Value::Identifier(identifier.to_buffer())));
-    values.extend([
-        Value::Bytes32([4; 32]),
-        Value::Bytes(bytes),
-        Value::Bytes(vec![]),
-        Value::Bytes(vec![10, 11]),
-        Value::U64(4),
-        Value::Null,
-    ]);
-    for value in &values {
-        for text in &texts {
-            let spelling = Spelling::of(text);
-            assert_eq!(
-                spelling.is_of(value),
-                spelled_by(value, text),
-                "{value:?} and {text}"
-            );
-        }
-        for identifier in identifiers {
-            assert_eq!(
-                holds_identifier(std::slice::from_ref(value), identifier),
-                value.to_identifier().ok() == Some(identifier),
-                "{value:?} and {identifier}"
-            );
-        }
-    }
-}
-
 /// What a `contains` looks for is read as the array's elements are: a const
 /// and a bare path among strings or identifiers, an integer expression
 /// otherwise.
@@ -3107,6 +3057,268 @@ fn should_look_for_a_value_among_the_elements() {
     assert_eq!(
         per_unit.violation(&data(&[("bonus", Value::U64(0))]), &none),
         Some(PropertyConstraintViolation::DivisionByZero)
+    );
+}
+
+/// The values an element of a list may be held as: an identifier in every form a
+/// document may carry one, byte arrays of other lengths, strings that are base58,
+/// hex or neither, and values of other kinds.
+fn elements_of_every_form(identifier: [u8; 32]) -> Vec<Value> {
+    let base58 = Identifier::new(identifier).to_string(Encoding::Base58);
+    let hex_lower = hex::encode(identifier);
+    let bytes_as_list =
+        |bytes: &[u8]| Value::Array(bytes.iter().map(|byte| Value::U8(*byte)).collect());
+    let mut other = identifier;
+    other[31] ^= 1;
+    let mut elements = vec![
+        Value::Identifier(identifier),
+        Value::Identifier(other),
+        Value::Bytes32(identifier),
+        Value::Bytes32(other),
+        Value::Bytes(identifier.to_vec()),
+        Value::Bytes(other.to_vec()),
+        Value::Bytes(identifier[..31].to_vec()),
+        Value::Bytes([identifier.as_slice(), &[0]].concat()),
+        Value::Bytes(vec![]),
+        Value::Bytes20([7; 20]),
+        Value::Bytes36([7; 36]),
+        bytes_as_list(&identifier),
+        bytes_as_list(&other),
+        bytes_as_list(&identifier[..31]),
+        bytes_as_list(&[identifier.as_slice(), &[0]].concat()),
+        Value::Array(vec![]),
+        // The same bytes held as integers of other widths, and one that is no byte
+        Value::Array(
+            identifier
+                .iter()
+                .map(|byte| Value::U64(u64::from(*byte)))
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .map(|byte| Value::I128(i128::from(*byte)))
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| match index {
+                    5 => Value::U16(256),
+                    _ => Value::U8(*byte),
+                })
+                .collect(),
+        ),
+        Value::Array(
+            identifier
+                .iter()
+                .enumerate()
+                .map(|(index, byte)| match index {
+                    5 => Value::Text("a".to_string()),
+                    _ => Value::U8(*byte),
+                })
+                .collect(),
+        ),
+        Value::Text(base58.clone()),
+        Value::Text(Identifier::new(other).to_string(Encoding::Base58)),
+        // Not the base58 form: a leading zero byte more, a character outside the
+        // alphabet, one character less, far too long, and not ASCII
+        Value::Text(format!("1{base58}")),
+        Value::Text(format!("{base58}0")),
+        Value::Text(base58[..base58.len() - 1].to_string()),
+        Value::Text(base58.repeat(3)),
+        Value::Text("0".repeat(100)),
+        Value::Text(format!("{base58}é")),
+        Value::Text(String::new()),
+        Value::Text(hex_lower.clone()),
+        Value::Text(hex_lower.to_uppercase()),
+        Value::Text(hex_lower[..62].to_string()),
+        Value::Text(format!("{}+f", &hex_lower[..62])),
+        Value::U8(7),
+        Value::I128(-1),
+        Value::Bool(true),
+        Value::Null,
+        Value::Map(vec![]),
+    ];
+    // Identifiers starting with zero bytes, which base58 writes as leading `1`s
+    for zeros in [1, 2, 31, 32] {
+        let mut leading = identifier;
+        leading[..zeros].fill(0);
+        elements.push(Value::Identifier(leading));
+        elements.push(Value::Text(
+            Identifier::new(leading).to_string(Encoding::Base58),
+        ));
+    }
+    elements
+}
+
+/// Looking for an identifier compares each element as it is held, and finds it in
+/// exactly the elements that read as that identifier (`Value::to_identifier`),
+/// whatever form they hold it in.
+#[test]
+fn should_find_an_identifier_in_the_elements_that_read_as_it() {
+    let mut identifiers = vec![[4u8; 32], [0u8; 32], [255u8; 32]];
+    for zeros in [1, 2, 31] {
+        let mut leading = [9u8; 32];
+        leading[..zeros].fill(0);
+        identifiers.push(leading);
+    }
+    let mut found = 0;
+    for looked_for in &identifiers {
+        let needle = IdentifierNeedle::new(looked_for);
+        for held in &identifiers {
+            for element in elements_of_every_form(*held) {
+                let expected = element.to_identifier().ok() == Some(Identifier::new(*looked_for));
+                assert_eq!(
+                    needle.is(&element),
+                    expected,
+                    "{looked_for:?} in {element:?}"
+                );
+                found += usize::from(expected);
+            }
+        }
+    }
+    assert!(
+        found > 20,
+        "the forms that hold the identifier are among those tried"
+    );
+}
+
+/// A string constant looked for among the values of a referenced document is read
+/// once for the list, and spells exactly the values it spells read anew for each
+/// (`spelled_by`).
+#[test]
+fn should_read_a_constant_once_as_it_reads_for_each_value() {
+    let identifier = [4u8; 32];
+    let base58 = Identifier::new(identifier).to_string(Encoding::Base58);
+    let hex_lower = hex::encode(identifier);
+    let constants = [
+        base58.clone(),
+        format!("1{base58}"),
+        base58[..base58.len() - 1].to_string(),
+        base58.repeat(3),
+        hex_lower.clone(),
+        hex_lower.to_uppercase(),
+        hex_lower[..62].to_string(),
+        hex_lower[..61].to_string(),
+        format!("{}+f", &hex_lower[..62]),
+        format!("{}é", &hex_lower[..62]),
+        hex::encode([7u8; 20]),
+        String::new(),
+        "sale".to_string(),
+        "0".repeat(100),
+        Identifier::new([0u8; 32]).to_string(Encoding::Base58),
+    ];
+    let mut spelled = 0;
+    for constant in &constants {
+        // One reading of the constant for every element, in two orders, so that an
+        // identifier and a byte array each come first once
+        for reversed in [false, true] {
+            let mut elements = elements_of_every_form(identifier);
+            elements.extend(elements_of_every_form([0u8; 32]));
+            elements.push(Value::Text(constant.clone()));
+            if reversed {
+                elements.reverse();
+            }
+            let read_once = SpelledConstant::new(constant);
+            for element in &elements {
+                let expected = spelled_by(element, constant);
+                assert_eq!(
+                    read_once.spells(element),
+                    expected,
+                    "{constant:?} for {element:?}"
+                );
+                spelled += usize::from(expected);
+            }
+        }
+    }
+    assert!(
+        spelled > 20,
+        "the values a constant spells are among those tried"
+    );
+}
+
+/// A `contains` over a list of a referenced document finds a string constant among
+/// identifiers and byte arrays as it spells them, and among strings as it is.
+#[test]
+fn should_find_a_constant_among_the_values_of_a_referenced_list() {
+    let member = [4u8; 32];
+    let contains = |constant: String| PropertyConstraint::Contains {
+        array: referenced_path("pollId", "members"),
+        needle: ContainsNeedle::TextConstant(constant),
+    };
+    // Built by hand: the values are held as consensus reads them from a stored document
+    let entry = |key: &str, value: Value| Value::Map(vec![(Value::Text(key.to_string()), value)]);
+    let data = |elements: Vec<Value>| {
+        entry(
+            "$referenced",
+            entry(
+                "pollId",
+                entry("$", entry("members", Value::Array(elements))),
+            ),
+        )
+    };
+    let system = DocumentSystemValues::default();
+    let base58 = Identifier::new(member).to_string(Encoding::Base58);
+    let others: Vec<Value> = (10u8..40)
+        .map(|byte| Value::Identifier([byte; 32]))
+        .collect();
+    let with = |element: Value| {
+        let mut elements = others.clone();
+        elements.push(element);
+        elements
+    };
+
+    assert_eq!(
+        contains(base58.clone()).holds(&data(with(Value::Identifier(member))), &system),
+        Ok(true)
+    );
+    assert_eq!(
+        contains(base58.clone()).holds(&data(others.clone()), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains(hex::encode(member)).holds(&data(with(Value::Bytes32(member))), &system),
+        Ok(true)
+    );
+    assert_eq!(
+        contains(hex::encode(member).to_uppercase())
+            .holds(&data(with(Value::Bytes(member.to_vec()))), &system),
+        Ok(true)
+    );
+    // Base58 spells an identifier, not a byte array, and hex the other way round
+    assert_eq!(
+        contains(base58.clone()).holds(&data(with(Value::Bytes32(member))), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains(hex::encode(member)).holds(&data(with(Value::Identifier(member))), &system),
+        Ok(false)
+    );
+    assert_eq!(
+        contains("sale".to_string()).holds(&data(with(Value::Text("sale".to_string()))), &system),
+        Ok(true)
+    );
+
+    // The document's own list holds strings: a constant is compared as it is
+    let own = PropertyConstraint::Contains {
+        array: "labels".to_string(),
+        needle: ContainsNeedle::TextConstant(base58.clone()),
+    };
+    assert_eq!(
+        own.holds(
+            &entry("labels", Value::Array(vec![Value::Identifier(member)])),
+            &system
+        ),
+        Ok(false)
+    );
+    assert_eq!(
+        own.holds(
+            &entry("labels", Value::Array(vec![Value::Text(base58)])),
+            &system
+        ),
+        Ok(true)
     );
 }
 

@@ -99,6 +99,29 @@ test.each(['sendContactRequest', 'sendPrivateContactRequest'])(
   },
 );
 
+test('the public send with its evidence sends the same arguments and says a request found on Platform was sent before', async () => {
+  const written = {
+    value: { outcome: 'alreadySent', missingShieldedAddress: null },
+    evidence: {
+      kind: 'available',
+      steps: [{ step: 'dashpay_contact_request', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+    },
+  };
+  nativeModule.sendContactRequestWithWaitResult.mockResolvedValueOnce(written);
+  await type('sendContactRequest-recipientId-input', 'r');
+  await type('sendContactRequest-accountLabel-input', 'Main');
+  await press('sendContactRequestWithWaitResult-button');
+
+  // The same arguments as the plain send, from the fields they share.
+  expect(nativeCalls()).toStrictEqual({
+    sendContactRequestWithWaitResult: [['m', 'w', { senderId: 'i', recipientId: 'r', intent: 'first', accountLabel: 'Main' }]],
+  });
+  expect(output('sendContactRequestWithWaitResult')).toMatchObject({
+    value: written,
+    note: 'This contact already has your request. Nothing new was sent, and nothing was paid.',
+  });
+});
+
 test('the older sends and accepts leave the shielded address out where the user says so', async () => {
   const leaveOut = 'leaveOut';
   await type('sendContactRequest-recipientId-input', 'r');

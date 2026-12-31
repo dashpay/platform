@@ -46,10 +46,17 @@ impl DataContract {
     ///
     /// The document type's schema is checked on the document's properties as the platform
     /// values they are (`DocumentSchemaValidator::validate_value`), where generation 2
-    /// converts them to JSON and checks that. Every check runs in generation 2's order and
-    /// every document gets the result that gives: the same verdict and, refused, the same
-    /// error. A value with no JSON form is refused where the conversion refused it, with its
-    /// error.
+    /// converts them to JSON and checks that. Every document gets the result generation 2's
+    /// order gives: the same verdict and, refused, the same error. A value with no JSON form
+    /// is refused where the conversion refused it, with its error.
+    ///
+    /// The checks generation 2 computes before the schema check and reports after it
+    /// (`maxBytes`, `generatedFrom` and the type's `propertyConstraints`) run here once the
+    /// schema check has passed, each when the one before it holds: every value they read
+    /// then has the type its property declares, and no array holds more elements than its
+    /// `maxItems`. The one difference from generation 2's order is a fault of the node in one
+    /// of those checks, which generation 2 meets on any document and this one only on a
+    /// document the checks before it accept.
     #[inline(always)]
     pub(super) fn validate_document_properties_v3(
         &self,
@@ -164,37 +171,43 @@ impl DataContract {
             ));
         }
 
-        // Computed before the schema check and reported after it, so their inputs are known
-        // to have the required types
-        let max_bytes_result =
-            document_type.validate_max_bytes_properties(&value, platform_version)?;
-        let generated_from_result =
-            document_type.validate_generated_from_properties(&value, platform_version)?;
-        let property_constraints_result =
-            document_type.validate_property_constraints(&value, system, platform_version)?;
-
         // A client's schema check reads a value a property generated from state admits in
-        // the place of one the document leaves out; consensus checks the value written
-        let value = if system.consensus {
-            value
-        } else {
-            with_state_generated_stand_ins(document_type.generated_from_fields(), value)
-        };
+        // the place of one the document leaves out; consensus checks the value written. The
+        // checks after it read the document as it is
+        let with_stand_ins = (!system.consensus).then(|| {
+            with_state_generated_stand_ins(document_type.generated_from_fields(), value.clone())
+        });
 
         // The schema, on the values as they are: a value with no JSON form is refused first,
         // as the conversion refused it
         if let Some(error) = validator
-            .validate_value(&value, max_value_depth, enum_listing)?
+            .validate_value(
+                with_stand_ins.as_ref().unwrap_or(&value),
+                max_value_depth,
+                enum_listing,
+            )?
             .or(unreadable_byte_array)
         {
             return refused(error);
         }
+
+        // Judged once the schema check has passed, where generation 2 judges them before it
+        // and reports them after it: every value they read then has the type its property
+        // declares, and no array holds more elements than its `maxItems`. A document the
+        // schema refuses gets the same error either way, since that error came first; one it
+        // accepts is judged as before
+        let max_bytes_result =
+            document_type.validate_max_bytes_properties(&value, platform_version)?;
         if !max_bytes_result.is_valid() {
             return Ok(max_bytes_result);
         }
+        let generated_from_result =
+            document_type.validate_generated_from_properties(&value, platform_version)?;
         if !generated_from_result.is_valid() {
             return Ok(generated_from_result);
         }
+        let property_constraints_result =
+            document_type.validate_property_constraints(&value, system, platform_version)?;
         if !property_constraints_result.is_valid() {
             return Ok(property_constraints_result);
         }

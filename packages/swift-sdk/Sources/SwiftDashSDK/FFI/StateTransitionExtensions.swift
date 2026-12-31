@@ -313,6 +313,12 @@ extension SDK {
 
     /// ``identityTransferCredits(fromIdentity:toIdentityId:amount:publicKeyId:signer:)``
     /// with the evidence of its wait: what Rust verified beside the two balances.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func identityTransferCreditsWithWaitResult(
         fromIdentity: OpaquePointer,
         toIdentityId: String,
@@ -371,7 +377,7 @@ extension SDK {
                         // Free the transfer result
                         dash_sdk_transfer_credits_result_free(transferResultPtr.assumingMemoryBound(to: DashSDKTransferCreditsResult.self))
 
-                        continuation.resume(with: waitEvidence.result(
+                        continuation.resume(returning: waitEvidence.result(
                             (senderBalance: senderBalance, receiverBalance: receiverBalance), waitEvidenceJSON))
                     } else {
                         continuation.resume(throwing: SDKError.internalError("No data returned"))
@@ -405,6 +411,12 @@ extension SDK {
 
     /// ``identityWithdraw(identity:amount:toAddress:coreFeePerByte:publicKeyId:signer:)``
     /// with the evidence of its wait: what Rust verified beside the new balance.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func identityWithdrawWithWaitResult(
         identity: OpaquePointer,
         amount: UInt64,
@@ -466,7 +478,7 @@ extension SDK {
                         dash_sdk_string_free(dataPtr.assumingMemoryBound(to: CChar.self))
 
                         if let newBalance = UInt64(balanceString) {
-                            continuation.resume(with: waitEvidence.result(newBalance, waitEvidenceJSON))
+                            continuation.resume(returning: waitEvidence.result(newBalance, waitEvidenceJSON))
                         } else {
                             continuation.resume(throwing: SDKError.serializationError("Failed to parse balance"))
                         }
@@ -516,6 +528,12 @@ extension SDK {
 
     /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the created document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentCreateWithWaitResult(
         contractId: String,
         documentType: String,
@@ -717,9 +735,9 @@ extension SDK {
 
                     if let data = jsonString.data(using: .utf8),
                        let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        continuation.resume(with: waitEvidence.result(jsonObject, waitEvidenceJSON))
+                        continuation.resume(returning: waitEvidence.result(jsonObject, waitEvidenceJSON))
                     } else {
-                        continuation.resume(with: waitEvidence.result(
+                        continuation.resume(returning: waitEvidence.result(
                             ["status": "success", "raw": jsonString], waitEvidenceJSON))
                     }
                 } else {
@@ -728,7 +746,7 @@ extension SDK {
                         dash_sdk_document_free(OpaquePointer(createdHandle))
                     }
                     print("✅ [DOCUMENT CREATE] Success! Total operation time: \(Date().timeIntervalSince(startTime)) seconds")
-                    continuation.resume(with: waitEvidence.result(
+                    continuation.resume(returning: waitEvidence.result(
                         ["status": "success", "message": "Document created successfully"], waitEvidenceJSON))
                 }
             }
@@ -763,6 +781,12 @@ extension SDK {
 
     /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the replaced document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentReplaceWithWaitResult(
         contractId: String,
         documentType: String,
@@ -973,13 +997,13 @@ extension SDK {
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT REPLACE] Document replaced successfully")
                     print("✅ [DOCUMENT REPLACE] Total operation time: \(totalTime) seconds")
-                    continuation.resume(with: waitEvidence.result(
+                    continuation.resume(returning: waitEvidence.result(
                         ["status": "success", "message": "Document replaced successfully"], waitEvidenceJSON))
                 } else {
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT REPLACE] Document replaced successfully")
                     print("✅ [DOCUMENT REPLACE] Total operation time: \(totalTime) seconds")
-                    continuation.resume(with: waitEvidence.result(
+                    continuation.resume(returning: waitEvidence.result(
                         ["status": "success", "message": "Document replaced successfully"], waitEvidenceJSON))
                 }
             }
@@ -1005,13 +1029,18 @@ extension SDK {
 
     /// ``documentDelete(contractId:documentType:documentId:ownerIdentity:signer:)``
     /// with the evidence of its wait: what Rust verified about the deletion.
+    ///
+    /// - Returns: The evidence of its wait (`.success`), or the reason there
+    ///   is none: `.notWritten` when the call wrote none, `.unreadable` when
+    ///   this SDK could not read it. Either way the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentDeleteWithWaitResult(
         contractId: String,
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
         signer: OpaquePointer
-    ) async throws -> WaitEvidence {
+    ) async throws -> Result<WaitEvidence, WaitEvidenceError> {
         try await documentDelete(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, signer: signer, waitEvidence: .keep)
@@ -1100,7 +1129,7 @@ extension SDK {
                         throw failure
                     }
 
-                    let evidence = try waitEvidence.read(waitEvidenceJSON)
+                    let evidence = waitEvidence.read(waitEvidenceJSON)
                     let totalTime = Date().timeIntervalSince(startTime)
                     print("✅ [DOCUMENT DELETE] Success! Total time: \(totalTime) seconds")
 
@@ -1144,6 +1173,12 @@ extension SDK {
     /// ``documentTransfer(contractId:documentType:documentId:fromIdentity:toIdentityId:signer:)``
     /// with the evidence of its wait: what Rust verified beside the transferred document.
     /// It succeeds and fails exactly as the plain method does.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentTransferWithWaitResult(
         contractId: String,
         documentType: String,
@@ -1322,7 +1357,7 @@ extension SDK {
                 print("✅ [DOCUMENT TRANSFER] Successfully transferred in \(totalTime) seconds")
 
                 // Return a success message
-                continuation.resume(with: waitEvidence.result([
+                continuation.resume(returning: waitEvidence.result([
                     "success": true,
                     "message": "Document successfully transferred",
                     "documentId": documentId,
@@ -1354,6 +1389,12 @@ extension SDK {
 
     /// ``documentUpdatePrice(contractId:documentType:documentId:newPrice:ownerIdentity:signer:)``
     /// with the evidence of its wait: what Rust verified beside the repriced document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentUpdatePriceWithWaitResult(
         contractId: String,
         documentType: String,
@@ -1517,7 +1558,7 @@ extension SDK {
                 let totalTime = Date().timeIntervalSince(startTime)
                 print("✅ [DOCUMENT UPDATE PRICE] Successfully updated in \(totalTime) seconds")
 
-                continuation.resume(with: waitEvidence.result([
+                continuation.resume(returning: waitEvidence.result([
                     "success": true,
                     "message": "Document price updated successfully",
                     "documentId": documentId,
@@ -1545,6 +1586,12 @@ extension SDK {
 
     /// ``documentPurchase(contractId:documentType:documentId:purchaserIdentity:price:signer:)``
     /// with the evidence of its wait: what Rust verified beside the purchased document.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func documentPurchaseWithWaitResult(
         contractId: String,
         documentType: String,
@@ -1724,13 +1771,7 @@ extension SDK {
 
                     // Read the evidence now: its string is freed when this
                     // closure returns, before the hop below runs.
-                    let evidence: Evidence
-                    do {
-                        evidence = try waitEvidence.read(waitEvidenceJSON)
-                    } catch {
-                        continuation.resume(throwing: error)
-                        return
-                    }
+                    let evidence = waitEvidence.read(waitEvidenceJSON)
 
                     // Return success with the purchased document info on main actor to avoid sending non-Sendable values
                     DispatchQueue.main.async {
@@ -1791,6 +1832,12 @@ extension SDK {
 
     /// ``tokenMint(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the mint.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenMintWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -1984,7 +2031,7 @@ extension SDK {
                     print("✅ TOKEN MINT: Success! Token minted successfully")
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token minted successfully"
                     ], waitEvidenceJSON))
@@ -2020,6 +2067,12 @@ extension SDK {
 
     /// ``tokenFreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the freeze.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenFreezeWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -2170,7 +2223,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token frozen successfully"
                     ], waitEvidenceJSON))
@@ -2204,6 +2257,12 @@ extension SDK {
 
     /// ``tokenUnfreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the unfreeze.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenUnfreezeWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -2354,7 +2413,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token unfrozen successfully"
                     ], waitEvidenceJSON))
@@ -2388,6 +2447,12 @@ extension SDK {
 
     /// ``tokenBurn(contractId:tokenPosition:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the burn.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenBurnWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -2526,7 +2591,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens burned successfully"
                     ], waitEvidenceJSON))
@@ -2560,6 +2625,12 @@ extension SDK {
 
     /// ``tokenDestroyFrozenFunds(contractId:tokenPosition:frozenIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the destruction.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenDestroyFrozenFundsWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -2710,7 +2781,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Frozen funds destroyed successfully"
                     ], waitEvidenceJSON))
@@ -2744,6 +2815,12 @@ extension SDK {
 
     /// ``tokenClaim(contractId:tokenPosition:distributionType:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the claim.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenClaimWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -2883,7 +2960,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens claimed successfully"
                     ], waitEvidenceJSON))
@@ -2919,6 +2996,12 @@ extension SDK {
 
     /// ``tokenTransfer(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the transfer.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenTransferWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -3062,7 +3145,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Tokens transferred successfully"
                     ], waitEvidenceJSON))
@@ -3098,6 +3181,12 @@ extension SDK {
 
     /// ``tokenSetPrice(contractId:tokenPosition:pricingType:priceData:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the new price.
+    ///
+    /// - Returns: The plain method's value and, beside it, the evidence of
+    ///   its wait (`.success`) or the reason there is none: `.notWritten`
+    ///   when the call wrote none, `.unreadable` when this SDK could not read
+    ///   it. The value is there in every case: the write succeeded.
+    /// - Throws: What the plain method throws.
     public func tokenSetPriceWithWaitResult(
         contractId: String,
         tokenPosition: UInt16,
@@ -3252,7 +3341,7 @@ extension SDK {
                 if result.error == nil {
                     // Parse the result
                     // TODO: Parse actual result structure
-                    continuation.resume(with: waitEvidence.result([
+                    continuation.resume(returning: waitEvidence.result([
                         "success": true,
                         "message": "Token price set successfully"
                     ], waitEvidenceJSON))

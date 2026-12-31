@@ -239,23 +239,62 @@ final class WaitEvidenceTests: XCTestCase {
         }
     }
 
-    func testShouldReadTheStringACallWroteAndRefuseNoString() throws {
+    func testShouldReadTheStringACallWroteOrSayWhyThereIsNone() throws {
         // `read` is what a write calls after its C call succeeded: it reads
         // the string and leaves freeing it to the caller.
         let text = try XCTUnwrap(strdup(Self.evidenceJSON()))
         defer { free(text) }
-        XCTAssertEqual(try WaitEvidence.read(text), Self.evidence)
+        XCTAssertEqual(WaitEvidence.read(text), .success(Self.evidence))
         XCTAssertEqual(String(cString: text), Self.evidenceJSON(), "the string is read, not changed")
 
-        // A successful call always writes it: none, or one that does not
-        // read, is an answer this SDK cannot read.
-        for pointer in [nil, strdup("{")] {
-            defer { free(pointer) }
-            XCTAssertThrowsError(try WaitEvidence.read(pointer)) { error in
-                guard case .serializationError = error as? SDKError else {
-                    return XCTFail("expected a serialization error, got \(error)")
-                }
+        // A successful call always writes it, so none is Rust's bug and one
+        // that does not read is this SDK's. Both are reasons, never a throw:
+        // the write succeeded.
+        XCTAssertEqual(WaitEvidence.read(nil), .failure(.notWritten))
+        let broken = try XCTUnwrap(strdup(#"{"guarantee": 1}"#))
+        defer { free(broken) }
+        guard case .failure(.unreadable(let reason)) = WaitEvidence.read(broken) else {
+            return XCTFail("evidence that does not read is a reason, not a value")
+        }
+        XCTAssertFalse(reason.isEmpty, "the reason says what did not read")
+    }
+
+    // MARK: The shared reader
+
+    private struct DecodeRefusal: Error, CustomStringConvertible {
+        var description: String { "field x is not a number" }
+    }
+
+    func testShouldGiveSDKAndWalletWritesOneReaderAndOneReason() throws {
+        // A null output is `.notWritten`, and `decode` is not even asked.
+        var asked = false
+        let missing: Result<Int, WaitEvidenceError> = WaitEvidenceError.read(nil) { _ in
+            asked = true
+            return 1
+        }
+        XCTAssertEqual(missing, .failure(.notWritten))
+        XCTAssertFalse(asked)
+
+        // Text `decode` refuses is `.unreadable`, with what did not read.
+        let text = try XCTUnwrap(strdup("anything"))
+        defer { free(text) }
+        let refused: Result<Int, WaitEvidenceError> = WaitEvidenceError.read(text) { _ in throw DecodeRefusal() }
+        XCTAssertEqual(refused, .failure(.unreadable("field x is not a number")))
+        let read: Result<String, WaitEvidenceError> = WaitEvidenceError.read(text) { $0 }
+        XCTAssertEqual(read, .success("anything"))
+
+        // The wallet's reason is the same type, and its reader gives the same
+        // reasons for the same outputs.
+        let walletReason: WalletWriteEvidenceError = .notWritten
+        XCTAssertEqual(walletReason, WaitEvidenceError.notWritten)
+        let broken = try XCTUnwrap(strdup("{"))
+        defer { free(broken) }
+        for pointer in [nil, broken] {
+            guard case .failure(let sdk) = WaitEvidence.read(pointer),
+                  case .failure(let wallet) = WalletWriteEvidence.read(pointer) else {
+                return XCTFail("neither output reads as evidence")
             }
+            XCTAssertEqual(sdk, wallet)
         }
     }
 
@@ -265,12 +304,17 @@ final class WaitEvidenceTests: XCTestCase {
         let unproved = try WaitEvidence.decode(json: Self.evidenceJSON(executionProved: "false", receipt: "null"))
         XCTAssertNotEqual(unproved, Self.evidence)
 
-        let result = TypedWaitResult(value: 7, evidence: Self.evidence)
-        XCTAssertEqual(result, TypedWaitResult(value: 7, evidence: Self.evidence))
-        XCTAssertNotEqual(result, TypedWaitResult(value: 8, evidence: Self.evidence), "another value")
-        XCTAssertNotEqual(result, TypedWaitResult(value: 7, evidence: unproved), "other evidence")
+        let result = TypedWaitResult(value: 7, evidence: .success(Self.evidence))
+        XCTAssertEqual(result, TypedWaitResult(value: 7, evidence: .success(Self.evidence)))
+        XCTAssertNotEqual(result, TypedWaitResult(value: 8, evidence: .success(Self.evidence)), "another value")
+        XCTAssertNotEqual(result, TypedWaitResult(value: 7, evidence: .success(unproved)), "other evidence")
+        XCTAssertNotEqual(result, TypedWaitResult(value: 7, evidence: .failure(.notWritten)), "no evidence")
+        XCTAssertNotEqual(
+            TypedWaitResult(value: 7, evidence: .failure(.notWritten)),
+            TypedWaitResult(value: 7, evidence: .failure(.unreadable("x"))),
+            "another reason")
         XCTAssertEqual(result.value, 7)
-        XCTAssertEqual(result.evidence.receipt?.blockHeight, 42)
+        XCTAssertEqual(try result.evidence.get().receipt?.blockHeight, 42)
     }
 
     // MARK: Handing the out-parameter to C
@@ -283,7 +327,7 @@ final class WaitEvidenceTests: XCTestCase {
         XCTAssertFalse(WaitEvidenceRequest.discard.wanted)
         XCTAssertTrue(WaitEvidenceRequest.discard.passing(&json) { $0 == nil })
         XCTAssertNil(json)
-        XCTAssertNoThrow(try WaitEvidenceRequest.discard.read(nil))
+        WaitEvidenceRequest.discard.read(nil)
 
         // The evidence form: the C function gets `json`'s address and what it
         // writes there is what is read. Here Swift owns the string.
@@ -298,15 +342,57 @@ final class WaitEvidenceTests: XCTestCase {
         }
         XCTAssertTrue(wrote)
         XCTAssertEqual(json, text)
-        XCTAssertEqual(try WaitEvidenceRequest.keep.read(json), Self.evidence)
-        XCTAssertThrowsError(try WaitEvidenceRequest.keep.read(nil), "a success always writes it")
+        XCTAssertEqual(WaitEvidenceRequest.keep.read(json), .success(Self.evidence))
+        XCTAssertEqual(WaitEvidenceRequest.keep.read(nil), .failure(.notWritten), "a success always writes it")
 
-        // A result carries the value beside the evidence, or the read's error.
-        let paired = try WaitEvidenceRequest.keep.result("value", json).get()
+        // A result carries the value beside the evidence.
+        let paired = WaitEvidenceRequest.keep.result("value", json)
         XCTAssertEqual(paired.value, "value")
-        XCTAssertEqual(paired.evidence, Self.evidence)
-        XCTAssertThrowsError(try WaitEvidenceRequest.keep.result("value", nil).get())
-        XCTAssertEqual(try WaitEvidenceRequest.discard.result("value", nil).get().value, "value")
+        XCTAssertEqual(paired.evidence, .success(Self.evidence))
+        XCTAssertEqual(WaitEvidenceRequest.discard.result("value", nil).value, "value")
+    }
+
+    func testShouldKeepTheValueOfAWriteWhoseEvidenceIsMissing() {
+        // What every SDK write's body hands its `...WithWaitResult` method
+        // when the call succeeded and wrote no evidence: the value, and the
+        // reason beside it.
+        let paired = WaitEvidenceRequest.keep.result((senderBalance: UInt64(5), receiverBalance: UInt64(6)), nil)
+        XCTAssertEqual(paired.value.senderBalance, 5)
+        XCTAssertEqual(paired.value.receiverBalance, 6)
+        XCTAssertEqual(paired.evidence, .failure(.notWritten))
+        let result = TypedWaitResult(value: paired.value.senderBalance, evidence: paired.evidence)
+        XCTAssertEqual(result, TypedWaitResult(value: 5, evidence: .failure(.notWritten)))
+    }
+
+    func testShouldKeepTheValueOfAWriteWhoseEvidenceDoesNotRead() throws {
+        // The same for evidence this SDK cannot read, a field of the wrong
+        // type and text that is not JSON: the value stands, and the reason
+        // says what did not read.
+        for json in [Self.evidenceJSON(executionProved: "1"), "{"] {
+            let text = try XCTUnwrap(strdup(json))
+            defer { free(text) }
+            let paired = WaitEvidenceRequest.keep.result(UInt64(42), text)
+            XCTAssertEqual(paired.value, 42, json)
+            guard case .failure(.unreadable(let reason)) = paired.evidence else {
+                XCTFail("\(json): evidence that does not read is a reason, not a value")
+                continue
+            }
+            XCTAssertFalse(reason.isEmpty, json)
+        }
+    }
+
+    /// The two shapes of the SDK's `...WithWaitResult` writes, one method of
+    /// each: a write whose plain form returns a value returns it in a
+    /// ``TypedWaitResult`` beside the evidence or the reason there is none;
+    /// one whose plain form returns nothing returns the evidence or the
+    /// reason alone. Neither throws for its evidence: the bodies read it with
+    /// a request whose read cannot throw (the tests above).
+    func testShouldReturnTheValueBesideTheEvidenceOrItsReasonFromEachShapeOfWrite() {
+        let valueWrite: (SDK) -> (OpaquePointer, String, UInt64, UInt32, OpaquePointer) async throws
+            -> TypedWaitResult<(senderBalance: UInt64, receiverBalance: UInt64)> = SDK.identityTransferCreditsWithWaitResult
+        let evidenceWrite: (SDK) -> (String, Bool, Data, Data) async throws
+            -> Result<WaitEvidence, WaitEvidenceError> = SDK.castEmergencySwitchVoteWithWaitResult
+        _ = (valueWrite, evidenceWrite)
     }
 
     /// `documentTransfer` and `documentTransferWithWaitResult` share one body

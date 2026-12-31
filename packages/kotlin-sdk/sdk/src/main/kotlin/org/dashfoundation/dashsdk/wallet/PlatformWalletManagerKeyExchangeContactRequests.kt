@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
-import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.handbackFailure
@@ -80,7 +81,7 @@ class KeyExchangeContactRequestResult internal constructor(
 
     internal companion object {
         /**
-         * The result of the two longs `KeyExchangesNative.sendContactRequest` returns: the request's
+         * The result of the two longs `KeyExchangesNative.sendContactRequestV2` returns: the request's
          * handle, then the outcome's number. The request may be paid for by now, so longs Kotlin
          * cannot read carry Rust's handback class, and the handle is released. Inline, as
          * [owningPaidHandle] is: nothing is allocated between the paid call and the guard. Tests
@@ -104,13 +105,10 @@ class KeyExchangeContactRequestResult internal constructor(
 }
 
 /** Refuses a call on a library that does not have it, before anything is called. */
-private fun requireShieldedBuild() {
-    if (!Sdk.hasShielded()) {
-        throw DashSdkError.InvalidState(
-            "This build has no shielded support: a contact request through a key exchange cannot be paid for",
-        )
-    }
-}
+private fun requireShieldedBuild() = requireShieldedLibrary(KEY_EXCHANGE_NEEDS_SHIELDED)
+
+/** What a contact request through a key exchange cannot do on a library without shielded support. */
+private const val KEY_EXCHANGE_NEEDS_SHIELDED = "a contact request through a key exchange cannot be paid for"
 
 /** Which kind of contact request the latest one from one identity to another is (`LATEST_CONTACT_REQUEST_*`). */
 enum class LatestContactRequest(internal val raw: Long) {
@@ -284,27 +282,94 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequest(
     account: Int = 0,
     onPaying: () -> Unit = {},
 ): KeyExchangeContactRequestResult = teardownGate.opReturningCompletedResult {
-    requireShieldedBuild()
+    keyExchangeContactRequestSend(
+        managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, senderIdentityId, recipientIdentityId,
+        intent, accountLabel, account, onPaying, null, ShieldedDashPayWritesNative.Jni,
+    )
+}
+
+/**
+ * [sendKeyExchangeContactRequest] with the evidence of its wait beside the request: the same call,
+ * refusing, failing, calling [onPaying] and returning exactly as it does. The evidence form of
+ * Swift's `PlatformWalletManager.sendKeyExchangeContactRequest`.
+ *
+ * The request is one state transition, a private document create paid from the shielded pool that
+ * appends the request and, where the request starts one, its key exchange: one step, not two, under
+ * [WriteStep.DashPayKeyExchangeContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayKeyExchangeContactRequest].
+ * With [KeyExchangeRequestOutcome.SENT] the step holds what the wait for that payment established.
+ * Where the wallet had sent the request and nothing was paid ([KeyExchangeRequestOutcome.ALREADY_SENT]),
+ * the evidence has no steps, which says that this call holds no result of a wait, never that
+ * nothing was sent.
+ *
+ * Where this call paid, which a step under
+ * [WriteStep.DashPayKeyExchangeContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayKeyExchangeContactRequest]
+ * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+ * that this transition executed. A verified receipt of its success, when the node sent one,
+ * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+ * says which. So such a result means the payment was submitted and its wait came back. A result with nothing paid
+ * by this call, a request the wallet had sent (above), says nothing of a payment of this call.
+ *
+ * A thrown error is the plain form's, read as its class says (above): it does not by itself mean
+ * that nothing was sent. A panic in the native call comes back as
+ * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] (maybe sent, not retryable). Do not start
+ * another send for it: not seeing it after a shielded sync does not prove it failed. The wallet
+ * saved the transition before broadcasting it and may broadcast the same saved bytes again during a
+ * later shielded sync while the spend is still eligible, so the request can still land later; that
+ * is not a second payment.
+ */
+suspend fun PlatformWalletManager.sendKeyExchangeContactRequestWithWaitResult(
+    walletId: ByteArray,
+    senderIdentityId: ByteArray,
+    recipientIdentityId: ByteArray,
+    intent: KeyExchangeRequestIntent,
+    accountLabel: String? = null,
+    account: Int = 0,
+    onPaying: () -> Unit = {},
+): WalletWriteResult<KeyExchangeContactRequestResult> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        keyExchangeContactRequestSend(
+            managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, senderIdentityId, recipientIdentityId,
+            intent, accountLabel, account, onPaying, out, ShieldedDashPayWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * The body of [sendKeyExchangeContactRequest] and its twin: the request the contact has, read as
+ * soon as the payment returns. A library without shielded support is refused first;
+ * [resolverHandle] is read after the argument checks.
+ */
+@Suppress("LongParameterList")
+internal fun keyExchangeContactRequestSend(
+    managerHandle: Long,
+    resolverHandle: () -> Long,
+    storage: WalletStorage,
+    walletId: ByteArray,
+    senderIdentityId: ByteArray,
+    recipientIdentityId: ByteArray,
+    intent: KeyExchangeRequestIntent,
+    accountLabel: String?,
+    account: Int,
+    onPaying: () -> Unit,
+    waitResultOut: Array<String?>?,
+    native: ShieldedDashPayWritesNative,
+): KeyExchangeContactRequestResult {
+    requireShieldedLibrary(KEY_EXCHANGE_NEEDS_SHIELDED, native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     requireId("walletId", walletId)
     requireId("senderIdentityId", senderIdentityId)
     requireId("recipientIdentityId", recipientIdentityId)
     requireNativeText("accountLabel", accountLabel)
-    val resolverHandle = mnemonicResolverHandle
-    val sent = payingOverSecretStore("the sent contact request", walletStorage, onPaying) { secretStoreHandle ->
-        KeyExchangesNative.sendContactRequest(
-            managerHandle,
-            walletId,
-            resolverHandle,
-            secretStoreHandle,
-            account,
-            senderIdentityId,
-            recipientIdentityId,
-            intent.ffiValue,
-            accountLabel,
+    val resolver = resolverHandle()
+    val sent = payingOverSecretStore(
+        "the sent contact request", storage, onPaying, native::createSecretStore, native::destroySecretStore,
+    ) { secretStoreHandle ->
+        native.sendKeyExchangeContactRequest(
+            managerHandle, walletId, resolver, secretStoreHandle, account, senderIdentityId, recipientIdentityId,
+            intent.ffiValue, accountLabel, waitResultOut,
         )
     }
-    KeyExchangeContactRequestResult.of(sent)
+    return KeyExchangeContactRequestResult.of(sent)
 }
 
 /**
@@ -328,26 +393,65 @@ suspend fun PlatformWalletManager.sendKeyExchangeContactRequestFromCode(
     account: Int = 0,
     onPaying: () -> Unit = {},
 ): KeyExchangeContactRequestResult = teardownGate.opReturningCompletedResult {
-    requireShieldedBuild()
+    keyExchangeContactRequestSendFromCode(
+        managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, senderIdentityId, recipientIdentityId,
+        code, account, onPaying, null, ShieldedDashPayWritesNative.Jni,
+    )
+}
+
+/**
+ * [sendKeyExchangeContactRequestFromCode] with the evidence of its wait beside the request: the
+ * same call, refusing, failing, calling [onPaying] and returning exactly as it does. The evidence
+ * form of Swift's `PlatformWalletManager.sendKeyExchangeContactRequest` with a contact code. Its
+ * evidence, errors and panic read as [sendKeyExchangeContactRequestWithWaitResult]'s.
+ */
+suspend fun PlatformWalletManager.sendKeyExchangeContactRequestFromCodeWithWaitResult(
+    walletId: ByteArray,
+    senderIdentityId: ByteArray,
+    recipientIdentityId: ByteArray,
+    code: String,
+    account: Int = 0,
+    onPaying: () -> Unit = {},
+): WalletWriteResult<KeyExchangeContactRequestResult> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        keyExchangeContactRequestSendFromCode(
+            managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, senderIdentityId, recipientIdentityId,
+            code, account, onPaying, out, ShieldedDashPayWritesNative.Jni,
+        )
+    }
+}
+
+/** The body of [sendKeyExchangeContactRequestFromCode] and its twin, as [keyExchangeContactRequestSend]. */
+@Suppress("LongParameterList")
+internal fun keyExchangeContactRequestSendFromCode(
+    managerHandle: Long,
+    resolverHandle: () -> Long,
+    storage: WalletStorage,
+    walletId: ByteArray,
+    senderIdentityId: ByteArray,
+    recipientIdentityId: ByteArray,
+    code: String,
+    account: Int,
+    onPaying: () -> Unit,
+    waitResultOut: Array<String?>?,
+    native: ShieldedDashPayWritesNative,
+): KeyExchangeContactRequestResult {
+    requireShieldedLibrary(KEY_EXCHANGE_NEEDS_SHIELDED, native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     requireId("walletId", walletId)
     requireId("senderIdentityId", senderIdentityId)
     requireId("recipientIdentityId", recipientIdentityId)
     requireNativeText("code", code)
-    val resolverHandle = mnemonicResolverHandle
-    val sent = payingOverSecretStore("the sent contact request", walletStorage, onPaying) { secretStoreHandle ->
-        KeyExchangesNative.sendContactRequestFromCode(
-            managerHandle,
-            walletId,
-            resolverHandle,
-            secretStoreHandle,
-            account,
-            senderIdentityId,
-            recipientIdentityId,
-            code,
+    val resolver = resolverHandle()
+    val sent = payingOverSecretStore(
+        "the sent contact request", storage, onPaying, native::createSecretStore, native::destroySecretStore,
+    ) { secretStoreHandle ->
+        native.sendKeyExchangeContactRequestFromCode(
+            managerHandle, walletId, resolver, secretStoreHandle, account, senderIdentityId, recipientIdentityId,
+            code, waitResultOut,
         )
     }
-    KeyExchangeContactRequestResult.of(sent)
+    return KeyExchangeContactRequestResult.of(sent)
 }
 
 /**
@@ -367,24 +471,90 @@ suspend fun PlatformWalletManager.acceptContactRequestThroughKeyExchange(
     account: Int = 0,
     onPaying: () -> Unit = {},
 ): EstablishedContactRef = teardownGate.opReturningCompletedResult {
-    requireShieldedBuild()
+    keyExchangeContactRequestAccept(
+        managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, request, account, onPaying, null,
+        ShieldedDashPayWritesNative.Jni,
+    )
+}
+
+/**
+ * [acceptContactRequestThroughKeyExchange] with the evidence of its wait beside the contact: the
+ * same call, refusing, failing, calling [onPaying] and returning exactly as it does. The evidence
+ * form of Swift's `PlatformWalletManager.acceptContactRequestThroughKeyExchange`.
+ *
+ * An accept sends one state transition at most, its reply, under
+ * [WriteStep.DashPayKeyExchangeContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayKeyExchangeContactRequest]:
+ * the step holds what the wait for its payment established, so such a step with its wait is a
+ * reply this call paid for. Where a request sent before was adopted as the reply and nothing was
+ * paid, the evidence is
+ * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+ * with
+ * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+ * for a public request a proved read of this call returned, and no steps for one the wallet only
+ * tracked. Empty steps say that this call holds no result of a wait, never that no reply was sent.
+ *
+ * Where this call paid, which a step under
+ * [WriteStep.DashPayKeyExchangeContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayKeyExchangeContactRequest]
+ * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+ * that this transition executed. A verified receipt of its success, when the node sent one,
+ * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+ * says which. So such a result means the payment was submitted and its wait came back. A result with nothing paid
+ * by this call, a request adopted as the reply (above), says nothing of a payment of this call.
+ *
+ * A thrown error is the plain form's, read as [sendKeyExchangeContactRequest]'s class says: it does
+ * not by itself mean that nothing was sent. A panic in the native call comes back as
+ * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] (maybe sent, not retryable). Do not start
+ * another accept for it: not seeing it after a shielded sync does not prove it failed. The wallet
+ * saved the transition before broadcasting it and may broadcast the same saved bytes again during a
+ * later shielded sync while the spend is still eligible, so the reply can still land later; that is
+ * not a second payment.
+ */
+suspend fun PlatformWalletManager.acceptContactRequestThroughKeyExchangeWithWaitResult(
+    walletId: ByteArray,
+    request: ContactRequestRef,
+    account: Int = 0,
+    onPaying: () -> Unit = {},
+): WalletWriteResult<EstablishedContactRef> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        keyExchangeContactRequestAccept(
+            managerHandle, { mnemonicResolverHandle }, walletStorage, walletId, request, account, onPaying, out,
+            ShieldedDashPayWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * The body of [acceptContactRequestThroughKeyExchange] and its twin: the established contact, owned
+ * as soon as the payment returns. A library without shielded support is refused first;
+ * [resolverHandle] is read after the argument checks.
+ */
+@Suppress("LongParameterList")
+internal fun keyExchangeContactRequestAccept(
+    managerHandle: Long,
+    resolverHandle: () -> Long,
+    storage: WalletStorage,
+    walletId: ByteArray,
+    request: ContactRequestRef,
+    account: Int,
+    onPaying: () -> Unit,
+    waitResultOut: Array<String?>?,
+    native: ShieldedDashPayWritesNative,
+): EstablishedContactRef {
+    requireShieldedLibrary(KEY_EXCHANGE_NEEDS_SHIELDED, native::hasShielded)
     require(account >= 0) { "account must be non-negative, got $account" }
     requireId("walletId", walletId)
-    val resolverHandle = mnemonicResolverHandle
+    val resolver = resolverHandle()
     val requestHandle = request.value
-    val established = payingOverSecretStore("the established contact", walletStorage, onPaying) { secretStoreHandle ->
-        KeyExchangesNative.acceptContactRequest(
-            managerHandle,
-            walletId,
-            resolverHandle,
-            secretStoreHandle,
-            account,
-            requestHandle,
+    val established = payingOverSecretStore(
+        "the established contact", storage, onPaying, native::createSecretStore, native::destroySecretStore,
+    ) { secretStoreHandle ->
+        native.acceptContactRequestThroughKeyExchange(
+            managerHandle, walletId, resolver, secretStoreHandle, account, requestHandle, waitResultOut,
         )
     }
     // The reply may be paid for by now: an owner Kotlin cannot build releases the handle and
     // carries Rust's handback class.
-    owningPaidHandle(
+    return owningPaidHandle(
         "the established contact",
         established,
         TokensNative::establishedContactDestroy,

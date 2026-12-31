@@ -24,9 +24,10 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     /// of the refund an earlier call sent
     /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`), a
     /// seed pool run that found the pool at its target and sent nothing, a
-    /// DashPay contact request the wallet tracked as sent already, an accept
-    /// whose reply the wallet tracked already, or a contact info edit stored
-    /// and not published (`ManagedPlatformWallet.setDashPayContactInfo`).
+    /// DashPay contact request, public, private or through a key exchange,
+    /// the wallet tracked as sent already, an accept whose reply the wallet
+    /// tracked already, or a contact info edit stored and not published
+    /// (`ManagedPlatformWallet.setDashPayContactInfo`).
     /// An empty list is evidence, not missing evidence: this call holds no
     /// result of a wait. It does not say that nothing was sent, nor that any
     /// call waited. An app transition that is `pending` may have reached a
@@ -74,26 +75,15 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     static func read(
         _ pointer: UnsafeMutablePointer<CChar>?
     ) -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
-        guard let pointer else { return .failure(.notWritten) }
-        do {
-            return .success(try decode(json: String(cString: pointer)))
-        } catch {
-            return .failure(.unreadable(String(describing: error)))
-        }
+        WaitEvidenceError.read(pointer, decode: decode(json:))
     }
 }
 
-/// Why a wallet write that succeeded hands out no ``WalletWriteEvidence``. The
-/// write's value stands either way: Rust reported success, and that is never
-/// taken back for its evidence.
-public enum WalletWriteEvidenceError: Error, Sendable, Equatable {
-    /// The call succeeded and wrote no evidence. Rust writes it for every
-    /// successful write, so this is a bug on the Rust side, which logs it.
-    case notWritten
-    /// The call succeeded and wrote evidence this SDK version cannot read: not
-    /// the object the contract describes. What did not read, and where.
-    case unreadable(String)
-}
+/// Why a wallet write that succeeded hands out no ``WalletWriteEvidence``:
+/// the same type, and the same two cases, as an SDK write's
+/// (``WaitEvidenceError``). The write's value stands either way: Rust reported
+/// success, and that is never taken back for its evidence.
+public typealias WalletWriteEvidenceError = WaitEvidenceError
 
 /// The evidence of one state transition of a wallet write (Rust's
 /// `platform_wallet::StepEvidence`).
@@ -146,10 +136,12 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     ///
     /// For a DashPay contact request or its reply
     /// (``WalletWriteStep/dashpayContactRequest``) the read returned the very
-    /// request the call hands out, and for an invitation claim
-    /// (``WalletWriteStep/identityCreate``) an identity at the invitation's
-    /// id with exactly the submitted keys, after this call's one submission
-    /// was refused outright. The read shows what is on Platform, not which
+    /// request the call hands out, kind included: a private send, or a reply
+    /// paid from the shielded pool, answered by a public request this call's
+    /// read returned carries this step and reason too. For an invitation claim
+    /// (``WalletWriteStep/identityCreate``) the read returned an identity at
+    /// the invitation's id with exactly the submitted keys, after this call's
+    /// one submission was refused outright. The read shows what is on Platform, not which
     /// transition put it there.
     case earlierResultAdopted
     /// This call sent the transition, and its wait returned no verified result
@@ -339,6 +331,20 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case dashpayProfileCreate
     /// The replace of an identity's DashPay profile.
     case dashpayProfileReplace
+    /// The private document create, paid from the shielded pool, that appends a
+    /// private DashPay contact request: a request to an identity, or the reply
+    /// that accepts its request.
+    case dashpayPrivateContactRequest
+    /// The private document create, paid from the shielded pool, that appends a
+    /// DashPay contact request through a key exchange, with the key exchange
+    /// where the request starts one.
+    case dashpayKeyExchangeContactRequest
+    /// The private document create, paid from the shielded pool, that appends a
+    /// key exchange.
+    case keyExchange
+    /// The private document create, paid from the shielded pool, that appends
+    /// an entry to a contract's private document type.
+    case privateDocumentCreate
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -413,6 +419,10 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .dashpayContactInfoReplace,
         .dashpayProfileCreate,
         .dashpayProfileReplace,
+        .dashpayPrivateContactRequest,
+        .dashpayKeyExchangeContactRequest,
+        .keyExchange,
+        .privateDocumentCreate,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -492,6 +502,10 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .dashpayContactInfoReplace: return "dashpay_contact_info_replace"
         case .dashpayProfileCreate: return "dashpay_profile_create"
         case .dashpayProfileReplace: return "dashpay_profile_replace"
+        case .dashpayPrivateContactRequest: return "dashpay_private_contact_request"
+        case .dashpayKeyExchangeContactRequest: return "dashpay_key_exchange_contact_request"
+        case .keyExchange: return "key_exchange"
+        case .privateDocumentCreate: return "private_document_create"
         case .other(let name): return name
         }
     }
@@ -552,6 +566,6 @@ extension WaitEvidenceRequest {
         let result = try passing(&json, call)
         try result.check()
         let value = try value()
-        return (value, try read(json))
+        return (value, read(json))
     }
 }

@@ -4,12 +4,13 @@ use crate::data_contract::document_type::permissions::{
     PermissionRule, PermissionSubject, PriceEffect, SubjectResolver, TotalsMoment,
 };
 use crate::data_contract::document_type::property_constraints::{
-    data_with_stored_properties, DocumentSystemValues, PropertyConstraint, StoredSystemValues,
-    StoredVersion, STORED_DOCUMENT_KEY,
+    condition_list_reads, data_with_stored_properties, DocumentSystemValues, PropertyConstraint,
+    StoredSystemValues, StoredVersion, STORED_DOCUMENT_KEY,
 };
 use crate::document::{property_names, Document, DocumentV0Getters};
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
+use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Who the decision judges and what a rule's `when` reads, for one of its passes.
@@ -24,11 +25,20 @@ struct Judged<'a> {
     moment: TotalsMoment,
 }
 
+/// What may permit an action, as far as is known without reads.
+enum MayPermit<'a> {
+    /// No rule judges the action: it is moderation's own write.
+    Unjudged,
+    /// The rules, in name order, that may permit it; none when none can.
+    Rules(Vec<(&'a String, &'a PermissionRule)>),
+}
+
 impl DocumentPermissions {
     pub(super) fn authorize_v0<R>(
         &self,
         request: &AuthorizationRequest<'_>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<AuthorizationDecision, R::Error>
     where
         R: SubjectResolver,
@@ -62,7 +72,7 @@ impl DocumentPermissions {
                 .change_set
                 .is_some_and(|change_set| change_set.moderator_fields_only)
         {
-            let price = self.price_effect_v0(request, &mut roles, resolver)?;
+            let price = self.price_effect_v0(request, &mut roles, resolver, platform_version)?;
             return Ok(AuthorizationDecision::ModeratorFieldsOnly { price });
         }
         let judged = Judged {
@@ -83,10 +93,10 @@ impl DocumentPermissions {
             Ok(candidates) => candidates,
             Err(refusal) => return Ok(AuthorizationDecision::Refused(refusal)),
         };
-        match self.first_permitting(&candidates, &judged, &mut roles, resolver)? {
+        match self.first_permitting(&candidates, &judged, &mut roles, resolver, platform_version)? {
             Some(rule) => {
                 let price = if request.action == DocumentAction::Replace {
-                    self.price_effect_v0(request, &mut roles, resolver)?
+                    self.price_effect_v0(request, &mut roles, resolver, platform_version)?
                 } else {
                     PriceEffect::NotListed
                 };
@@ -107,6 +117,35 @@ impl DocumentPermissions {
         owner_known: bool,
     ) -> Result<Option<DocumentActionRefusal>, ProtocolError> {
         check_request(request, owner_known)?;
+        Ok(match self.rules_that_may_permit(request, owner_known) {
+            Ok(MayPermit::Unjudged) => None,
+            Ok(MayPermit::Rules(rules)) if !rules.is_empty() => None,
+            Ok(MayPermit::Rules(_)) => Some(DocumentActionRefusal::NotPermitted),
+            Err(refusal) => Some(refusal),
+        })
+    }
+
+    pub(super) fn rules_that_may_decide_v0(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        owner_known: bool,
+    ) -> Result<Vec<(&String, &PermissionRule)>, ProtocolError> {
+        check_request(request, owner_known)?;
+        Ok(match self.rules_that_may_permit(request, owner_known) {
+            Ok(MayPermit::Rules(rules)) => rules,
+            Ok(MayPermit::Unjudged) | Err(_) => Vec::new(),
+        })
+    }
+
+    /// The candidates that may permit the action `request` describes as far as is known
+    /// without reads, every role held and every `when` holding: those with a subject that is
+    /// a role or, read without state, may name the actor. The decision judges the `when` and
+    /// resolves the roles of no other rule. Or why there is no candidate at all.
+    fn rules_that_may_permit(
+        &self,
+        request: &AuthorizationRequest<'_>,
+        owner_known: bool,
+    ) -> Result<MayPermit<'_>, DocumentActionRefusal> {
         // An owner's change of nothing but what its moderation admitted is moderation's own
         // write, which no rule judges
         if request.action == DocumentAction::Replace
@@ -114,18 +153,13 @@ impl DocumentPermissions {
                 .change_set
                 .is_some_and(|change_set| change_set.moderator_fields_only)
         {
-            return Ok(None);
+            return Ok(MayPermit::Unjudged);
         }
         let fields = request
             .change_set
             .map(|change_set| &change_set.fields)
             .filter(|_| request.action.takes_fields());
-        let candidates = match self.candidates(request.action, fields, request.moderator_fields) {
-            Ok(candidates) => candidates,
-            Err(refusal) => return Ok(Some(refusal)),
-        };
-        // Every role may be held and every `when` may hold; a subject read without state
-        // names the actor or not
+        let mut rules = self.candidates(request.action, fields, request.moderator_fields)?;
         let may_name_actor = |subject: &PermissionSubject| match subject {
             PermissionSubject::Role(_) | PermissionSubject::Authenticated => true,
             PermissionSubject::ContractOwner => request.actor_id == request.contract_owner_id,
@@ -134,10 +168,8 @@ impl DocumentPermissions {
                 !owner_known || request.actor_id == request.creator_id.unwrap_or(request.owner_id)
             }
         };
-        let may_permit = candidates
-            .iter()
-            .any(|(_, rule)| rule.subjects.iter().any(may_name_actor));
-        Ok((!may_permit).then_some(DocumentActionRefusal::NotPermitted))
+        rules.retain(|(_, rule)| rule.subjects.iter().any(may_name_actor));
+        Ok(MayPermit::Rules(rules))
     }
 
     /// The rules, in name order, granting `action` and covering every property of `fields`
@@ -176,6 +208,7 @@ impl DocumentPermissions {
         judged: &Judged<'_>,
         roles: &mut BTreeMap<String, bool>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<Option<&'r String>, R::Error>
     where
         R: SubjectResolver,
@@ -193,7 +226,7 @@ impl DocumentPermissions {
                 PermissionSubject::Role(_) => false,
             });
             named_in_the_first_pass.push(named);
-            if named && when_holds(name, rule, judged, resolver)? {
+            if named && when_holds(name, rule, judged, resolver, platform_version)? {
                 return Ok(Some(name));
             }
         }
@@ -208,7 +241,7 @@ impl DocumentPermissions {
                     break;
                 }
             }
-            if held && when_holds(name, rule, judged, resolver)? {
+            if held && when_holds(name, rule, judged, resolver, platform_version)? {
                 return Ok(Some(name));
             }
         }
@@ -259,6 +292,7 @@ impl DocumentPermissions {
         request: &AuthorizationRequest<'_>,
         roles: &mut BTreeMap<String, bool>,
         resolver: &mut R,
+        platform_version: &PlatformVersion,
     ) -> Result<PriceEffect, R::Error>
     where
         R: SubjectResolver,
@@ -305,7 +339,7 @@ impl DocumentPermissions {
             moment: TotalsMoment::BeforeTheReplace,
         };
         Ok(
-            match self.first_permitting(&candidates, &judged, roles, resolver)? {
+            match self.first_permitting(&candidates, &judged, roles, resolver, platform_version)? {
                 Some(_) => PriceEffect::Dropped,
                 None => PriceEffect::Kept,
             },
@@ -368,15 +402,18 @@ fn is_listed(document: &Document) -> bool {
 }
 
 /// Whether the `when` of `rule` holds for `judged`, the totals it reads read once through
-/// `resolver`. A `when` reading a value it is not given, or faulting, does not hold.
+/// `resolver`, which is told the list elements it may look through before it is judged. A
+/// `when` reading a value it is not given, or faulting, does not hold.
 fn when_holds<R>(
     rule_name: &str,
     rule: &PermissionRule,
     judged: &Judged<'_>,
     resolver: &mut R,
+    platform_version: &PlatformVersion,
 ) -> Result<bool, R::Error>
 where
     R: SubjectResolver,
+    R::Error: From<ProtocolError>,
 {
     let Some(when) = &rule.when else {
         return Ok(true);
@@ -393,6 +430,7 @@ where
     if !reads_every_input(when, judged.data, &system) {
         return Ok(false);
     }
+    resolver.list_elements_read(condition_list_reads(when, judged.data, platform_version)?)?;
     Ok(when.holds(judged.data, &system).unwrap_or(false))
 }
 

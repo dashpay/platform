@@ -45,6 +45,7 @@ import {
 } from '../../inputs';
 import { useScopedRead } from '../../scoped';
 import { useSession } from '../../session';
+import { thenAskShown } from '../dashpay/contactRequestWatch';
 import { PrivateBalance } from './PrivateBalance';
 import {
   NEEDS_OTHERS_NOTE,
@@ -223,7 +224,7 @@ export function ShieldedScreen() {
       <Action
         call="syncShieldedNow"
         note="Uses managerId. Resolves when the pass ends."
-        run={() => syncShieldedNow(managerId)}
+        run={() => thenAskShown(() => syncShieldedNow(managerId))}
       />
 
       <Section

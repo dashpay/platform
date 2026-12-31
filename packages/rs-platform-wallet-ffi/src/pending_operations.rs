@@ -53,6 +53,10 @@ pub enum PendingOperationKindFFI {
     /// A withdrawal from Platform addresses of the wallet to Core. The row
     /// carries neither them nor the Core address: `identity_id` is zeros.
     AddressCreditWithdrawal = 20,
+    /// A shield of the credits of the identity
+    /// `PendingOperationFFI::identity_id` into the shielded pool, for this
+    /// wallet or for someone else, which the row does not tell.
+    ShieldFromIdentity = 23,
 }
 
 /// Where a pending operation stands.
@@ -99,9 +103,9 @@ pub struct PendingOperationFFI {
     pub kind_tag: u16,
     /// The identity of an
     /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
-    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`] or an
-    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender),
-    /// zeros otherwise.
+    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], an
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender) or a
+    /// [`PendingOperationKindFFI::ShieldFromIdentity`], zeros otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
@@ -161,10 +165,13 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             PendingOperationKind::AddressCreditWithdrawal { .. } => {
                 (PendingOperationKindFFI::AddressCreditWithdrawal, 0, [0; 32])
             }
-            // A registration paid by an asset lock and a shield from an identity have no
-            // value of their own here yet.
+            PendingOperationKind::ShieldFromIdentity { identity_id } => (
+                PendingOperationKindFFI::ShieldFromIdentity,
+                0,
+                identity_id.to_buffer(),
+            ),
+            // A registration paid by an asset lock has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
-            | PendingOperationKind::ShieldFromIdentity { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -312,8 +319,9 @@ pub unsafe extern "C" fn platform_wallet_pending_operations_free(
 /// Taken only for an operation whose `can_abandon` is set, and only once the
 /// wallet wrote what giving up leaves in its state (the activity row of a
 /// shield then reads as unknown). Every refusal leaves the operation as it
-/// was and returns `ErrorPendingOperationNotAbandoned`; one because the
-/// wallet is busy comes after a second at most.
+/// was and returns `ErrorPendingOperationNotAbandoned`. The call waits a
+/// second at most for a busy wallet; a write to the host's storage or to the
+/// store of the operations, once started, is not cut off.
 ///
 /// # Safety
 /// - `wallet_id`, when not null, must point to 32 readable bytes.
@@ -573,22 +581,32 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_kind_with_no_value_of_its_own_as_unknown_with_its_tag() {
-        let identity_id = Identifier::from([8; 32]);
-        for (kind, tag) in [
-            (
-                PendingOperationKind::IdentityCreateFromAssetLock { identity_id },
-                3,
-            ),
-            (PendingOperationKind::ShieldFromIdentity { identity_id }, 23),
-        ] {
-            let row = PendingOperationFFI::from(&info(kind, PendingOperationStatus::Dispatched));
+    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
+        let registration = PendingOperationKind::IdentityCreateFromAssetLock {
+            identity_id: Identifier::from([8; 32]),
+        };
 
-            assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-            assert_eq!(row.kind_tag, tag);
-            assert_eq!(row.identity_id, [0; 32]);
-            assert!(row.can_abandon);
-        }
+        let row =
+            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+        assert_eq!(row.kind_tag, 3);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert!(row.can_abandon);
+    }
+
+    #[test]
+    fn should_carry_the_identity_of_a_shield() {
+        let shield = PendingOperationKind::ShieldFromIdentity {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(shield, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::ShieldFromIdentity);
+        assert_eq!(row.kind as u32, 23);
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]

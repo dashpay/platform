@@ -7,8 +7,8 @@ import org.junit.Test
 
 /**
  * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode,
- * fee share, Platform address, shielded, token pool, asset-lock shielded and DashPay writes can
- * return is a step this SDK knows, never [WriteStep.Other], and is a name the wallet writes
+ * fee share, Platform address, shielded, token pool, asset-lock shielded and DashPay writes
+ * (public and paid from the shielded pool) can return is a step this SDK knows, never [WriteStep.Other], and is a name the wallet writes
  * (`platform_wallet::WriteStep::name`). The steps per form are the ones the wallet's write builds
  * (`packages/rs-platform-wallet/src/wallet/`).
  */
@@ -138,6 +138,18 @@ class WalletWriteFormStepsTest {
             "Dashpay.createOrUpdateProfileWithWaitResult" to
                 listOf(WriteStep.DashPayProfileCreate, WriteStep.DashPayProfileReplace),
             "IdentityRegistration.claimInvitationWithWaitResult" to listOf(WriteStep.IdentityCreate),
+            // Or a public request a proved read of this call returned, adopted, or no step where the
+            // wallet tracked the request already.
+            "PlatformWalletManager.sendPrivateContactRequestWithWaitResult" to
+                listOf(WriteStep.DashPayPrivateContactRequest, WriteStep.DashPayContactRequest),
+            "PlatformWalletManager.acceptPrivateContactRequestWithWaitResult" to
+                listOf(WriteStep.DashPayPrivateContactRequest, WriteStep.DashPayContactRequest),
+            // Or no step where the wallet had sent the request.
+            "sendKeyExchangeContactRequestWithWaitResult" to listOf(WriteStep.DashPayKeyExchangeContactRequest),
+            "sendKeyExchangeContactRequestFromCodeWithWaitResult" to listOf(WriteStep.DashPayKeyExchangeContactRequest),
+            "acceptContactRequestThroughKeyExchangeWithWaitResult" to
+                listOf(WriteStep.DashPayKeyExchangeContactRequest, WriteStep.DashPayContactRequest),
+            "createPrivateDocumentEntryWithWaitResult" to listOf(WriteStep.PrivateDocumentCreate),
         )
     }
 }

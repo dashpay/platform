@@ -213,6 +213,15 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_property_constraints: OptionalFeatureVersion,
+    /// `property_constraint_list_reads` and the counts beside it
+    /// (`referencing_property_constraint_list_reads`,
+    /// `property_constraint_list_reads_for_system_change`, `delete_constraint_list_reads`,
+    /// `condition_list_reads`): the list elements the `contains` conditions of the rules a
+    /// write is judged against may look through, which the write is charged for
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`). `None` before protocol
+    /// version 16: every count is 0 there, so nothing is charged and the shipped validation
+    /// that asks for one is inert.
+    pub property_constraint_list_reads: OptionalFeatureVersion,
     /// `Index::extract_contested_values`: writes a contest's index values one way, so every
     /// contender names one contest with one poll. Generation 0 writes an identifier property
     /// given as bytes or as an array of byte values as `Value::Identifier`; generation 1 writes

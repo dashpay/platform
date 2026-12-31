@@ -20,7 +20,12 @@
     "token pool write whose wait came back with the affected state only (executionProved false, no",
     "receipt), with the spent token note and fee note nullifiers absent at the block before.",
     "drainLockProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
-    "and whose lock a proved read then showed consumed. noSteps is what an erase",
+    "and whose lock a proved read then showed consumed. contactRequestAdopted is a DashPay send whose",
+    "request a proved read of the same call found on Platform; contactRequestTracked one the wallet",
+    "tracked as sent already, which has no steps and does not say that nothing was sent;",
+    "profileCreated a DashPay profile create with its document absent at the block before; and",
+    "invitationClaimProvedLater a claim whose identity a proved read found after a submission of the",
+    "same call whose result is not known. noSteps is what an erase",
     "that submitted nothing gives, valid evidence and never notWritten",
     "or unreadable.",
     "BatchMarshalWalletWriteTest builds the same host values in Kotlin and checks js;",
@@ -887,6 +892,115 @@
         "steps": [
           {
             "step": "shield_from_asset_lock",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "contactRequestAdopted",
+      "evidenceJson": "{\"steps\":[{\"step\":\"dashpay_contact_request\",\"wait_result\":null,\"absent\":{\"type\":\"earlier_result_adopted\",\"tag\":0}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "dashpay_contact_request",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "earlierResultAdopted"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "contactRequestTracked",
+      "evidenceJson": "{\"steps\":[]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": []
+      }
+    },
+    {
+      "name": "profileCreated",
+      "evidenceJson": "{\"steps\":[{\"step\":\"dashpay_profile_create\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":44,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"document\",\"tag\":0,\"contract_id\":\"ws91DX9HBAAxGW77BZs5FogRDwpRtcUpiLBpKdPTfWu\",\"document_type\":\"profile\",\"document_id\":\"2tjH1S3HZMKLuY1DDN8j9WcMqStdrnDxeRfNdeFmvL2o\",\"contested\":false},\"state\":{\"type\":\"absent\",\"tag\":1}}],\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "dashpay_profile_create",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "44",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000044",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "44",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "document",
+                        "contractId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+                        "documentType": "profile",
+                        "documentId": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+                        "contested": false
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    }
+                  ],
+                  "ownerBalance": null,
+                  "metadata": {
+                    "height": "43",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000043",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "invitationClaimProvedLater",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_create",
             "wait": {
               "kind": "absent",
               "reason": {
