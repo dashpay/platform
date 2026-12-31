@@ -19,7 +19,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -277,6 +279,42 @@ class ShieldedTransferAreaTest {
         assertHeld()
     }
 
+    /** A release dialog belongs to its transfer, not to its place in the list. */
+    @Test
+    fun `should close a release dialog with its transfer, and never move it to another one`() {
+        val toCarol = unresolvedTransfer(recipient = ByteArray(43) { 8 }, amount = 5u, activityId = 10)
+        wallet.onFile = heldBy(toBob, toCarol)
+        compose.setContent { Form() }
+        compose.onAllNodesWithTag("paymentHold.release")[0].performClick()
+        compose.onNodeWithTag("paymentHold.release.confirm").assertIsDisplayed()
+
+        // A shielded sync settled the first one while its dialog was open.
+        wallet.onFile = heldBy(toCarol)
+        runBlocking { model.refresh() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("paymentHold.release.confirm").assertDoesNotExist()
+        compose.onAllNodesWithTag("paymentHold.release").assertCountEquals(1)
+        assertEquals("nothing was released that the user did not choose", emptyList<Any>(), wallet.released)
+    }
+
+    @Test
+    fun `should release the transfer whose dialog was confirmed`() {
+        val toCarol = unresolvedTransfer(recipient = ByteArray(43) { 8 }, amount = 5u, activityId = 10)
+        wallet.onFile = heldBy(toBob, toCarol)
+        compose.setContent { Form() }
+        compose.onAllNodesWithTag("paymentHold.release")[1].performClick()
+        compose.onNodeWithTag("paymentHold.release.confirm").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(toCarol), wallet.released)
+
+        compose.onAllNodesWithTag("paymentHold.release").assertCountEquals(1)
+        compose.onNodeWithTag("paymentHold.release").performClick()
+        compose.onNodeWithTag("paymentHold.release.confirm").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(toCarol, toBob), wallet.released)
+        assertNotHeld()
+    }
+
     @Test
     fun `should show a saved spend that cannot be read, and release it with the same warning`() {
         wallet.onFile = heldBy(unreadable = true)
@@ -434,6 +472,47 @@ class ShieldedTransferAreaTest {
         compose.onNodeWithTag("send.shieldedTransfer.earlierVersion").assertDoesNotExist()
         assertNotHeld()
         assertEquals(emptySet<String>(), device.names)
+    }
+
+    /** Send is off meanwhile, so the form says why. */
+    @Test
+    fun `should say that an earlier version's records are being read, and keep Send off meanwhile`() {
+        runBlocking { device.edit { it[stringPreferencesKey("shielded_transfer.bb")] = "{}" } }
+        val slowRead = CompletableDeferred<Unit>()
+        device.beforeRead = {
+            device.beforeRead = {}
+            slowRead.await()
+        }
+        legacy = newLegacy()
+        model = newModel()
+        compose.setContent { Form() }
+        compose.onNodeWithTag("send.shieldedTransfer.earlierVersion.reading")
+            .assertTextEquals(ShieldedTransferHoldText.EARLIER_VERSION_READING)
+        assertEquals("it is no error", colors.onSurfaceVariant, colorOf("send.shieldedTransfer.earlierVersion.reading"))
+        compose.onNodeWithTag("send.shieldedTransfer.earlierVersion").assertDoesNotExist()
+        compose.onNodeWithTag("send.shieldedTransfer.read").assertDoesNotExist()
+        compose.onNodeWithTag("send.submitButton").assertIsNotEnabled()
+
+        slowRead.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithTag("send.shieldedTransfer.earlierVersion.reading").assertDoesNotExist()
+        compose.onNodeWithTag("send.submitButton").assertIsEnabled()
+    }
+
+    /** Only a shielded transfer waits for the records. */
+    @Test
+    fun `should say nothing of an earlier version's records where a payment into the pool is made`() {
+        forPoolPayment = true
+        val slowRead = CompletableDeferred<Unit>()
+        device.beforeRead = {
+            device.beforeRead = {}
+            slowRead.await()
+        }
+        legacy = newLegacy()
+        model = newModel()
+        compose.setContent { Form() }
+        compose.onNodeWithTag("send.shieldedTransfer.earlierVersion.reading").assertDoesNotExist()
+        slowRead.complete(Unit)
     }
 
     @Test

@@ -10,6 +10,9 @@ internal class FakeShieldedTransferHoldWallet(
 
     /** What a read throws, when it does. */
     var readError: Exception? = null
+
+    /** Runs in each read after it took what is on file, and can wait there while another read is made. */
+    var beforeAnswer: suspend () -> Unit = {}
     var releaseError: Exception? = null
 
     /** What a shielded sync proves: by default nothing. */
@@ -23,7 +26,9 @@ internal class FakeShieldedTransferHoldWallet(
     override suspend fun hold(): ShieldedTransferHold {
         reads++
         readError?.let { throw it }
-        return onFile
+        val answer = onFile
+        beforeAnswer()
+        return answer
     }
 
     override suspend fun release(transfer: UnresolvedShieldedTransfer) {
@@ -57,9 +62,10 @@ internal fun unresolvedTransfer(
     startedAtMs: ULong? = 1_798_000_000_000u,
     rebroadcasts: UInt = 0u,
     accountIndex: UInt = 0u,
+    activityId: Byte = 9,
 ) = UnresolvedShieldedTransfer(
     accountIndex = accountIndex,
-    activityId = ByteArray(32) { 9 },
+    activityId = ByteArray(32) { activityId },
     recipient = recipient,
     amount = amount,
     fee = fee,

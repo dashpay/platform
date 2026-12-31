@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.wallet
 
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.example.testing.nativeWalletError
 import org.dashfoundation.example.testing.spendUnconfirmed
 import org.dashfoundation.example.util.DashAddress
@@ -78,7 +79,6 @@ class ShieldedTransferHoldTextTest {
             "Nothing was sent. This request cannot go through as it is. " + ShieldedTransferHoldText.POOL_PAYMENT_REFUSED,
             failure.message,
         )
-        assertTrue(failure.message.contains("An earlier shielded transfer to this recipient is not settled"))
         assertFalse(failure.message.contains("may have gone through"))
         assertFalse(failure.releasableAfterReconciliation)
     }
@@ -148,6 +148,63 @@ class ShieldedTransferHoldTextTest {
     @Test
     fun `should say that a release of what cannot be read does not cover a spend that stops reading later`() {
         assertTrue(ShieldedTransferHoldText.UNREADABLE.endsWith("a spend that stops reading later holds the wallet again."))
+    }
+
+    /**
+     * The wallet refuses for the open transfer's recipient, and for anyone but itself where it
+     * cannot read that recipient or a saved spend. So the text does not say whom the earlier one paid.
+     */
+    @Test
+    fun `should not claim that the earlier transfer paid the recipient of a refused payment into the pool`() {
+        val text = ShieldedTransferHoldText.POOL_PAYMENT_REFUSED
+        assertTrue(text, text.startsWith("An earlier shielded transfer from this wallet is not settled, so this payment was not sent."))
+        assertFalse(text, text.contains("to this recipient"))
+        assertTrue(text, text.contains("for its recipient"))
+        assertTrue(text, text.contains("where it cannot read the recipient, or a saved spend of its own, none for anyone but itself"))
+        assertTrue("no sync settles it", text.contains("A spend that cannot be read ends only by its release."))
+    }
+
+    /** The read that was started at the tap came before the wallet saved the transfer's record. */
+    @Test
+    fun `should keep the warning of a transfer that is being sent whatever the wallet lists yet`() {
+        val atTap = ShieldedTransferAtDelete.atTap(ShieldedTransferCoordinator.State.InFlight)
+        val warning = atTap.paragraph!!
+        assertTrue(warning, warning.startsWith("A shielded transfer of this wallet may already have gone through"))
+        assertEquals("the wallet listed nothing yet", warning, atTap.answered(heldBy()).paragraph)
+        assertEquals("nor does a read that failed", warning, atTap.answered(null).paragraph)
+        assertEquals(atTap, atTap.afterTransferBecame(ShieldedTransferCoordinator.State.InFlight))
+    }
+
+    /** It ended with an unknown outcome: the warning never goes because it ended. */
+    @Test
+    fun `should say that the hold is not known once the transfer of the delete tap ended, until it is read again`() {
+        val failed = ShieldedTransferCoordinator.State.Failed(PaymentFailure.of(spendUnconfirmed("no answer")))
+        for (ended in listOf(failed, ShieldedTransferCoordinator.State.Completed, null)) {
+            // An answer from before the end said that nothing is open.
+            val atTap = ShieldedTransferAtDelete.atTap(ShieldedTransferCoordinator.State.InFlight).answered(heldBy())
+            val after = atTap.afterTransferBecame(ended)
+            assertEquals("nothing read before counts", ShieldedTransferAtDelete(), after)
+            assertTrue("$ended", after.paragraph!!.contains("could not be read"))
+            assertTrue("a read that fails keeps it", after.answered(null).paragraph!!.contains("could not be read"))
+
+            val listed = after.answered(heldBy(unresolvedTransfer())).paragraph!!
+            assertTrue(listed, listed.startsWith("A shielded transfer of this wallet may already have gone through"))
+            assertNull("only the wallet's answer ends the warning", after.answered(heldBy()).paragraph)
+        }
+    }
+
+    @Test
+    fun `should take what the delete confirmation says from the tap alone when no transfer ran`() {
+        for (notRunning in listOf(null, ShieldedTransferCoordinator.State.Completed)) {
+            val atTap = ShieldedTransferAtDelete.atTap(notRunning)
+            assertTrue("until the wallet answered, not read is not none", atTap.paragraph!!.contains("could not be read"))
+            assertNull("the wallet holds nothing", atTap.answered(heldBy()).paragraph)
+            assertTrue(atTap.answered(heldBy(unresolvedTransfer())).paragraph!!.contains("stays held if you add it again"))
+            // Nothing ran at the tap, so nothing that happens to the session's transfer reads again.
+            val answered = atTap.answered(heldBy())
+            assertEquals(answered, answered.afterTransferBecame(null))
+            assertEquals(answered, answered.afterTransferBecame(ShieldedTransferCoordinator.State.Completed))
+        }
     }
 
     @Test

@@ -100,7 +100,7 @@ class ShieldedFundFromAssetLockCoordinatorTest {
      * known (code 133), with nothing built or sent. It is not sent, and never "may have gone through".
      */
     @Test
-    fun `should report a shield the wallet refused for an unsettled transfer to its recipient as not sent`() = runTest {
+    fun `should report a shield the wallet refused for an unsettled transfer as not sent`() = runTest {
         val coordinator = coordinator()
         val controller = coordinator.startFunding(walletA, recipientX, "shield") {
             throw DashSdkError.fromNative(

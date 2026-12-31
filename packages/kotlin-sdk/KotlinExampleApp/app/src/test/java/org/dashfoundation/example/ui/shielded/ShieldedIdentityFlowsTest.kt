@@ -75,13 +75,13 @@ class ShieldedIdentityFlowsTest {
 
     /** The wallet's hold after a shielded transfer of unknown outcome to this recipient (code 133). */
     @Test
-    fun `should report a shield the wallet refused for an unsettled transfer to its recipient as not sent`() {
+    fun `should report a shield the wallet refused for an unsettled transfer as not sent`() {
         val outcome = IdentityShieldMessages.outcome(
             nativeWalletError(133, "An earlier shielded transfer from this wallet is not settled", PaymentDelivery.NOT_SENT),
         )
         assertEquals(ShieldedPaymentOutcome.Failed(ShieldedTransferHoldText.POOL_PAYMENT_REFUSED), outcome)
         val message = (outcome as ShieldedPaymentOutcome.Failed).message
-        assertTrue(message.startsWith("An earlier shielded transfer to this recipient is not settled, so this payment was not sent"))
+        assertTrue(message.startsWith("An earlier shielded transfer from this wallet is not settled, so this payment was not sent."))
         assertFalse(message.contains("may have gone through"))
     }
 

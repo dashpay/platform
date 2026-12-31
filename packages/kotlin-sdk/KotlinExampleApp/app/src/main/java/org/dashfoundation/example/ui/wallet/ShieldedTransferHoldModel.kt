@@ -99,16 +99,16 @@ internal class ShieldedTransferHoldModel(
         } catch (e: Exception) {
             Result.failure(e)
         }
-        if (read == latestRead) {
-            answer.fold(
-                onSuccess = {
-                    hold = it
-                    readFailure = null
-                },
-                onFailure = { readFailure = it.message ?: it.javaClass.simpleName },
-            )
-        }
-        // After the answer is shown, so that no moment has neither hold.
+        // An older read says nothing once a newer one started: neither to the form nor to the migration.
+        if (read != latestRead) return
+        answer.fold(
+            onSuccess = {
+                hold = it
+                readFailure = null
+            },
+            onFailure = { readFailure = it.message ?: it.javaClass.simpleName },
+        )
+        // Only after this answer is the one shown, so that no moment has neither hold.
         if (answer.isSuccess) legacy.walletAnswered(walletIdHex)
     }
 

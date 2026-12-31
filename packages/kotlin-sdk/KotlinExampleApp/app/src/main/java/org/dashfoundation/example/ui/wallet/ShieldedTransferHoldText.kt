@@ -4,6 +4,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
 import org.dashfoundation.dashsdk.wallet.UnresolvedShieldedTransfer
+import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator
 import org.dashfoundation.example.ui.shielded.formatCreditsExact
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.PaymentFailure
@@ -72,18 +73,27 @@ internal object ShieldedTransferHoldText {
 
     /**
      * What a payment into the pool that the wallet refused for the hold says
-     * (native code 133). The wallet refuses such a payment only for the
-     * recipient of an open transfer, and before anything is built or sent.
+     * (native code 133), before anything is built or sent. The wallet refuses
+     * such a payment for the recipient of an open transfer, and for anyone but
+     * itself where it cannot read that recipient or a saved spend, so this
+     * does not say that the earlier transfer paid this recipient.
      */
     const val POOL_PAYMENT_REFUSED =
-        "An earlier shielded transfer to this recipient is not settled, so this payment was not sent: it " +
-            "could pay the same recipient twice. The Send form shows that transfer. It ends with a shielded " +
-            "sync that settles it, or with its release there."
+        "An earlier shielded transfer from this wallet is not settled, so this payment was not sent. Until " +
+            "a shielded sync settles that transfer or you release it, the wallet sends no payment into the " +
+            "shielded pool for its recipient, and where it cannot read the recipient, or a saved spend of " +
+            "its own, none for anyone but itself. A spend that cannot be read ends only by its release. The " +
+            "Send form shows what holds the wallet."
 
     /** Migration: the record of an earlier version of the app, while the wallet's own hold is not read. */
     const val EARLIER_VERSION_RECORD =
         "An earlier version of this app recorded a shielded transfer of this wallet that may have been " +
             "sent. Shielded transfers stay off until the wallet's own hold is read."
+
+    /** Migration: the records of an earlier version are being read, which is why Send is off. */
+    const val EARLIER_VERSION_READING =
+        "Reading whether an earlier version of this app left a shielded transfer of this wallet on hold. " +
+            "Shielded transfers stay off until that is read."
 
     /** Migration: the records of an earlier version could not be read, with [failure]. */
     fun earlierVersionNotRead(failure: String): String =
@@ -161,5 +171,40 @@ internal object ShieldedTransferHoldText {
      */
     fun poolPaymentFailure(error: Throwable): PaymentFailure = PaymentFailure.of(error).let {
         if (error is DashSdkError.PlatformWallet.ShieldedTransferUnresolved) it.copy(detail = POOL_PAYMENT_REFUSED) else it
+    }
+}
+
+/**
+ * What the Delete Wallet confirmation says of the wallet's shielded transfers,
+ * taken at the tap on Delete Wallet and kept while its dialog is open: whether
+ * one of this session was being sent then ([wasRunning]), and the wallet's
+ * hold as the last read answered ([hold], null until it has and where it could
+ * not). Not read is not none, so the warning stands until the wallet answered.
+ *
+ * A transfer that ends while the dialog is open takes the warning nowhere
+ * ([afterTransferBecame]): it may still go through, and a read from before
+ * its record was saved does not list it. The hold is then read again, and
+ * until that answer the confirmation says that it could not be read.
+ */
+internal data class ShieldedTransferAtDelete(val wasRunning: Boolean = false, val hold: ShieldedTransferHold? = null) {
+
+    /** The wallet answered the latest read; null where it could not. */
+    fun answered(hold: ShieldedTransferHold?) = copy(hold = hold)
+
+    /**
+     * This, or what takes its place now that the session's transfer of the
+     * wallet is [running]: when the one that ran at the tap has ended, nothing
+     * read before counts, and the hold is to be read again.
+     */
+    fun afterTransferBecame(running: ShieldedTransferCoordinator.State?): ShieldedTransferAtDelete =
+        if (wasRunning && running !is ShieldedTransferCoordinator.State.InFlight) ShieldedTransferAtDelete() else this
+
+    /** [ShieldedTransferHoldText.deleteWalletParagraph] of what is known for the dialog. */
+    val paragraph: String? get() = ShieldedTransferHoldText.deleteWalletParagraph(hold, isRunning = wasRunning)
+
+    companion object {
+        /** At the tap: [running] is the session's transfer of the wallet, if it has one. */
+        fun atTap(running: ShieldedTransferCoordinator.State?) =
+            ShieldedTransferAtDelete(wasRunning = running is ShieldedTransferCoordinator.State.InFlight)
     }
 }

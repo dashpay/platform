@@ -2,8 +2,10 @@ package org.dashfoundation.example.ui.wallet
 
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.example.services.shielded.InMemoryPreferences
 import org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds
@@ -179,6 +181,33 @@ class ShieldedTransferHoldModelTest {
         val model = model(wallet = null)
         model.refresh()
         assertEquals(Hold.Record, earlier())
+        assertFalse(offered(model))
+    }
+
+    /**
+     * A read from before a transfer was saved answers "nothing open" after a newer read listed
+     * it. Neither the form nor the migration may take that older answer.
+     */
+    @Test
+    fun `should not end an earlier version's hold by a read that a newer one overtook`() = runBlocking {
+        leaveEarlierRecord()
+        val model = model()
+        val slowAnswer = CompletableDeferred<Unit>()
+        wallet.beforeAnswer = {
+            wallet.beforeAnswer = {}
+            slowAnswer.await()
+        }
+        val older = launch(Dispatchers.Unconfined) { model.refresh() }
+        wallet.readError = IOException("store busy")
+        model.refresh()
+        assertEquals("the newer read failed", "store busy", model.readFailure)
+
+        slowAnswer.complete(Unit)
+        older.join()
+        assertNull("the older answer is not shown", model.hold)
+        assertEquals("store busy", model.readFailure)
+        assertEquals("and does not end the migration", Hold.Record, earlier())
+        assertEquals(setOf("shielded_transfer.$walletIdHex"), device.names)
         assertFalse(offered(model))
     }
 

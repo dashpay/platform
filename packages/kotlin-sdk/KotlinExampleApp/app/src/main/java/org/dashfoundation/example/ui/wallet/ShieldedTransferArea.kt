@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds
 import org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator.State
 import org.dashfoundation.example.ui.components.ConfirmedReleaseButton
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.util.toHex
 
 /**
  * Whether a form may offer a shielded transfer of the wallet: not while the
@@ -78,7 +80,13 @@ internal fun ShieldedTransferHoldSection(
         !forPoolPayment &&
             (it is LegacyShieldedTransferHolds.Hold.Record || it is LegacyShieldedTransferHolds.Hold.NotRead)
     }
-    if (!isRunning && !isOn && earlierShown == null && readFailure == null && hold?.actionFailure == null) return
+    // Send is off while the records of an earlier version are being read, so that is said too.
+    val earlierReading = !forPoolPayment && earlier is LegacyShieldedTransferHolds.Hold.Reading
+    if (!isRunning && !isOn && earlierShown == null && !earlierReading && readFailure == null &&
+        hold?.actionFailure == null
+    ) {
+        return
+    }
 
     FormSection(title = ShieldedTransferHoldText.TITLE) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -96,37 +104,41 @@ internal fun ShieldedTransferHoldSection(
                 }
             } else {
                 transfers.forEach { transfer ->
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        // One element, as on iOS (`.accessibilityElement(children: .combine)`).
-                        modifier = Modifier.semantics(mergeDescendants = true) {}.testTag("send.shieldedTransfer.held"),
-                    ) {
-                        Text(
-                            ShieldedTransferHoldText.title(transfer, network),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        ShieldedTransferHoldText.details(transfer).takeIf { it.isNotEmpty() }?.let {
+                    // By the transfer and not by its place in the list: when a read takes one
+                    // away, an open release dialog goes with it and never moves to another.
+                    key(transfer.accountIndex, transfer.activityId.toHex()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            // One element, as on iOS (`.accessibilityElement(children: .combine)`).
+                            modifier = Modifier.semantics(mergeDescendants = true) {}.testTag("send.shieldedTransfer.held"),
+                        ) {
                             Text(
-                                it,
+                                ShieldedTransferHoldText.title(transfer, network),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            ShieldedTransferHoldText.details(transfer).takeIf { it.isNotEmpty() }?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                if (forPoolPayment) ShieldedTransferHoldText.POOL_NOTICE else ShieldedTransferHoldText.HELD_NOTE,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("send.shieldedTransfer.held.note"),
                             )
                         }
-                        Text(
-                            if (forPoolPayment) ShieldedTransferHoldText.POOL_NOTICE else ShieldedTransferHoldText.HELD_NOTE,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("send.shieldedTransfer.held.note"),
-                        )
-                    }
-                    if (!forPoolPayment) {
-                        ConfirmedReleaseButton(
-                            testTag = "paymentHold.release",
-                            label = ShieldedTransferHoldText.RELEASE_LABEL,
-                            dialogTitle = ShieldedTransferHoldText.RELEASE_DIALOG_TITLE,
-                            dialogText = ShieldedTransferHoldText.RELEASE_DIALOG_TEXT,
-                            enabled = hold?.isBusy == false,
-                        ) { scope.launch { hold?.release(transfer) } }
+                        if (!forPoolPayment) {
+                            ConfirmedReleaseButton(
+                                testTag = "paymentHold.release",
+                                label = ShieldedTransferHoldText.RELEASE_LABEL,
+                                dialogTitle = ShieldedTransferHoldText.RELEASE_DIALOG_TITLE,
+                                dialogText = ShieldedTransferHoldText.RELEASE_DIALOG_TEXT,
+                                enabled = hold?.isBusy == false,
+                            ) { scope.launch { hold?.release(transfer) } }
+                        }
                     }
                 }
                 if (unreadable) {
@@ -180,6 +192,14 @@ internal fun ShieldedTransferHoldSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("send.shieldedTransfer.earlierVersion"),
+                )
+            }
+            if (earlierReading) {
+                Text(
+                    ShieldedTransferHoldText.EARLIER_VERSION_READING,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("send.shieldedTransfer.earlierVersion.reading"),
                 )
             }
             if (hold != null && (earlierShown != null || readFailure != null)) {
