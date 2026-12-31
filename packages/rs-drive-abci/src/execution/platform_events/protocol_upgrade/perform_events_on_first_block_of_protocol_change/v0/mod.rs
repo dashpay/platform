@@ -5419,7 +5419,7 @@ mod tests {
 
         let token_market_id = SystemDataContract::TokenMarket.id();
 
-        for (from, to) in [(14, 15), (15, 16), (16, 17)] {
+        for (from, to) in [(14, 15), (15, 16), (16, 17), (17, 18)] {
             let platform_version = PlatformVersion::get(to).expect("expected the version");
 
             let born_at = TestPlatformBuilder::new()
