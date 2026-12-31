@@ -5,9 +5,21 @@ transition. Platform executes the items in wire order. Each item reads the
 state left by the earlier items, so a later item sees their balance and
 document changes. A batch may carry at most one shielded bundle.
 
-Before block execution, CheckTx evaluates each item against committed state,
-so the mempool may refuse a batch if a later item depends on an earlier
-item's write.
+## Mempool admission
+
+CheckTx evaluates each item in isolation against committed state. It cannot
+see earlier items' tentative writes, so it can miss conflicts or refuse a
+batch that depends on those writes. Unique indexes are checked in the block.
+Two creates that claim the same unique value can pass CheckTx. In the block,
+the second create causes a paid refusal of the whole batch. A delete followed
+by a create that reuses the freed value can pass CheckTx and succeed.
+
+Until Tenderdash supports multiple sender keys per transaction, the mempool
+uses only the first item's owner, contract and nonce to detect duplicates.
+Two concurrent batches from the same identity with different first keys
+can both enter the mempool even if they share a later contract nonce. Once
+one batch consumes that nonce during block execution, the proposer drops
+the other without charging a fee.
 
 ## Atomic execution
 

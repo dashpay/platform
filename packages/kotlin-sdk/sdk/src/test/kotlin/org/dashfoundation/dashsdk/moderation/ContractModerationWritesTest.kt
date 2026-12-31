@@ -44,10 +44,11 @@ class ContractModerationWritesTest {
     @Test
     fun shouldDecodeAFeeClaimEligibility() {
         val eligibility = ContractModerationJson.feeClaimEligibility(
-            """{"contractId":"$id1","ownerPotClaimants":["$id2"],""" +
+            """{"contractId":"$id1","ownerPotClaimants":["$id2"],"feeShareOwed":[],""" +
                 """"moderatorsPotClaimants":["$id2","$id5"],"moderatorsPotTeam":"electedSeated"}""",
         )
         assertEquals(id1, eligibility.contractId)
+        assertEquals("a contract without fee shares", emptyList<ContractFeeShareOwed>(), eligibility.feeShareOwed)
         assertEquals(listOf(id2), eligibility.claimants(ContractFeePot.OWNER))
         assertEquals(listOf(id2, id5), eligibility.claimants(ContractFeePot.MODERATORS))
         assertEquals(ContractModeratorsPotTeam.ELECTED_SEATED, eligibility.moderatorsPotTeam)
@@ -199,7 +200,7 @@ class ContractModerationWritesTest {
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
             ContractModerationJson.feeClaimEligibility(
-                """{"contractId":"$id1","ownerPotClaimants":[],"moderatorsPotClaimants":[],""" +
+                """{"contractId":"$id1","ownerPotClaimants":[],"feeShareOwed":[],"moderatorsPotClaimants":[],""" +
                     """"moderatorsPotTeam":"council"}""",
             )
         }

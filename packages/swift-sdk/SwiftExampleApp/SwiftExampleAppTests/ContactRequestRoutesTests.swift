@@ -821,6 +821,51 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    /// Another request without an address takes away the one an earlier request gave.
+    func testShouldSayThatARepeatWithoutAShieldedAddressTakesTheEarlierOneAway() {
+        let older = ContactRequestActivity.Submission(kind: .request, way: .publicly, contactName: "bob")
+        func said(_ choice: ShieldedAddressChoice) -> String {
+            ContactRequestClosingNotice.alreadySent(
+                offeringAgain: older, isPrivatePair: false, shieldedAddress: choice).message
+        }
+        XCTAssertTrue(said(.give).hasSuffix("only the shielded address in it is new."), said(.give))
+        XCTAssertTrue(
+            said(.leaveOut).hasSuffix("and no shielded address, also where they had one."), said(.leaveOut))
+        XCTAssertNotEqual(
+            AddContactNotes.ofSwitch(noShieldedAddress: true), AddContactNotes.ofSwitch(noShieldedAddress: false))
+    }
+
+    /// The request is sent, so the text only adds what the contact did not get. Where
+    /// Rust says that this is so for every request, the sheet closes as before.
+    func testShouldSayWhyASentRequestCarriesNoShieldedAddressOnlyWhereThatIsNews() {
+        let reply = ContactRequestActivity.Submission(kind: .reply, way: .publicly, contactName: "bob")
+        let reasons: [(MissingShieldedAddress.Reason, String)] = [
+            (.networkDoesNotCarryIt, "the network does not support it yet"),
+            (.builtWithoutShielded, "this app was built without shielded support"),
+            (.shieldedNotSetUp, "this wallet's shielded balance was not set up when the request was sent"),
+            (.identityNotProved, "this wallet could not confirm that the identity comes from its recovery phrase"),
+            (.identityChanged, "the identity changed while the request was being made"),
+            (.noShieldedAccount, "this identity has no shielded account"),
+            (.notWanted, "you chose not to give them one"),
+        ]
+        XCTAssertEqual(reasons.map(\.0), MissingShieldedAddress.Reason.allCases)
+        for (reason, why) in reasons {
+            let expected = MissingShieldedAddress(reason: reason, isExpected: true)
+            XCTAssertNil(expected.textForUser)
+            XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: expected))
+
+            let news = MissingShieldedAddress(reason: reason, isExpected: false)
+            let notice = ContactRequestClosingNotice.sent(reply, without: news)
+            XCTAssertEqual(notice?.title, "Sent")
+            XCTAssertNil(notice?.sendsAgain)
+            XCTAssertEqual(
+                notice?.message,
+                "Your reply to bob was sent. This contact did not get a shielded address to pay you at, "
+                    + "because \(why).")
+        }
+        XCTAssertNil(ContactRequestClosingNotice.sent(reply, without: nil))
+    }
+
     /// The earlier payment may still land: refused, said so, and the mark and
     /// the retry stay.
     func testShouldKeepAHeldRequestPendingWhenTheWalletStillWaits() {

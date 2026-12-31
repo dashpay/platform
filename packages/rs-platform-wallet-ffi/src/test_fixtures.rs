@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CStr};
+use std::ops::Deref;
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +28,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
-use platform_wallet::{seed_for_mnemonic, PlatformWalletManager};
+use platform_wallet::{seed_for_mnemonic, PlatformWallet, PlatformWalletManager};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
@@ -408,21 +409,33 @@ pub(crate) fn message(result: &PlatformWalletFFIResult) -> String {
         .into_owned()
 }
 
+/// The Platform addresses of a wallet, with the wallet they belong to: they do not keep it alive
+/// themselves, and spend nothing once it is gone.
+pub(crate) struct AddressesOfWallet(Arc<PlatformWallet>);
+
+impl Deref for AddressesOfWallet {
+    type Target = PlatformAddressWallet;
+
+    fn deref(&self) -> &PlatformAddressWallet {
+        self.0.platform()
+    }
+}
+
 /// A wallet of the test mnemonic over `sdk`, on a host that stores its
 /// `P2pqkh` addresses or on one that does not.
-pub(crate) fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> PlatformAddressWallet {
+pub(crate) fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> AddressesOfWallet {
     let manager = mock_manager_over(sdk, persister);
     let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
-    runtime()
-        .block_on(manager.create_wallet_from_seed_bytes(
-            dashcore::Network::Testnet,
-            &seed,
-            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
-            Some(0),
-        ))
-        .expect("create wallet")
-        .platform()
-        .clone()
+    AddressesOfWallet(
+        runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &seed,
+                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("create wallet"),
+    )
 }
 
 pub(crate) fn mock_sdk() -> dash_sdk::Sdk {

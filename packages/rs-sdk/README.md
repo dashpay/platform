@@ -39,9 +39,11 @@ In order to build application that uses Dash Platform SDK, you need to:
 Use [BatchBuilder](src/platform/transition/batch/builder.rs) with the signing identity and its
 known credit balance. Add one `BatchItem` per operation in execution order. A token nonce
 of zero asks the SDK to assign it. A nonzero value asserts the exact reservation.
-The active protocol limits the item count. A balance below the local floor or the node's
-higher admission reserve returns `BatchError::InsufficientBalance` with `required` and
-`found`. The SDK never sends items separately.
+The active protocol limits the item count. A shortfall against the local floor or an
+unindexed admission reserve returns `BatchError::InsufficientBalance`. An indexed
+admission shortfall or a paid refusal keeps its details in `BatchError::Refused`.
+Use `BatchError::insufficient_balance_amounts()` to read the `required` and `found`
+credits in either case. The SDK never sends items separately.
 
 Call `build` and keep the returned `BatchIntent` across submission and waits. The SDK
 implements `SplitBatchTransport`, so pass `None` for the relay to use DAPI. A wallet with shielded actions
@@ -72,8 +74,9 @@ Read `outcome.result()` for the payload and `is_execution_proved()` for executio
 The snapshot describes affected state at the metadata height. Only a verified receipt
 authenticates inclusion and the result code. Without one, retain the intent and wait again
 or use `resolve_by_hash`. It checks the retained transaction bytes against a proved block
-even when the split witness has been pruned. Treat refusal messages and item indices as
-unverified node hints. Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
+even when the split witness has been pruned. Local preflight takes the item index from the
+DPP error. Treat remote refusal messages and item indices as unverified node hints.
+Call `reconcile_nonces` after a paid refusal or an inconclusive wait.
 If a proved contract window shows the first nonce is permanently unavailable, neither attempt
 can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.

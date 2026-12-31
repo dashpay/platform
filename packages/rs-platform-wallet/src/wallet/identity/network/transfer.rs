@@ -1,9 +1,6 @@
 //! Transfer credits between identities.
 
-use std::future::ready;
-
 use dpp::identity::signer::Signer;
-use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
@@ -11,14 +8,13 @@ use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTr
 
 use dash_sdk::platform::transition::broadcast_request::sign_identity_transition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::transfer::TransferToIdentityWithWaitResult;
 
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::IdentityCreditTransfer;
-use crate::write_evidence::{WriteStep, Written};
 use crate::WalletResult;
 
 use super::credit_spend::{CreditSpend, SignedCreditSpend};
-use super::signing_key::{credit_signing_key, SignerRef, SigningAttempts};
+use super::signing_key::SigningAttempts;
 use super::*;
 
 impl IdentityWallet {
@@ -32,6 +28,7 @@ impl IdentityWallet {
     /// then stays open, and the same bytes are sent again.
     pub(crate) async fn sign_credit_transfer<S>(
         &self,
+        admission: Admission,
         from_id: &Identifier,
         to_id: &Identifier,
         amount: u64,
@@ -56,6 +53,7 @@ impl IdentityWallet {
             signature: Default::default(),
         });
         self.sign_credit_spend(
+            admission,
             CreditSpend::Transfer(IdentityCreditTransfer {
                 identity_id: *from_id,
                 recipient_id: *to_id,
@@ -79,50 +77,5 @@ impl IdentityWallet {
             },
         )
         .await
-    }
-
-    /// Transfer credits using an externally-provided identity and signer. Returns the sender's
-    /// and the recipient's balances with what the wait for the transfer established
-    /// ([`WriteStep::IdentityCreditTransfer`]).
-    pub async fn transfer_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
-        &self,
-        identity: &Identity,
-        to_id: Identifier,
-        amount: u64,
-        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
-        signer: S,
-        settings: Option<PutSettings>,
-    ) -> Result<Written<(u64, u64)>, dash_sdk::Error> {
-        let signer = &SigningAttempts::new(&signer);
-        let stopped = &self.core.sdk.stopped_key_types();
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    ready(
-                        credit_signing_key(
-                            identity,
-                            signing_transfer_key_to_use,
-                            signer,
-                            false,
-                            stopped,
-                        )
-                        .cloned(),
-                    )
-                },
-                |signing_key| async move {
-                    identity
-                        .transfer_credits_with_wait_result(
-                            &self.core.sdk,
-                            to_id,
-                            amount,
-                            Some(&signing_key),
-                            SignerRef(signer),
-                            settings,
-                        )
-                        .await
-                },
-            )
-            .await
-            .map(|waited| Written::waited(WriteStep::IdentityCreditTransfer, waited))
     }
 }

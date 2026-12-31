@@ -79,8 +79,16 @@ impl PlatformWallet {
             CreditSpend::Withdrawal(IdentityWithdrawal {
                 identity_id: *identity_id,
             }),
-            self.identity()
-                .sign_withdrawal(identity_id, amount, to_address, signer, settings),
+            |admission| {
+                self.identity().sign_withdrawal(
+                    admission,
+                    identity_id,
+                    amount,
+                    to_address,
+                    signer,
+                    settings,
+                )
+            },
             async |signed| self.identity().send_signed_credit_spend(self, signed).await,
         )
         .await

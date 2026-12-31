@@ -16,13 +16,17 @@
 use dpp::prelude::Identifier;
 use platform_wallet::IdentityKeyLimitsUpdatePreview;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use std::os::raw::c_char;
+use std::ptr;
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// What a key limits update of one key would do, as
 /// [`platform_wallet_preview_identity_key_limits_update`] reports it.
@@ -212,6 +216,86 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_with_signer(
     expires_at: u64,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity_key_limits(
+                wallet_handle,
+                identity_id,
+                key_id,
+                has_add_budget,
+                add_budget,
+                has_expires_at,
+                expires_at,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_update_identity_key_limits_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    key_id: u32,
+    has_add_budget: bool,
+    add_budget: u64,
+    has_expires_at: bool,
+    expires_at: u64,
+    signer_handle: *mut SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity_key_limits(
+                wallet_handle,
+                identity_id,
+                key_id,
+                has_add_budget,
+                add_budget,
+                has_expires_at,
+                expires_at,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_update_identity_key_limits_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn update_identity_key_limits(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    key_id: u32,
+    has_add_budget: bool,
+    add_budget: u64,
+    has_expires_at: bool,
+    expires_at: u64,
+    signer_handle: *mut SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
 
     let id = unwrap_result_or_return!(read_identifier(identity_id));
@@ -239,7 +323,7 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_with_signer(
             )
             .await
     });
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 
@@ -261,6 +345,64 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_as_reviewed_
     reviewed_preview: *const IdentityKeyLimitsUpdatePreviewFFI,
     signer_handle: *mut SignerHandle,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_as_reviewed_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            update_identity_key_limits_as_reviewed(
+                wallet_handle,
+                reviewed_preview,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_update_identity_key_limits_as_reviewed_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    reviewed_preview: *const IdentityKeyLimitsUpdatePreviewFFI,
+    signer_handle: *mut SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_update_identity_key_limits_as_reviewed_with_signer",
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            update_identity_key_limits_as_reviewed(
+                wallet_handle,
+                reviewed_preview,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_update_identity_key_limits_as_reviewed_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn update_identity_key_limits_as_reviewed(
+    wallet_handle: Handle,
+    reviewed_preview: *const IdentityKeyLimitsUpdatePreviewFFI,
+    signer_handle: *mut SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(reviewed_preview);
     check_ptr!(signer_handle);
 
@@ -278,7 +420,7 @@ pub unsafe extern "C" fn platform_wallet_update_identity_key_limits_as_reviewed_
             .update_identity_key_limits_as_reviewed_with_external_signer(&reviewed, signer, None)
             .await
     });
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 

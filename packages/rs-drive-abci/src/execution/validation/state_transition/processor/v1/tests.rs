@@ -9,6 +9,7 @@
 //! every write the transitions make and nothing that holds the protocol version number.
 
 pub(in crate::execution::validation::state_transition) mod archive_settlement;
+mod min_fee_increase;
 
 use super::address_witness_and_proof_tests::master_key_type;
 use super::execute_state_transition;

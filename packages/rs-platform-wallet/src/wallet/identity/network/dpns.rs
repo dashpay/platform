@@ -5,7 +5,9 @@ use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
 use crate::WalletResult;
 
-use dash_sdk::platform::dpns_usernames::DpnsNameRegistration;
+use dash_sdk::platform::dpns_usernames::{
+    DpnsNameRegistration, DpnsPreorderWait, DpnsRegistrationWaits, RegisterDpnsNameResult,
+};
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
 
@@ -21,6 +23,10 @@ use std::sync::Arc;
 
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::key_storage::{DpnsFetch, DpnsNameInfo};
+use crate::write_evidence::{
+    split_typed_wait, AbsentWait, StepEvidence, StepWait, WaitResult, WriteEvidence, WriteStep,
+    Written,
+};
 
 use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
@@ -127,11 +133,67 @@ fn dpns_registration_failure(
     }
 }
 
+/// The result of a registration beside the evidence of its waits
+/// ([`dpns_registration_evidence`]).
+fn dpns_registration_written(waits: DpnsRegistrationWaits) -> Written<RegisterDpnsNameResult> {
+    let DpnsRegistrationWaits {
+        expiring_preorder_delete,
+        preorder,
+        domain,
+    } = waits;
+    let (registered, domain) = split_typed_wait(domain);
+    Written {
+        value: registered,
+        evidence: dpns_registration_evidence(
+            expiring_preorder_delete.map(|deleted| split_typed_wait(deleted).1),
+            preorder,
+            domain,
+        ),
+    }
+}
+
+/// The evidence of a DPNS registration: one step per state transition, in the order they were
+/// sent.
+///
+/// - [`WriteStep::DpnsExpiringPreorderDelete`], only when a pending preorder about to expire
+///   was deleted first: what the delete's wait established.
+/// - [`WriteStep::DpnsPreorder`]: what the preorder's wait established, or
+///   [`AbsentWait::EarlierResultAdopted`] when a pending preorder an earlier registration left
+///   was revealed again: this call found it with a proved read, sent no preorder and waited
+///   for none.
+/// - [`WriteStep::DpnsDomain`]: what the domain's wait established.
+fn dpns_registration_evidence(
+    expiring_preorder_delete: Option<WaitResult>,
+    preorder: DpnsPreorderWait,
+    domain: WaitResult,
+) -> WriteEvidence {
+    let waited = |step, wait| StepEvidence {
+        step,
+        wait: StepWait::Waited(wait),
+    };
+    let mut steps = Vec::with_capacity(3);
+    if let Some(deleted) = expiring_preorder_delete {
+        steps.push(waited(WriteStep::DpnsExpiringPreorderDelete, deleted));
+    }
+    steps.push(match preorder {
+        DpnsPreorderWait::Submitted(preorder) => waited(WriteStep::DpnsPreorder, preorder),
+        DpnsPreorderWait::Revealed => StepEvidence {
+            step: WriteStep::DpnsPreorder,
+            wait: StepWait::Absent(AbsentWait::EarlierResultAdopted),
+        },
+    });
+    steps.push(waited(WriteStep::DpnsDomain, domain));
+    WriteEvidence::new(steps)
+}
+
 impl IdentityWallet {
     /// Register a DPNS name using an externally-provided identity and signer.
     /// Before signing, the wallet checks the key against the prepared DPNS contract by the rules
     /// of [`check_signing_key`](crate::check_signing_key); Platform checks that the key belongs
     /// to `identity`, group membership and the remaining budget.
+    ///
+    /// Returns the name with the evidence of the registration's waits
+    /// ([`dpns_registration_evidence`]).
     pub async fn register_name_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: Identity,
@@ -139,7 +201,7 @@ impl IdentityWallet {
         identity_public_key: IdentityPublicKey,
         contest_fund: Option<Credits>,
         signer: S,
-    ) -> Result<String, dash_sdk::Error> {
+    ) -> Result<Written<String>, dash_sdk::Error> {
         let registration = self
             .core
             .sdk
@@ -151,10 +213,10 @@ impl IdentityWallet {
             registration.signing_security_level_requirement(),
             registration.dpns_contract_id(),
         )?;
-        let (result, _owner_balance, _metadata) = self
+        let waits = self
             .core
             .sdk
-            .submit_dpns_name_registration(
+            .submit_dpns_name_registration_with_every_wait_result(
                 registration,
                 identity_public_key,
                 &signer,
@@ -162,7 +224,7 @@ impl IdentityWallet {
                 contest_fund,
             )
             .await?;
-        Ok(result.full_domain_name)
+        Ok(dpns_registration_written(waits).map(|registered| registered.full_domain_name))
     }
 
     /// Register a DPNS name for an identity using an
@@ -188,13 +250,17 @@ impl IdentityWallet {
     /// [`Self::record_registered_dpns_name`] says: a name that joined a contest is listed as a
     /// contest, not as owned. The identity's balance after the registration is kept when the
     /// domain's proof carries it (from protocol version 14).
+    ///
+    /// Returns the name with the evidence of the registration's waits
+    /// ([`dpns_registration_evidence`]): a registration is two state transitions, the preorder
+    /// and the domain, and a third before them when an expiring preorder was deleted first.
     pub async fn register_name_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         name: &str,
         contest_fund: Option<Credits>,
         signer: &S,
-    ) -> WalletResult<String>
+    ) -> WalletResult<Written<String>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -249,13 +315,13 @@ impl IdentityWallet {
 
         let (registration, attempts_ref, preorder_placed_ref) =
             (&registration, &attempts, &preorder_placed);
-        let (result, owner_balance, metadata) = attempts
+        let waits = attempts
             .sign_with_a_usable_key_after(auth_key, select_signing_key, |auth_key| {
                 let preorder_placed_by_callback = Arc::clone(preorder_placed_ref);
                 async move {
                     self.core
                         .sdk
-                        .submit_dpns_name_registration(
+                        .submit_dpns_name_registration_with_every_wait_result(
                             registration.clone(),
                             auth_key,
                             attempts_ref,
@@ -275,12 +341,29 @@ impl IdentityWallet {
                 }
             })
             .await?;
-        self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
-            .await;
+        Ok(self
+            .settle_dpns_registration(identity_id, name, registration, waits)
+            .await)
+    }
+
+    /// Keeps the owner's balance the domain's wait proved and records the registered name,
+    /// and hands the name back with the evidence of the registration's waits.
+    async fn settle_dpns_registration(
+        &self,
+        identity_id: &Identifier,
+        name: &str,
+        registration: &DpnsNameRegistration,
+        waits: DpnsRegistrationWaits,
+    ) -> Written<String> {
+        self.persist_proven_owner_balance(
+            identity_id,
+            waits.domain.owner_balance,
+            waits.domain.metadata.clone(),
+        )
+        .await;
         self.record_registered_dpns_name(identity_id, name, registration)
             .await;
-
-        Ok(result.full_domain_name)
+        dpns_registration_written(waits).map(|registered| registered.full_domain_name)
     }
 
     /// Record the name `identity_id` just registered with `registration`. A registration that

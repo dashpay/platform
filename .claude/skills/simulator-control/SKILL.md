@@ -50,7 +50,7 @@ cd <checkout>/packages/swift-sdk/SwiftExampleApp && xcodebuild -project SwiftExa
 
 1. Pick Local, then turn on "Use Docker Setup" (tap the right end of the row). A change here stops Core sync; start it again on the Sync tab.
 2. "Faucet RPC Password" comes from that network's own config. The user supplies it. The field shows it in clear, so take no screenshot or `inspect` of Settings after it is filled in.
-3. The built-in addresses are DAPI `http://127.0.0.1:2443`, Core peer `127.0.0.1:20301` (fixed while "Use Docker Setup" is on) and faucet RPC port `20302`, user `dashmate`. They fit a dashmate preset with three masternodes; the ports of the seed node move with the number of nodes.
+3. The built-in addresses are DAPI `http://127.0.0.1:2443`, Core peer `127.0.0.1:20301` (fixed while "Use Docker Setup" is on) and faucet RPC port `20302`, user `dashmate`. They were chosen for three masternodes. With four, which Core funds need (see below), DAPI and the Core peer stay as they are (20301 is then the masternode `local_4`), and the faucet needs `faucetRPCPort` `20402`, the RPC port of the seed node (`20002` plus 100 for each masternode).
 4. Other addresses go into the app's preferences: `platformDAPIAddresses`, `faucetRPCPort`, `faucetRPCUser` (all strings). Write them to the file in the data container while the app is terminated; a write by bundle id did not reach keys that the app had already stored.
 
 ```bash
@@ -58,7 +58,7 @@ D=$(xcrun simctl get_app_container $U $B data)
 xcrun simctl spawn $U defaults write "$D/Library/Preferences/$B" platformDAPIAddresses -string "<url>"
 ```
 
-If registration stays on "Waiting for InstantSend proof" and then "Waiting for ChainLock proof" there, look at "Core Sync Status": with three masternodes SPV was seen to stay at 0 masternodes, and then no proof can be accepted. That is the network's problem, not the app's.
+Anything that needs Core funds (faucet, Core sends, registration and top-up from Core) needs a network made with `dashmate setup local --node-count=4` or more. With three masternodes Core cannot answer the wallet's `getqrinfo`: "Core Sync Status" stays at 0 masternodes and registration stays on "Waiting for InstantSend proof" and then "Waiting for ChainLock proof". That is the network's problem, not the app's. A network keeps its node count, so ask before you set up another one.
 
 ## 4. Tapping and typing
 

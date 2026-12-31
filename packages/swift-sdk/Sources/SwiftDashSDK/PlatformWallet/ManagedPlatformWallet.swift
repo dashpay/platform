@@ -3618,13 +3618,54 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner,
         maxContestFund: UInt64? = nil
     ) async throws -> String {
+        try await registerDpnsName(
+            identityId: identityId, name: name, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``registerDpnsName(identityId:name:signer:maxContestFund:)`` with the
+    /// evidence of its waits (``WalletWriteEvidence``) beside the full
+    /// domain name. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// A registration sends up to three transitions, and its evidence lists
+    /// them in the order they were sent:
+    /// ``WalletWriteStep/dpnsExpiringPreorderDelete``, only when a pending
+    /// preorder about to expire was deleted first;
+    /// ``WalletWriteStep/dpnsPreorder``; and ``WalletWriteStep/dpnsDomain``.
+    /// The preorder step is ``WalletWriteAbsentWait/earlierResultAdopted``
+    /// when a pending preorder an earlier registration left was revealed
+    /// again: this call sent no preorder and waited for none. Every other
+    /// step holds what its wait established, and no step gives another
+    /// absent reason. Read a step with
+    /// ``WalletWriteEvidence/waitEvidence(for:)`` or by its name, not by its
+    /// position.
+    public func registerDpnsNameWithWaitResult(
+        identityId: Identifier,
+        name: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64? = nil
+    ) async throws -> WalletWriteResult<String> {
+        let (value, evidence) = try await registerDpnsName(
+            identityId: identityId, name: name, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func registerDpnsName<Evidence>(
+        identityId: Identifier,
+        name: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: String, evidence: Evidence) {
         let handle = self.handle
         // Take the raw signer handle outside the Task. `KeychainSigner`
-        // uses `passUnretained` for its FFI ctx, so the pointer is
-        // only safe while the Swift `signer` object is alive. The
-        // explicit `_ = signer` inside the Task keeps it alive for
-        // the duration of the detached work — see the "Lifetime
-        // contract" note on `KeychainSigner`.
+        // uses `passUnretained` for its FFI ctx, so the pointer is only
+        // safe while the Swift `signer` object is alive: the task pins it
+        // with `withExtendedLifetime` across the call (see the "Lifetime
+        // contract" note on `KeychainSigner`).
         let signerHandle = signer.handle
         // Capture the 32-byte payload by value into a Sendable
         // `[UInt8]` so the detached Task can hand a fresh pointer
@@ -3634,30 +3675,38 @@ extension ManagedPlatformWallet {
         }
         // `0` asks the Rust side for the current fund to join.
         let contestFund = maxContestFund ?? 0
-        return try await Task.detached(priority: .userInitiated) { () -> String in
-            _ = signer
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: String, evidence: Evidence) in
             var outPtr: UnsafeMutablePointer<CChar>? = nil
-            let result = idBytes.withUnsafeBufferPointer { idBp in
-                name.withCString { namePtr in
-                    platform_wallet_register_dpns_name_with_signer(
-                        handle,
-                        idBp.baseAddress!,
-                        namePtr,
-                        contestFund,
-                        signerHandle,
-                        &outPtr
+            defer { if let p = outPtr { platform_wallet_string_free(p) } }
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        name.withCString { namePtr in
+                            platform_wallet_register_dpns_name_with_signer_with_wait_result(
+                                handle,
+                                idBp.baseAddress!,
+                                namePtr,
+                                contestFund,
+                                signerHandle,
+                                &outPtr,
+                                waitResultOut
+                            )
+                        }
+                    }
+                }
+            }, value: {
+                guard let p = outPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "register_dpns_name_with_signer returned a null full-domain-name pointer",
+                        payment: .handbackFailure
                     )
                 }
-            }
-            try result.check()
-            defer { if let p = outPtr { platform_wallet_string_free(p) } }
-            guard let p = outPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "register_dpns_name_with_signer returned a null full-domain-name pointer",
-                    payment: .handbackFailure
-                )
-            }
-            return String(cString: p)
+                return String(cString: p)
+            })
         }.value
     }
 
@@ -3880,11 +3929,13 @@ extension ManagedPlatformWallet {
     /// until a follow-up FFI pushes ECDH across as well.
     ///
     /// `intent` is the user's to say. The outcome says whether this call sent the
-    /// request the contact now has.
+    /// request the contact now has, and why one it sent carries no shielded address.
+    /// `shieldedAddress` is the user's to say too: whether it gives the contact one.
     public func sendContactRequest(
         senderIdentityId: Identifier,
         recipientIdentityId: Identifier,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         accountLabel: String? = nil,
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
@@ -3909,11 +3960,12 @@ extension ManagedPlatformWallet {
             () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
-            // `withExtendedLifetime` keeps both the document signer and the
+            var missingAddress = MissingShieldedAddressFFI()
+            // `withExtendedLifetime` keeps the wallet, the document signer and the
             // resolver alive across the synchronous FFI call — the optimizer
             // can otherwise drop them mid-call and a vtable callback would
             // use-after-free.
-            let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
+            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer {
                     senderBp -> PlatformWalletFFIResult in
                     recipientBytes.withUnsafeBufferPointer { recipientBp -> PlatformWalletFFIResult in
@@ -3928,13 +3980,15 @@ extension ManagedPlatformWallet {
                                         senderBp.baseAddress!,
                                         recipientBp.baseAddress!,
                                         intent.ffi,
+                                        shieldedAddress.leavesOut,
                                         labelPtr,
                                         bytesPtr,
                                         UInt(autoAcceptProof.count),
                                         signerHandle,
                                         coreSigner.handle,
                                         &outHandle,
-                                        &outcome
+                                        &outcome,
+                                        &missingAddress
                                     )
                                 }
                             } else {
@@ -3943,13 +3997,15 @@ extension ManagedPlatformWallet {
                                     senderBp.baseAddress!,
                                     recipientBp.baseAddress!,
                                     intent.ffi,
+                                    shieldedAddress.leavesOut,
                                     labelPtr,
                                     nil,
                                     0,
                                     signerHandle,
                                     coreSigner.handle,
                                     &outHandle,
-                                    &outcome
+                                    &outcome,
+                                    &missingAddress
                                 )
                             }
                         }
@@ -3964,7 +4020,8 @@ extension ManagedPlatformWallet {
             try result.check()
             // The request may have been sent by now
             return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+                try ContactRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
             }
         }.value
     }
@@ -3988,12 +4045,13 @@ extension ManagedPlatformWallet {
     /// `PlatformWalletManager.sendKeyExchangeContactRequest` with the scanned text
     /// sends the one through a key exchange. `ContactRequest.hasContactCodeProof()`
     /// says whether the request carries the proof that it came from the code; one
-    /// already sent is returned as it was sent. `intent` is as for
-    /// `sendContactRequest`.
+    /// already sent is returned as it was sent. `intent` and `shieldedAddress` are as
+    /// for `sendContactRequest`.
     public func sendContactRequestFromQR(
         senderIdentityId: Identifier,
         uri: String,
         intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> ContactRequestOutcome {
         let handle = self.handle
@@ -4007,7 +4065,8 @@ extension ManagedPlatformWallet {
             () -> ContactRequestOutcome in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
-            let result: PlatformWalletFFIResult = withExtendedLifetime((signer, coreSigner)) {
+            var missingAddress = MissingShieldedAddressFFI()
+            let result: PlatformWalletFFIResult = withExtendedLifetime((self, signer, coreSigner)) {
                 senderBytes.withUnsafeBufferPointer { senderBp -> PlatformWalletFFIResult in
                     uri.withCString { uriPtr in
                         platform_wallet_send_contact_request_from_qr(
@@ -4015,10 +4074,12 @@ extension ManagedPlatformWallet {
                             senderBp.baseAddress!,
                             uriPtr,
                             intent.ffi,
+                            shieldedAddress.leavesOut,
                             signerHandle,
                             coreSigner.handle,
                             &outHandle,
-                            &outcome
+                            &outcome,
+                            &missingAddress
                         )
                     }
                 }
@@ -4026,7 +4087,8 @@ extension ManagedPlatformWallet {
             try result.check()
             // The request may have been sent by now
             return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(ffi: outcome, request: ContactRequest(handle: outHandle))
+                try ContactRequestOutcome(
+                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
             }
         }.value
     }
@@ -4543,11 +4605,13 @@ extension ManagedPlatformWallet {
 
     /// Accept an incoming contact request using an externally-supplied
     /// `KeychainSigner` for the reciprocal request's document
-    /// state-transition.
+    /// state-transition. Gives the contact, and why a reply this call sent carries
+    /// no shielded address. `shieldedAddress`: whether the reply gives the contact one.
     public func acceptContactRequest(
         _ request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
-    ) async throws -> EstablishedContact {
+    ) async throws -> AcceptedContactRequest {
         let walletHandle = self.handle
         let requestHandle = request.handle
         let signerHandle = signer.handle
@@ -4555,25 +4619,29 @@ extension ManagedPlatformWallet {
         // (ECDH + external-account registration) is derived through the Keychain
         // mnemonic resolver Rust-side, so no resident seed is needed.
         let coreSigner = MnemonicResolver()
-        let establishedHandle: Handle = try await Task.detached(
-            priority: .userInitiated
-        ) { () -> Handle in
+        return try await Task.detached(priority: .userInitiated) { () -> AcceptedContactRequest in
             var outHandle: Handle = NULL_HANDLE
-            // Keep both signers alive across the FFI call (vtable callbacks fire
-            // during it); a bare `_ = ...` lets the optimizer drop them.
-            let result = withExtendedLifetime((signer, coreSigner)) {
+            var missingAddress = MissingShieldedAddressFFI()
+            // Keep the wallet, the request and both signers alive across the FFI call
+            // (vtable callbacks fire during it); a bare `_ = ...` lets the optimizer
+            // drop them.
+            let result = withExtendedLifetime((self, request, signer, coreSigner)) {
                 platform_wallet_accept_contact_request_with_signer(
                     walletHandle,
                     requestHandle,
+                    shieldedAddress.leavesOut,
                     signerHandle,
                     coreSigner.handle,
-                    &outHandle
+                    &outHandle,
+                    &missingAddress
                 )
             }
             try result.check()
-            return outHandle
+            // The reply may have been sent by now
+            return try PlatformWalletError.readingPaidOutput {
+                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+            }
         }.value
-        return EstablishedContact(handle: establishedHandle)
     }
 
     /// Ignore a contact sender (per-sender mute, = block, reversible).
@@ -5744,6 +5812,39 @@ extension ManagedPlatformWallet {
         disablePublicKeyIds: [UInt32] = [],
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentity(
+            identityId: identityId, addPublicKeys: addPublicKeys, externalKeyIds: externalKeyIds,
+            disablePublicKeyIds: disablePublicKeyIds, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentity(identityId:addPublicKeys:externalKeyIds:disablePublicKeyIds:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the update succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityUpdate``, always holds what
+    /// the wait established: this write gives no absent reason.
+    public func updateIdentityWithWaitResult(
+        identityId: Identifier,
+        addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],
+        externalKeyIds: [UInt32] = [],
+        disablePublicKeyIds: [UInt32] = [],
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentity(
+            identityId: identityId, addPublicKeys: addPublicKeys, externalKeyIds: externalKeyIds,
+            disablePublicKeyIds: disablePublicKeyIds, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentity<Evidence>(
+        identityId: Identifier,
+        addPublicKeys: [ManagedPlatformWallet.IdentityPubkey],
+        externalKeyIds: [UInt32],
+        disablePublicKeyIds: [UInt32],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         let handle = self.handle
         let signerHandle = signer.handle
         let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
@@ -5754,53 +5855,58 @@ extension ManagedPlatformWallet {
         let disableIds = disablePublicKeyIds
         // The signer's own store: the seed must be the one its keys come from.
         let resolver = MnemonicResolver(storage: signer.mnemonicStorage)
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Mirror the registration FFI's pubkey-pinning pattern via
             // `withPubkeyFFIArray` so each `pubkey_bytes` pointer the
             // FFI sees stays valid for the call duration.
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
-            // Both are called back through raw pointers for the whole call.
-            let result = try withExtendedLifetime((signer, resolver)) {
-                try idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
-                        try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
-                            if addPubkeys.isEmpty {
-                                return platform_wallet_update_identity_with_signer(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    nil,
-                                    0,
-                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                    UInt(externalIds.count),
-                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                    UInt(disableIds.count),
-                                    signerHandle,
-                                    resolver.handle
-                                )
-                            }
-                            return try ManagedPlatformWallet.withPubkeyFFIArray(
-                                addPubkeys,
-                                buffers: pubkeyBuffers
-                            ) { ffiRowsPtr, ffiRowsCount in
-                                platform_wallet_update_identity_with_signer(
-                                    handle,
-                                    idBp.baseAddress!,
-                                    ffiRowsPtr,
-                                    UInt(ffiRowsCount),
-                                    externalIds.isEmpty ? nil : externalBp.baseAddress,
-                                    UInt(externalIds.count),
-                                    disableIds.isEmpty ? nil : disableBp.baseAddress,
-                                    UInt(disableIds.count),
-                                    signerHandle,
-                                    resolver.handle
-                                )
+            // The signer and the resolver are called back through raw
+            // pointers for the whole call, and the wallet's `deinit` destroys
+            // `handle`.
+            return try waitEvidence.walletCall({ waitResultOut in
+                try withExtendedLifetime((self, signer, resolver)) {
+                    try idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
+                            try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
+                                if addPubkeys.isEmpty {
+                                    return platform_wallet_update_identity_with_signer_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        nil,
+                                        0,
+                                        externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                        UInt(externalIds.count),
+                                        disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                        UInt(disableIds.count),
+                                        signerHandle,
+                                        resolver.handle,
+                                        waitResultOut
+                                    )
+                                }
+                                return try ManagedPlatformWallet.withPubkeyFFIArray(
+                                    addPubkeys,
+                                    buffers: pubkeyBuffers
+                                ) { ffiRowsPtr, ffiRowsCount in
+                                    platform_wallet_update_identity_with_signer_with_wait_result(
+                                        handle,
+                                        idBp.baseAddress!,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                        UInt(externalIds.count),
+                                        disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                        UInt(disableIds.count),
+                                        signerHandle,
+                                        resolver.handle,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            try result.check()
+            }, value: {}).evidence
         }.value
     }
 
@@ -5859,6 +5965,39 @@ extension ManagedPlatformWallet {
         expiresAt: UInt64? = nil,
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentityKeyLimits(
+            identityId: identityId, keyId: keyId, addBudget: addBudget, expiresAt: expiresAt,
+            signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the update succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityKeyLimitsUpdate``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func updateIdentityKeyLimitsWithWaitResult(
+        identityId: Identifier,
+        keyId: UInt32,
+        addBudget: UInt64? = nil,
+        expiresAt: UInt64? = nil,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentityKeyLimits(
+            identityId: identityId, keyId: keyId, addBudget: addBudget, expiresAt: expiresAt,
+            signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentityKeyLimits<Evidence>(
+        identityId: Identifier,
+        keyId: UInt32,
+        addBudget: UInt64?,
+        expiresAt: UInt64?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
@@ -5870,25 +6009,27 @@ extension ManagedPlatformWallet {
         let idBytes = [UInt8](identityId)
         let budgetToAdd = addBudget
         let newExpiresAt = expiresAt
-        try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Pin the wallet and the signer through the synchronous FFI call:
             // Rust calls back into the signer from a worker, and each object
             // destroys its native handle in `deinit`.
             try withExtendedLifetime((self, signer)) {
-                let result = idBytes.withUnsafeBufferPointer {
-                    idBp -> PlatformWalletFFIResult in
-                    platform_wallet_update_identity_key_limits_with_signer(
-                        handle,
-                        idBp.baseAddress!,
-                        keyId,
-                        budgetToAdd != nil,
-                        budgetToAdd ?? 0,
-                        newExpiresAt != nil,
-                        newExpiresAt ?? 0,
-                        signer.handle
-                    )
-                }
-                try result.check()
+                try waitEvidence.walletCall({ waitResultOut in
+                    idBytes.withUnsafeBufferPointer {
+                        idBp -> PlatformWalletFFIResult in
+                        platform_wallet_update_identity_key_limits_with_signer_with_wait_result(
+                            handle,
+                            idBp.baseAddress!,
+                            keyId,
+                            budgetToAdd != nil,
+                            budgetToAdd ?? 0,
+                            newExpiresAt != nil,
+                            newExpiresAt ?? 0,
+                            signer.handle,
+                            waitResultOut
+                        )
+                    }
+                }, value: {}).evidence
             }
         }.value
     }
@@ -5905,20 +6046,47 @@ extension ManagedPlatformWallet {
         asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
         signer: KeychainSigner
     ) async throws {
+        try await updateIdentityKeyLimits(
+            asReviewed: reviewed, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``updateIdentityKeyLimits(asReviewed:signer:)`` with the evidence of
+    /// its wait (``WalletWriteEvidence``), or why the call handed out none
+    /// (``WalletWriteEvidenceError``): returning at all means the update
+    /// succeeded. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its one step, ``WalletWriteStep/identityKeyLimitsUpdate``, always
+    /// holds what the wait established: this write gives no absent reason.
+    public func updateIdentityKeyLimitsWithWaitResult(
+        asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await updateIdentityKeyLimits(
+            asReviewed: reviewed, signer: signer, waitEvidence: .keepWalletWrite)
+    }
+
+    private func updateIdentityKeyLimits<Evidence>(
+        asReviewed reviewed: IdentityKeyLimitsUpdatePreview,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard reviewed.identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let reviewedFFI = IdentityKeyLimitsUpdatePreviewFFI(reviewed)
-        try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Evidence in
             // Pinned as in `updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)`.
             try withExtendedLifetime((self, signer)) {
                 var preview = reviewedFFI
-                let result = platform_wallet_update_identity_key_limits_as_reviewed_with_signer(
-                    handle,
-                    &preview,
-                    signer.handle
-                )
-                try result.check()
+                return try waitEvidence.walletCall({ waitResultOut in
+                    platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result(
+                        handle,
+                        &preview,
+                        signer.handle,
+                        waitResultOut
+                    )
+                }, value: {}).evidence
             }
         }.value
     }
@@ -6669,10 +6837,11 @@ extension ManagedPlatformWallet {
     ///     library injects `$formatVersion: "0"` if missing so a
     ///     bare flags dict round-trips cleanly.
     ///
-    /// Lifetime contract: the `signer` instance MUST stay alive
-    /// for the duration of the `await` (Rust holds a `passUnretained`
-    /// ctx pointer to the underlying `KeychainSigner`). A `_ = signer`
-    /// keepalive at the call site is the canonical way to pin it.
+    /// Lifetime contract: the `signer` instance must stay alive for the
+    /// synchronous FFI call (Rust holds a `passUnretained` ctx pointer to
+    /// the underlying `KeychainSigner`). The wrapper pins it and the wallet
+    /// with `withExtendedLifetime` across the call, so callers need no
+    /// keepalive of their own.
     public func createDataContract(
         ownerIdentityId: Identifier,
         documentSchemasJSON: String,
@@ -6683,12 +6852,54 @@ extension ManagedPlatformWallet {
         contractConfigJSON: String? = nil,
         signer: KeychainSigner
     ) async throws -> Identifier {
+        try await createDataContract(
+            ownerIdentityId: ownerIdentityId, documentSchemasJSON: documentSchemasJSON,
+            tokenSchemasJSON: tokenSchemasJSON, groupsJSON: groupsJSON, keywordsJSON: keywordsJSON,
+            description: description, contractConfigJSON: contractConfigJSON, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createDataContract(ownerIdentityId:documentSchemasJSON:tokenSchemasJSON:groupsJSON:keywordsJSON:description:contractConfigJSON:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// new contract's id. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    public func createDataContractWithWaitResult(
+        ownerIdentityId: Identifier,
+        documentSchemasJSON: String,
+        tokenSchemasJSON: String? = nil,
+        groupsJSON: String? = nil,
+        keywordsJSON: String? = nil,
+        description: String? = nil,
+        contractConfigJSON: String? = nil,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<Identifier> {
+        let (value, evidence) = try await createDataContract(
+            ownerIdentityId: ownerIdentityId, documentSchemasJSON: documentSchemasJSON,
+            tokenSchemasJSON: tokenSchemasJSON, groupsJSON: groupsJSON, keywordsJSON: keywordsJSON,
+            description: description, contractConfigJSON: contractConfigJSON, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func createDataContract<Evidence>(
+        ownerIdentityId: Identifier,
+        documentSchemasJSON: String,
+        tokenSchemasJSON: String?,
+        groupsJSON: String?,
+        keywordsJSON: String?,
+        description: String?,
+        contractConfigJSON: String?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: Identifier, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let idBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: Identifier, evidence: Evidence) in
             // Pin every borrowed payload across the FFI call: the
             // owner-id bytes, the required documents string, and
             // each optional JSON / description string. The Rust
@@ -6696,29 +6907,33 @@ extension ManagedPlatformWallet {
             // synchronously inside `block_on_worker`, so the
             // `withCString` scopes here are sufficient — the
             // pointers don't need to outlive the call.
-            _ = signer
             var contractIdBytes = [UInt8](repeating: 0, count: 32)
 
-            let result = idBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
-                documentSchemasJSON.withCString { docsPtr in
-                    Self.withOptionalCString(tokenSchemasJSON) { tokensPtr in
-                        Self.withOptionalCString(groupsJSON) { groupsPtr in
-                            Self.withOptionalCString(keywordsJSON) { keywordsPtr in
-                                Self.withOptionalCString(description) { descriptionPtr in
-                                    Self.withOptionalCString(contractConfigJSON) { configPtr in
-                                        contractIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                            platform_wallet_create_data_contract_with_signer(
-                                                handle,
-                                                idBp.baseAddress!,
-                                                docsPtr,
-                                                tokensPtr,
-                                                groupsPtr,
-                                                keywordsPtr,
-                                                descriptionPtr,
-                                                configPtr,
-                                                signerHandle,
-                                                outBp.baseAddress!
-                                            )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    idBytes.withUnsafeBufferPointer { idBp -> PlatformWalletFFIResult in
+                        documentSchemasJSON.withCString { docsPtr in
+                            Self.withOptionalCString(tokenSchemasJSON) { tokensPtr in
+                                Self.withOptionalCString(groupsJSON) { groupsPtr in
+                                    Self.withOptionalCString(keywordsJSON) { keywordsPtr in
+                                        Self.withOptionalCString(description) { descriptionPtr in
+                                            Self.withOptionalCString(contractConfigJSON) { configPtr in
+                                                contractIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                                    platform_wallet_create_data_contract_with_signer_with_wait_result(
+                                                        handle,
+                                                        idBp.baseAddress!,
+                                                        docsPtr,
+                                                        tokensPtr,
+                                                        groupsPtr,
+                                                        keywordsPtr,
+                                                        descriptionPtr,
+                                                        configPtr,
+                                                        signerHandle,
+                                                        outBp.baseAddress!,
+                                                        waitResultOut
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -6726,10 +6941,9 @@ extension ManagedPlatformWallet {
                         }
                     }
                 }
-            }
-
-            try result.check()
-            return Data(contractIdBytes)
+            }, value: {
+                Data(contractIdBytes)
+            })
         }.value
     }
 
@@ -6781,6 +6995,53 @@ extension ManagedPlatformWallet {
         expectedCurrentVersion: UInt32? = nil,
         signer: KeychainSigner
     ) async throws -> Identifier {
+        try await updateDataContract(
+            ownerIdentityId: ownerIdentityId, contractId: contractId,
+            documentSchemasJSON: documentSchemasJSON, tokenSchemasJSON: tokenSchemasJSON,
+            groupsJSON: groupsJSON, keywordsJSON: keywordsJSON, description: description,
+            contractConfigJSON: contractConfigJSON, expectedCurrentVersion: expectedCurrentVersion,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``updateDataContract(ownerIdentityId:contractId:documentSchemasJSON:tokenSchemasJSON:groupsJSON:keywordsJSON:description:contractConfigJSON:expectedCurrentVersion:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// contract's id. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    public func updateDataContractWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentSchemasJSON: String,
+        tokenSchemasJSON: String? = nil,
+        groupsJSON: String? = nil,
+        keywordsJSON: String? = nil,
+        description: String? = nil,
+        contractConfigJSON: String? = nil,
+        expectedCurrentVersion: UInt32? = nil,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<Identifier> {
+        let (value, evidence) = try await updateDataContract(
+            ownerIdentityId: ownerIdentityId, contractId: contractId,
+            documentSchemasJSON: documentSchemasJSON, tokenSchemasJSON: tokenSchemasJSON,
+            groupsJSON: groupsJSON, keywordsJSON: keywordsJSON, description: description,
+            contractConfigJSON: contractConfigJSON, expectedCurrentVersion: expectedCurrentVersion,
+            signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func updateDataContract<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentSchemasJSON: String,
+        tokenSchemasJSON: String?,
+        groupsJSON: String?,
+        keywordsJSON: String?,
+        description: String?,
+        contractConfigJSON: String?,
+        expectedCurrentVersion: UInt32?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: Identifier, evidence: Evidence) {
         try Self.requireDataContractUpdateIdentifiers(
             ownerIdentityId: ownerIdentityId,
             contractId: contractId
@@ -6808,6 +7069,7 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: Identifier, evidence: Evidence) in
             // Pin every borrowed payload across the FFI call: the
             // owner-id + contract-id bytes, the required documents
             // string, and each optional JSON / description string.
@@ -6821,30 +7083,33 @@ extension ManagedPlatformWallet {
             // may be elided under -O, releasing the signer before Rust
             // dereferences `signerHandle`; `withExtendedLifetime`
             // guarantees it, as in `createDocument`.
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentSchemasJSON.withCString { docsPtr in
-                            Self.withOptionalCString(tokenSchemasJSON) { tokensPtr in
-                                Self.withOptionalCString(groupsJSON) { groupsPtr in
-                                    Self.withOptionalCString(keywordsJSON) { keywordsPtr in
-                                        Self.withOptionalCString(description) { descriptionPtr in
-                                            Self.withOptionalCString(contractConfigJSON) { configPtr in
-                                                contractIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                                    platform_wallet_update_data_contract_with_signer(
-                                                        handle,
-                                                        ownerBp.baseAddress!,
-                                                        contractBp.baseAddress!,
-                                                        docsPtr,
-                                                        tokensPtr,
-                                                        groupsPtr,
-                                                        keywordsPtr,
-                                                        descriptionPtr,
-                                                        configPtr,
-                                                        expectedVersion,
-                                                        signerHandle,
-                                                        outBp.baseAddress!
-                                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentSchemasJSON.withCString { docsPtr in
+                                Self.withOptionalCString(tokenSchemasJSON) { tokensPtr in
+                                    Self.withOptionalCString(groupsJSON) { groupsPtr in
+                                        Self.withOptionalCString(keywordsJSON) { keywordsPtr in
+                                            Self.withOptionalCString(description) { descriptionPtr in
+                                                Self.withOptionalCString(contractConfigJSON) { configPtr in
+                                                    contractIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                                        platform_wallet_update_data_contract_with_signer_with_wait_result(
+                                                            handle,
+                                                            ownerBp.baseAddress!,
+                                                            contractBp.baseAddress!,
+                                                            docsPtr,
+                                                            tokensPtr,
+                                                            groupsPtr,
+                                                            keywordsPtr,
+                                                            descriptionPtr,
+                                                            configPtr,
+                                                            expectedVersion,
+                                                            signerHandle,
+                                                            outBp.baseAddress!,
+                                                            waitResultOut
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -6854,10 +7119,9 @@ extension ManagedPlatformWallet {
                         }
                     }
                 }
-            }
-
-            try result.check()
-            return Data(contractIdBytes)
+            }, value: {
+                Data(contractIdBytes)
+            })
         }.value
     }
 
@@ -7064,6 +7328,41 @@ extension ManagedPlatformWallet {
         signer: KeychainSigner,
         maxContestFund: UInt64? = nil
     ) async throws -> (Identifier, String) {
+        try await createDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            propertiesJSON: propertiesJSON, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// document's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    public func createDocumentWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        propertiesJSON: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64? = nil
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await createDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            propertiesJSON: propertiesJSON, signer: signer, maxContestFund: maxContestFund,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func createDocument<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        propertiesJSON: String,
+        signer: KeychainSigner,
+        maxContestFund: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         // `0` asks the Rust side for the current fund to join.
@@ -7075,6 +7374,7 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             // Pin every borrowed payload across the FFI call: the
             // owner-id + contract-id bytes, the document-type name,
             // and the properties JSON. Rust dereferences the
@@ -7084,8 +7384,9 @@ extension ManagedPlatformWallet {
             // call.
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
             // Receives an owned canonical-document JSON C string on
-            // success; freed with `platform_wallet_string_free` below.
+            // success; freed on every path by the `defer` below.
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
+            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
             // Pin `signer` for the whole FFI call. A bare `_ = signer` is
             // unreliable folklore — the optimizer may elide it in -O and
@@ -7093,45 +7394,45 @@ extension ManagedPlatformWallet {
             // (especially in a detached task), causing a use-after-free.
             // `withExtendedLifetime` guarantees it, matching the other
             // `*_with_signer` wrappers in this file.
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            propertiesJSON.withCString { propsPtr in
-                                documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                    platform_wallet_create_document_with_signer(
-                                        handle,
-                                        ownerBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        typePtr,
-                                        propsPtr,
-                                        contestFund,
-                                        signerHandle,
-                                        outBp.baseAddress!,
-                                        &documentJsonPtr
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                propertiesJSON.withCString { propsPtr in
+                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                        platform_wallet_create_document_with_signer_with_wait_result(
+                                            handle,
+                                            ownerBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            typePtr,
+                                            propsPtr,
+                                            contestFund,
+                                            signerHandle,
+                                            outBp.baseAddress!,
+                                            &documentJsonPtr,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            // Take ownership of the JSON and release the Rust allocation.
-            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
-            // On a successful broadcast the Rust side always writes the
-            // canonical JSON; a null pointer here is an FFI/ABI contract
-            // violation. Fail loudly rather than persist an empty body as
-            // if it were the canonical document.
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "create_document_with_signer returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let canonicalJSON = String(cString: jsonPtr)
-            return (Data(documentIdBytes), canonicalJSON)
+            }, value: {
+                // On a successful broadcast the Rust side always writes the
+                // canonical JSON; a null pointer here is an FFI/ABI contract
+                // violation. Fail loudly rather than persist an empty body as
+                // if it were the canonical document.
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "create_document_with_signer returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let canonicalJSON = String(cString: jsonPtr)
+                return (Data(documentIdBytes), canonicalJSON)
+            })
         }.value
     }
 
@@ -7170,6 +7471,41 @@ extension ManagedPlatformWallet {
         propertiesJSON: String,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await replaceDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``replaceDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// document's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    public func replaceDocumentWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        propertiesJSON: String,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await replaceDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func replaceDocument<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        propertiesJSON: String,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
@@ -7182,47 +7518,50 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
+            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
             // Pin `signer` for the whole FFI call (see `createDocument`
             // for why a bare `_ = signer` is unreliable under -O).
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                propertiesJSON.withCString { propsPtr in
-                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_replace(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            propsPtr,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr
-                                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    propertiesJSON.withCString { propsPtr in
+                                        documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                            platform_wallet_document_replace_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                propsPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "document_replace returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let canonicalJSON = String(cString: jsonPtr)
-            return (Data(documentIdBytes), canonicalJSON)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "document_replace returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let canonicalJSON = String(cString: jsonPtr)
+                return (Data(documentIdBytes), canonicalJSON)
+            })
         }.value
     }
 
@@ -7244,6 +7583,37 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         signer: KeychainSigner
     ) async throws -> Identifier {
+        try await deleteDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// deleted document's id. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    public func deleteDocumentWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<Identifier> {
+        let (value, evidence) = try await deleteDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func deleteDocument<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: Identifier, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
@@ -7256,32 +7626,35 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: Identifier, evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
 
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                    platform_wallet_document_delete(
-                                        handle,
-                                        ownerBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        typePtr,
-                                        docBp.baseAddress!,
-                                        signerHandle,
-                                        outBp.baseAddress!
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                        platform_wallet_document_delete_with_wait_result(
+                                            handle,
+                                            ownerBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            typePtr,
+                                            docBp.baseAddress!,
+                                            signerHandle,
+                                            outBp.baseAddress!,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            return Data(documentIdBytes)
+            }, value: {
+                Data(documentIdBytes)
+            })
         }.value
     }
 
@@ -7315,6 +7688,41 @@ extension ManagedPlatformWallet {
         propertiesJSON: String,
         signer: KeychainSigner
     ) async throws -> Identifier {
+        try await deleteDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// deleted document's id. Refuses, fails and succeeds exactly as the
+    /// plain call does.
+    public func deleteDocumentWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        propertiesJSON: String,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<Identifier> {
+        let (value, evidence) = try await deleteDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, propertiesJSON: propertiesJSON, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func deleteDocument<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        propertiesJSON: String,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: Identifier, evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
@@ -7326,37 +7734,40 @@ extension ManagedPlatformWallet {
         let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: Identifier, evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
 
             // The wallet too: its `deinit` destroys the handle the call uses.
-            let result = withExtendedLifetime((self, signer)) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                propertiesJSON.withCString { propsPtr in
-                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_delete_by_values(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            propsPtr,
-                                            signerHandle,
-                                            outBp.baseAddress!
-                                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    propertiesJSON.withCString { propsPtr in
+                                        documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                            platform_wallet_document_delete_by_values_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                propsPtr,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            return Data(documentIdBytes)
+            }, value: {
+                Data(documentIdBytes)
+            })
         }.value
     }
 
@@ -7368,32 +7779,69 @@ extension ManagedPlatformWallet {
         documentId: Identifier,
         signer: KeychainSigner
     ) async throws -> DocumentEraseOutcome {
+        try await eraseDocumentAndObserve(
+            submittingIdentityId: submittingIdentityId, contractId: contractId,
+            documentType: documentType, documentId: documentId, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``eraseDocumentAndObserve(submittingIdentityId:contractId:documentType:documentId:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// outcome. An erase that submitted nothing has evidence with no steps.
+    /// Refuses, fails and succeeds exactly as the plain call does.
+    public func eraseDocumentAndObserveWithWaitResult(
+        submittingIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<DocumentEraseOutcome> {
+        let (value, evidence) = try await eraseDocumentAndObserve(
+            submittingIdentityId: submittingIdentityId, contractId: contractId,
+            documentType: documentType, documentId: documentId, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func eraseDocumentAndObserve<Evidence>(
+        submittingIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: DocumentEraseOutcome, evidence: Evidence) {
         guard submittingIdentityId.count == 32, contractId.count == 32, documentId.count == 32 else {
             throw PlatformWalletError.invalidParameter("Identifiers must be 32 bytes")
         }
-        return try await Task.detached(priority: .userInitiated) { [self] in
+        return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: DocumentEraseOutcome, evidence: Evidence) in
             var output = DocumentEraseOutcomeFFI()
-            let result = withExtendedLifetime((self, signer)) {
-                submittingIdentityId.withUnsafeBytes { owner in
-                    contractId.withUnsafeBytes { contract in
-                        documentType.withCString { type in
-                            documentId.withUnsafeBytes { document in
-                                platform_wallet_document_erase_and_observe(
-                                    self.handle,
-                                    owner.bindMemory(to: UInt8.self).baseAddress!,
-                                    contract.bindMemory(to: UInt8.self).baseAddress!,
-                                    type,
-                                    document.bindMemory(to: UInt8.self).baseAddress!,
-                                    signer.handle,
-                                    &output
-                                )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    submittingIdentityId.withUnsafeBytes { owner in
+                        contractId.withUnsafeBytes { contract in
+                            documentType.withCString { type in
+                                documentId.withUnsafeBytes { document in
+                                    platform_wallet_document_erase_and_observe_with_wait_result(
+                                        self.handle,
+                                        owner.bindMemory(to: UInt8.self).baseAddress!,
+                                        contract.bindMemory(to: UInt8.self).baseAddress!,
+                                        type,
+                                        document.bindMemory(to: UInt8.self).baseAddress!,
+                                        signer.handle,
+                                        &output,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            try result.check()
-            return try DocumentEraseOutcome(ffi: output)
+            }, value: {
+                return try DocumentEraseOutcome(ffi: output)
+            })
         }.value
     }
 
@@ -7421,6 +7869,40 @@ extension ManagedPlatformWallet {
         recipientId: Identifier,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await transferDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, recipientId: recipientId, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transferDocument(ownerIdentityId:contractId:documentType:documentId:recipientId:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// document's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    public func transferDocumentWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        recipientId: Identifier,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await transferDocument(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, recipientId: recipientId, signer: signer,
+            waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transferDocument<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        recipientId: Identifier,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
@@ -7436,45 +7918,48 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
+            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                recipientBytes.withUnsafeBufferPointer { recipBp -> PlatformWalletFFIResult in
-                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                        platform_wallet_document_transfer(
-                                            handle,
-                                            ownerBp.baseAddress!,
-                                            contractBp.baseAddress!,
-                                            typePtr,
-                                            docBp.baseAddress!,
-                                            recipBp.baseAddress!,
-                                            signerHandle,
-                                            outBp.baseAddress!,
-                                            &documentJsonPtr
-                                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    recipientBytes.withUnsafeBufferPointer { recipBp -> PlatformWalletFFIResult in
+                                        documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                            platform_wallet_document_transfer_with_wait_result(
+                                                handle,
+                                                ownerBp.baseAddress!,
+                                                contractBp.baseAddress!,
+                                                typePtr,
+                                                docBp.baseAddress!,
+                                                recipBp.baseAddress!,
+                                                signerHandle,
+                                                outBp.baseAddress!,
+                                                &documentJsonPtr,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "document_transfer returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let canonicalJSON = String(cString: jsonPtr)
-            return (Data(documentIdBytes), canonicalJSON)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "document_transfer returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let canonicalJSON = String(cString: jsonPtr)
+                return (Data(documentIdBytes), canonicalJSON)
+            })
         }.value
     }
 
@@ -7502,6 +7987,39 @@ extension ManagedPlatformWallet {
         price: UInt64,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await setDocumentPrice(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, price: price, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``setDocumentPrice(ownerIdentityId:contractId:documentType:documentId:price:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// document's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    public func setDocumentPriceWithWaitResult(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        price: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await setDocumentPrice(
+            ownerIdentityId: ownerIdentityId, contractId: contractId, documentType: documentType,
+            documentId: documentId, price: price, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func setDocumentPrice<Evidence>(
+        ownerIdentityId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        price: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
@@ -7514,43 +8032,46 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
+            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime(signer) {
-                ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                    platform_wallet_document_set_price(
-                                        handle,
-                                        ownerBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        typePtr,
-                                        docBp.baseAddress!,
-                                        price,
-                                        signerHandle,
-                                        outBp.baseAddress!,
-                                        &documentJsonPtr
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    ownerBytes.withUnsafeBufferPointer { ownerBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                        platform_wallet_document_set_price_with_wait_result(
+                                            handle,
+                                            ownerBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            typePtr,
+                                            docBp.baseAddress!,
+                                            price,
+                                            signerHandle,
+                                            outBp.baseAddress!,
+                                            &documentJsonPtr,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "document_set_price returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let canonicalJSON = String(cString: jsonPtr)
-            return (Data(documentIdBytes), canonicalJSON)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "document_set_price returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let canonicalJSON = String(cString: jsonPtr)
+                return (Data(documentIdBytes), canonicalJSON)
+            })
         }.value
     }
 
@@ -7575,6 +8096,39 @@ extension ManagedPlatformWallet {
         price: UInt64,
         signer: KeychainSigner
     ) async throws -> (Identifier, String) {
+        try await purchaseDocument(
+            purchaserId: purchaserId, contractId: contractId, documentType: documentType,
+            documentId: documentId, price: price, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``purchaseDocument(purchaserId:contractId:documentType:documentId:price:signer:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// document's id and canonical JSON. Refuses, fails and succeeds exactly
+    /// as the plain call does.
+    public func purchaseDocumentWithWaitResult(
+        purchaserId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        price: UInt64,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<(Identifier, String)> {
+        let (value, evidence) = try await purchaseDocument(
+            purchaserId: purchaserId, contractId: contractId, documentType: documentType,
+            documentId: documentId, price: price, signer: signer, waitEvidence: .keepWalletWrite)
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func purchaseDocument<Evidence>(
+        purchaserId: Identifier,
+        contractId: Identifier,
+        documentType: String,
+        documentId: Identifier,
+        price: UInt64,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: (Identifier, String), evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let purchaserBytes: [UInt8] = try purchaserId.withFFIBytes { ptr in
@@ -7587,43 +8141,46 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
+            [self] () -> (value: (Identifier, String), evidence: Evidence) in
             var documentIdBytes = [UInt8](repeating: 0, count: 32)
             var documentJsonPtr: UnsafeMutablePointer<CChar>? = nil
+            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
 
-            let result = withExtendedLifetime(signer) {
-                purchaserBytes.withUnsafeBufferPointer { purchaserBp -> PlatformWalletFFIResult in
-                    contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
-                        documentType.withCString { typePtr in
-                            documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
-                                documentIdBytes.withUnsafeMutableBufferPointer { outBp in
-                                    platform_wallet_document_purchase(
-                                        handle,
-                                        purchaserBp.baseAddress!,
-                                        contractBp.baseAddress!,
-                                        typePtr,
-                                        docBp.baseAddress!,
-                                        price,
-                                        signerHandle,
-                                        outBp.baseAddress!,
-                                        &documentJsonPtr
-                                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    purchaserBytes.withUnsafeBufferPointer { purchaserBp -> PlatformWalletFFIResult in
+                        contractBytes.withUnsafeBufferPointer { contractBp -> PlatformWalletFFIResult in
+                            documentType.withCString { typePtr in
+                                documentBytes.withUnsafeBufferPointer { docBp -> PlatformWalletFFIResult in
+                                    documentIdBytes.withUnsafeMutableBufferPointer { outBp in
+                                        platform_wallet_document_purchase_with_wait_result(
+                                            handle,
+                                            purchaserBp.baseAddress!,
+                                            contractBp.baseAddress!,
+                                            typePtr,
+                                            docBp.baseAddress!,
+                                            price,
+                                            signerHandle,
+                                            outBp.baseAddress!,
+                                            &documentJsonPtr,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            try result.check()
-            defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
-            guard let jsonPtr = documentJsonPtr else {
-                throw PlatformWalletError.walletOperation(
-                    "document_purchase returned no canonical document JSON",
-                    payment: .handbackFailure
-                )
-            }
-            let canonicalJSON = String(cString: jsonPtr)
-            return (Data(documentIdBytes), canonicalJSON)
+            }, value: {
+                guard let jsonPtr = documentJsonPtr else {
+                    throw PlatformWalletError.walletOperation(
+                        "document_purchase returned no canonical document JSON",
+                        payment: .handbackFailure
+                    )
+                }
+                let canonicalJSON = String(cString: jsonPtr)
+                return (Data(documentIdBytes), canonicalJSON)
+            })
         }.value
     }
 

@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
@@ -31,6 +33,20 @@ import org.dashfoundation.dashsdk.moderation.ModeratedContractUser
 // read carries Rust's handback class, as the write already went through. A refusal by
 // Platform throws with its consensus code; an identity this wallet does not hold throws
 // before anything is signed.
+//
+// Each of the six writes has a `...WithWaitResult` twin, as Swift's `ManagedPlatformWallet`
+// has: the same call, refusing, failing and succeeding exactly as the plain form does, with the
+// same checks, that also hands back the evidence of its wait beside the value
+// (`WalletWriteResult`). The plain form asks for none and reads none. Each has one step, and all
+// six name it `WriteStep.ContractUserModeration`: it always holds what the wait established, and
+// these writes give no absent reason.
+// - A returned result means the write succeeded. A thrown error is the plain form's, and does
+//   not by itself mean that nothing was sent: read its payment class (`DashSdkError.delivery`,
+//   `isRetryable`) and resolve the wallet's pending operation (`pendingOperations`) before
+//   running the write again. A panic in the native call is such an error, classed as possibly
+//   sent.
+// - An evidence with no steps means this call holds no result of a wait. It never means that
+//   nothing was sent: the write's value, not its evidence, decides whether to try again.
 
 private fun requireModerationId(id: ByteArray, name: String) {
     require(id.size == 32) { "$name must be exactly 32 bytes, got ${id.size}" }
@@ -38,6 +54,20 @@ private fun requireModerationId(id: ByteArray, name: String) {
 
 private fun requireModerationReason(reason: ContractModerationReasonInput) {
     reason.reasonDocumentId?.let { requireModerationId(it, "reasonDocumentId") }
+}
+
+private fun requireDocumentModeration(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+) {
+    requireModerationId(moderatorIdentityId, "moderatorIdentityId")
+    requireModerationId(contractId, "contractId")
+    requireModerationId(documentId, "documentId")
+    requireModerationReason(reason)
+    require(signerHandle != 0L) { "signerHandle must not be 0" }
 }
 
 /**
@@ -79,29 +109,88 @@ suspend fun ManagedPlatformWallet.moderateContractUser(
     reason: ContractModerationReasonInput,
     signerHandle: Long,
 ): ModeratedContractUser {
+    requireUserModeration(moderatorIdentityId, contractId, targetIdentityId, reason, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendUserModeration(
+            walletHandle, moderatorIdentityId, contractId, targetIdentityId, action, suspendUntilMs, reason,
+            signerHandle, null, ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [moderateContractUser] with the evidence of its wait beside the target's status. Its one step
+ * is [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.moderateContractUserWithWaitResult`. The comment at the top of this file
+ * says what a returned result, a thrown error and an evidence with no steps mean.
+ */
+@Suppress("LongParameterList")
+suspend fun ManagedPlatformWallet.moderateContractUserWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    targetIdentityId: ByteArray,
+    action: ContractUserModerationAction,
+    suspendUntilMs: ULong?,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+): WalletWriteResult<ModeratedContractUser> {
+    requireUserModeration(moderatorIdentityId, contractId, targetIdentityId, reason, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendUserModeration(
+                walletHandle, moderatorIdentityId, contractId, targetIdentityId, action, suspendUntilMs, reason,
+                signerHandle, out, ContractModerationWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requireUserModeration(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    targetIdentityId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+) {
     requireModerationId(moderatorIdentityId, "moderatorIdentityId")
     requireModerationId(contractId, "contractId")
     requireModerationId(targetIdentityId, "targetIdentityId")
     requireModerationReason(reason)
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.userModerate(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                targetIdentityId,
-                action.ffiTag,
-                suspendUntilMs != null,
-                (suspendUntilMs ?: 0uL).toLong(),
-                reason.text,
-                reason.reasonDocumentId,
-                signerHandle,
-            )
-        }
-        readingPaidOutput("the contract user moderation") { ContractModerationJson.moderatedUser(json) }
+}
+
+/** The body [moderateContractUser] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendUserModeration(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    targetIdentityId: ByteArray,
+    action: ContractUserModerationAction,
+    suspendUntilMs: ULong?,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ModeratedContractUser {
+    val json = mapNativeErrors {
+        native.userModerate(
+            walletHandle,
+            moderatorIdentityId,
+            contractId,
+            targetIdentityId,
+            action.ffiTag,
+            suspendUntilMs != null,
+            (suspendUntilMs ?: 0uL).toLong(),
+            reason.text,
+            reason.reasonDocumentId,
+            signerHandle,
+            waitResultOut,
+        )
     }
+    return readingPaidOutput("the contract user moderation") { ContractModerationJson.moderatedUser(json) }
 }
 
 /**
@@ -122,27 +211,69 @@ suspend fun ManagedPlatformWallet.deleteContractDocument(
     reason: ContractModerationReasonInput,
     signerHandle: Long,
 ): ContractDocumentDeletion {
-    requireModerationId(moderatorIdentityId, "moderatorIdentityId")
-    requireModerationId(contractId, "contractId")
-    requireModerationId(documentId, "documentId")
-    requireModerationReason(reason)
-    require(signerHandle != 0L) { "signerHandle must not be 0" }
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
     val walletHandle = handle
     return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.documentDelete(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                documentTypeName,
-                documentId,
-                reason.text,
-                reason.reasonDocumentId,
-                signerHandle,
+        sendContractDocumentDeletion(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle, null,
+            ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [deleteContractDocument] with the evidence of its wait beside the removal record. Its one step is
+ * [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.deleteContractDocumentWithWaitResult`.
+ */
+@Suppress("LongParameterList")
+suspend fun ManagedPlatformWallet.deleteContractDocumentWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+): WalletWriteResult<ContractDocumentDeletion> {
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendContractDocumentDeletion(
+                walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle,
+                out, ContractModerationWritesNative.Jni,
             )
         }
-        readingPaidOutput("the contract document deletion") { ContractModerationJson.documentDeletion(json) }
     }
+}
+
+/** The body [deleteContractDocument] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendContractDocumentDeletion(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ContractDocumentDeletion {
+    val json = mapNativeErrors {
+        native.documentDelete(
+            walletHandle,
+            moderatorIdentityId,
+            contractId,
+            documentTypeName,
+            documentId,
+            reason.text,
+            reason.reasonDocumentId,
+            signerHandle,
+            waitResultOut,
+        )
+    }
+    return readingPaidOutput("the contract document deletion") { ContractModerationJson.documentDeletion(json) }
 }
 
 /**
@@ -159,23 +290,70 @@ suspend fun ManagedPlatformWallet.restoreContractDocument(
     documentBytes: ByteArray,
     signerHandle: Long,
 ): ContractDocumentRestore {
+    requireRestore(moderatorIdentityId, contractId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendContractDocumentRestore(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentBytes, signerHandle, null,
+            ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [restoreContractDocument] with the evidence of its wait beside the restore. Its one step is
+ * [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.restoreContractDocumentWithWaitResult`.
+ */
+suspend fun ManagedPlatformWallet.restoreContractDocumentWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentBytes: ByteArray,
+    signerHandle: Long,
+): WalletWriteResult<ContractDocumentRestore> {
+    requireRestore(moderatorIdentityId, contractId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendContractDocumentRestore(
+                walletHandle, moderatorIdentityId, contractId, documentTypeName, documentBytes, signerHandle, out,
+                ContractModerationWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requireRestore(moderatorIdentityId: ByteArray, contractId: ByteArray, signerHandle: Long) {
     requireModerationId(moderatorIdentityId, "moderatorIdentityId")
     requireModerationId(contractId, "contractId")
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.documentRestore(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                documentTypeName,
-                documentBytes,
-                signerHandle,
-            )
-        }
-        readingPaidOutput("the contract document restore") { ContractModerationJson.documentRestore(json) }
+}
+
+/** The body [restoreContractDocument] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendContractDocumentRestore(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentBytes: ByteArray,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ContractDocumentRestore {
+    val json = mapNativeErrors {
+        native.documentRestore(
+            walletHandle,
+            moderatorIdentityId,
+            contractId,
+            documentTypeName,
+            documentBytes,
+            signerHandle,
+            waitResultOut,
+        )
     }
+    return readingPaidOutput("the contract document restore") { ContractModerationJson.documentRestore(json) }
 }
 
 /**
@@ -198,28 +376,72 @@ suspend fun ManagedPlatformWallet.changeContractDocumentFields(
     reason: ContractModerationReasonInput,
     signerHandle: Long,
 ): ContractDocumentFieldsChange {
-    requireModerationId(moderatorIdentityId, "moderatorIdentityId")
-    requireModerationId(contractId, "contractId")
-    requireModerationId(documentId, "documentId")
-    requireModerationReason(reason)
-    require(signerHandle != 0L) { "signerHandle must not be 0" }
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
     val walletHandle = handle
     return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.documentChangeFields(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                documentTypeName,
-                documentId,
-                fieldsJson,
-                reason.text,
-                reason.reasonDocumentId,
-                signerHandle,
+        sendContractDocumentFieldsChange(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, fieldsJson, reason,
+            signerHandle, null, ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [changeContractDocumentFields] with the evidence of its wait beside the document. Its one step
+ * is [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.changeContractDocumentFieldsWithWaitResult`.
+ */
+@Suppress("LongParameterList")
+suspend fun ManagedPlatformWallet.changeContractDocumentFieldsWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    fieldsJson: String,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+): WalletWriteResult<ContractDocumentFieldsChange> {
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendContractDocumentFieldsChange(
+                walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, fieldsJson, reason,
+                signerHandle, out, ContractModerationWritesNative.Jni,
             )
         }
-        readingPaidOutput("the contract document field change") { ContractModerationJson.fieldsChange(json) }
     }
+}
+
+/** The body [changeContractDocumentFields] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendContractDocumentFieldsChange(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    fieldsJson: String,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ContractDocumentFieldsChange {
+    val json = mapNativeErrors {
+        native.documentChangeFields(
+            walletHandle,
+            moderatorIdentityId,
+            contractId,
+            documentTypeName,
+            documentId,
+            fieldsJson,
+            reason.text,
+            reason.reasonDocumentId,
+            signerHandle,
+            waitResultOut,
+        )
+    }
+    return readingPaidOutput("the contract document field change") { ContractModerationJson.fieldsChange(json) }
 }
 
 /**
@@ -240,27 +462,69 @@ suspend fun ManagedPlatformWallet.proposeSettledContractDocumentDeletion(
     reason: ContractModerationReasonInput,
     signerHandle: Long,
 ): ContractTeamActionSignature {
-    requireModerationId(moderatorIdentityId, "moderatorIdentityId")
-    requireModerationId(contractId, "contractId")
-    requireModerationId(documentId, "documentId")
-    requireModerationReason(reason)
-    require(signerHandle != 0L) { "signerHandle must not be 0" }
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
     val walletHandle = handle
     return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.documentProposeSettledDeletion(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                documentTypeName,
-                documentId,
-                reason.text,
-                reason.reasonDocumentId,
-                signerHandle,
+        sendSettledDeletionProposal(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle, null,
+            ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [proposeSettledContractDocumentDeletion] with the evidence of its wait beside the team action. Its one step is
+ * [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.proposeSettledContractDocumentDeletionWithWaitResult`.
+ */
+@Suppress("LongParameterList")
+suspend fun ManagedPlatformWallet.proposeSettledContractDocumentDeletionWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+): WalletWriteResult<ContractTeamActionSignature> {
+    requireDocumentModeration(moderatorIdentityId, contractId, documentId, reason, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendSettledDeletionProposal(
+                walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reason, signerHandle,
+                out, ContractModerationWritesNative.Jni,
             )
         }
-        readingPaidOutput("the settled deletion proposal") { ContractModerationJson.teamActionSignature(json) }
     }
+}
+
+/** The body [proposeSettledContractDocumentDeletion] and its twin share. */
+@Suppress("LongParameterList")
+internal fun sendSettledDeletionProposal(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    documentTypeName: String,
+    documentId: ByteArray,
+    reason: ContractModerationReasonInput,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ContractTeamActionSignature {
+    val json = mapNativeErrors {
+        native.documentProposeSettledDeletion(
+            walletHandle,
+            moderatorIdentityId,
+            contractId,
+            documentTypeName,
+            documentId,
+            reason.text,
+            reason.reasonDocumentId,
+            signerHandle,
+            waitResultOut,
+        )
+    }
+    return readingPaidOutput("the settled deletion proposal") { ContractModerationJson.teamActionSignature(json) }
 }
 
 /**
@@ -276,21 +540,155 @@ suspend fun ManagedPlatformWallet.approveContractTeamAction(
     actionId: ByteArray,
     signerHandle: Long,
 ): ContractTeamActionSignature {
+    requireApproval(moderatorIdentityId, contractId, actionId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendTeamActionApproval(
+            walletHandle, moderatorIdentityId, contractId, actionId, signerHandle, null,
+            ContractModerationWritesNative.Jni,
+        )
+    }
+}
+
+/**
+ * [approveContractTeamAction] with the evidence of its wait beside the action. Its one step is
+ * [WriteStep.ContractUserModeration][org.dashfoundation.dashsdk.batch.WriteStep.ContractUserModeration]. Port of Swift's
+ * `ManagedPlatformWallet.approveContractTeamActionWithWaitResult`.
+ */
+suspend fun ManagedPlatformWallet.approveContractTeamActionWithWaitResult(
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    actionId: ByteArray,
+    signerHandle: Long,
+): WalletWriteResult<ContractTeamActionSignature> {
+    requireApproval(moderatorIdentityId, contractId, actionId, signerHandle)
+    val walletHandle = handle
+    return gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendTeamActionApproval(
+                walletHandle, moderatorIdentityId, contractId, actionId, signerHandle, out,
+                ContractModerationWritesNative.Jni,
+            )
+        }
+    }
+}
+
+private fun requireApproval(moderatorIdentityId: ByteArray, contractId: ByteArray, actionId: ByteArray, signerHandle: Long) {
     requireModerationId(moderatorIdentityId, "moderatorIdentityId")
     requireModerationId(contractId, "contractId")
     requireModerationId(actionId, "actionId")
     require(signerHandle != 0L) { "signerHandle must not be 0" }
-    val walletHandle = handle
-    return gate.opReturningCompletedResult {
-        val json = mapNativeErrors {
-            ContractModerationNative.teamActionApprove(
-                walletHandle,
-                moderatorIdentityId,
-                contractId,
-                actionId,
-                signerHandle,
-            )
-        }
-        readingPaidOutput("the team action approval") { ContractModerationJson.teamActionSignature(json) }
+}
+
+/** The body [approveContractTeamAction] and its twin share. */
+internal fun sendTeamActionApproval(
+    walletHandle: Long,
+    moderatorIdentityId: ByteArray,
+    contractId: ByteArray,
+    actionId: ByteArray,
+    signerHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: ContractModerationWritesNative,
+): ContractTeamActionSignature {
+    val json = mapNativeErrors {
+        native.teamActionApprove(walletHandle, moderatorIdentityId, contractId, actionId, signerHandle, waitResultOut)
+    }
+    return readingPaidOutput("the team action approval") { ContractModerationJson.teamActionSignature(json) }
+}
+
+/**
+ * The JNI calls behind the six moderation writes, one seam so unit tests can stand in for the
+ * native library, which JVM tests never load. Production uses [Jni]. Each takes `waitResultOut`,
+ * null for no evidence or a one-element array that receives the text
+ * (`rs-unified-sdk-jni/src/wait_result.rs`).
+ */
+@Suppress("LongParameterList")
+internal interface ContractModerationWritesNative {
+    fun userModerate(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, targetIdentityId: ByteArray,
+        action: Int, hasSuspendUntil: Boolean, suspendUntilMs: Long, reasonText: String, reasonDocumentId: ByteArray?,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun documentDelete(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+        documentId: ByteArray, reasonText: String, reasonDocumentId: ByteArray?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    fun documentRestore(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+        documentBytes: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun documentChangeFields(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+        documentId: ByteArray, fieldsJson: String, reasonText: String, reasonDocumentId: ByteArray?,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun documentProposeSettledDeletion(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+        documentId: ByteArray, reasonText: String, reasonDocumentId: ByteArray?, signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String
+
+    fun teamActionApprove(
+        walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, actionId: ByteArray,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    /** [ContractModerationNative]'s exports. */
+    object Jni : ContractModerationWritesNative {
+        override fun userModerate(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, targetIdentityId: ByteArray,
+            action: Int, hasSuspendUntil: Boolean, suspendUntilMs: Long, reasonText: String,
+            reasonDocumentId: ByteArray?, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.userModerate(
+            walletHandle, moderatorIdentityId, contractId, targetIdentityId, action, hasSuspendUntil, suspendUntilMs,
+            reasonText, reasonDocumentId, signerHandle, waitResultOut,
+        )
+
+        override fun documentDelete(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+            documentId: ByteArray, reasonText: String, reasonDocumentId: ByteArray?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.documentDelete(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reasonText,
+            reasonDocumentId, signerHandle, waitResultOut,
+        )
+
+        override fun documentRestore(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+            documentBytes: ByteArray, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.documentRestore(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentBytes, signerHandle,
+            waitResultOut,
+        )
+
+        override fun documentChangeFields(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+            documentId: ByteArray, fieldsJson: String, reasonText: String, reasonDocumentId: ByteArray?,
+            signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.documentChangeFields(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, fieldsJson, reasonText,
+            reasonDocumentId, signerHandle, waitResultOut,
+        )
+
+        override fun documentProposeSettledDeletion(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, documentTypeName: String,
+            documentId: ByteArray, reasonText: String, reasonDocumentId: ByteArray?, signerHandle: Long,
+            waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.documentProposeSettledDeletion(
+            walletHandle, moderatorIdentityId, contractId, documentTypeName, documentId, reasonText,
+            reasonDocumentId, signerHandle, waitResultOut,
+        )
+
+        override fun teamActionApprove(
+            walletHandle: Long, moderatorIdentityId: ByteArray, contractId: ByteArray, actionId: ByteArray,
+            signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = ContractModerationNative.teamActionApprove(
+            walletHandle, moderatorIdentityId, contractId, actionId, signerHandle, waitResultOut,
+        )
     }
 }

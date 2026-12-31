@@ -87,12 +87,13 @@ The rules a declaration must keep:
 - There are 1 to 64 allocations, each of at least one share, and no identity appears twice.
 - The allocations add up to `total` exactly. Every share has a holder from the start.
 - A release rule has `start <= firstRelease <= end`.
+- Every time (`lockedUntil`, `start`, `firstRelease` and `end`) is from 1,000,000,000,000 (9 September 2001) to 9,999,999,999,999 (20 November 2286).
 
 A declaration that breaks one of them is refused without a fee (`InvalidContractFeeSharesError`, 10906). Its message says which rule. Every identity an allocation names must exist, or the block refuses the contract with a fee (`ContractFeeShareIdentityNotFoundError`, 41125). The owner signed the transition and is not looked up.
 
 A client library that reads a declaration from JSON refuses a key it does not know. A misspelled `lockedUntil` or `release` therefore cannot leave the contract without its lock.
 
-**Every time is in milliseconds, and no rule checks that a time is sensible.** A time written in seconds lies in January 1970, so it locks nothing. A time far in the future locks the shares until then. Neither can be corrected afterwards, so check `lockedUntil`, `start`, `firstRelease` and `end` before registering.
+**Every time is in milliseconds.** The range above is there to catch another unit: a time of today written in seconds, microseconds or nanoseconds lies outside it, and the declaration is refused. It does not catch a wrong date. A lock in the past locks nothing, and one in the wrong year locks the shares until then. Neither can be corrected afterwards, so check the four times before registering.
 
 **A declaration is made once and never changed.** A contract declares its fee shares when it is created, or one update adds them to a contract that has none. After that every update has to carry the same declaration, written the same way: the same allocations in another order count as a change. An update that changes or removes it is refused with a fee (`DataContractConfigUpdateError`, 40002). Nothing creates or destroys a share later, so no holder is ever diluted.
 
@@ -434,6 +435,7 @@ A claim is signed with a `CRITICAL` `AUTHENTICATION` key, as on every contract.
 |---|---|---|
 | Shares of a contract | 1,000,000 | `total`, and the `shares` of a transfer, an offer and a purchase (`SystemLimits::max_contract_fee_shares`) |
 | Allocations of a declaration | 64 | `allocations` (`SystemLimits::max_contract_fee_share_allocations`) |
+| A time of a declaration, in milliseconds | 1,000,000,000,000 to 9,999,999,999,999 | `lockedUntil`, `start`, `firstRelease`, `end` (`SystemLimits::min_contract_fee_share_time_ms`, `max_contract_fee_share_time_ms`) |
 | Offers of one identity per contract | 1 | a new offer replaces the old one |
 | Price per share | at least 1 credit | `pricePerShare` |
 | Price of a whole offer, and an agreed total | at most 9,223,372,036,854,775,807 credits | `shares * pricePerShare`, `totalAgreedPrice` |
@@ -691,12 +693,19 @@ In a batch of several items, an item refused with a fee undoes the items before 
 
 ## Client support
 
-This chapter describes what a node accepts and answers.
+This chapter describes what a node accepts and answers. Every SDK has the three queries and the four operations, from Platform 5.2.
 
-- **Rust SDK** (`dash-sdk`): sends the three queries, and claims, transfers, offers and buys shares. `Sdk::fetch_contract_fee_share_offer` reads the offer of one seller. The writes are `Sdk::fee_share_transfer`, `Sdk::fee_share_set_price` and `Sdk::fee_share_purchase`, and a holding is claimed with the claim every fee pot has.
-- **Rust wallet** (`platform-wallet`): the same writes, signed with a key of the wallet's identity.
-- **JavaScript SDKs**: send the three queries. They refuse the claim of a holding for now. That claim, and the calls to transfer and sell shares, follow.
-- **Mobile SDKs** (Swift, Kotlin): claim a holding with `claimContractFees`, the claim every fee pot has. The queries and the calls to transfer and sell shares follow.
+| Operation | Rust SDK (`dash-sdk`) | JavaScript (`js-evo-sdk`, `sdk.contracts`) | Swift, Kotlin and React Native |
+|---|---|---|---|
+| Claim | `Identity::claim_contract_fees`, with the `Owner` pot | `claimFees` | `claimContractFees` |
+| Transfer | `Sdk::fee_share_transfer` | `transferFeeShares` | `transferFeeShares` |
+| Offer, and withdraw the offer | `Sdk::fee_share_set_price` | `offerFeeShares`, `withdrawFeeShareOffer` | `offerFeeShares`, `withdrawFeeShareOffer` |
+| Buy | `Sdk::fee_share_purchase` | `purchaseFeeShares` | `purchaseFeeShares` |
+
+- **Reading one seller's offer.** `Sdk::fetch_contract_fee_share_offer` in Rust, `feeShareOffer` in `js-evo-sdk`, and `contractFeeShareOffer` in Swift and React Native (`contractFeeShares.offer` in Kotlin) ask for the page of one and compare the seller for you.
+- **What a holding is owed.** The mobile SDKs give it for the wallet's own identities, in `feeShareOwed` of `contractFeeClaimEligibility`. In JavaScript, `owed(contract)` of the state that `feeShareHolding` returns computes it.
+- **What a call returns.** A write returns the state its proof shows: the holdings, the offer and, for a purchase, the balances. In JavaScript the calls that transfer, offer, withdraw and buy return the result of the wait: that state is in `result`, and `executionProved` says whether the transition executed. No call names the amount a claim paid, because no proof shows it.
+- **A write that may have been sent.** When a call fails after the transition was signed, it may still execute. Do not send it again by itself: read the holding and the offer first, and remember that they show the state, not whether this transition executed.
 
 ## See also
 

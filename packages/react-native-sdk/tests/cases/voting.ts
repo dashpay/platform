@@ -2,7 +2,7 @@
  * Forwarding cases of `voting.ts` (native module `DashSdkVoting`), run by
  * `tests/forwarding.test.ts`.
  */
-import { forward, I, M, W } from '../helpers/forwarding';
+import { forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 import type { WaitEvidence } from '../../src/tokens';
 import type {
@@ -173,11 +173,25 @@ export const cases: ForwardCase[] = [
     { id: P, documentJson: '{"$id":"x"}' },
   ),
   forward(
+    'createDecisionProposalWithWaitResult',
+    [M, W, I, { title: 'T', description: 'D', passPercent: 60, minimumTurnoutPercent: 10, endDateMs: '1736000000000' }],
+    'createDecisionProposalWithWaitResult',
+    [M, W, I, { title: 'T', description: 'D', passPercent: 60, minimumTurnoutPercent: 10, endDateMs: '1736000000000' }],
+    { value: { id: P, documentJson: '{"$id":"x"}' }, evidence: written('document_create') },
+  ),
+  forward(
     'editDecisionProposal',
     [M, W, I, P, { title: 'New title', url: { kind: 'remove' } }],
     'editDecisionProposal',
     [M, W, I, P, { title: 'New title', url: { kind: 'remove' } }],
     '{"$revision":2}',
+  ),
+  forward(
+    'editDecisionProposalWithWaitResult',
+    [M, W, I, P, { title: 'New title', url: { kind: 'remove' } }],
+    'editDecisionProposalWithWaitResult',
+    [M, W, I, P, { title: 'New title', url: { kind: 'remove' } }],
+    { value: '{"$revision":2}', evidence: written('document_replace') },
   ),
   forward(
     'castDecisionProposalVote',
@@ -240,6 +254,13 @@ export const cases: ForwardCase[] = [
     { id: P, documentJson: '{}' },
   ),
   forward(
+    'createMultipleChoiceProposalWithWaitResult',
+    [M, W, I, { title: 'Which logo?', url: 'https://example.org', open: false }],
+    'createMultipleChoiceProposalWithWaitResult',
+    [M, W, I, { title: 'Which logo?', url: 'https://example.org', open: false }],
+    { value: { id: P, documentJson: '{}' }, evidence: written('document_create') },
+  ),
+  forward(
     'editMultipleChoiceProposal',
     [M, W, I, P, { descriptionDocument: { kind: 'set', value: { id: P, contractId: O, documentType: 'note' } } }],
     'editMultipleChoiceProposal',
@@ -247,11 +268,25 @@ export const cases: ForwardCase[] = [
     '{}',
   ),
   forward(
+    'editMultipleChoiceProposalWithWaitResult',
+    [M, W, I, P, { descriptionDocument: { kind: 'set', value: { id: P, contractId: O, documentType: 'note' } } }],
+    'editMultipleChoiceProposalWithWaitResult',
+    [M, W, I, P, { descriptionDocument: { kind: 'set', value: { id: P, contractId: O, documentType: 'note' } } }],
+    { value: '{}', evidence: written('document_replace') },
+  ),
+  forward(
     'enterMultipleChoiceProposalChoice',
     [M, W, I, P, { title: 'Blue' }],
     'enterMultipleChoiceProposalChoice',
     [M, W, I, P, { title: 'Blue' }],
     { id: O, documentJson: '{}' },
+  ),
+  forward(
+    'enterMultipleChoiceProposalChoiceWithWaitResult',
+    [M, W, I, P, { title: 'Blue' }],
+    'enterMultipleChoiceProposalChoiceWithWaitResult',
+    [M, W, I, P, { title: 'Blue' }],
+    { value: { id: O, documentJson: '{}' }, evidence: written('document_create') },
   ),
   forward(
     'castMultipleChoiceProposalVote',
@@ -293,6 +328,13 @@ export const cases: ForwardCase[] = [
     'castMasternodeContestedResourceVote',
     [M, W, walletVoteArgs],
     2,
+  ),
+  forward(
+    'castMasternodeContestedResourceVoteWithWaitResult',
+    [M, W, walletVoteArgs],
+    'castMasternodeContestedResourceVoteWithWaitResult',
+    [M, W, walletVoteArgs],
+    { value: 2, evidence: written('masternode_vote') },
   ),
 
   // Masternode voting keys

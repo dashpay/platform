@@ -1528,8 +1528,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         drop(_payment_guard);
 
-        let broadcast_result = match self.core.broadcaster.broadcast(&tx).await {
-            Err(e) if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) => {
+        let broadcast_result = match self.core.send(&tx).await {
+            Err(e) if e.frees_inputs() => {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 release_reservation_after_rejected_broadcast(

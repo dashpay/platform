@@ -214,7 +214,7 @@ mod test {
     }
 
     #[test]
-    fn should_require_the_credit_transfer_minimum_fee() {
+    fn should_require_the_credit_transfer_minimum_fee_raised_by_the_fee_increase() {
         let t = make();
         let fee = t
             .calculate_min_required_fee(LATEST_PLATFORM_VERSION)
@@ -226,6 +226,9 @@ mod test {
                 .state_transition_min_fees
                 .credit_transfer
         );
+        let fee = t
+            .calculate_min_required_fee_with_user_fee_increase(LATEST_PLATFORM_VERSION)
+            .expect("fee calc should work");
         assert!(t
             .validate_estimated_fee(fee, LATEST_PLATFORM_VERSION)
             .expect("validation should work")

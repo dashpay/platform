@@ -25,6 +25,7 @@ use crate::state_transition::batch_transition::batched_transition::token_transit
 use crate::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef,
 };
+use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
 use crate::state_transition::batch_transition::share_transfer_transition::{
@@ -506,6 +507,24 @@ fn should_answer_for_a_share_item_as_for_the_other_kinds() {
     let identifiers = v1.unique_identifiers();
     assert_eq!(identifiers.len(), 1);
     assert!(identifiers[0].ends_with("-f"), "{identifiers:?}");
+}
+
+#[test]
+fn should_only_expose_a_scalar_nonce_for_a_single_share_transfer() {
+    let first = BatchedTransition::Share(transfer(1, RECIPIENT, 5));
+    let mut single = batch_of(vec![first.clone()]);
+    assert_eq!(single.identity_contract_nonce(), Some(1));
+    single.try_set_identity_contract_nonce(42).unwrap();
+    assert_eq!(single.identity_contract_nonce(), Some(42));
+
+    let mut batch = batch_of(vec![
+        first,
+        BatchedTransition::Share(transfer(2, RECIPIENT, 5)),
+    ]);
+    let original = batch.clone();
+    assert_eq!(batch.identity_contract_nonce(), None);
+    assert!(batch.try_set_identity_contract_nonce(42).is_err());
+    assert_eq!(batch, original);
 }
 
 #[test]

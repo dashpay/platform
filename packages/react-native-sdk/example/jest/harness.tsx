@@ -22,6 +22,7 @@ import { navigationRef } from '../src/navigation/Navigator';
 import { postQuantumSearches } from '../src/screens/addresses/postQuantumSearches';
 import { contactRequestReads } from '../src/screens/dashpay/contactRequestReads';
 import { contactRequests } from '../src/screens/dashpay/contactRequests';
+import { withdrawalHolds } from '../src/screens/sync/trackedMasternodeLogic';
 import { light } from '../src/theme';
 import { textContent } from './textContent';
 
@@ -46,6 +47,7 @@ export async function renderApp(filesDirectory = FILES): Promise<void> {
   contactRequests.reset();
   contactRequestReads.reset();
   postQuantumSearches.reset();
+  withdrawalHolds.reset();
   await ReactTestRenderer.act(async () => {
     renderer = ReactTestRenderer.create(
       <App filesDirectory={filesDirectory} />,

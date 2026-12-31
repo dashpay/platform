@@ -70,6 +70,14 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         XCTAssertTrue(notice.contains("can be sent again"), notice)
     }
 
+    func testShouldNameAPlatformAddressTransferInItsNotice() throws {
+        let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.landed(height: 9), kind: .platformAddressTransfer)))
+
+        XCTAssertTrue(notice.hasPrefix("Platform address transfer executed by block 9."), notice)
+        XCTAssertTrue(notice.contains("do not send it again"), notice)
+    }
+
     /// One text for every kind: it names what any operation may hold.
     func testShouldWarnThatStoppingIsNotACancelWhateverTheOperationHolds() {
         let warning = PendingOperationsView.abandonWarning

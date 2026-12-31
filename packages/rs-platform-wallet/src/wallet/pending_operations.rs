@@ -27,6 +27,7 @@ use super::identity::network::{
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
@@ -102,35 +103,71 @@ impl PlatformWallet {
         intent: Option<&IntentKey>,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
+        self.settle_earlier(source, intent, &[], gates).await
+    }
+
+    /// [`Self::settle_earlier_operations_from`] for the request `admission` was given for. The
+    /// operations of it that this call overlapped ([`Admission::earlier`]) are settled with the
+    /// open ones, so that one closed since this call began refuses it as well.
+    pub(crate) async fn settle_operations_before(
+        &self,
+        source: &impl OutcomeSource,
+        admission: &Admission,
+        gates: &[Gate],
+    ) -> Result<(), PlatformWalletError> {
+        self.settle_earlier(
+            source,
+            Some(admission.intent_key()),
+            admission.earlier(),
+            gates,
+        )
+        .await
+    }
+
+    /// `overlapped` are operations of the same request, open or closed.
+    async fn settle_earlier(
+        &self,
+        source: &impl OutcomeSource,
+        intent: Option<&IntentKey>,
+        overlapped: &[OperationId],
+        gates: &[Gate],
+    ) -> Result<(), PlatformWalletError> {
         let open = self
             .outbox()
             .open_operations(self.wallet_id())
             .map_err(store_error)?;
+        // Each with whether it is the same request.
+        let mut earlier: Vec<(OperationId, bool)> =
+            overlapped.iter().map(|id| (*id, true)).collect();
         for record in open {
             let same_request = intent.is_some_and(|intent| *intent == record.intent_key);
-            if !same_request && !record.gates.iter().any(|gate| gates.contains(gate)) {
-                continue;
+            if !overlapped.contains(&record.id)
+                && (same_request || record.gates.iter().any(|gate| gates.contains(gate)))
+            {
+                earlier.push((record.id, same_request));
             }
+        }
+        for (id, same_request) in earlier {
             match self
-                .settle(source, record.id, &ResumePolicy::DEFAULT, now())
+                .settle(source, id, &ResumePolicy::DEFAULT, now())
                 .await?
             {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 // It may have executed, and its record is closed now: the caller is told
                 // once, and the same request made again is a new one.
                 Settled::Closed(OperationState::Unattributed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationUnattributed {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 Settled::Closed(_) | Settled::Gone => {}
                 Settled::Open => {
                     return Err(PlatformWalletError::PendingOperationInProgress {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
             }
@@ -561,9 +598,12 @@ impl PlatformWallet {
     /// after a write that did not reach the disk.
     ///
     /// A top-up that executed has the identity's balance and the input
-    /// addresses read again, proved, and written as a confirmed one is.
-    /// Any other outcome changes nothing the wallet tracks from this
-    /// transition: an address sync shows what the addresses hold now.
+    /// addresses read again, proved, and written as a confirmed one is. So
+    /// has one whose outcome is not known, which may have executed: the user
+    /// is told to check the balance before topping up again, and must not be
+    /// shown the one from before. Any other outcome changes nothing the
+    /// wallet tracks from this transition: an address sync shows what the
+    /// addresses hold now.
     pub(crate) async fn apply_address_top_up_outcome(
         &self,
         top_up: &AddressTopUp,
@@ -571,13 +611,16 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { height, .. } => {
+            OperationState::Landed { height, .. }
+            | OperationState::Unattributed {
+                consumed_by_height: height,
+            } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
-                // A node behind the block the top-up landed in proves the state from before
-                // it, and writing that would close the record over stale rows. Asked again
-                // later.
+                // A node behind the block the top-up landed in, or that used its nonces up,
+                // proves the state from before it, and writing that would close the record
+                // over stale rows. Asked again later.
                 let at_or_past_landing = |metadata: &ResponseMetadata| {
                     if metadata.height < *height {
                         return Err(handler(dash_sdk::Error::StaleNode(
@@ -620,7 +663,6 @@ impl PlatformWallet {
             }
             OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }
             | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded

@@ -52,6 +52,17 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
+- **The evidence of the wallet writes' waits** (the `...WithWaitResult`
+  forms of the identity credit, token, document, contract, identity key,
+  name, proposal, moderation, masternode and fee share writes; see
+  [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
+  either platform. The TypeScript layer and the example's screens have Jest
+  tests, and the iOS module builds in the example's Debug build for the iOS
+  Simulator. The Android module compiles against the Kotlin SDK and its JVM
+  tests check its shapes against
+  `android/src/test/resources/wallet-write-evidence.json`. The iOS
+  conversion was checked against the same file once, on macOS, by hand: no
+  test of the package runs it.
 - **The search for post-quantum addresses** (`discoverPostQuantumAddresses`):
   not run yet on either platform. The TypeScript layer and the example's
   screen have Jest tests, and the iOS module builds in the example's Debug
@@ -604,12 +615,22 @@ if (route === 'keyExchange') {
 }
 ```
 
-- The older sends take an `intent` too, and resolve with `'sent'` or `'alreadySent'`.
+- The older sends take an `intent` too, and resolve with an `outcome`, `'sent'` or `'alreadySent'`.
   `'first'` finds a request that this identity sent before, from any device, and sends and
   pays nothing then. `'again'` sends another one, which is paid for again: the repair for a
   contact whose payments do not arrive. It also gives `'alreadySent'`, and pays nothing, where
   the wallet only now finds a request that was sent since it last looked. It carries the same Dash addresses as before; only
   the shielded address in it is new.
+- An older request normally carries a shielded address of the sender, for the contact to pay
+  them at privately. Where the wallet could give none, the request goes out without it, and the
+  older sends and accepts say why in `missingShieldedAddress` (`null` otherwise). Tell the user
+  unless its `isExpected` is true: then it is so for every request, on this network or with this
+  library, or your app asked for it. `shieldedNotSetUp` is the one an app can avoid: call `bindShielded` for the wallet
+  before it sends.
+- For a user who does not want a contact to pay them at a shielded address, pass
+  `shieldedAddress: 'leaveOut'` to `sendContactRequest` and `sendPrivateContactRequest`, or
+  `'leaveOut'` as the last argument of `sendContactRequestFromQr` and of the older accepts. It is
+  for that request alone, and an address the contact has from before can still be paid.
 - `classical` names the older calls: `sendContactRequest`,
   `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
   `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
@@ -918,6 +939,198 @@ Platform address and DashPay syncs on a match, is read and set with
 tells the nodes streamed from which addresses belong together (see its doc
 comment): a host that keeps the choice sets it again on each manager it
 opens.
+
+## Evidence of a write's wait
+
+A write that waits for Platform's response can also return what the SDK
+verified of that wait: the proof's guarantee, the owner's balance, the
+response metadata, the verified receipt and, from protocol version 16, the
+state before the block. Ask for it by calling the write's `...WithWaitResult`
+form instead of its plain form; it takes the same arguments, signs and sends
+the same transition and fails the same way. Rust verifies everything and
+gives every reason; the native modules only convert it, on both platforms
+into the same shape (`src/tokens.ts`), and nothing is read from the network
+again to fill it in.
+
+- The votes signed with a stored voting key
+  (`castDecisionProposalVoteWithWaitResult`,
+  `castMultipleChoiceProposalVoteWithWaitResult`,
+  `castContestedResourceVoteWithWaitResult`) resolve with their
+  `WaitEvidence`.
+- The wallet's writes resolve with a `WalletWriteResult<T>`: `value`, what
+  the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
+  These are the identity credit, token, document, contract, identity key,
+  name, proposal, moderation and fee share writes, the masternode vote the
+  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`)
+  and the masternode withdrawals. Those whose plain form returns nothing
+  (the credit transfer and withdrawal, the two identity key updates, and the
+  token writes that resolve `void`) resolve with the
+  `WalletWriteEvidenceResult` alone.
+
+```typescript
+const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
+  manager, walletId, { outPointTxid, outPointVout, keySet },
+);
+showIdentity(identityId); // the registration succeeded, whatever `evidence` says
+if (evidence.kind === 'available') {
+  for (const { step, wait } of evidence.steps) {
+    if (wait.kind === 'waited') {
+      showReceipt(step, wait.evidence.receipt); // `null` when the node sent none
+    } else {
+      showWhyNoWait(step, wait.reason.type); // here earlierResultAdopted (see the table); other for a newer reason
+    }
+  }
+}
+```
+
+| Call | Resolves with | Its step | When the step is `absent`, today |
+|---|---|---|---|
+| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | never |
+| `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` | never |
+| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` | never |
+| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | never |
+| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` |
+| `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` |
+| `tokenTransferWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_transfer` | never |
+| `tokenMintWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_mint` | never |
+| `tokenBurnWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_burn` | never |
+| `tokenFreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_freeze` | never |
+| `tokenUnfreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_unfreeze` | never |
+| `tokenDestroyFrozenFundsWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_destroy_frozen_funds` | never |
+| `tokenPauseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_pause` | never |
+| `tokenResumeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_resume` | never |
+| `tokenClaimWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_claim` | never |
+| `tokenSetPriceWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenSetPriceTiersWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenPurchaseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase` | never |
+| `tokenUpdateConfigWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `tokenCoSignConfigUpdateWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `createDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_create` | never |
+| `updateDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_update` | never |
+| `createDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_create` | never |
+| `replaceDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `deleteDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `document_delete` | never |
+| `eraseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<DocumentEraseOutcome>` | `document_erase` | never; no steps when it submitted nothing |
+| `transferDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_transfer` | never |
+| `setDocumentPriceWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_set_price` | never |
+| `purchaseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_purchase` | never |
+| `claimContractFeesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ClaimedContractFees>` | `contract_fee_claim` | never |
+| `updateIdentityWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_update` | never |
+| `updateIdentityKeyLimitsAsReviewedWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_key_limits_update` | never |
+| `registerDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<string>` | up to three, in this order: `dpns_expiring_preorder_delete` (only when it deleted a pending preorder about to expire), `dpns_preorder`, `dpns_domain` | `dpns_preorder`: `earlierResultAdopted` when it revealed a pending preorder an earlier registration left; the others never |
+| `giveUpDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsNameGivenUp>` | `dpns_name_delete` or `dpns_name_tombstone`, by `method` | never |
+| `setDpnsNamePriceWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_set_price` | never |
+| `delistDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_transfer` (a delist is a transfer to the owner) | never |
+| `transferDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_transfer` | never |
+| `purchaseDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_purchase` | never |
+| `createDecisionProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `editDecisionProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `createMultipleChoiceProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `editMultipleChoiceProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `enterMultipleChoiceProposalChoiceWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `castMasternodeContestedResourceVoteWithWaitResult` (`voting.ts`) | `WalletWriteResult<number>` | `masternode_vote` | never |
+| `masternodeWithdrawWithWaitResult` (`sync.ts`) | `WalletWriteResult<Credits>` | `identity_credit_withdrawal` | never |
+| `trackedMasternodeWithdrawWithWaitResult` (`sync.ts`) | `WalletWriteResult<Credits>` | `identity_credit_withdrawal` | never |
+| `transferFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareTransferState>` | `fee_share_transfer` | never |
+| `offerFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareOfferState>` | `fee_share_offer` | never |
+| `withdrawFeeShareOfferWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareOfferState>` | `fee_share_offer_withdrawal` | never |
+| `purchaseFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeSharePurchaseState>` | `fee_share_purchase` | never |
+| `moderateContractUserWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ModeratedContractUser>` | `contract_user_moderation` | never |
+| `deleteContractDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentDeletion>` | `contract_user_moderation` | never |
+| `restoreContractDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentRestore>` | `contract_user_moderation` | never |
+| `changeContractDocumentFieldsWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentFieldsChange>` | `contract_user_moderation` | never |
+| `proposeSettledContractDocumentDeletionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+| `approveContractTeamActionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+
+The last column is what the wallet (Rust, beneath both SDKs) gives today; a
+later version may give a step another reason, so handle `absent` for any
+step. Every write but a DPNS registration is one step. A DPNS registration
+sends up to three transitions, and its evidence lists them in the order they
+were sent; how many depends on the call, so find a step by its name, never
+by its position:
+
+```typescript
+const { value: fullName, evidence } = await registerDpnsNameWithWaitResult(manager, walletId, identityId, 'alice');
+if (evidence.kind === 'available') {
+  const domain = evidence.steps.find((s) => s.step === 'dpns_domain');
+  const preorder = evidence.steps.find((s) => s.step === 'dpns_preorder');
+  // preorder?.wait.kind is 'absent' (earlierResultAdopted) when an earlier call sent the preorder
+}
+```
+
+The erase is the one write whose evidence can have no steps: when it submits
+nothing, its value (`DocumentEraseOutcome`, `notSubmitted`) says why, and the
+evidence is `{ kind: 'available', steps: [] }`, never `notWritten` or
+`unreadable`. A resumed top-up never takes over an earlier result: when its lock was
+already used, the wallet refuses the resume before sending anything
+(`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
+`maybeSent`, as an earlier attempt may have paid: do not top up again.
+
+How to read a wallet write's result:
+
+- **A resolved promise means the write succeeded**, whether or not its
+  evidence could be read. Broken or missing evidence never rejects it:
+  `evidence.kind` is then `notWritten` (the call wrote none, a bug on the
+  Rust side) or `unreadable` (this version of the SDK cannot read what was
+  written, or the native module could not convert what it read; `reason` is
+  for people and differs between the platforms). The value stands either
+  way.
+- **An `available` evidence with no steps** is evidence, not missing
+  evidence: the call holds no result of a wait. It never says that nothing
+  was sent.
+- Each step is named as Rust writes it (`step`, for example
+  `identity_top_up`), in the order the transitions were sent. A step's
+  `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
+  call holds no result of a wait for it: `earlierResultAdopted` (a resumed
+  registration found, with a proved read, the identity an earlier attempt
+  with the same lock had registered, and took it in, or a DPNS registration
+  revealed a preorder an earlier call had sent: either way this call sent
+  nothing for that step and waited for nothing) or `provedByLaterRead` (a
+  transfer or withdrawal whose
+  wait returned no verified result, which proved reads then showed had
+  executed). A step name or a reason this version
+  does not know passes on as written: the name as it is, the reason as a
+  `BatchOtherValue`.
+- A `WaitEvidence` with no receipt or no balance has the field set to
+  `null` on both platforms, never left out.
+- **A rejected promise does not by itself mean that nothing was sent.** It
+  is the plain form's error: read `delivery` (`maybeSent`: show the write as
+  pending and never make it again), `heldAssetLock` (resume the funding from
+  that lock, which `trackedAssetLocks` lists, instead of paying again) and
+  `retryable` first (see [Errors](#errors)). Both SDKs keep a credit
+  transfer or withdrawal whose outcome is not known as a pending operation
+  (`PlatformWalletManager.pendingOperations`), which this package does not
+  bridge yet. On Android a panic in the native code of one of these writes,
+  plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
+  iOS library is built to abort on a panic, which ends the app.
+- On Android a write whose native call is running when React Native tears
+  the module down (a JavaScript reload) still resolves its promise with its
+  result, as long as React Native can still deliver it: the Kotlin SDK
+  hands a completed write back to a cancelled caller, and the module does
+  not suspend before settling. It is never turned into a rejection. The
+  plain forms of the DPNS registration, the four name marketplace writes
+  and the masternode vote do the same.
+
+The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
+provisional: an open decision (D-100) may change what a host returns there.
+
+Not every wallet write has the form yet:
+
+- `claimInvitation`: neither SDK returns the evidence of a claim.
+- `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
+  does not yet, so this package offers it on neither platform.
+- The Platform address writes: both SDKs have the forms; this package does
+  not bridge them yet.
+
+The Swift SDK's app transition submit has the form too; this package has no
+call for app transitions.
 
 ## Errors
 

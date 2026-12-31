@@ -30,17 +30,20 @@ use crate::decision_proposals::{
     read_cstring, read_fixed_bytes, take_unpaid_wallet_json, take_wallet_json,
 };
 use crate::support::{guard, paid_jstring, take_pwffi_error, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
-    platform_wallet_contract_document_change_fields, platform_wallet_contract_document_delete,
-    platform_wallet_contract_document_propose_settled_deletion,
-    platform_wallet_contract_document_restore, platform_wallet_contract_fee_claim,
-    platform_wallet_contract_fee_claim_eligibility, platform_wallet_contract_moderation_offer,
-    platform_wallet_contract_team_action_approve, platform_wallet_contract_user_moderate,
-    PlatformWalletFFIResult,
+    platform_wallet_contract_document_change_fields_with_wait_result,
+    platform_wallet_contract_document_delete_with_wait_result,
+    platform_wallet_contract_document_propose_settled_deletion_with_wait_result,
+    platform_wallet_contract_document_restore_with_wait_result,
+    platform_wallet_contract_fee_claim_eligibility,
+    platform_wallet_contract_fee_claim_with_wait_result, platform_wallet_contract_moderation_offer,
+    platform_wallet_contract_team_action_approve_with_wait_result,
+    platform_wallet_contract_user_moderate_with_wait_result, PlatformWalletFFIResult,
 };
 use rs_sdk_ffi::SignerHandle;
 use std::os::raw::c_char;
@@ -160,7 +163,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 }
 
 /// Pay out fee pot `pot` (0 owner, 1 moderators) of `contractId`, signed by
-/// `claimantIdentityId` (`platform_wallet_contract_fee_claim`):
+/// `claimantIdentityId` (`platform_wallet_contract_fee_claim_with_wait_result`):
 /// `{"contractId", "pot", "potAfterClaim", "balances"}`, and `"sharedOwnerPot"` beside
 /// them for the owner pot of a contract that shares it among the holders of its fee shares.
 #[no_mangle]
@@ -172,6 +175,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     contract_id: JByteArray,
     pot: jint,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(claimant) =
@@ -188,17 +192,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let mut json: *mut c_char = ptr::null_mut();
+        let mut evidence = WaitResultOut::wallet();
         unsafe {
-            let result = platform_wallet_contract_fee_claim(
+            let result = platform_wallet_contract_fee_claim_with_wait_result(
                 wallet_handle as Handle,
                 claimant.as_ptr(),
                 contract.as_ptr(),
                 pot,
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(env, result, json, "platform_wallet_contract_fee_claim")
+            // A failure, or a claim whose output cannot be handed back, leaves
+            // its exception pending, and `deliver` then hands back nothing.
+            let claimed = paid_output(env, result, json, "platform_wallet_contract_fee_claim");
+            evidence.deliver(env, &wait_result_out);
+            claimed
         }
     })
 }
@@ -241,6 +254,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// when `hasSuspendUntil` is true (a null pointer otherwise), as the unsigned
 /// 64-bit time crossing as its two's-complement `long`;
 /// `reasonDocumentId` is null for none.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_userModerate(
@@ -256,6 +271,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     reason_text: JString,
     reason_document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -288,9 +304,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let until_ptr = until
             .as_ref()
             .map_or(ptr::null(), |until| until as *const u64);
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_user_moderate(
+            let result = platform_wallet_contract_user_moderate_with_wait_result(
                 wallet_handle as Handle,
                 moderator.as_ptr(),
                 contract.as_ptr(),
@@ -301,8 +321,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
                 id_ptr(&reason_document),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(env, result, json, "platform_wallet_contract_user_moderate")
+            {
+                let value =
+                    paid_output(env, result, json, "platform_wallet_contract_user_moderate");
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -310,6 +336,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// Delete document `documentId` of `documentTypeName` on `contractId` as a
 /// moderator (`platform_wallet_contract_document_delete`):
 /// `{"contractId", "documentTypeName", "documentId", "removal", "documentBytes"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_documentDelete(
@@ -323,6 +351,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     reason_text: JString,
     reason_document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -350,9 +379,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_document_delete(
+            let result = platform_wallet_contract_document_delete_with_wait_result(
                 wallet_handle as Handle,
                 moderator.as_ptr(),
                 contract.as_ptr(),
@@ -362,13 +395,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
                 id_ptr(&reason_document),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_document_delete",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_document_delete",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -377,6 +415,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// as it was (`platform_wallet_contract_document_restore`):
 /// `{"contractId", "documentTypeName", "documentId", "removal"}`. Rust
 /// refuses empty bytes.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_documentRestore(
@@ -388,6 +428,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     document_type_name: JString,
     document_bytes: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -414,9 +455,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_document_restore(
+            let result = platform_wallet_contract_document_restore_with_wait_result(
                 wallet_handle as Handle,
                 moderator.as_ptr(),
                 contract.as_ptr(),
@@ -425,13 +470,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
                 bytes.len(),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_document_restore",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_document_restore",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -439,6 +489,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// Set the moderator fields `fieldsJson` names on document `documentId`
 /// (`platform_wallet_contract_document_change_fields`):
 /// `{"contractId", "documentTypeName", "document"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_documentChangeFields(
@@ -453,6 +505,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     reason_text: JString,
     reason_document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -483,9 +536,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_document_change_fields(
+            let result = platform_wallet_contract_document_change_fields_with_wait_result(
                 wallet_handle as Handle,
                 moderator.as_ptr(),
                 contract.as_ptr(),
@@ -496,13 +553,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
                 id_ptr(&reason_document),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_document_change_fields",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_document_change_fields",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -511,6 +573,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// of settled document `documentId`
 /// (`platform_wallet_contract_document_propose_settled_deletion`):
 /// `{"contractId", "actionId", "status"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_documentProposeSettledDeletion(
@@ -524,6 +588,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     reason_text: JString,
     reason_document_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -551,25 +616,35 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_document_propose_settled_deletion(
-                wallet_handle as Handle,
-                moderator.as_ptr(),
-                contract.as_ptr(),
-                type_name.as_ptr(),
-                document.as_ptr(),
-                reason.as_ptr(),
-                id_ptr(&reason_document),
-                signer,
-                &mut json,
-            );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_document_propose_settled_deletion",
-            )
+            let result =
+                platform_wallet_contract_document_propose_settled_deletion_with_wait_result(
+                    wallet_handle as Handle,
+                    moderator.as_ptr(),
+                    contract.as_ptr(),
+                    type_name.as_ptr(),
+                    document.as_ptr(),
+                    reason.as_ptr(),
+                    id_ptr(&reason_document),
+                    signer,
+                    &mut json,
+                    evidence.slot(wanted),
+                );
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_document_propose_settled_deletion",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -577,6 +652,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 /// Approve team action `actionId` another member proposed
 /// (`platform_wallet_contract_team_action_approve`):
 /// `{"contractId", "actionId", "status"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNative_teamActionApprove(
     mut env: JNIEnv,
@@ -586,6 +663,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
     contract_id: JByteArray,
     action_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(moderator) =
@@ -602,22 +680,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_team_action_approve(
+            let result = platform_wallet_contract_team_action_approve_with_wait_result(
                 wallet_handle as Handle,
                 moderator.as_ptr(),
                 contract.as_ptr(),
                 action.as_ptr(),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_team_action_approve",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_team_action_approve",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -655,32 +742,41 @@ mod tests {
     fn should_declare_the_writes_as_the_exports_take_them() {
         assert_declared(
             "feeClaim",
-            &["Long", "ByteArray", "ByteArray", "Int", "Long"],
+            &[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Array<String?>?", // wait_result_out
+            ],
         );
         assert_declared(
             "userModerate",
             &[
-                "Long",       // wallet_handle
-                "ByteArray",  // moderator_identity_id
-                "ByteArray",  // contract_id
-                "ByteArray",  // target_identity_id
-                "Int",        // action
-                "Boolean",    // has_suspend_until
-                "Long",       // suspend_until_ms
-                "String",     // reason_text
-                "ByteArray?", // reason_document_id
-                "Long",       // signer_handle
+                "Long",            // wallet_handle
+                "ByteArray",       // moderator_identity_id
+                "ByteArray",       // contract_id
+                "ByteArray",       // target_identity_id
+                "Int",             // action
+                "Boolean",         // has_suspend_until
+                "Long",            // suspend_until_ms
+                "String",          // reason_text
+                "ByteArray?",      // reason_document_id
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out,
             ],
         );
         let document_with_reason = [
-            "Long",       // wallet_handle
-            "ByteArray",  // moderator_identity_id
-            "ByteArray",  // contract_id
-            "String",     // document_type_name
-            "ByteArray",  // document_id
-            "String",     // reason_text
-            "ByteArray?", // reason_document_id
-            "Long",       // signer_handle
+            "Long",            // wallet_handle
+            "ByteArray",       // moderator_identity_id
+            "ByteArray",       // contract_id
+            "String",          // document_type_name
+            "ByteArray",       // document_id
+            "String",          // reason_text
+            "ByteArray?",      // reason_document_id
+            "Long",            // signer_handle
+            "Array<String?>?", // wait_result_out,
         ];
         assert_declared("documentDelete", &document_with_reason);
         assert_declared("documentProposeSettledDeletion", &document_with_reason);
@@ -693,25 +789,34 @@ mod tests {
                 "String",
                 "ByteArray",
                 "Long",
+                "Array<String?>?",
             ],
         );
         assert_declared(
             "documentChangeFields",
             &[
-                "Long",       // wallet_handle
-                "ByteArray",  // moderator_identity_id
-                "ByteArray",  // contract_id
-                "String",     // document_type_name
-                "ByteArray",  // document_id
-                "String",     // fields_json
-                "String",     // reason_text
-                "ByteArray?", // reason_document_id
-                "Long",       // signer_handle
+                "Long",            // wallet_handle
+                "ByteArray",       // moderator_identity_id
+                "ByteArray",       // contract_id
+                "String",          // document_type_name
+                "ByteArray",       // document_id
+                "String",          // fields_json
+                "String",          // reason_text
+                "ByteArray?",      // reason_document_id
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out,
             ],
         );
         assert_declared(
             "teamActionApprove",
-            &["Long", "ByteArray", "ByteArray", "ByteArray", "Long"],
+            &[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "ByteArray",
+                "Long",
+                "Array<String?>?",
+            ],
         );
     }
 }

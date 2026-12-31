@@ -953,3 +953,43 @@ async fn should_preview_temporary_bounds_at_the_proved_version_and_latest_proved
         assert_matches!(result, Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("key 4") && message.contains(reason));
     }
 }
+
+/// What the update's wait established reaches the caller whole, beside the key its proof
+/// shows, which is stored as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_key_limits_updates_wait_and_store_the_proved_key() {
+    use crate::write_evidence::test_waits::full_wait;
+
+    let wallet = wallet_with_a_limited_key().await;
+    let proved =
+        authentication_key(4, SecurityLevel::HIGH).with_limits(Some(5_000), Some(EXPIRES_AT + 1));
+
+    let written = wallet
+        .identity()
+        .settle_key_limits_update(&Identifier::default(), 4, full_wait(proved.clone()))
+        .await
+        .expect("the proved key is stored");
+
+    assert_eq!(
+        written,
+        Written {
+            value: proved.clone(),
+            evidence: WriteEvidence::waited(WriteStep::IdentityKeyLimitsUpdate, full_wait(())),
+        }
+    );
+    let wm = wallet.identity().core.wallet_manager.read().await;
+    let held = wm
+        .get_wallet_info(&wallet.wallet_id())
+        .unwrap()
+        .identity_manager
+        .managed_identity(&Identifier::default())
+        .unwrap()
+        .identity
+        .public_keys()
+        .get(&4)
+        .cloned();
+    assert_eq!(
+        held.map(|key| (key.total_budget(), key.expires_at())),
+        Some((Some(5_000), Some(EXPIRES_AT + 1)))
+    );
+}

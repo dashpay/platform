@@ -70,6 +70,15 @@ final class PendingOperationsTests: XCTestCase {
             recipientId: Data(repeating: 6, count: 32)))
     }
 
+    /// A kind without a case of its own would fail the whole list.
+    func testShouldReadAPlatformAddressTransfer() throws {
+        let operation = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER)))
+
+        XCTAssertEqual(operation.kind, .platformAddressTransfer)
+        XCTAssertEqual(operation.status, .dispatched)
+    }
+
     func testShouldCarryTheHeightAndCodeOfEachKnownOutcome() throws {
         func status(_ status: PendingOperationStatusFFI) throws -> PendingOperationStatus {
             var ffi = row(status: status)

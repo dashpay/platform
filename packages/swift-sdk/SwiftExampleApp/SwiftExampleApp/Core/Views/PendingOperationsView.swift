@@ -181,6 +181,8 @@ struct PendingOperationsView: View {
         case .identityCreditTransfer(let identityId, let recipientId):
             return "Identity credit transfer → \(recipientId.toBase58String().prefix(8))… "
                 + "(from \(identityId.toBase58String().prefix(8))…)"
+        case .platformAddressTransfer:
+            return "Platform address transfer"
         case .unknown(let tag):
             return "Unknown operation (kind \(tag))"
         }

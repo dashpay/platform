@@ -706,6 +706,7 @@ async fn spent_from_identity(
                     Some(&plan.digest),
                 )
                 .await
+                .map(drop)
         }
         ShieldedSpendKind::Withdrawal { core_fee_per_byte } => {
             let to = dashcore::Address::dummy(Network::Testnet, 1).to_string();
@@ -721,6 +722,7 @@ async fn spent_from_identity(
                     Some(&plan.digest),
                 )
                 .await
+                .map(drop)
         }
         ShieldedSpendKind::IdentityTopUp => unreachable!("not spent here"),
     };

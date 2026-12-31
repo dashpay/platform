@@ -178,6 +178,7 @@ class DecisionProposalsFfiTest {
             endDateMs,
             0L,
             outProposalId,
+            null,
         )
     }
 
@@ -188,7 +189,7 @@ class DecisionProposalsFfiTest {
         url: String? = null,
         removeUrl: Boolean = false,
     ) {
-        DecisionProposalsNative.edit(0L, ownerId, proposalId, "new title", null, url, removeUrl, 0L)
+        DecisionProposalsNative.edit(0L, ownerId, proposalId, "new title", null, url, removeUrl, 0L, null)
     }
 
     private fun assertCode(code: Int, call: () -> Unit): DashSDKException {

@@ -31,13 +31,16 @@ use crate::decision_proposals::{
     c_ptr, read_cstring, read_fixed_bytes, read_optional_cstring, string_or_null, to_unsigned,
 };
 use crate::support::guard;
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
-    platform_wallet_contract_fee_share_offer, platform_wallet_contract_fee_share_purchase,
-    platform_wallet_contract_fee_share_transfer, platform_wallet_contract_fee_share_withdraw_offer,
+    platform_wallet_contract_fee_share_offer_with_wait_result,
+    platform_wallet_contract_fee_share_purchase_with_wait_result,
+    platform_wallet_contract_fee_share_transfer_with_wait_result,
+    platform_wallet_contract_fee_share_withdraw_offer_with_wait_result,
 };
 use rs_sdk_ffi::{
     dash_sdk_contract_get_fee_share_holders, dash_sdk_contract_get_fee_share_holding,
@@ -178,6 +181,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
 /// `recipientIdentityId` (`platform_wallet_contract_fee_share_transfer`):
 /// `{"contractId", "senderId", "senderHolding", "senderOffer", "recipientId",
 /// "recipientHolding"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNative_transfer(
     mut env: JNIEnv,
@@ -188,6 +193,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
     recipient_identity_id: JByteArray,
     shares: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(sender) = read_fixed_bytes::<32>(env, &sender_identity_id, "senderIdentityId")
@@ -208,9 +214,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_fee_share_transfer(
+            let result = platform_wallet_contract_fee_share_transfer_with_wait_result(
                 wallet_handle as Handle,
                 sender.as_ptr(),
                 contract.as_ptr(),
@@ -218,13 +228,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
                 shares,
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_fee_share_transfer",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_fee_share_transfer",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -233,6 +248,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
 /// `pricePerShare` credits each (`platform_wallet_contract_fee_share_offer`):
 /// `{"contractId", "sellerId", "offer"}`. `pricePerShare` is the unsigned 64-bit amount as
 /// its two's-complement `long`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNative_offer(
     mut env: JNIEnv,
@@ -243,6 +260,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
     shares: jlong,
     price_per_share: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(seller) = read_fixed_bytes::<32>(env, &seller_identity_id, "sellerIdentityId")
@@ -258,9 +276,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_fee_share_offer(
+            let result = platform_wallet_contract_fee_share_offer_with_wait_result(
                 wallet_handle as Handle,
                 seller.as_ptr(),
                 contract.as_ptr(),
@@ -268,13 +290,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
                 price_per_share as u64,
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_fee_share_offer",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_fee_share_offer",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -282,6 +309,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
 /// Withdraw the offer `sellerIdentityId` has of the fee shares of `contractId`
 /// (`platform_wallet_contract_fee_share_withdraw_offer`):
 /// `{"contractId", "sellerId", "offer"}`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNative_withdrawOffer(
     mut env: JNIEnv,
@@ -290,6 +319,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
     seller_identity_id: JByteArray,
     contract_id: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(seller) = read_fixed_bytes::<32>(env, &seller_identity_id, "sellerIdentityId")
@@ -302,21 +332,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_fee_share_withdraw_offer(
+            let result = platform_wallet_contract_fee_share_withdraw_offer_with_wait_result(
                 wallet_handle as Handle,
                 seller.as_ptr(),
                 contract.as_ptr(),
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_fee_share_withdraw_offer",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_fee_share_withdraw_offer",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -327,6 +366,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
 /// "buyerHolding", "buyerBalance", "sellerId", "sellerHolding", "sellerOffer",
 /// "sellerBalance"}`. `totalAgreedPrice` is the caller's own limit, the unsigned 64-bit
 /// amount as its two's-complement `long`, passed on as it is.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNative_purchase(
@@ -339,6 +380,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
     shares: jlong,
     total_agreed_price: jlong,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(buyer) = read_fixed_bytes::<32>(env, &buyer_identity_id, "buyerIdentityId") else {
@@ -357,9 +399,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
         let Some(signer) = read_signer(env, signer_handle) else {
             return ptr::null_mut();
         };
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let mut json: *mut c_char = ptr::null_mut();
         unsafe {
-            let result = platform_wallet_contract_fee_share_purchase(
+            let result = platform_wallet_contract_fee_share_purchase_with_wait_result(
                 wallet_handle as Handle,
                 buyer.as_ptr(),
                 contract.as_ptr(),
@@ -368,13 +414,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractFeeSharesNati
                 total_agreed_price as u64,
                 signer,
                 &mut json,
+                evidence.slot(wanted),
             );
-            paid_output(
-                env,
-                result,
-                json,
-                "platform_wallet_contract_fee_share_purchase",
-            )
+            {
+                let value = paid_output(
+                    env,
+                    result,
+                    json,
+                    "platform_wallet_contract_fee_share_purchase",
+                );
+                evidence.deliver(env, &wait_result_out);
+                value
+            }
         }
     })
 }
@@ -416,42 +467,45 @@ mod tests {
         assert_declared(
             "transfer",
             &[
-                "Long",      // wallet_handle
-                "ByteArray", // sender_identity_id
-                "ByteArray", // contract_id
-                "ByteArray", // recipient_identity_id
-                "Long",      // shares
-                "Long",      // signer_handle
+                "Long",            // wallet_handle
+                "ByteArray",       // sender_identity_id
+                "ByteArray",       // contract_id
+                "ByteArray",       // recipient_identity_id
+                "Long",            // shares
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out,
             ],
             "String",
         );
         assert_declared(
             "offer",
             &[
-                "Long",      // wallet_handle
-                "ByteArray", // seller_identity_id
-                "ByteArray", // contract_id
-                "Long",      // shares
-                "Long",      // price_per_share
-                "Long",      // signer_handle
+                "Long",            // wallet_handle
+                "ByteArray",       // seller_identity_id
+                "ByteArray",       // contract_id
+                "Long",            // shares
+                "Long",            // price_per_share
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out,
             ],
             "String",
         );
         assert_declared(
             "withdrawOffer",
-            &["Long", "ByteArray", "ByteArray", "Long"],
+            &["Long", "ByteArray", "ByteArray", "Long", "Array<String?>?"],
             "String",
         );
         assert_declared(
             "purchase",
             &[
-                "Long",      // wallet_handle
-                "ByteArray", // buyer_identity_id
-                "ByteArray", // contract_id
-                "ByteArray", // seller_identity_id
-                "Long",      // shares
-                "Long",      // total_agreed_price
-                "Long",      // signer_handle
+                "Long",            // wallet_handle
+                "ByteArray",       // buyer_identity_id
+                "ByteArray",       // contract_id
+                "ByteArray",       // seller_identity_id
+                "Long",            // shares
+                "Long",            // total_agreed_price
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out,
             ],
             "String",
         );

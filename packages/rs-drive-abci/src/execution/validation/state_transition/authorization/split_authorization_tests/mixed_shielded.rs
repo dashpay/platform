@@ -30,6 +30,7 @@ use crate::execution::validation::state_transition::test_helpers::{
     create_output_address_for, get_proving_key, insert_nullifier_into_state, test_orchard_recipient,
     TestOrchardProver,
 };
+use dpp::fee::min_fee_with_user_fee_increase::min_fee_with_user_fee_increase;
 use dpp::address_funds::{
     AddressFundsFeeStrategyStep, AddressKeySet, AddressKeySetKey, P2pqkhWitnessForm, PlatformAddress,
 };
@@ -995,7 +996,12 @@ async fn should_charge_shield_from_identity_at_the_balance_floor_and_apply_the_f
         };
         let verification = compute_shielded_verification_fee(st.actions.len(), VERSION).unwrap();
         let floor = amount
-            + compute_shielded_identity_balance_write_fee(st.actions.len(), VERSION).unwrap();
+            + min_fee_with_user_fee_increase(
+                compute_shielded_identity_balance_write_fee(st.actions.len(), VERSION).unwrap(),
+                increase,
+                VERSION,
+            )
+            .unwrap();
         let mut spent = [platform(), platform()];
         for p in &mut spent {
             sender(p, 921, floor);

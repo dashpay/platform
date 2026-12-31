@@ -46,7 +46,7 @@ The fee is derived differently depending on the shielded transition type:
 | **Shield** | `fee = metered(storage + processing) + shielded_verification_fee`, paid from transparent address inputs | Charged on the transparent side (not from `value_balance`), on top of the shielded amount. The storage and processing of the note/nullifier writes are **metered** by GroveDB; only the ZK compute fee (`proof + num_actions × per_action_processing`) is added on top. Skipped by the `value_balance`-based shielded fee validation; enforced through the address-input fee path. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
 | **ShieldedTransfer** | `fee = value_balance` (pinned to the minimum) | The entire `value_balance` is the fee and must equal `compute_minimum_shielded_fee(num_actions)` exactly (overpayment is rejected). Nothing leaves the pool except the fee. |
 | **Unshield** | `fee = compute_minimum_shielded_fee(num_actions) + unshield_address_storage_fee` | `value_balance` (the transition's `unshielding_amount`) is the **gross** amount leaving the pool. The output address receives `unshielding_amount − fee`; validation requires `unshielding_amount ≥ fee`. Unshield also writes the net to the output platform address (`AddBalanceToAddress`), a real storage write priced on top of the base shielded minimum (`unshield_address_storage_fee = shielded_unshield_address_storage_bytes × per_byte_rate`, flat regardless of action count: 222 effective bytes, ≈6.08M credits, through protocol version 15, and 246, ≈6.74M credits, from protocol version 16, where a new `P2pqkh` address has a 33 byte key. The allowance is the *storage* portion of the metered address write) so the address write is covered and the proof fee isn't diverted to pay for it. See [Per-Action Storage Fee](#3-per-action-storage-fee). |
-| **ShieldedWithdrawal** | `fee = compute_minimum_shielded_fee(num_actions) + withdrawal_document_storage_fee` | `value_balance` (`unshielding_amount`) is the **gross** amount leaving the pool. The Core withdrawal document receives `unshielding_amount − fee` (which must also clear `MIN_WITHDRAWAL_AMOUNT`). Unlike the other pool-paid transitions, ShieldedWithdrawal also **writes a Core withdrawal document** — a real document insert into the withdrawals contract plus its index entries (`AddWithdrawalDocument`), with a real metered cost of ≈110M credits that is **flat regardless of action count**. That cost is priced on top of the base shielded minimum as a flat ~4,100-byte storage component (`withdrawal_document_storage_fee = 4100 × per_byte_rate`), so the document write is covered and the proof-verification fee isn't diverted from the proposer to pay for it. See [Per-Action Storage Fee](#3-per-action-storage-fee). |
+| **ShieldedWithdrawal** | `fee = compute_minimum_shielded_fee(num_actions) + withdrawal_document_storage_fee`, and from protocol version 16 `+ perform_network_threshold_signing` | `value_balance` (`unshielding_amount`) is the **gross** amount leaving the pool. The Core withdrawal document receives `unshielding_amount − fee` (which must also clear `MIN_WITHDRAWAL_AMOUNT`). Unlike the other pool-paid transitions, ShieldedWithdrawal also **writes a Core withdrawal document** — a real document insert into the withdrawals contract plus its index entries (`AddWithdrawalDocument`), with a real metered cost of ≈110M credits that is **flat regardless of action count**. That cost is priced on top of the base shielded minimum as a flat ~4,100-byte storage component (`withdrawal_document_storage_fee = 4100 × per_byte_rate`), so the document write is covered and the proof-verification fee isn't diverted from the proposer to pay for it. From protocol version 16 the fee also holds the charge for the threshold signature the validator quorum makes on the withdrawal's asset unlock transaction (`fee_version.processing.perform_network_threshold_signing`, 100,000,000 credits), the number an identity withdrawal and an address withdrawal pay for the same signature; see [Withdrawals pay for the quorum's signature](overview.md#withdrawals-pay-for-the-quorums-signature). See [Per-Action Storage Fee](#3-per-action-storage-fee). |
 | **ShieldFromAssetLock** | `pool_fee = compute_minimum_shielded_fee(num_actions) + asset_lock_base_cost`, paid from the asset lock | The flat shielded minimum plus the asset-lock processing base cost is routed to the fee pools. Any remaining asset-lock value (the *surplus*) goes to an optional signed `surplus_output` platform address, or — if none is set — folds into the fee pools up to `shielded_implicit_fee_cap`. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
 | **IdentityCreateFromShieldedPool** | `total_fee = metered(insert_nullifiers + AddNewIdentity(identity + N keys)) + shielded_verification_fee`, **moved from the new identity's balance** | `value_balance` is a **fixed `denomination`** (a member of the versioned set `{0.1, 0.3, 0.5, 1.0}` DASH) and must equal it EXACTLY. The new identity is created holding the full `denomination`, funded by decrementing the shielded pool by exactly that amount — a move *between* two balance trees (like `Unshield`'s pool→address), so the global system-credit supply is unchanged (**no** `AddToSystemCredits`); the fee is then **moved** from that balance into the fee pools, so the identity ends with `denomination − total_fee`. Unlike the flat pool-paid transitions, the `AddNewIdentity` write grows with the key count, so the cost is **metered** (not a flat carve) — only the ZK compute fee (`compute_shielded_verification_fee`) is added on top, exactly like the transparent `Shield`. The client predicts it offline with `compute_shielded_identity_create_fee(num_actions, num_keys)`; consensus rejects `denomination < total_fee` with `IdentityInsufficientBalanceError`. |
 | **ShieldFromIdentity** | `fee = metered(storage + processing) + shielded_verification_fee`, paid from the funding identity's balance | Identity balance to pool (protocol version 14). Charged exactly like `Shield`, but on the identity side: the identity signature covers the whole outputs-only bundle, the metered note writes and identity writes go through the standard identity-paid path (`IdentityCreditTransferToAddresses` model), and only the ZK compute fee is added as `additional_fixed_fee_cost`. `user_fee_increase` applies. The identity must hold `amount + fee`; consensus rejects a short balance with `IdentityInsufficientBalanceError`. The pool and the identity are both balance trees, so no system-credit adjustment is emitted. See [Entry-Transition Fees](#entry-transition-fees-shield-shieldfromassetlock-and-shieldfromidentity). |
@@ -160,8 +160,9 @@ identity_balance_after = identity_balance_before - amount - fee
 ```
 
 `user_fee_increase` applies to the metered processing portion. The stateless
-floor requires `identity_balance >= amount + compute_shielded_identity_balance_write_fee`,
-the conservative complete admission estimate: `compute_minimum_shielded_fee`, plus
+floor requires `identity_balance >= amount + compute_shielded_identity_balance_write_fee`
+(from protocol version 16 that fee is raised by the `user_fee_increase`), the
+conservative complete admission estimate: `compute_minimum_shielded_fee`, plus
 PV14's versioned `shielded_identity_action_write_storage_bytes` (400 effective
 bytes per action) and `shielded_identity_balance_write_storage_bytes` (500 flat
 bytes), each priced at the storage rate. The allowances cover the complete
@@ -334,14 +335,35 @@ add a flat component on top of this base:
   `withdrawal_document_storage_fee = 4100 × per_byte_rate = 4100 × 27,400 = 112,340,000` credits,
   independent of action count. So the 2-action ShieldedWithdrawal fee is
   `114,140,000 + 112,340,000 = 226,480,000` credits (and likewise `+112,340,000` at every action
-  count). See the [Fee Extraction](#fee-extraction-by-transition-type) ShieldedWithdrawal row for
-  why this component exists.
+  count) at protocol versions 14 and 15. See the
+  [Fee Extraction](#fee-extraction-by-transition-type) ShieldedWithdrawal row for why this
+  component exists.
+
+  From protocol version 16 it also adds the charge for the quorum's threshold signature on
+  the withdrawal's asset unlock transaction, a flat
+  `perform_network_threshold_signing = 100,000,000` credits, independent of action count
+  (`compute_shielded_withdrawal_fee` 1). The 2-action fee is then
+  `226,480,000 + 100,000,000 = 326,480,000` credits.
 - **`IdentityTopUpFromShieldedPool` adds the identity balance write cost**: a flat
   `identity_balance_storage_fee = 8 × per_byte_rate = 8 × 27,400 = 219,200` credits,
   independent of action count, so the top-up fee at any action count is the base plus
   `219,200`. See the [Fee Extraction](#fee-extraction-by-transition-type) IdentityTopUpFromShieldedPool
   row for why this component is so much smaller than the address write: it rewrites an existing
   balance element instead of storing a new entry.
+
+### Totals from protocol version 16
+
+The figures above are the flat fee. From protocol version 16 the
+[archive fee](overview.md#archive-fee) comes on top of it, for the bytes of the transition.
+A two-action transition in the legacy form is about 8,200 bytes, which adds about 55 million
+credits. Measured in Drive's tests at protocol version 16:
+
+| Transition (2 actions, legacy form) | Bytes | Flat fee | Archive fee | Total |
+|---|---|---|---|---|
+| `ShieldedTransfer` | 8,189 | 114,140,000 | 55,275,750 | **169,415,750** |
+| `IdentityTopUpFromShieldedPool` | 8,221 | 114,359,200 | 55,491,750 | **169,850,950** |
+| `Unshield` | 8,222 | 120,880,400 | 55,498,500 | **176,378,900** |
+| `ShieldedWithdrawal` | 8,217 | 326,480,000 | 55,464,750 | **381,944,750** |
 
 ## Where Fee Validation Runs
 
@@ -430,7 +452,8 @@ that fee is `compute_shielded_unshield_fee` — the base fee **plus** the flat
 also writes the net to a transparent platform address. For `ShieldedWithdrawal` it is
 `compute_shielded_withdrawal_fee` — the same base fee **plus** the flat Core
 withdrawal-document storage cost (`+112,340,000` credits), since ShieldedWithdrawal also
-writes a real document into the withdrawals contract. Validation guarantees
+writes a real document into the withdrawals contract, and from protocol version 16 **plus**
+the charge for the quorum's threshold signature (`+100,000,000` credits). Validation guarantees
 `unshielding_amount ≥ fee_amount` (and, for `ShieldedWithdrawal`, that the net also clears
 `MIN_WITHDRAWAL_AMOUNT`), so the subtraction never underflows. Because each fee prices its
 extra write, the booking split (storage routed to the storage pool, the remainder paid to

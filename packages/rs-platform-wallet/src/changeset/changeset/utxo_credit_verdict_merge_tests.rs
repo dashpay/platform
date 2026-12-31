@@ -182,3 +182,36 @@ fn merge_drops_older_verdict_for_an_outpoint_the_newer_changeset_credits() {
     older.merge(newer);
     assert!(older.utxo_credit_verdicts.is_empty());
 }
+
+/// Within one store round the newest record of a transaction decides whether it lacks an input:
+/// it can lose the gap, or gain one, whichever came first. Another transaction keeps its own.
+#[test]
+fn should_let_the_newest_record_decide_whether_it_lacks_an_input() {
+    use key_wallet::managed_account::transaction_record::OutputRole;
+    let round = |txid_byte: u8, lacks: bool| {
+        let record = slice_for(txid_byte, bip44(), &[(0, OutputRole::Received)]);
+        CoreChangeSet {
+            records_lacking_inputs: lacks.then_some(record.txid).into_iter().collect(),
+            records: vec![record],
+            ..Default::default()
+        }
+    };
+    let accounted = |changes: &CoreChangeSet| -> Vec<Txid> {
+        changes.accounting().map(|row| row.txid).collect()
+    };
+    let (moved, other) = (
+        round(1, true).records[0].txid,
+        round(2, true).records[0].txid,
+    );
+
+    let mut corrected = round(1, true);
+    corrected.merge(round(2, true));
+    assert!(accounted(&corrected).is_empty());
+    corrected.merge(round(1, false));
+    assert_eq!(accounted(&corrected), [moved]);
+    assert_eq!(corrected.records_lacking_inputs, [other].into());
+
+    let mut lost = round(1, false);
+    lost.merge(round(1, true));
+    assert!(accounted(&lost).is_empty());
+}

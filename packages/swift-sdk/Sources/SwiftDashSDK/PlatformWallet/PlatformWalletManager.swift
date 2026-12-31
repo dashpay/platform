@@ -898,6 +898,11 @@ public class PlatformWalletManager: ObservableObject {
     /// [`nativeTeardownCalls`].
     internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
 
+    /// Test seam for the native calls of the admitted masternode withdrawals
+    /// (`masternodeWithdraw`, `trackedMasternodeWithdraw` and their
+    /// `...WithWaitResult` forms); same contract as [`nativeTeardownCalls`].
+    internal var nativeMasternodeWithdrawalCalls = PlatformWalletNativeMasternodeWithdrawalCalls.live
+
     /// Test seam for the native calls of `sendShieldedTip`, with and without
     /// a plan; same contract as [`nativeTeardownCalls`].
     internal var nativeShieldedTipCalls = PlatformWalletNativeShieldedTipCalls.live
@@ -911,7 +916,7 @@ public class PlatformWalletManager: ObservableObject {
     /// tested without a signer or network; same contract as
     /// [`nativeTeardownCalls`].
     internal var nativeShieldFromIdentityToRecipientCall: ShieldFromIdentityToRecipientCall =
-        platform_wallet_manager_shielded_shield_from_identity_to_recipient
+        platform_wallet_manager_shielded_shield_from_identity_to_recipient_with_wait_result
 
     /// Test-only: told the operation name each time [`admitNativeOp`] admits
     /// an operation, so a test can prove an entry point is admitted without a

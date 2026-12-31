@@ -1556,3 +1556,36 @@ fn should_sign_a_give_up_at_the_levels_of_the_strongest_requirement() {
         );
     }
 }
+
+/// A give-up is one state transition, and what its wait established reaches the caller under
+/// the step of the method that gave the name up: the delete of the domain, or the tombstone.
+#[test]
+fn should_return_the_evidence_of_a_give_ups_wait_under_the_step_of_its_method() {
+    use super::super::give_up::{name_deleted, name_tombstoned};
+    use crate::write_evidence::test_waits::full_wait;
+    use crate::write_evidence::{WriteEvidence, WriteStep, Written};
+    use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
+
+    let document_id = Identifier::from([7; 32]);
+
+    assert_eq!(
+        name_deleted(full_wait(DocumentDeleteResult::Deleted(document_id))),
+        Written {
+            value: DpnsNameGiveUpOutcome::Deleted,
+            evidence: WriteEvidence::waited(WriteStep::DpnsNameDelete, full_wait(())),
+        }
+    );
+    assert_eq!(
+        name_tombstoned(full_wait(domain_document(
+            "alice",
+            document_id,
+            Identifier::default()
+        ))),
+        Written {
+            value: DpnsNameGiveUpOutcome::Tombstoned {
+                tombstone_id: document_id
+            },
+            evidence: WriteEvidence::waited(WriteStep::DpnsNameTombstone, full_wait(())),
+        }
+    );
+}

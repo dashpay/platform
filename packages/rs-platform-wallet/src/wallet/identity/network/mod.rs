@@ -60,7 +60,8 @@ pub use document_erase::{
 };
 mod credit_spend;
 pub(crate) use credit_spend::{
-    result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult,
+    legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer,
+    WaitedResult,
 };
 mod dpns;
 mod dpns_marketplace;
@@ -147,6 +148,7 @@ pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
+pub use contact_shielded_address::MissingShieldedAddress;
 mod contacts;
 mod dashpay_view;
 mod invitation;
@@ -196,7 +198,9 @@ pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 mod contact_request_intent;
 #[cfg(feature = "shielded")]
 pub use contact_request_intent::AskedContactRequest;
-pub use contact_request_intent::{ContactRequestIntent, ContactRequestOutcome};
+pub use contact_request_intent::{
+    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ShieldedAddressChoice,
+};
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;

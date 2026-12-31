@@ -354,6 +354,29 @@ impl<T> TypedWaitResult<T> {
         }
     }
 
+    /// `value`, and the rest of what the wait established without it. Nothing is copied.
+    pub fn split(self) -> (T, TypedWaitResult<()>) {
+        let TypedWaitResult {
+            value,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        } = self;
+        (
+            value,
+            TypedWaitResult {
+                value: (),
+                guarantee,
+                owner_balance,
+                metadata,
+                receipt,
+                state_before_block,
+            },
+        )
+    }
+
     /// The same evidence beside `f(value)`.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TypedWaitResult<U> {
         TypedWaitResult {
@@ -2084,18 +2107,8 @@ impl TransitionSubmission<'_> {
                 future.await.into_inner()
             }
         };
-        // A switch flipped after check tx took the transition refuses it in the block, so
-        // the refusal by the switch of a key type can arrive here too. The read comes after
-        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
-        // a timeout.
-        let wait = match result {
-            Err(error) => {
-                sdk.read_switches_after_refusal(&error).await;
-                return Err(error.into());
-            }
-            Ok(Err(refusal)) => {
-                sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
-                    .await;
+        let wait = match result? {
+            Err(refusal) => {
                 // A V1 error may describe a timeout or a failed proof after
                 // execution. Only a signed nonzero code proves a paid refusal.
                 if policy.require == ExecutionProved
@@ -2105,7 +2118,7 @@ impl TransitionSubmission<'_> {
                 }
                 return Err(refusal.into());
             }
-            Ok(Ok(wait)) => wait,
+            Ok(wait) => wait,
         };
         match policy.require {
             ExecutionProved => Ok(wait.require_execution_proved()?),

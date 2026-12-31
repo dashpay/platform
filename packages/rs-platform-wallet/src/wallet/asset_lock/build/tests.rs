@@ -30,6 +30,7 @@ use crate::test_support::pinned_mock_sdk_on_network_at;
 use crate::wallet::asset_lock::shielded_fee::{
     drain_lock_floor, shield_from_asset_lock_num_actions,
 };
+use crate::wallet::asset_lock::sync::reconstruction::remove_tracked_asset_locks_for_swept;
 use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
 use crate::wallet::PlatformWallet;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
@@ -48,7 +49,7 @@ use crate::{
     test_support::{
         funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
         funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
-        AlwaysRejectedBroadcaster, WalletSigner,
+        AlwaysRejectedBroadcaster, UnansweredBroadcaster, WalletSigner,
     },
     wallet::{
         asset_lock::{
@@ -2962,6 +2963,69 @@ async fn should_durably_remove_a_rejected_own_identity_lock() {
         assert_eq!(persistence.removed_outpoints().len(), 1);
         assert!(persistence.rows_on_disk().is_empty(), "{funding_type:?}");
     }
+}
+
+/// The sweep that tells the send it lost drops the lock's row as well, from another task: before
+/// or after the send gets its answer.
+#[tokio::test]
+async fn should_free_what_a_superseded_lock_held_whether_or_not_its_row_is_gone() {
+    let winner = Txid::from_byte_array([0xee; 32]);
+    for row_gone in [false, true] {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+        let core = manager.core.clone();
+        broadcaster.meanwhile(move |sent| async move {
+            let swept = [sent.txid()];
+            core.generation()
+                .sends_in_flight()
+                .note_swept(&swept, winner);
+            if row_gone {
+                let (wallets, wallet_id) = (&core.wallet_manager, core.wallet_id());
+                remove_tracked_asset_locks_for_swept(wallets, &wallet_id, &swept).await;
+            }
+        });
+        let fund = || fund_own_identity(&manager, &signer, AssetLockFundingType::IdentityTopUp);
+
+        assert_matches!(
+            fund().await,
+            Err(PlatformWalletError::TransactionSuperseded { by, .. }) if by == winner,
+            "row_gone={row_gone}"
+        );
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert!(persistence.rows_on_disk().is_empty());
+        assert_eq!(persistence.released.lock().unwrap().len(), 1);
+
+        // The next lock takes the coin the lost one held.
+        fund().await.unwrap_err();
+        assert_eq!(broadcaster.sent(), 2, "row_gone={row_gone}");
+    }
+}
+
+/// No resume can finish it, so it is not kept for one, unlike a rejected lock.
+#[tokio::test]
+async fn should_not_put_back_a_superseded_lock_whose_removal_was_not_durable() {
+    let persistence = Arc::new(CapturingPersistence {
+        fail_remove_store: true,
+        ..Default::default()
+    });
+    let broadcaster = Arc::new(UnansweredBroadcaster::default());
+    let (manager, signer) =
+        funded_asset_lock_manager_with_persistence(Arc::clone(&broadcaster), persistence).await;
+    let winner = Txid::from_byte_array([0xee; 32]);
+    broadcaster.sweep_meanwhile(manager.core.generation(), winner);
+
+    let result = fund_own_identity(&manager, &signer, AssetLockFundingType::IdentityTopUp).await;
+
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+    );
+    assert!(manager.list_tracked_locks().await.is_empty());
 }
 
 /// A rejected lock whose removal is not durable stays tracked, `Built`: the

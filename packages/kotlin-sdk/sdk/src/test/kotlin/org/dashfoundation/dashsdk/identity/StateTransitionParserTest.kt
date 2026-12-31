@@ -97,6 +97,66 @@ class StateTransitionParserTest {
         )
     }
 
+    /**
+     * The four fee share items of a batch, each a row of its own family: Rust
+     * carries the shares as the token count, the price as the amount and the
+     * other identity as the recipient, and the row names the shares for what
+     * they are. The golden is the one `rs-unified-sdk-jni` pins.
+     */
+    @Test
+    fun `decodes each fee share item as a row of its own family`() {
+        val parsed = StateTransitionParser.parseBlob(golden("parsed_fee_shares_batch_v1.bin"))
+
+        val contract = ByteArray(32) { 0x42 }
+        val other = ByteArray(32) { 0x22 }
+        val batch = parsed.kind as ParsedStateTransitionKind.Batch
+        assertArrayEquals(ByteArray(32) { 0x21 }, batch.ownerId)
+        assertEquals(
+            listOf<ParsedBatchedTransition>(
+                ParsedBatchedTransition.FeeShares(contract, "Transfer", null, other, 100_000uL, true, null),
+                ParsedBatchedTransition.FeeShares(contract, "SetPrice", 1_000uL, null, 200_000uL, true, null),
+                ParsedBatchedTransition.FeeShares(contract, "WithdrawOffer", null, null, null, true, null),
+                ParsedBatchedTransition.FeeShares(contract, "Purchase", ULong.MAX_VALUE, other, 50_000uL, true, null),
+            ),
+            batch.transitions,
+        )
+        assertTrue("every field of a fee share item is typed", parsed.complete)
+    }
+
+    /** A family this SDK does not know is refused, never read as a token. */
+    @Test
+    fun `refuses a row of a family it does not know`() {
+        val golden = golden("parsed_fee_shares_batch_v1.bin")
+        // The first row's family byte follows the batch owner (32 bytes) and the row count (4).
+        val firstRow = golden.indexOfFirstRow()
+        assertEquals("the fee shares family", 2, golden[firstRow].toInt())
+        val unknown = golden.copyOf().also { it[firstRow] = 3 }
+        assertThrows(IllegalArgumentException::class.java) { StateTransitionParser.parseBlob(unknown) }
+    }
+
+    /**
+     * Where the first batched row of a batch blob starts, by the layout
+     * `rs-unified-sdk-jni/src/parse_state_transition.rs` documents: the common
+     * fields, then the batch owner and the row count.
+     */
+    private fun ByteArray.indexOfFirstRow(): Int {
+        val buf = java.nio.ByteBuffer.wrap(this)
+        fun skip(count: Int) {
+            buf.position(buf.position() + count)
+        }
+        buf.get() // kind
+        skip(buf.int) // kind name, after its length
+        if (buf.get().toInt() == 1) skip(32) // owner id
+        buf.get() // is signed
+        buf.short // user fee increase
+        buf.get() // complete
+        skip(buf.int) // serialized, after its length
+        skip(buf.int) // details, after its length
+        skip(32) // batch owner
+        buf.int // row count
+        return buf.position()
+    }
+
     @Test
     fun `decodes a mixed document and token batch with completeness and details`() {
         val parsed = StateTransitionParser.parseBlob(golden("parsed_mixed_batch_v1.bin"))

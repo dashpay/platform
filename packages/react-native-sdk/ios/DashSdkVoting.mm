@@ -128,6 +128,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl createDecisionProposal:managerId walletId:walletId ownerIdentityId:ownerIdentityId params:params resolve:resolve reject:reject];
 }
 
+- (void)createDecisionProposalWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId params:(NSDictionary *)params resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createDecisionProposalWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId params:params resolve:resolve reject:reject];
+}
+
 - (void)editDecisionProposal:(NSString *)managerId
                     walletId:(NSString *)walletId
              ownerIdentityId:(NSString *)ownerIdentityId
@@ -137,6 +142,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
                       reject:(RCTPromiseRejectBlock)reject
 {
   [_impl editDecisionProposal:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId edit:edit resolve:resolve reject:reject];
+}
+
+- (void)editDecisionProposalWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId proposalId:(NSString *)proposalId edit:(NSDictionary *)edit resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl editDecisionProposalWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId edit:edit resolve:resolve reject:reject];
 }
 
 - (void)castDecisionProposalVote:(NSString *)managerId
@@ -236,6 +246,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl createMultipleChoiceProposal:managerId walletId:walletId ownerIdentityId:ownerIdentityId params:params resolve:resolve reject:reject];
 }
 
+- (void)createMultipleChoiceProposalWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId params:(NSDictionary *)params resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createMultipleChoiceProposalWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId params:params resolve:resolve reject:reject];
+}
+
 - (void)editMultipleChoiceProposal:(NSString *)managerId
                           walletId:(NSString *)walletId
                    ownerIdentityId:(NSString *)ownerIdentityId
@@ -247,6 +262,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
   [_impl editMultipleChoiceProposal:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId edit:edit resolve:resolve reject:reject];
 }
 
+- (void)editMultipleChoiceProposalWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId proposalId:(NSString *)proposalId edit:(NSDictionary *)edit resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl editMultipleChoiceProposalWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId edit:edit resolve:resolve reject:reject];
+}
+
 - (void)enterMultipleChoiceProposalChoice:(NSString *)managerId
                                  walletId:(NSString *)walletId
                           ownerIdentityId:(NSString *)ownerIdentityId
@@ -256,6 +276,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
                                    reject:(RCTPromiseRejectBlock)reject
 {
   [_impl enterMultipleChoiceProposalChoice:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId params:params resolve:resolve reject:reject];
+}
+
+- (void)enterMultipleChoiceProposalChoiceWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId ownerIdentityId:(NSString *)ownerIdentityId proposalId:(NSString *)proposalId params:(NSDictionary *)params resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl enterMultipleChoiceProposalChoiceWithWaitResult:managerId walletId:walletId ownerIdentityId:ownerIdentityId proposalId:proposalId params:params resolve:resolve reject:reject];
 }
 
 - (void)castMultipleChoiceProposalVote:(NSString *)managerId
@@ -328,6 +353,11 @@ RCT_EXPORT_MODULE(DashSdkVoting)
                                      reject:(RCTPromiseRejectBlock)reject
 {
   [_impl castMasternodeContestedResourceVote:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)castMasternodeContestedResourceVoteWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl castMasternodeContestedResourceVoteWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 // MARK: - Masternode voting keys

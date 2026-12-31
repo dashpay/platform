@@ -28,7 +28,9 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.ContactRequestResult
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -53,6 +55,14 @@ internal sealed interface ContactRequestEnd {
      */
     data class SentFromCode(val hasProof: Boolean) : ContactRequestEnd {
         val text: String get() = if (hasProof) SENT_WITH_CODE_PROOF_MESSAGE else SENT_WITHOUT_CODE_PROOF_MESSAGE
+    }
+
+    /**
+     * As [Sent], but the contact got no shielded address of this identity with it, and [why] is
+     * for the user to know. Only the older types can go out so.
+     */
+    data class SentWithoutAddress(val why: String) : ContactRequestEnd {
+        val text: String get() = "Sent. $why"
     }
 
     /** The contact had it before, or was answered before. Nothing was sent. */
@@ -92,14 +102,14 @@ internal sealed interface ContactRequestEnd {
     /** Whether the contact has the request for certain. */
     val isDelivered: Boolean
         get() = when (this) {
-            Sent, is SentFromCode, AlreadySent, Landed -> true
+            Sent, is SentFromCode, is SentWithoutAddress, AlreadySent, Landed -> true
             is NotSent, is Failed -> false
         }
 
     /** Whether the contact has the request, or may have it. */
     val isWithContact: Boolean
         get() = when (this) {
-            Sent, is SentFromCode, AlreadySent, Landed -> true
+            Sent, is SentFromCode, is SentWithoutAddress, AlreadySent, Landed -> true
             is NotSent -> false
             is Failed -> mayHaveBeenSent
         }
@@ -107,7 +117,7 @@ internal sealed interface ContactRequestEnd {
     /** Why nothing, or nothing for certain, reached the contact; null when it has the request. */
     val failure: String?
         get() = when (this) {
-            Sent, is SentFromCode, AlreadySent, Landed -> null
+            Sent, is SentFromCode, is SentWithoutAddress, AlreadySent, Landed -> null
             is NotSent -> text
             is Failed -> text
         }
@@ -116,6 +126,7 @@ internal sealed interface ContactRequestEnd {
     val closingNotice: ContactRequestClosingNotice?
         get() = when (this) {
             is SentFromCode -> ContactRequestClosingNotice("Request sent", text)
+            is SentWithoutAddress -> ContactRequestClosingNotice("Request sent", text)
             AlreadySent -> ContactRequestClosingNotice.ALREADY_SENT
             is Failed -> if (mayHaveBeenSent) ContactRequestClosingNotice("Submitted", text) else null
             Sent, Landed, is NotSent -> null
@@ -190,6 +201,7 @@ internal suspend fun sendFirstRequest(
             recipientIdentityId = submission.recipient,
             intent = olderIntent,
             accountLabel = submission.accountLabel,
+            shieldedAddress = submission.shieldedAddress,
         )
     }
     Way.PUBLIC -> sendOlderRequest(wallet, manager, identityId, submission.recipient, submission.way) {
@@ -200,6 +212,7 @@ internal suspend fun sendFirstRequest(
             signerHandle = manager.signerHandle,
             coreSignerHandle = manager.mnemonicResolverHandle,
             accountLabel = submission.accountLabel,
+            shieldedAddress = submission.shieldedAddress,
         )
     }
 }
@@ -226,11 +239,17 @@ internal suspend fun sendOlderRequest(
     mayHaveGoneThrough = mayHaveGoneThrough,
 ) { called ->
     called()
-    when (send().readThenClose { it.outcome }) {
-        ContactRequestOutcome.SENT -> ContactRequestEnd.Sent
-        ContactRequestOutcome.ALREADY_SENT -> ContactRequestEnd.AlreadySent
+    send().readThenClose {
+        when (it.outcome) {
+            ContactRequestOutcome.SENT -> it.missingShieldedAddress.asSentEnd()
+            ContactRequestOutcome.ALREADY_SENT -> ContactRequestEnd.AlreadySent
+        }
     }
 }
+
+/** How a request of one of the older types that was sent ended, by why it carries no shielded address. */
+internal fun MissingShieldedAddress?.asSentEnd(): ContactRequestEnd =
+    this?.textForUser?.let(ContactRequestEnd::SentWithoutAddress) ?: ContactRequestEnd.Sent
 
 /** Said of a request that went out from a scanned contact code. How its owner sees it, only their device knows. */
 internal const val SENT_WITH_CODE_PROOF_MESSAGE =
@@ -334,7 +353,7 @@ internal fun KeyExchangeRequestOutcome.asEndFromCode(hasProof: () -> Boolean): C
 
 /**
  * Accepts the request [contactId] sent [identityId] the way [accept] says.
- * [readRoute] as for [sendOlderRequest].
+ * [shieldedAddress] is for a reply of one of the older types. [readRoute] as for [sendOlderRequest].
  */
 internal suspend fun replyToRequest(
     wallet: ManagedPlatformWallet,
@@ -342,6 +361,7 @@ internal suspend fun replyToRequest(
     identityId: ByteArray,
     contactId: ByteArray,
     accept: CollisionAccept,
+    shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     readRoute: suspend () -> ContactRequestRouteState.Read =
         { readContactRequestRoute(wallet, manager, identityId, contactId) },
 ): ContactRequestEnd = runContactRequest(
@@ -356,14 +376,14 @@ internal suspend fun replyToRequest(
         find = { requestToAccept(wallet, identityId, contactId) },
         repliesPrivately = { walletRepliesPrivately(wallet, identityId, contactId) },
         accept = { request, agreed ->
-            acceptContactRequest(wallet, manager, request, agreed, onCalling = called)
+            acceptContactRequest(wallet, manager, request, agreed, shieldedAddress, onCalling = called)
         },
     ).asContactRequestEnd()
 }
 
 /** What an accept that ran without an error means for the reply. */
 internal fun AcceptResult.asContactRequestEnd(): ContactRequestEnd = when (this) {
-    AcceptResult.Accepted -> ContactRequestEnd.Sent
+    is AcceptResult.Accepted -> missingShieldedAddress.asSentEnd()
     AcceptResult.AlreadyAnswered -> ContactRequestEnd.AlreadySent
     AcceptResult.Missing -> ContactRequestEnd.NotSent(REQUEST_MISSING_MESSAGE)
     is AcceptResult.Stopped -> ContactRequestEnd.NotSent(message)
@@ -730,8 +750,8 @@ internal fun ContactRequestCoordinator.Ended.messageBesideHolds(
     contactId: String,
     holds: PrivateRepliesPendingSnapshot,
 ): String? = when (end) {
-    ContactRequestEnd.Sent, is ContactRequestEnd.SentFromCode, ContactRequestEnd.AlreadySent,
-    ContactRequestEnd.Landed,
+    ContactRequestEnd.Sent, is ContactRequestEnd.SentFromCode, is ContactRequestEnd.SentWithoutAddress,
+    ContactRequestEnd.AlreadySent, ContactRequestEnd.Landed,
     -> null
     is ContactRequestEnd.NotSent -> end.text
     is ContactRequestEnd.Failed -> when {
@@ -802,6 +822,7 @@ internal val ContactRequestCoordinator.Ended.message: String
         return when (end) {
             ContactRequestEnd.Sent -> "$subject was sent."
             is ContactRequestEnd.SentFromCode -> "$subject was ${end.text.replaceFirstChar(Char::lowercase)}"
+            is ContactRequestEnd.SentWithoutAddress -> "$subject was sent. ${end.why}"
             ContactRequestEnd.Landed -> if (mayBeEarlier) {
                 "${request.contactName} has a request from this identity. It may be an earlier one than the one " +
                     "that was not settled yet when the app was closed."

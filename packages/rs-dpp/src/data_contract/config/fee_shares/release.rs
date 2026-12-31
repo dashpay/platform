@@ -27,6 +27,17 @@ impl FeeShareReleaseRule {
         }
     }
 
+    /// The times the rule names, each with its key in the declaration.
+    pub(super) fn times(&self) -> [(&'static str, TimestampMillis); 3] {
+        match self {
+            FeeShareReleaseRule::Gradual(gradual) => [
+                ("start", gradual.start),
+                ("firstRelease", gradual.first_release),
+                ("end", gradual.end),
+            ],
+        }
+    }
+
     /// Why the rule is refused, `None` for one that is well formed.
     pub(super) fn validation_error(&self) -> Option<String> {
         match self {
@@ -37,7 +48,9 @@ impl FeeShareReleaseRule {
 
 /// A gradual release: none of the allocation's shares is free before `first_release`, and from
 /// it the free part is the part of the time from `start` to `end` that has passed. Block
-/// times, in milliseconds, with `start <= first_release <= end`.
+/// times, in milliseconds, with `start <= first_release <= end`, each from
+/// `SystemLimits::min_contract_fee_share_time_ms` to
+/// `SystemLimits::max_contract_fee_share_time_ms`.
 ///
 /// Four years with a first release after one year frees a quarter on the first anniversary.
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]

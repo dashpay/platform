@@ -47,6 +47,7 @@ async fn refusal_of(sdk: dash_sdk::Sdk, uri: &str) -> PlatformWalletError {
             &Identifier::default(),
             uri,
             ContactRequestIntent::First,
+            crate::ShieldedAddressChoice::Give,
             &KeyFilter(|_| true),
             &crypto,
         )

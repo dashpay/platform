@@ -1424,8 +1424,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 61. **Fee shares**. A contract's config may declare shares of its owner fee pot
 ///     (`feeShares`), from this version on: it selects `validate_fee_shares` 0 (dpp), which holds
-///     a declaration to its pure-data rules. Every earlier version leaves it `None`, and a
-///     contract create or update declaring fee shares is refused there, unpaid, as not active:
+///     a declaration to its pure-data rules, among them that each time it names is one in
+///     milliseconds (`min_contract_fee_share_time_ms` to `max_contract_fee_share_time_ms`):
+///     a declaration never changes, so one in seconds would leave the contract without its lock
+///     for good. Every earlier version leaves it `None`, and a contract create or update
+///     declaring fee shares is refused there, unpaid, as not active:
 ///     only a version 3 config holds a declaration, and only a format 3 contract carries one,
 ///     which no version before this one takes. The generations that judge and store a
 ///     declaration are selected here. For any other contract they bill and write what the
@@ -1558,9 +1561,51 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holdings and the credit balances of the buyer and of the seller and of the seller's
 ///       offer, each proved absent where there is none. As for a transfer, the keys follow
 ///       from the item and its signer alone, and one proof is verified once, strictly.
+///
+/// 62. **Every withdrawal pays for the quorum's signature**. Each withdrawal becomes one asset
+///     unlock transaction of its own, which the validator quorum signs with a threshold
+///     signature, whichever kind of withdrawal queued it. An identity withdrawal has always paid
+///     for that signature (`fee_version.processing.perform_network_threshold_signing`,
+///     100,000,000 credits); an address withdrawal and a shielded withdrawal did not. From this
+///     version all three pay the one number, once per withdrawal that goes on:
+///     - The address credit withdrawal `transform_into_action`, 2 rather than 1
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`), adds the same validation operation the identity
+///       withdrawal adds, so it is metered as processing and deducted by the withdrawal's fee
+///       strategy with the rest of its fee. A refused withdrawal does not pay it.
+///     - `compute_shielded_withdrawal_fee` 1 (`DPP_METHOD_VERSIONS_V5`) adds it to the flat fee
+///       carved from the shielded pool, where it is booked as processing. The builders, the
+///       minimum fee validation and the transform read that one function, so a client building
+///       for this version carves the fee this version requires. The formula has its own
+///       version slot from now on; it shared `compute_minimum_shielded_fee` before, and both
+///       slots are 0 at every earlier version.
+///
+///     A shielded withdrawal signs the gross amount that leaves the pool, not a fee. One built
+///     with the fee of an earlier version is therefore accepted, and pays out less by the
+///     difference, unless what is left is below the least a withdrawal may pay out.
+///
+///     The minimum balance a withdrawal needs is a check, not a fee, and this does not change it.
+///
+/// 63. **An identity credit withdrawal must cover less beside its amount**. `credit_withdrawal` of
+///     `STATE_TRANSITION_MIN_FEES_VERSION2` (`FEE_VERSION5`) is 340,000,000 credits, 400,000,000
+///     before. It is what the identity must hold beside the amount before the withdrawal is
+///     executed, not what it is charged, and wallets leave it behind when they withdraw
+///     everything. The minimum of a withdrawal from Platform addresses does not change.
+///
+/// 64. **Balance pre-checks count the user fee increase**. `min_fee_with_user_fee_increase` 1
+///     (`STATE_TRANSITION_VERSIONS_V6`) raises the minimum fee a payer has to cover before its
+///     transition is executed by the transition's `user_fee_increase`, as the processing fee is
+///     raised when it is charged. The refusal stays without a fee and names the raised amount.
+///     - It covers every pre-check of a transition that carries an increase, whether an identity,
+///       platform addresses or an asset lock pays. The batch already raised its own (note 35).
+///       A transparent `Shield` has no such pre-check.
+///     - The registration fee inside the minimum of a contract create or update is not raised, as
+///       it is not when it is charged.
+///     - The credits a transfer or a withdrawal moves are not raised. A minimum above the fee
+///       that is charged, as that of a withdrawal is, now refuses payers who could pay the
+///       raised fee but not hold the raised minimum.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
+    fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58); an identity credit withdrawal must cover 340,000,000 credits beside its amount (note 63)
     // changed in `drive` below: update_document_for_contract_operations 3 lets a changed document's
     // indexes over windows that expire see each other's operations (note 58)
     consensus: ConsensusVersions {
@@ -1582,18 +1627,18 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch transform_into_action 3 also refuses the actions on stored documents on an indexOnly type (note 59); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 56); contract create basic_structure 4 and state 3 and update basic_structure 3 and state 2 judge declared fee shares (note 61); the batch share_transfer_transition_structure_validation and share_transfer_transition_state_validation Some(0) judge a transfer of fee shares, and the four share_set_price_transition and share_purchase_transition validations Some(0) judge the offer of fee shares for sale and its purchase (note 61)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: document_reference_validation 2 treats a lookup no index can serve as not found (note 49); separate authorization (note 48), withdrawal transform_into_action 2 charges for destination reads (note 42); address credit withdrawal transform_into_action 2 charges for the quorum's signature (note 62); identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_state_transition_identity_signed 3 charges an identity signature for hashing the bytes it is checked over (note 9); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 2 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 checks local and foreign findBy index coverage (note 46) and the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch transform_into_action 3 also refuses the actions on stored documents on an indexOnly type (note 59); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35); validate_identity_public_keys_limits Some(1) and the key limits update state and transformation 1 hold a temporary classical key to 14 days and 10 Dash (note 15); the batch advanced_structure 3 holds the key that pays a cost in another contract's token to what a transfer of it asks (note 47); contract update basic_structure 3 and the batch token_config_update_transition_structure_validation 1 hold added tokens and token changes to the rules of a new token (note 56); contract create basic_structure 4 and state 3 and update basic_structure 3 and state 2 judge declared fee shares (note 61); the batch share_transfer_transition_structure_validation and share_transfer_transition_state_validation Some(0) judge a transfer of fee shares, and the four share_set_price_transition and share_purchase_transition validations Some(0) judge the offer of fee shares for sale and its purchase (note 61)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
         contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28); validate_new_contract_description 1 counts a new contract's description in characters (note 52); fill_generated_properties 1 limits the generated text written into one document (note 54); validate_added_tokens Some(0) checks the tokens an update adds (note 56)
-        methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
+        methods: DPP_METHOD_VERSIONS_V5, // changed: compute_shielded_withdrawal_fee 1 adds the charge for the quorum's signature to a shielded withdrawal's flat fee (note 62); max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, a MASTER key that rests on ML-DSA alone, and a temporary classical key without a budget of at most 10 Dash; an ECDSA_SECP256K1 key is still taken at every level (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
-        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: min_fee_with_user_fee_increase 1 raises the minimum of a balance pre-check by the user fee increase (note 64). deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: split form 0 (note 48), a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },

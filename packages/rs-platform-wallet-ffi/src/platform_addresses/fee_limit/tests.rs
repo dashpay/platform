@@ -228,12 +228,22 @@ fn withdraw_within(
     result
 }
 
-/// The mock SDK answers the nonce lookup and no broadcast, so a spend that was signed for every
-/// input fails at the broadcast.
+/// The mock SDK answers the nonce lookup and no broadcast, so a withdrawal that was signed for
+/// every input fails at the broadcast.
 fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
     let message = message(result);
     assert!(
         message.contains("BroadcastStateTransitionRequest"),
+        "{message}"
+    );
+}
+
+/// As [`assert_signed_and_broadcast`], of a transfer: it is a pending operation of the wallet, whose
+/// result is waited for after a broadcast nothing answered.
+fn assert_transfer_sent(result: &PlatformWalletFFIResult) {
+    let message = message(result);
+    assert!(
+        message.contains("WaitForStateTransitionResultRequest"),
         "{message}"
     );
 }
@@ -296,8 +306,11 @@ fn should_hold_a_transfer_from_a_p2pqkh_address_to_the_fee_its_preflight_showed(
     assert_refused_over_the_fee(&refused, shown.fee_reserve, limit, &signer);
 
     for amount in [amount, shown.max_sendable] {
+        // A wallet for each: the outcome of the first transfer is not known, which holds the
+        // account.
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&transfer_within(
+        assert_transfer_sent(&transfer_within(
             &wallet,
             recipient(SINCE),
             amount,
@@ -358,7 +371,7 @@ fn should_hold_a_transfer_from_addresses_of_both_kinds_to_the_fee_its_preflight_
 
     let signer = HostSigner::holding_every_key();
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-    assert_signed_and_broadcast(&transfer_within(
+    assert_transfer_sent(&transfer_within(
         &wallet,
         recipient(SINCE),
         amount,
@@ -392,7 +405,7 @@ fn should_hold_a_transfer_from_p2pkh_addresses_to_the_fee_its_preflight_showed()
     assert_refused_over_the_fee(&refused, shown.fee_reserve, limit, &signer);
 
     let signer = HostSigner::default();
-    assert_signed_and_broadcast(&transfer_within(
+    assert_transfer_sent(&transfer_within(
         &wallet,
         to,
         amount,

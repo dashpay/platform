@@ -181,6 +181,29 @@ Every state transition except a masternode vote also pays an
 signature pays for hashing what it signs. Do not keep fee amounts measured on version 15, and
 leave a user's balance room for the higher cost.
 
+A withdrawal from a platform address or from the shielded pool also pays 100,000,000 credits
+(0.001 Dash) more than on version 15: the charge for the quorum's signature on the withdrawal,
+which a withdrawal from an identity always paid
+([Withdrawals pay for the quorum's signature](../fees/overview.md#withdrawals-pay-for-the-quorums-signature)).
+The charge is separate from the archive fee, which comes on top of it. The SDK's shielded
+builders and fee estimates include both for version 16. What the higher fee does to a shielded
+withdrawal depends on how its amount is given:
+
+- **An exact amount**, the usual case: the amount that goes to Core stays what the app asked for,
+  and the fee is added to what leaves the pool. The user needs a larger shielded balance for the
+  same withdrawal. Do not change the amount the app asks for.
+- **Everything the notes hold**, or a withdrawal that is already signed: what leaves the pool is
+  fixed and the fee comes out of it, so less goes to Core. A withdrawal signed with the fee of
+  version 15 is not refused for its fee. Version 16 takes its own fee out of the signed amount
+  and pays out the rest, unless the rest is below the least a withdrawal may pay out.
+
+An identity must hold 340,000,000 credits (0.0034 Dash) beside the amount of a withdrawal,
+400,000,000 on version 15, so a user can withdraw a little more of a balance. It is a check and not
+the fee ([Minimum Fees](../fees/overview.md#minimum-fees)). From version 16 a `user_fee_increase`
+raises it, like the minimum of every other transition: an increase of 100 doubles it. The wallet SDKs offer the largest amount by
+the rules of the version the network runs; an app that computes it itself keeps 400,000,000 until
+version 16 is active.
+
 ### Documents
 
 - **A cost in another contract's token needs a `CRITICAL` key.** When a document type charges a
@@ -211,8 +234,8 @@ its owner adds them with a contract update. An app is affected only in these cas
 - **It shows who earns a contract's owner pot.** On a contract with fee shares that is the
   holders, read with `getContractFeeShareHolders`, not the contract owner.
 
-The Rust SDK claims, transfers and sells fee shares. What the JavaScript and mobile SDKs can do
-is in [Client support](../data-model/fee-shares.md#client-support).
+All SDKs claim, transfer and sell fee shares. The names of the calls are in
+[Client support](../data-model/fee-shares.md#client-support).
 
 ### DashPay
 

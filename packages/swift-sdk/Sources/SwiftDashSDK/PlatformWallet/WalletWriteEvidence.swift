@@ -13,6 +13,19 @@ import Foundation
 /// network a second time to fill it in. This type only carries it.
 public struct WalletWriteEvidence: Sendable, Equatable {
     /// The write's steps, in the order their transitions were sent.
+    ///
+    /// Empty when the call succeeded and holds no result of a write: an
+    /// erase that submitted nothing (`eraseDocumentAndObserve`), an app
+    /// transition whose outcome is not confirmed (`submitAppTransition`), or
+    /// a refund of an unpayable funding called again only to store the record
+    /// of the refund an earlier call sent
+    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`).
+    /// An empty list is evidence, not missing evidence: this call holds no
+    /// result of a wait. It does not say that nothing was sent. An app
+    /// transition that is `pending` may have reached a node, and that refund
+    /// went through, so the write's value (``DocumentEraseOutcome``,
+    /// ``AppTransitionOutcome``) decides whether anything was sent and
+    /// whether to submit again, never the empty list.
     public let steps: [WalletWriteStepEvidence]
 
     public init(steps: [WalletWriteStepEvidence]) {
@@ -123,6 +136,12 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// This call sent the transition, and its wait returned no verified result
     /// (it failed, or the node that refused the transition was not waited on).
     /// Proved reads made afterwards showed that the transition executed.
+    ///
+    /// For an identity create from the shielded pool
+    /// (``WalletWriteStep/identityCreateFromShieldedPool``) the reads found an
+    /// identity with the derived id holding every submitted key. That read
+    /// does not show which transition created the identity. Whether that case
+    /// gets a reason of its own is open (#8218).
     case provedByLaterRead
     /// A reason this SDK version does not know, with the name, the tag and the
     /// other fields it came with.
@@ -155,13 +174,161 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case identityCreditTransferToAddresses
     /// The credit withdrawal from an identity to a Core address.
     case identityCreditWithdrawal
+    /// The create of a document.
+    case documentCreate
+    /// The replace of a stored document.
+    case documentReplace
+    /// The delete of a document, by its id or by its values.
+    case documentDelete
+    /// The erase of a chunk of the retained revisions of a deleted document.
+    case documentErase
+    /// The transfer of a document to another identity.
+    case documentTransfer
+    /// The update of the price a document is for sale at.
+    case documentSetPrice
+    /// The purchase of a document that is for sale.
+    case documentPurchase
+    /// The claim of a token distribution.
+    case tokenClaim
+    /// The mint of tokens.
+    case tokenMint
+    /// The burn of tokens.
+    case tokenBurn
+    /// The freeze of an identity's tokens.
+    case tokenFreeze
+    /// The unfreeze of an identity's tokens.
+    case tokenUnfreeze
+    /// The destruction of an identity's frozen tokens.
+    case tokenDestroyFrozenFunds
+    /// The emergency action that pauses a token.
+    case tokenPause
+    /// The emergency action that resumes a paused token.
+    case tokenResume
+    /// The purchase of tokens at the price their contract sells them for.
+    case tokenDirectPurchase
+    /// The update of the price a token is sold for.
+    case tokenSetPrice
+    /// The transfer of tokens to another identity.
+    case tokenTransfer
+    /// The update of one item of a token's configuration.
+    case tokenConfigUpdate
+    /// The create of a data contract.
+    case dataContractCreate
+    /// The update of a data contract.
+    case dataContractUpdate
+    /// The claim of one of a data contract's fee pots.
+    case contractFeeClaim
+    /// The signed transition an app built, of whatever kind it is.
+    case appTransition
+    /// The update of an identity's keys.
+    case identityUpdate
+    /// The raise of the limits of one of an identity's keys.
+    case identityKeyLimitsUpdate
+    /// The delete of a pending DPNS preorder about to expire, before the
+    /// name is preordered anew.
+    case dpnsExpiringPreorderDelete
+    /// The preorder of a DPNS name.
+    case dpnsPreorder
+    /// The create of a DPNS name's domain, which registers the name.
+    case dpnsDomain
+    /// The delete of a DPNS name's domain, which gives the name up and frees
+    /// it.
+    case dpnsNameDelete
+    /// The tombstone of a DPNS name, which gives the name up for good.
+    case dpnsNameTombstone
+    /// A moderation of a contract's user or document, or a step of a team's
+    /// action on one.
+    case contractUserModeration
+    /// The vote of a masternode.
+    case masternodeVote
+    /// The transfer of fee shares of a contract to another identity.
+    case feeShareTransfer
+    /// The offer of fee shares of a contract for sale.
+    case feeShareOffer
+    /// The withdrawal of an offer of fee shares.
+    case feeShareOfferWithdrawal
+    /// The purchase of fee shares another identity offers.
+    case feeSharePurchase
+    /// The transfer of credits from Platform addresses to Platform
+    /// addresses.
+    case addressFundsTransfer
+    /// The withdrawal of credits from Platform addresses to a Core address.
+    case addressCreditWithdrawal
+    /// The funding of Platform addresses from an asset lock.
+    case addressFundingFromAssetLock
+    /// The shield of credits from Platform addresses into the shielded pool.
+    case shield
+    /// The shield of credits from an identity's balance into the shielded pool.
+    case shieldFromIdentity
+    /// The transfer of credits inside the shielded pool, a tip included.
+    case shieldedTransfer
+    /// The unshield of credits from the shielded pool to a Platform address.
+    case unshield
+    /// The withdrawal of credits from the shielded pool to a Core address.
+    case shieldedWithdrawal
+    /// The identity create paid from the shielded pool.
+    case identityCreateFromShieldedPool
+    /// The identity top-up paid from the shielded pool.
+    case identityTopUpFromShieldedPool
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
 
-    private static let known: [WalletWriteStep] = [
-        .identityCreate, .identityCreateFromAddresses, .identityTopUp, .identityTopUpFromAddresses,
-        .identityCreditTransfer, .identityCreditTransferToAddresses, .identityCreditWithdrawal,
+    /// Every step this SDK version knows, in the order of Rust's `WriteStep`.
+    static let known: [WalletWriteStep] = [
+        .identityCreate,
+        .identityCreateFromAddresses,
+        .identityTopUp,
+        .identityTopUpFromAddresses,
+        .identityCreditTransfer,
+        .identityCreditTransferToAddresses,
+        .identityCreditWithdrawal,
+        .documentCreate,
+        .documentReplace,
+        .documentDelete,
+        .documentErase,
+        .documentTransfer,
+        .documentSetPrice,
+        .documentPurchase,
+        .tokenClaim,
+        .tokenMint,
+        .tokenBurn,
+        .tokenFreeze,
+        .tokenUnfreeze,
+        .tokenDestroyFrozenFunds,
+        .tokenPause,
+        .tokenResume,
+        .tokenDirectPurchase,
+        .tokenSetPrice,
+        .tokenTransfer,
+        .tokenConfigUpdate,
+        .dataContractCreate,
+        .dataContractUpdate,
+        .contractFeeClaim,
+        .appTransition,
+        .identityUpdate,
+        .identityKeyLimitsUpdate,
+        .dpnsExpiringPreorderDelete,
+        .dpnsPreorder,
+        .dpnsDomain,
+        .dpnsNameDelete,
+        .dpnsNameTombstone,
+        .contractUserModeration,
+        .masternodeVote,
+        .feeShareTransfer,
+        .feeShareOffer,
+        .feeShareOfferWithdrawal,
+        .feeSharePurchase,
+        .addressFundsTransfer,
+        .addressCreditWithdrawal,
+        .addressFundingFromAssetLock,
+        .shield,
+        .shieldFromIdentity,
+        .shieldedTransfer,
+        .unshield,
+        .shieldedWithdrawal,
+        .identityCreateFromShieldedPool,
+        .identityTopUpFromShieldedPool,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -180,6 +347,52 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .identityCreditTransfer: return "identity_credit_transfer"
         case .identityCreditTransferToAddresses: return "identity_credit_transfer_to_addresses"
         case .identityCreditWithdrawal: return "identity_credit_withdrawal"
+        case .documentCreate: return "document_create"
+        case .documentReplace: return "document_replace"
+        case .documentDelete: return "document_delete"
+        case .documentErase: return "document_erase"
+        case .documentTransfer: return "document_transfer"
+        case .documentSetPrice: return "document_set_price"
+        case .documentPurchase: return "document_purchase"
+        case .tokenClaim: return "token_claim"
+        case .tokenMint: return "token_mint"
+        case .tokenBurn: return "token_burn"
+        case .tokenFreeze: return "token_freeze"
+        case .tokenUnfreeze: return "token_unfreeze"
+        case .tokenDestroyFrozenFunds: return "token_destroy_frozen_funds"
+        case .tokenPause: return "token_pause"
+        case .tokenResume: return "token_resume"
+        case .tokenDirectPurchase: return "token_direct_purchase"
+        case .tokenSetPrice: return "token_set_price"
+        case .tokenTransfer: return "token_transfer"
+        case .tokenConfigUpdate: return "token_config_update"
+        case .dataContractCreate: return "data_contract_create"
+        case .dataContractUpdate: return "data_contract_update"
+        case .contractFeeClaim: return "contract_fee_claim"
+        case .appTransition: return "app_transition"
+        case .identityUpdate: return "identity_update"
+        case .identityKeyLimitsUpdate: return "identity_key_limits_update"
+        case .dpnsExpiringPreorderDelete: return "dpns_expiring_preorder_delete"
+        case .dpnsPreorder: return "dpns_preorder"
+        case .dpnsDomain: return "dpns_domain"
+        case .dpnsNameDelete: return "dpns_name_delete"
+        case .dpnsNameTombstone: return "dpns_name_tombstone"
+        case .contractUserModeration: return "contract_user_moderation"
+        case .masternodeVote: return "masternode_vote"
+        case .feeShareTransfer: return "fee_share_transfer"
+        case .feeShareOffer: return "fee_share_offer"
+        case .feeShareOfferWithdrawal: return "fee_share_offer_withdrawal"
+        case .feeSharePurchase: return "fee_share_purchase"
+        case .addressFundsTransfer: return "address_funds_transfer"
+        case .addressCreditWithdrawal: return "address_credit_withdrawal"
+        case .addressFundingFromAssetLock: return "address_funding_from_asset_lock"
+        case .shield: return "shield"
+        case .shieldFromIdentity: return "shield_from_identity"
+        case .shieldedTransfer: return "shielded_transfer"
+        case .unshield: return "unshield"
+        case .shieldedWithdrawal: return "shielded_withdrawal"
+        case .identityCreateFromShieldedPool: return "identity_create_from_shielded_pool"
+        case .identityTopUpFromShieldedPool: return "identity_top_up_from_shielded_pool"
         case .other(let name): return name
         }
     }

@@ -19,6 +19,16 @@ use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletF
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
+/// What a host should know after a write the wallet keeps as a pending operation panicked (a
+/// credit transfer to an identity, a credit withdrawal): where the record is and that the
+/// wallet goes on looking.
+pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
+     broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
+     record of it among its pending operations and looks for its outcome itself; until then a \
+     second write of its kind for this identity is refused. Read the pending operations for \
+     the record and its outcome: a record that is only dispatched does not show whether it \
+     was sent.";
+
 /// What kind of operation a pending operation is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,6 +47,9 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to the identity
     /// `PendingOperationFFI::counterparty_id`.
     IdentityCreditTransfer = 16,
+    /// A transfer from Platform addresses of the wallet to other Platform
+    /// addresses. The row does not carry which ones: `identity_id` is zeros.
+    AddressFundsTransfer = 19,
 }
 
 /// Where a pending operation stands.
@@ -148,6 +161,12 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
                 recipient_id.to_buffer(),
+            ),
+            PendingOperationKind::AddressFundsTransfer { .. } => (
+                PendingOperationKindFFI::AddressFundsTransfer,
+                0,
+                [0; 32],
+                [0; 32],
             ),
             // A registration paid by an asset lock has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
@@ -450,6 +469,19 @@ mod tests {
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
         assert_eq!(row.counterparty_id, [9; 32]);
+    }
+
+    #[test]
+    fn should_name_an_address_transfer_and_no_identity() {
+        let transfer = PendingOperationKind::AddressFundsTransfer { account_index: 3 };
+
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert_eq!(row.counterparty_id, [0; 32]);
     }
 
     #[test]

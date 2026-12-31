@@ -161,6 +161,23 @@ export type NativeContactLists = {
   established: Array<string>;
 };
 
+/** Plain shape of `MissingShieldedAddress`. */
+export type NativeMissingShieldedAddress = {
+  reason: string;
+  isExpected: boolean;
+};
+
+/** Plain shape of `ContactRequestResult`. */
+export type NativeContactRequestResult = {
+  outcome: string;
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
+/** Plain shape of `AcceptedContactRequest`. */
+export type NativeAcceptedContactRequest = {
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
 /** Plain shape of `PrivateContactInfo`. */
 export type NativePrivateContactInfo = {
   receivedPrivately: boolean;
@@ -284,12 +301,16 @@ export interface Spec extends TurboModule {
   dashPaySyncNow(managerId: string): Promise<NativeDashPaySyncSummary>;
 
   // Contacts
-  sendContactRequest(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  sendContactRequest(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContactRequestResult>;
   sendPrivateContactRequest(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<string>;
+  ): Promise<NativeContactRequestResult>;
   syncContactRequests(managerId: string, walletId: string): Promise<void>;
   syncPrivateContactRequests(
     managerId: string,
@@ -303,7 +324,8 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
-  ): Promise<void>;
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
   privateContact(
     managerId: string,
     walletId: string,

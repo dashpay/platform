@@ -78,6 +78,9 @@ data class BatchRefusal(
         val message: String,
         val itemIndex: UInt?,
         private val consensusDetail: JsonElement? = null,
+        /** Required and available credits when the refusal reports a balance shortfall. */
+        val required: ULong? = null,
+        val found: ULong? = null,
     ) {
         /** Unverified permission detail, mirroring SwiftDashSDK's BatchRefusal.NodeHint. */
         val documentActionNotPermitted: DocumentActionNotPermitted?

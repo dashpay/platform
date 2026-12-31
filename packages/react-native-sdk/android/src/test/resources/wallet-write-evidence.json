@@ -1,0 +1,657 @@
+{
+  "about": [
+    "The evidence of a wallet write's waits as each host SDK hands it to the native modules, and the",
+    "JavaScript shape (WalletWriteEvidenceResult of src/tokens.ts) both modules must give it.",
+    "evidenceJson is the text a platform_wallet_*_with_wait_result call writes (rs-platform-wallet-ffi",
+    "src/wait_result.rs); null with a null unreadableReason is a call that wrote none (notWritten), and",
+    "unreadableReason is the reason a host gives for text it cannot read. A js reason of \"*\" is any",
+    "non-empty text: the platforms word it differently (malformedIdentity: the Swift SDK cannot read",
+    "an identity id that is not base58, the Kotlin SDK keeps the text and the Android module cannot",
+    "convert it; both give unreadable, and the write's value stands). tokenMinted, documentReplaced and",
+    "dataContractCreated are the other families' writes with the state before their block;",
+    "dpnsRegistered is a DPNS registration with its three steps in the order they were sent, and",
+    "dpnsPreorderAdopted one whose preorder step is absent: it revealed a preorder an earlier call",
+    "sent. noSteps is what an erase that submitted nothing gives, valid evidence and never notWritten",
+    "or unreadable.",
+    "BatchMarshalWalletWriteTest builds the same host values in Kotlin and checks js;",
+    "tests/wallet-write-evidence.test.ts checks that js is the public type and that every",
+    "...WithWaitResult call returns it unchanged."
+  ],
+  "cases": [
+    {
+      "name": "waited",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":1000,\"metadata\":{\"height\":42,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000042,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":42,\"code\":0,\"gas_used\":123},\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":41,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000041,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_top_up",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "1000",
+                "metadata": {
+                  "height": "42",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000042",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "42",
+                  "code": 0,
+                  "gasUsed": "123"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedIdentity",
+                  "identity": {
+                    "identityId": "0404040404040404040404040404040404040404040404040404040404040404",
+                    "balance": "900",
+                    "revision": null
+                  },
+                  "ownerBalance": null,
+                  "metadata": {
+                    "height": "41",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000041",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "waitedWithoutReceipt",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_transfer\",\"wait_result\":{\"guarantee\":{\"type\":\"execution_proved\",\"tag\":0},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_transfer",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "executionProved"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "43",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000043",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "earlierResultAdopted",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"earlier_result_adopted\",\"tag\":0}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_create",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "earlierResultAdopted"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "provedByLaterRead",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_credit_withdrawal\",\"wait_result\":null,\"absent\":{\"type\":\"proved_by_later_read\",\"tag\":1}}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_credit_withdrawal",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "provedByLaterRead"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknownStepAndReason",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_later_step\",\"wait_result\":null,\"absent\":{\"note\":\"x\",\"tag\":7,\"type\":\"later_reason\"}},{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"execution_proved\",\"tag\":0},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "identity_later_step",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "other",
+                "tag": 7,
+                "json": "{\"note\":\"x\",\"tag\":7,\"type\":\"later_reason\"}"
+              }
+            }
+          },
+          {
+            "step": "identity_top_up",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "executionProved"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "43",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000043",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": null,
+                "stateBeforeBlock": {
+                  "type": "notInResponse"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "tokenMinted",
+      "evidenceJson": "{\"steps\":[{\"step\":\"token_mint\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":5000,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":44,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"token_balance\",\"tag\":2,\"token_id\":\"gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5\",\"identity_id\":\"k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn\"},\"state\":{\"type\":\"value\",\"tag\":0,\"value\":{\"type\":\"token_amount\",\"tag\":2,\"amount\":100}}}],\"owner_balance\":5000,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "token_mint",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "5000",
+                "metadata": {
+                  "height": "44",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000044",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "44",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "tokenBalance",
+                        "tokenId": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                        "identityId": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+                      },
+                      "state": {
+                        "type": "value",
+                        "value": {
+                          "type": "tokenAmount",
+                          "amount": "100"
+                        }
+                      }
+                    }
+                  ],
+                  "ownerBalance": "5000",
+                  "metadata": {
+                    "height": "43",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000043",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "documentReplaced",
+      "evidenceJson": "{\"steps\":[{\"step\":\"document_replace\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":44,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"document\",\"tag\":0,\"contract_id\":\"p2Yicb86aZig616Eav2VWG9vuXR5mEqhtzshZYBxzsV\",\"document_type\":\"note\",\"document_id\":\"swqrv48gsrwpBFbftEwnP2vB4jckpvfGJfXkwaniLCC\",\"contested\":false},\"state\":{\"type\":\"absent\",\"tag\":1}}],\"owner_balance\":null,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "document_replace",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": null,
+                "metadata": {
+                  "height": "44",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000044",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "44",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "document",
+                        "contractId": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+                        "documentType": "note",
+                        "documentId": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+                        "contested": false
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    }
+                  ],
+                  "ownerBalance": null,
+                  "metadata": {
+                    "height": "43",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000043",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "dataContractCreated",
+      "evidenceJson": "{\"steps\":[{\"step\":\"data_contract_create\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":880000,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":44,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"identity_credit_balance\",\"tag\":10,\"identity_id\":\"k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn\"},\"state\":{\"type\":\"value\",\"tag\":0,\"value\":{\"type\":\"credits\",\"tag\":1,\"credits\":900000}}}],\"owner_balance\":880000,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "data_contract_create",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "880000",
+                "metadata": {
+                  "height": "44",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000044",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "44",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "identityCreditBalance",
+                        "identityId": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+                      },
+                      "state": {
+                        "type": "value",
+                        "value": {
+                          "type": "credits",
+                          "credits": "900000"
+                        }
+                      }
+                    }
+                  ],
+                  "ownerBalance": "880000",
+                  "metadata": {
+                    "height": "43",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000043",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "dpnsRegistered",
+      "evidenceJson": "{\"steps\":[{\"step\":\"dpns_expiring_preorder_delete\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":899000,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":44,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"identity_credit_balance\",\"tag\":10,\"identity_id\":\"k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn\"},\"state\":{\"type\":\"value\",\"tag\":0,\"value\":{\"type\":\"credits\",\"tag\":1,\"credits\":900000}}}],\"owner_balance\":899000,\"metadata\":{\"height\":43,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000043,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null},{\"step\":\"dpns_preorder\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":898000,\"metadata\":{\"height\":45,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000045,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":45,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"identity_credit_balance\",\"tag\":10,\"identity_id\":\"k7FaK87WHGVXzkaoHb7CdVPgkKDQhZ29VLDeBVbDfYn\"},\"state\":{\"type\":\"value\",\"tag\":0,\"value\":{\"type\":\"credits\",\"tag\":1,\"credits\":899000}}}],\"owner_balance\":898000,\"metadata\":{\"height\":44,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000044,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null},{\"step\":\"dpns_domain\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":897000,\"metadata\":{\"height\":46,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000046,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":46,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"document\",\"tag\":0,\"contract_id\":\"ws91DX9HBAAxGW77BZs5FogRDwpRtcUpiLBpKdPTfWu\",\"document_type\":\"domain\",\"document_id\":\"2poys8aGy427mSkhn4oordqbbHgSBiY961ziaGDBAzi6\",\"contested\":false},\"state\":{\"type\":\"absent\",\"tag\":1}}],\"owner_balance\":897000,\"metadata\":{\"height\":45,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000045,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "dpns_expiring_preorder_delete",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "899000",
+                "metadata": {
+                  "height": "44",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000044",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "44",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "identityCreditBalance",
+                        "identityId": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+                      },
+                      "state": {
+                        "type": "value",
+                        "value": {
+                          "type": "credits",
+                          "credits": "900000"
+                        }
+                      }
+                    }
+                  ],
+                  "ownerBalance": "899000",
+                  "metadata": {
+                    "height": "43",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000043",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "step": "dpns_preorder",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "898000",
+                "metadata": {
+                  "height": "45",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000045",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "45",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "identityCreditBalance",
+                        "identityId": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+                      },
+                      "state": {
+                        "type": "value",
+                        "value": {
+                          "type": "credits",
+                          "credits": "899000"
+                        }
+                      }
+                    }
+                  ],
+                  "ownerBalance": "898000",
+                  "metadata": {
+                    "height": "44",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000044",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "step": "dpns_domain",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "897000",
+                "metadata": {
+                  "height": "46",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000046",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "46",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "document",
+                        "contractId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+                        "documentType": "domain",
+                        "documentId": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+                        "contested": false
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    }
+                  ],
+                  "ownerBalance": "897000",
+                  "metadata": {
+                    "height": "45",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000045",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "dpnsPreorderAdopted",
+      "evidenceJson": "{\"steps\":[{\"step\":\"dpns_preorder\",\"wait_result\":null,\"absent\":{\"type\":\"earlier_result_adopted\",\"tag\":0}},{\"step\":\"dpns_domain\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":897000,\"metadata\":{\"height\":46,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000046,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":46,\"code\":0,\"gas_used\":2100},\"state_before_block\":{\"type\":\"verified_entries\",\"tag\":5,\"entries\":[{\"key\":{\"type\":\"document\",\"tag\":0,\"contract_id\":\"ws91DX9HBAAxGW77BZs5FogRDwpRtcUpiLBpKdPTfWu\",\"document_type\":\"domain\",\"document_id\":\"2poys8aGy427mSkhn4oordqbbHgSBiY961ziaGDBAzi6\",\"contested\":false},\"state\":{\"type\":\"absent\",\"tag\":1}}],\"owner_balance\":897000,\"metadata\":{\"height\":45,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000045,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": [
+          {
+            "step": "dpns_preorder",
+            "wait": {
+              "kind": "absent",
+              "reason": {
+                "type": "earlierResultAdopted"
+              }
+            }
+          },
+          {
+            "step": "dpns_domain",
+            "wait": {
+              "kind": "waited",
+              "evidence": {
+                "guarantee": {
+                  "type": "affectedState"
+                },
+                "executionProved": true,
+                "ownerBalance": "897000",
+                "metadata": {
+                  "height": "46",
+                  "coreChainLockedHeight": 7,
+                  "epoch": 3,
+                  "timeMs": "1800000000046",
+                  "protocolVersion": 16,
+                  "chainId": "dash-test-1"
+                },
+                "receipt": {
+                  "blockHeight": "46",
+                  "code": 0,
+                  "gasUsed": "2100"
+                },
+                "stateBeforeBlock": {
+                  "type": "verifiedEntries",
+                  "entries": [
+                    {
+                      "key": {
+                        "type": "document",
+                        "contractId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+                        "documentType": "domain",
+                        "documentId": "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+                        "contested": false
+                      },
+                      "state": {
+                        "type": "absent"
+                      }
+                    }
+                  ],
+                  "ownerBalance": "897000",
+                  "metadata": {
+                    "height": "45",
+                    "coreChainLockedHeight": 7,
+                    "epoch": 3,
+                    "timeMs": "1800000000045",
+                    "protocolVersion": 16,
+                    "chainId": "dash-test-1"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "noSteps",
+      "evidenceJson": "{\"steps\":[]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "steps": []
+      }
+    },
+    {
+      "name": "malformedIdentity",
+      "evidenceJson": "{\"steps\":[{\"step\":\"identity_top_up\",\"wait_result\":{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":1000,\"metadata\":{\"height\":42,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000042,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":42,\"code\":0,\"gas_used\":123},\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"0OIl0OIl\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":41,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000041,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}},\"absent\":null}]}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "notWritten",
+      "evidenceJson": null,
+      "unreadableReason": null,
+      "js": {
+        "kind": "notWritten"
+      }
+    },
+    {
+      "name": "unreadable",
+      "evidenceJson": null,
+      "unreadableReason": "evidence.steps[0]: expected exactly one of wait_result and absent",
+      "js": {
+        "kind": "unreadable",
+        "reason": "evidence.steps[0]: expected exactly one of wait_result and absent"
+      }
+    }
+  ]
+}
