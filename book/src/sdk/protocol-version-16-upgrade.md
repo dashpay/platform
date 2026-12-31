@@ -185,9 +185,17 @@ A withdrawal from a platform address or from the shielded pool also pays 100,000
 (0.001 Dash) more than on version 15: the charge for the quorum's signature on the withdrawal,
 which a withdrawal from an identity always paid
 ([Withdrawals pay for the quorum's signature](../fees/overview.md#withdrawals-pay-for-the-quorums-signature)).
-The fee of a shielded withdrawal comes out of the amount withdrawn, so the same amount pays
-out 0.001 Dash less. The SDK's shielded builders and fee estimates already include it for
-version 16.
+The charge is separate from the archive fee, which comes on top of it. The SDK's shielded
+builders and fee estimates include both for version 16. What the higher fee does to a shielded
+withdrawal depends on how its amount is given:
+
+- **An exact amount**, the usual case: the amount that goes to Core stays what the app asked for,
+  and the fee is added to what leaves the pool. The user needs a larger shielded balance for the
+  same withdrawal. Do not change the amount the app asks for.
+- **Everything the notes hold**, or a withdrawal that is already signed: what leaves the pool is
+  fixed and the fee comes out of it, so less goes to Core. A withdrawal signed with the fee of
+  version 15 is not refused for its fee. Version 16 takes its own fee out of the signed amount
+  and pays out the rest, unless the rest is below the least a withdrawal may pay out.
 
 ### Documents
 

@@ -1576,8 +1576,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       version slot from now on; it shared `compute_minimum_shielded_fee` before, and both
 ///       slots are 0 at every earlier version.
 ///
-///     The minimum of a withdrawal (400,000,000 credits for an identity and for an address) is a
-///     balance check and does not change.
+///     A shielded withdrawal signs the gross amount that leaves the pool, not a fee. One built
+///     with the fee of an earlier version is therefore accepted, and pays out less by the
+///     difference, unless what is left is below the least a withdrawal may pay out.
+///
+///     The minimum balance a withdrawal needs is a check, not a fee, and this does not change it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)

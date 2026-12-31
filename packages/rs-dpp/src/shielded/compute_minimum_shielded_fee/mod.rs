@@ -28,7 +28,8 @@ use v1::compute_shielded_withdrawal_fee_v1;
 /// exactly this base (ShieldFromAssetLock adds the asset-lock base cost on the asset-lock side); the
 /// other two pool-paid transitions add one flat per-transition storage component on top of this
 /// base — Unshield via [`compute_shielded_unshield_fee`] (the `AddBalanceToAddress` output write)
-/// and ShieldedWithdrawal via [`compute_shielded_withdrawal_fee`] (the Core withdrawal document).
+/// and ShieldedWithdrawal via [`compute_shielded_withdrawal_fee`] (the Core withdrawal document),
+/// which from protocol version 16 also adds the charge for the quorum's threshold signature.
 /// For each transition, its SDK builder, its transformer (for the fee actually carved from the
 /// pool), and the consensus gate `validate_minimum_shielded_fee` all call the SAME one of these
 /// functions, so the carved fee and the validation threshold can never drift.

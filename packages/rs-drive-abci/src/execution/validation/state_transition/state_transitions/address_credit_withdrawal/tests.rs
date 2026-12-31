@@ -6538,17 +6538,13 @@ mod tests {
                 .fee_version
                 .processing
                 .perform_network_threshold_signing;
-            // The rest of an address withdrawal's processing is a few million credits, so the
-            // processing fee reaches the signing charge only when the charge is in it.
-            assert!(
-                fee_result.processing_fee >= signing,
-                "processing fee {} must hold the threshold signing charge {signing}",
-                fee_result.processing_fee
-            );
-            assert!(
-                fee_result.processing_fee < 2 * signing,
-                "processing fee {} must hold the threshold signing charge once",
-                fee_result.processing_fee
+            // Pinned, so a change of the charge or of the rest of the processing shows here.
+            // The rest is the metered reads and writes and the check of the one witness.
+            const REST_OF_PROCESSING: u64 = 2_742_960;
+            assert_eq!(
+                fee_result.processing_fee,
+                signing + REST_OF_PROCESSING,
+                "processing is the threshold signing charge, once, and the metered rest"
             );
 
             // The address pays it: what it keeps is its balance less the amount and the fee.
