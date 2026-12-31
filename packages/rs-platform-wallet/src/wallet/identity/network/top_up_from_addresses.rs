@@ -35,6 +35,7 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use crate::broadcast_outcome::{BroadcastDelivery, TrackedBroadcast};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::{Gate, IntentKey, OperationId};
@@ -335,9 +336,11 @@ impl IdentityWallet {
     /// # Arguments
     ///
     /// Sum `inputs` in credits per address. `address_signer` signs those inputs for the top-up of
-    /// `identity_id`; `scope` selects eligible identities.
+    /// `identity_id`; `scope` selects eligible identities. `admission` is the one given for that
+    /// top-up, and recording it uses it up.
     pub(crate) async fn sign_top_up_from_addresses<S, I>(
         &self,
+        admission: Admission,
         identity_id: &Identifier,
         inputs: I,
         address_signer: &S,
@@ -375,7 +378,7 @@ impl IdentityWallet {
                 }
             })?;
 
-        self.sign_top_up(identity, inputs, address_signer, settings)
+        self.sign_top_up(admission, identity, inputs, address_signer, settings)
             .await
     }
 
@@ -412,6 +415,7 @@ impl IdentityWallet {
 
     async fn sign_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
+        admission: Admission,
         identity: Identity,
         inputs: BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
@@ -438,7 +442,7 @@ impl IdentityWallet {
                 .map(|(address, (nonce, _))| (*address, *nonce))
                 .collect(),
         };
-        let reservation = self.reserve_top_up(&intent).await?;
+        let reservation = self.reserve_top_up(admission, &intent).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -482,7 +486,11 @@ impl IdentityWallet {
         })
     }
 
-    async fn reserve_top_up(&self, intent: &AddressTopUp) -> WalletResult<Reservation> {
+    async fn reserve_top_up(
+        &self,
+        admission: Admission,
+        intent: &AddressTopUp,
+    ) -> WalletResult<Reservation> {
         // The first reservation covers both signer prompts. The lifecycle gate
         // covers only the liveness check and store changes so removal cannot
         // purge the records and leave a new hold against a re-created wallet.
@@ -495,10 +503,9 @@ impl IdentityWallet {
                     .await
                     .map_err(|_| self.removed())?;
             }
-            self.core.outbox.reserve(
-                self.core.wallet_id,
+            self.core.outbox.reserve_admitted(
+                admission,
                 OperationKind::IdentityTopUpFromAddresses(intent.clone()),
-                top_up_intent_key(&intent.identity_id),
                 intent
                     .submitted
                     .keys()
@@ -518,7 +525,7 @@ impl IdentityWallet {
     /// removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
     /// caller must not hold it. An uncertain outcome leaves the record open,
     /// holding the identity's top-up and the input addresses until the outcome is found
-    /// ([`PlatformWallet::settle_earlier_operations`]).
+    /// ([`PlatformWallet::settle_operations_before`]).
     ///
     /// A node that refuses the top-up by Platform's rules as it arrives is not waited on when
     /// its refusal is the reason the send ended ([`TrackedBroadcast::refusal`]): the refusal is

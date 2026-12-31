@@ -9,7 +9,7 @@
 //! only resolves the handles, calls the manager and marshals the result.
 
 use dpp::address_funds::OrchardAddress;
-use platform_wallet::wallet::shielded::{CachedOrchardProver, ShieldedTokenSpendOutcome};
+use platform_wallet::wallet::shielded::CachedOrchardProver;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -17,12 +17,17 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
-use crate::shielded_send::{catch_spend_panic, map_spend_result};
+use crate::shielded_send::{kept_token_spend_result, map_spend_result, spend_panic};
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
+use crate::wait_result::guarded_write;
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::os::raw::c_char;
+use std::ptr;
 
 /// The operation name the identity-paid token transfer export reports.
-const TOKEN_TRANSFER_FROM_IDENTITY_OPERATION: &str = "shielded token transfer from identity";
+pub(crate) const TOKEN_TRANSFER_FROM_IDENTITY_OPERATION: &str =
+    "shielded token transfer from identity";
 
 /// Send tokens from one Orchard address to another inside the token's
 /// shielded pool, with the fee paid by an identity: a batch carrying
@@ -89,88 +94,174 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_transfer_from_id
     amount: u64,
     signer_identity_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    // Under `catch_unwind` like the other token pool spends: a panic in the
-    // proving task must not reach this `extern "C"` frame, and the notes may
-    // already be reserved or the transition broadcast when it strikes.
-    catch_spend_panic(TOKEN_TRANSFER_FROM_IDENTITY_OPERATION, || unsafe {
-        check_ptr!(wallet_id_bytes);
-        check_ptr!(mnemonic_resolver_handle);
-        check_ptr!(identity_id);
-        check_ptr!(data_contract_id);
-        check_ptr!(recipient_raw_43);
-        check_ptr!(signer_identity_handle);
-        // Never park a runtime worker on this call.
-        if let Err(result) = ensure_not_on_runtime(TOKEN_TRANSFER_FROM_IDENTITY_OPERATION) {
-            return result;
-        }
+    guarded_write(
+        TOKEN_TRANSFER_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_token_transfer_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                recipient_raw_43,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let mut wallet_id = [0u8; 32];
-        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-        let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
-        let mut recipient_bytes = [0u8; 43];
-        std::ptr::copy_nonoverlapping(recipient_raw_43, recipient_bytes.as_mut_ptr(), 43);
-        let recipient = match OrchardAddress::from_raw_bytes(&recipient_bytes) {
-            Ok(recipient) => recipient,
-            Err(e) => {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    format!("invalid Orchard recipient address: {e}"),
-                );
-            }
-        };
+/// [`platform_wallet_manager_shielded_token_transfer_from_identity`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TOKEN_TRANSFER_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_token_transfer_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                recipient_raw_43,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
-        }) else {
+/// Body of
+/// [`platform_wallet_manager_shielded_token_transfer_from_identity`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_token_transfer_from_identity_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(identity_id);
+    check_ptr!(data_contract_id);
+    check_ptr!(recipient_raw_43);
+    check_ptr!(signer_identity_handle);
+    // Never park a runtime worker on this call.
+    if let Err(result) = ensure_not_on_runtime(TOKEN_TRANSFER_FROM_IDENTITY_OPERATION) {
+        return result;
+    }
+
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+    let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
+    let mut recipient_bytes = [0u8; 43];
+    std::ptr::copy_nonoverlapping(recipient_raw_43, recipient_bytes.as_mut_ptr(), 43);
+    let recipient = match OrchardAddress::from_raw_bytes(&recipient_bytes) {
+        Ok(recipient) => recipient,
+        Err(e) => {
             return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidHandle,
-                format!("invalid manager handle: {handle}"),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid Orchard recipient address: {e}"),
             );
-        };
-        let purchaser = match purchaser {
-            Ok(purchaser) => purchaser,
-            Err(e) => return map_spend_result(Err(e), TOKEN_TRANSFER_FROM_IDENTITY_OPERATION),
-        };
+        }
+    };
 
-        let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
-            Ok(seed) => seed,
-            Err(result) => return result,
-        };
+    let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
+    }) else {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            format!("invalid manager handle: {handle}"),
+        );
+    };
+    let purchaser = match purchaser {
+        Ok(purchaser) => purchaser,
+        Err(e) => return map_spend_result(Err(e), TOKEN_TRANSFER_FROM_IDENTITY_OPERATION),
+    };
 
-        // The signer is borrowed again inside the worker task, which this call
-        // waits for.
-        let signer_addr = signer_identity_handle as usize;
-        let result = block_on_worker(async move {
-            // SAFETY: valid for the duration of this synchronously-awaited task
-            // per the caller's documented lifetime contract.
-            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let prover = CachedOrchardProver::new();
-            purchaser
-                .transfer_from_identity(
-                    seed.as_ref(),
-                    account,
-                    &identity_id,
-                    &data_contract_id,
-                    token_contract_position,
-                    &recipient,
-                    amount,
-                    identity_signer,
-                    &prover,
-                )
-                .await
-        });
-        map_spend_result(
-            result.map(|outcome| match outcome {
-                ShieldedTokenSpendOutcome::Submitted => (),
-            }),
-            TOKEN_TRANSFER_FROM_IDENTITY_OPERATION,
-        )
-    })
+    let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
+        Ok(seed) => seed,
+        Err(result) => return result,
+    };
+
+    // The signer is borrowed again inside the worker task, which this call
+    // waits for.
+    let signer_addr = signer_identity_handle as usize;
+    let result = block_on_worker(async move {
+        // SAFETY: valid for the duration of this synchronously-awaited task
+        // per the caller's documented lifetime contract.
+        let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let prover = CachedOrchardProver::new();
+        purchaser
+            .transfer_from_identity(
+                seed.as_ref(),
+                account,
+                &identity_id,
+                &data_contract_id,
+                token_contract_position,
+                &recipient,
+                amount,
+                identity_signer,
+                &prover,
+            )
+            .await
+    });
+    kept_token_spend_result(evidence, TOKEN_TRANSFER_FROM_IDENTITY_OPERATION, result)
 }
 
 /// The operation name the identity-paid token unshield export reports.
-const TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION: &str = "shielded token unshield from identity";
+pub(crate) const TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION: &str =
+    "shielded token unshield from identity";
 
 /// Move tokens out of the token's shielded pool into an identity's token
 /// balance, with the fee paid by an identity: a batch carrying
@@ -234,78 +325,163 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_unshield_from_id
     amount: u64,
     signer_identity_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    // Under `catch_unwind` like the other token pool spends: a panic in the
-    // proving task must not reach this `extern "C"` frame, and the notes may
-    // already be reserved or the transition broadcast when it strikes.
-    catch_spend_panic(TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION, || unsafe {
-        check_ptr!(wallet_id_bytes);
-        check_ptr!(mnemonic_resolver_handle);
-        check_ptr!(identity_id);
-        check_ptr!(data_contract_id);
-        check_ptr!(recipient_identity_id);
-        check_ptr!(signer_identity_handle);
-        // Never park a runtime worker on this call.
-        if let Err(result) = ensure_not_on_runtime(TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION) {
-            return result;
-        }
+    guarded_write(
+        TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_token_unshield_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                recipient_identity_id,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let mut wallet_id = [0u8; 32];
-        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-        let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
-        let recipient_id = unwrap_result_or_return!(read_identifier(recipient_identity_id));
+/// [`platform_wallet_manager_shielded_token_unshield_from_identity`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    recipient_identity_id: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_token_unshield_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                recipient_identity_id,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
-        }) else {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidHandle,
-                format!("invalid manager handle: {handle}"),
-            );
-        };
-        let purchaser = match purchaser {
-            Ok(purchaser) => purchaser,
-            Err(e) => return map_spend_result(Err(e), TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION),
-        };
+/// Body of
+/// [`platform_wallet_manager_shielded_token_unshield_from_identity`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_token_unshield_from_identity_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    recipient_identity_id: *const u8,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(identity_id);
+    check_ptr!(data_contract_id);
+    check_ptr!(recipient_identity_id);
+    check_ptr!(signer_identity_handle);
+    // Never park a runtime worker on this call.
+    if let Err(result) = ensure_not_on_runtime(TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION) {
+        return result;
+    }
 
-        let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
-            Ok(seed) => seed,
-            Err(result) => return result,
-        };
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+    let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
+    let recipient_id = unwrap_result_or_return!(read_identifier(recipient_identity_id));
 
-        // The signer is borrowed again inside the worker task, which this call
-        // waits for.
-        let signer_addr = signer_identity_handle as usize;
-        let result = block_on_worker(async move {
-            // SAFETY: valid for the duration of this synchronously-awaited task
-            // per the caller's documented lifetime contract.
-            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let prover = CachedOrchardProver::new();
-            purchaser
-                .unshield_from_identity(
-                    seed.as_ref(),
-                    account,
-                    &identity_id,
-                    &data_contract_id,
-                    token_contract_position,
-                    &recipient_id,
-                    amount,
-                    identity_signer,
-                    &prover,
-                )
-                .await
-        });
-        map_spend_result(
-            result.map(|outcome| match outcome {
-                ShieldedTokenSpendOutcome::Submitted => (),
-            }),
-            TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION,
-        )
-    })
+    let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
+    }) else {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            format!("invalid manager handle: {handle}"),
+        );
+    };
+    let purchaser = match purchaser {
+        Ok(purchaser) => purchaser,
+        Err(e) => return map_spend_result(Err(e), TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION),
+    };
+
+    let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
+        Ok(seed) => seed,
+        Err(result) => return result,
+    };
+
+    // The signer is borrowed again inside the worker task, which this call
+    // waits for.
+    let signer_addr = signer_identity_handle as usize;
+    let result = block_on_worker(async move {
+        // SAFETY: valid for the duration of this synchronously-awaited task
+        // per the caller's documented lifetime contract.
+        let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let prover = CachedOrchardProver::new();
+        purchaser
+            .unshield_from_identity(
+                seed.as_ref(),
+                account,
+                &identity_id,
+                &data_contract_id,
+                token_contract_position,
+                &recipient_id,
+                amount,
+                identity_signer,
+                &prover,
+            )
+            .await
+    });
+    kept_token_spend_result(evidence, TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION, result)
 }
 
 /// The operation name the token burn from pool export reports.
-const TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION: &str =
+pub(crate) const TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION: &str =
     "shielded token burn from pool from identity";
 
 /// Destroy tokens held in the token's shielded pool, with the fee paid by
@@ -370,73 +546,156 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_burn_from_pool_f
     amount: u64,
     signer_identity_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
-    // Under `catch_unwind` like the other token pool spends: a panic in the
-    // proving task must not reach this `extern "C"` frame, and the notes may
-    // already be reserved or the transition broadcast when it strikes.
-    catch_spend_panic(TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION, || unsafe {
-        check_ptr!(wallet_id_bytes);
-        check_ptr!(mnemonic_resolver_handle);
-        check_ptr!(identity_id);
-        check_ptr!(data_contract_id);
-        check_ptr!(signer_identity_handle);
-        // Never park a runtime worker on this call.
-        if let Err(result) = ensure_not_on_runtime(TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION) {
-            return result;
-        }
+    guarded_write(
+        TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_token_burn_from_pool_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let mut wallet_id = [0u8; 32];
-        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-        let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
-        let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
+/// [`platform_wallet_manager_shielded_token_burn_from_pool_from_identity`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_token_burn_from_pool_from_identity_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                amount,
+                signer_identity_handle,
+                evidence,
+            )
+        },
+    )
+}
 
-        let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
-            runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
-        }) else {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidHandle,
-                format!("invalid manager handle: {handle}"),
-            );
-        };
-        let purchaser = match purchaser {
-            Ok(purchaser) => purchaser,
-            Err(e) => {
-                return map_spend_result(Err(e), TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION)
-            }
-        };
+/// Body of
+/// [`platform_wallet_manager_shielded_token_burn_from_pool_from_identity`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_token_burn_from_pool_from_identity_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_id: *const u8,
+    data_contract_id: *const u8,
+    token_contract_position: u16,
+    amount: u64,
+    signer_identity_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(identity_id);
+    check_ptr!(data_contract_id);
+    check_ptr!(signer_identity_handle);
+    // Never park a runtime worker on this call.
+    if let Err(result) = ensure_not_on_runtime(TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION) {
+        return result;
+    }
 
-        let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
-            Ok(seed) => seed,
-            Err(result) => return result,
-        };
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+    let data_contract_id = unwrap_result_or_return!(read_identifier(data_contract_id));
 
-        // The signer is borrowed again inside the worker task, which this call
-        // waits for.
-        let signer_addr = signer_identity_handle as usize;
-        let result = block_on_worker(async move {
-            // SAFETY: valid for the duration of this synchronously-awaited task
-            // per the caller's documented lifetime contract.
-            let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let prover = CachedOrchardProver::new();
-            purchaser
-                .burn_from_pool_from_identity(
-                    seed.as_ref(),
-                    account,
-                    &identity_id,
-                    &data_contract_id,
-                    token_contract_position,
-                    amount,
-                    identity_signer,
-                    &prover,
-                )
-                .await
-        });
-        map_spend_result(
-            result.map(|outcome| match outcome {
-                ShieldedTokenSpendOutcome::Submitted => (),
-            }),
-            TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION,
-        )
-    })
+    let Some(purchaser) = PLATFORM_WALLET_MANAGER_STORAGE.with_item(handle, |manager| {
+        runtime().block_on(manager.shielded_token_purchaser_before_dispatch(&wallet_id))
+    }) else {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            format!("invalid manager handle: {handle}"),
+        );
+    };
+    let purchaser = match purchaser {
+        Ok(purchaser) => purchaser,
+        Err(e) => return map_spend_result(Err(e), TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION),
+    };
+
+    let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
+        Ok(seed) => seed,
+        Err(result) => return result,
+    };
+
+    // The signer is borrowed again inside the worker task, which this call
+    // waits for.
+    let signer_addr = signer_identity_handle as usize;
+    let result = block_on_worker(async move {
+        // SAFETY: valid for the duration of this synchronously-awaited task
+        // per the caller's documented lifetime contract.
+        let identity_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let prover = CachedOrchardProver::new();
+        purchaser
+            .burn_from_pool_from_identity(
+                seed.as_ref(),
+                account,
+                &identity_id,
+                &data_contract_id,
+                token_contract_position,
+                amount,
+                identity_signer,
+                &prover,
+            )
+            .await
+    });
+    kept_token_spend_result(
+        evidence,
+        TOKEN_BURN_FROM_POOL_FROM_IDENTITY_OPERATION,
+        result,
+    )
 }
 
 #[cfg(test)]
