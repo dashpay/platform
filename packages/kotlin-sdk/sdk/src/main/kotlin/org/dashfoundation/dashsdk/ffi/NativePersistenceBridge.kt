@@ -1690,6 +1690,23 @@ class WalletRestoreData(
      * number of entries is read as no record.
      */
     @JvmField var dashPayBackfillCovered: ByteArray = ByteArray(0)
+
+    /**
+     * The wallet's own sends that no block holds yet, oldest first. A coin a
+     * mempool transaction spent stays unspent in the store, so [utxos] hands
+     * it back; Rust applies these transactions after the load, which takes
+     * their coins out of the balance and of coin selection again, and then
+     * broadcasts each once more. Rust leaves out a send that can never
+     * confirm, which it finds with the two arrays below. Mirror of the Swift
+     * `buildUnconfirmedOutgoingTxRecordBuffer` slice on `loadWalletList`.
+     */
+    @JvmField var unconfirmedOutgoingTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** The wallet's other unconfirmed transactions, received ones and asset locks too. Never replayed. */
+    @JvmField var unconfirmedRelatedTxRecords: Array<UnconfirmedOutgoingTxRecordData> = emptyArray()
+
+    /** What the store records about the wallet's coins that the transactions of both arrays spend. */
+    @JvmField var unconfirmedInputCoins: Array<UnconfirmedInputCoinData> = emptyArray()
 }
 
 /**
@@ -1843,6 +1860,36 @@ class UnresolvedAssetLockTxRecordData(
     @JvmField val blockHash: ByteArray,
     @JvmField val blockTimestamp: Long,
     @JvmField val firstSeen: Long,
+)
+
+/**
+ * One unconfirmed transaction of the wallet — mirror of
+ * `UnconfirmedOutgoingTxRecordFFI`. Rust drops a record whose [txBytes] do
+ * not hash to its [txid].
+ */
+class UnconfirmedOutgoingTxRecordData(
+    /** 32 bytes, wire order. */
+    @JvmField val txid: ByteArray,
+    /** The consensus-encoded transaction. */
+    @JvmField val txBytes: ByteArray,
+    /** Unix seconds. */
+    @JvmField val firstSeen: Long,
+)
+
+/**
+ * The spender the store links to one coin that an unconfirmed transaction
+ * spends — mirror of `UnconfirmedInputCoinFFI`. The values are the row's own;
+ * Rust decides what they mean for the transaction.
+ */
+class UnconfirmedInputCoinData(
+    /** 36 bytes: txid (wire order) + vout LE. */
+    @JvmField val outpoint: ByteArray,
+    /** The transaction linked as the coin's spender, wire order. */
+    @JvmField val spendingTxid: ByteArray,
+    /** That transaction's stored context, as in [UtxoRestoreData.parentContext]. */
+    @JvmField val spenderContext: Int,
+    /** That transaction's stored block height; 0 when none. */
+    @JvmField val spenderBlockHeight: Int,
 )
 
 /**

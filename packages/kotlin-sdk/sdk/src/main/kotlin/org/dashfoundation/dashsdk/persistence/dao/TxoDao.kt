@@ -21,6 +21,14 @@ internal const val ACCOUNT_OWNS_TXO =
         "OR (txos.accountId IS NULL AND COALESCE(txos.coreAddressId, txos.address) IN " +
         "(SELECT address FROM core_addresses WHERE accountId = :accountId))))"
 
+/** A coin's linked spender and what its `transactions` row says: [TxoDao.getClaims]. */
+class TxoClaim(
+    val outpoint: ByteArray,
+    val spendingTxid: ByteArray,
+    val spenderContext: Int,
+    val spenderBlockHeight: Int,
+)
+
 /**
  * Queries over [TxoEntity], mirroring the Swift call sites:
  * per-wallet scans (`$0.walletId == walletId` — TransactionListView,
@@ -118,6 +126,19 @@ interface TxoDao {
      */
     @Query("SELECT * FROM txos WHERE outpoint IN (:outpoints)")
     suspend fun getByOutpoints(outpoints: List<ByteArray>): List<TxoEntity>
+
+    /**
+     * The coins of the wallet among [outpoints] that have a linked spender.
+     * A sweep's stamp alone is no claim: the winner it names need not have
+     * spent the coin. Chunked by the caller like [getByOutpoints].
+     */
+    @Query(
+        "SELECT txos.outpoint, txos.spendingTxid, spender.context AS spenderContext, " +
+            "spender.blockHeight AS spenderBlockHeight " +
+            "FROM txos JOIN transactions spender ON spender.txid = txos.spendingTxid " +
+            "WHERE txos.outpoint IN (:outpoints) AND txos.walletId = :walletId",
+    )
+    suspend fun getClaims(walletId: ByteArray, outpoints: List<ByteArray>): List<TxoClaim>
 
     /**
      * Which of [outpoints] the store holds a row for — the reconcile heal

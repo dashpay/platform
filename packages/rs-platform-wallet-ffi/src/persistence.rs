@@ -23,6 +23,7 @@ use key_wallet::wallet::Wallet;
 use key_wallet::AddressInfo;
 use parking_lot::Mutex;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::types::{FFINetwork, Network};
 use platform_wallet::changeset::provider_key_account::{
@@ -38,6 +39,9 @@ use platform_wallet::changeset::{
 use platform_wallet::manager::{restore_account_address_pools, AddressPoolRestoreStats};
 use platform_wallet::wallet::asset_lock::restored_record::held_output_details;
 use platform_wallet::wallet::core::stored_coin::{reconcile_with_parent, StoredParentState};
+use platform_wallet::wallet::core::stored_send::{
+    leave_out_transactions_that_cannot_confirm, StoredInputCoin,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 #[cfg(feature = "shielded")]
 use platform_wallet::wallet::shielded::ShieldedActivityStatus;
@@ -86,8 +90,9 @@ use crate::wallet_registration_persistence::AccountAddressPoolFFI;
 use crate::wallet_restore_types::{
     AccountSpecFFI, AccountTypeTagFFI, ContactProfileRestoreEntryFFI, IdentityKeyRestoreFFI,
     IdentityRestoreEntryFFI, LoadWalletListFreeFn, PaymentRestoreEntryFFI,
-    ProviderSpecialTxRestoreEntryFFI, StandardAccountTypeTagFFI, UnconfirmedOutgoingTxRecordFFI,
-    UnresolvedAssetLockTxRecordFFI, UtxoRestoreEntryFFI, WalletRestoreEntryFFI,
+    ProviderSpecialTxRestoreEntryFFI, StandardAccountTypeTagFFI, UnconfirmedInputCoinFFI,
+    UnconfirmedOutgoingTxRecordFFI, UnresolvedAssetLockTxRecordFFI, UtxoRestoreEntryFFI,
+    WalletRestoreEntryFFI,
 };
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
@@ -7118,28 +7123,116 @@ impl Drop for LoadGuard {
 }
 
 /// Decode the unconfirmed outgoing sends the host staged for replay.
+fn decode_unconfirmed_outgoing(
+    entry: &WalletRestoreEntryFFI,
+) -> Vec<dashcore::blockdata::transaction::Transaction> {
+    // SAFETY: the host keeps the array valid for the callback window.
+    let recs = unsafe {
+        slice_from_raw(
+            entry.unconfirmed_outgoing_tx_records,
+            entry.unconfirmed_outgoing_tx_records_count,
+        )
+    };
+    order_unconfirmed_outgoing(decode_unconfirmed_records(entry, recs))
+}
+
+/// Decode what the host's store says about the wallet's unconfirmed
+/// transactions, have those that can never confirm left out of `state`, and
+/// log the counts.
+///
+/// Only the host's coin rows can show such a transaction: in the loaded wallet
+/// a coin another transaction took is missing, like one that never was the
+/// wallet's.
+fn leave_out_dead_transactions(entry: &WalletRestoreEntryFFI, state: &mut ClientWalletStartState) {
+    // SAFETY: the host keeps all three arrays valid for the callback window.
+    let (sends, related, coins) = unsafe {
+        (
+            slice_from_raw(
+                entry.unconfirmed_outgoing_tx_records,
+                entry.unconfirmed_outgoing_tx_records_count,
+            ),
+            slice_from_raw(
+                entry.unconfirmed_related_tx_records,
+                entry.unconfirmed_related_tx_records_count,
+            ),
+            slice_from_raw(
+                entry.unconfirmed_input_coins,
+                entry.unconfirmed_input_coins_count,
+            ),
+        )
+    };
+    let related: Vec<_> = decode_unconfirmed_records(entry, related)
+        .into_iter()
+        .map(|(_, tx)| tx)
+        .collect();
+    let coins: Vec<StoredInputCoin> = coins.iter().map(stored_input_coin).collect();
+    let first_seen = sends
+        .iter()
+        .map(|send| (dashcore::Txid::from_byte_array(send.txid), send.first_seen))
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+
+    let offered = sends.len();
+    let unreadable = offered - state.unconfirmed_outgoing_txs.len();
+    let left_out =
+        leave_out_transactions_that_cannot_confirm(state, &related, &coins, &first_seen, now);
+    let cannot_confirm = left_out.cannot_confirm.len();
+    if offered == 0 && cannot_confirm == 0 {
+        return;
+    }
+    tracing::info!(
+        wallet_id = %hex::encode(entry.wallet_id),
+        offered,
+        unreadable,
+        left_off_cannot_confirm = left_out.sends,
+        left_off_too_old = left_out.too_old,
+        cannot_confirm,
+        coins_left_out = left_out.coins,
+        "load: unconfirmed sends"
+    );
+    // Also through `log`, because `tracing` does not reach logcat. The counts
+    // come with every read of the store, several in a session.
+    log::info!(
+        "load: unconfirmed sends offered={offered} unreadable={unreadable} \
+         left_off_cannot_confirm={} left_off_too_old={} cannot_confirm={cannot_confirm} \
+         coins_left_out={}",
+        left_out.sends,
+        left_out.too_old,
+        left_out.coins
+    );
+    tracing::debug!(?left_out, "load: what can never confirm, and why");
+}
+
+/// A host's row for a coin an unconfirmed transaction spends.
+fn stored_input_coin(row: &UnconfirmedInputCoinFFI) -> StoredInputCoin {
+    let (mut creating_txid, mut vout) = ([0; 32], [0; 4]);
+    creating_txid.copy_from_slice(&row.outpoint[..32]);
+    vout.copy_from_slice(&row.outpoint[32..]);
+    StoredInputCoin {
+        outpoint: OutPoint {
+            txid: dashcore::Txid::from_byte_array(creating_txid),
+            vout: u32::from_le_bytes(vout),
+        },
+        spender: dashcore::Txid::from_byte_array(row.spending_txid),
+        spender_state: stored_parent_state(row.spender_context, row.spender_block_height),
+    }
+}
+
+/// Decode the unconfirmed transactions the host staged, each with its
+/// `first_seen`.
 ///
 /// Fail-closed on identity: a record must decode AND hash to the txid of the
 /// row it was selected from. The replay applies each transaction through the
 /// ordinary state-update path, so bytes that do not belong to that row would
 /// move accounting for inputs and outputs unrelated to the send — a stale or
 /// partially-written `transactionData` must drop out rather than be applied.
-fn decode_unconfirmed_outgoing(
+fn decode_unconfirmed_records(
     entry: &WalletRestoreEntryFFI,
-) -> Vec<dashcore::blockdata::transaction::Transaction> {
+    recs: &[UnconfirmedOutgoingTxRecordFFI],
+) -> Vec<(u64, dashcore::blockdata::transaction::Transaction)> {
     use dashcore::consensus::Decodable;
-    let recs: &[UnconfirmedOutgoingTxRecordFFI] = if entry.unconfirmed_outgoing_tx_records.is_null()
-        || entry.unconfirmed_outgoing_tx_records_count == 0
-    {
-        &[]
-    } else {
-        unsafe {
-            slice::from_raw_parts(
-                entry.unconfirmed_outgoing_tx_records,
-                entry.unconfirmed_outgoing_tx_records_count,
-            )
-        }
-    };
     let mut decoded: Vec<(u64, dashcore::blockdata::transaction::Transaction)> =
         Vec::with_capacity(recs.len());
     let mut dropped_decode = 0usize;
@@ -7162,7 +7255,7 @@ fn decode_unconfirmed_outgoing(
                     wallet_id = %hex::encode(entry.wallet_id),
                     expected = %hex::encode(rec.txid),
                     decoded = %tx.txid(),
-                    "load: unconfirmed outgoing record does not hash to its row; dropped"
+                    "load: unconfirmed tx record does not hash to its row; dropped"
                 );
                 dropped_identity += 1;
             }
@@ -7174,10 +7267,10 @@ fn decode_unconfirmed_outgoing(
             wallet_id = %hex::encode(entry.wallet_id),
             dropped_decode,
             dropped_identity,
-            "load: unconfirmed outgoing tx records were dropped"
+            "load: unconfirmed tx records were dropped"
         );
     }
-    order_unconfirmed_outgoing(decoded)
+    decoded
 }
 
 /// Put a batch of unconfirmed outgoing sends into replay order.
@@ -7635,7 +7728,7 @@ fn build_wallet_start_state(
         // to what its transaction's row says.
         reconcile_with_parent(
             &mut utxo,
-            stored_parent_state(u),
+            stored_parent_state(u.parent_context, u.parent_block_height),
             wallet_info.metadata.last_processed_height,
         );
         // Route into the target funds-bearing account. Match on the
@@ -7953,7 +8046,7 @@ fn build_wallet_start_state(
 
     let dashpay_backfill = decode_dashpay_backfill(entry);
 
-    let wallet_state = ClientWalletStartState {
+    let mut wallet_state = ClientWalletStartState {
         wallet,
         wallet_info,
         identity_manager,
@@ -7962,6 +8055,7 @@ fn build_wallet_start_state(
         dashpay_backfill,
         funding_issuance_floors,
     };
+    leave_out_dead_transactions(entry, &mut wallet_state);
 
     let platform_address_state = if per_account.is_empty()
         && entry.platform_sync_height == 0
@@ -9308,14 +9402,14 @@ fn is_legacy_removed_account_tag(type_tag: u8) -> bool {
         || type_tag == AccountTypeTagFFI::IdentityAuthenticationBls as u8
 }
 
-/// Read `len` bytes from a Swift-owned pointer as a `&[u8]`.
+/// Read `len` items from a host-owned pointer as a slice; empty for null.
 ///
 /// # Safety
 ///
-/// `ptr` must point to at least `len` valid bytes for the duration of
+/// `ptr` must point to at least `len` valid items for the duration of
 /// the callback. Caller holds the callback window open via
 /// `LoadGuard`.
-unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+unsafe fn slice_from_raw<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if ptr.is_null() || len == 0 {
         &[]
     } else {
@@ -9339,14 +9433,12 @@ impl UnresolvedRestoreStats {
     }
 }
 
-/// What the host's row for a restored coin's creating transaction says,
-/// decoded from the raw context the host copied.
-fn stored_parent_state(u: &UtxoRestoreEntryFFI) -> StoredParentState {
-    match u.parent_context {
+/// What the host's row for a transaction says, decoded from the raw context
+/// and block height the host copied.
+fn stored_parent_state(context: u32, height: u32) -> StoredParentState {
+    match context {
         TX_CONTEXT_RAW_IN_BLOCK | TX_CONTEXT_RAW_IN_CHAIN_LOCKED_BLOCK => {
-            StoredParentState::InBlock {
-                height: u.parent_block_height,
-            }
+            StoredParentState::InBlock { height }
         }
         TX_CONTEXT_RAW_INSTANT_SEND => StoredParentState::InstantLocked,
         // Mempool, no row, or a value this build does not know: no evidence.
@@ -17603,6 +17695,166 @@ mod tests {
         assert!(!unknown_context.is_instantlocked);
         let above_this_wallet = restored(6);
         assert!(!above_this_wallet.is_confirmed);
+    }
+
+    /// A dead send and one that is too old are not replayed, and neither their
+    /// coins nor those of a send built on one are in the restored wallet. The
+    /// host's coin rows decide that: a host that hands over none gets every
+    /// send and every coin.
+    #[test]
+    fn should_leave_dead_sends_and_their_coins_out_only_on_the_hosts_rows() {
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
+            Network::Testnet,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+        )
+        .expect("seeded wallet");
+        let bip44 = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let xpub_bytes = bincode::encode_to_vec(xpub, config::standard()).expect("encode xpub");
+        let specs = [build_account_spec_ffi(&bip44, &xpub_bytes)];
+        let script = TestWalletContext::new_random()
+            .receive_address
+            .script_pubkey();
+
+        let funding = |byte: u8| OutPoint::new(Txid::from_byte_array([byte; 32]), 0);
+        let spending = |inputs: &[OutPoint]| dashcore::Transaction {
+            version: 2,
+            lock_time: 0,
+            input: inputs
+                .iter()
+                .map(|previous_output| dashcore::TxIn {
+                    previous_output: *previous_output,
+                    ..Default::default()
+                })
+                .collect(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        let newer = spending(&[funding(1)]);
+        let older = spending(&[funding(2)]);
+        let lost = spending(&[funding(3), funding(4)]);
+        // Not offered: its only coin is the winner's. An offered send is built on its change.
+        let related = spending(&[funding(5)]);
+        let child = spending(&[OutPoint::new(related.txid(), 0), funding(6)]);
+        // Its coin is its own, but no node keeps it any more.
+        let forgotten = spending(&[funding(8)]);
+        // As old, but its change is confirmed, so only its own row is behind.
+        let settled = spending(&[funding(10)]);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs();
+        let transactions = [
+            &newer, &older, &lost, &child, &forgotten, &settled, &related,
+        ];
+        let mut bodies = transactions.map(serialize);
+        let records: Vec<_> = transactions
+            .iter()
+            .zip(&mut bodies)
+            .zip([now, 1, 2, 3, 4, 5, 0])
+            .map(|((tx, body), first_seen)| UnconfirmedOutgoingTxRecordFFI {
+                txid: *tx.txid().as_byte_array(),
+                tx_bytes: body.as_mut_ptr(),
+                tx_bytes_len: body.len(),
+                first_seen,
+            })
+            .collect();
+        let (offered, related_records) = records.split_at(6);
+        let claim = |coin, spending_txid, spender_context| UnconfirmedInputCoinFFI {
+            outpoint: outpoint_to_bytes(&coin),
+            spending_txid,
+            spender_context,
+            spender_block_height: 0,
+        };
+        let claims = [
+            claim(funding(1), *newer.txid().as_byte_array(), 0),
+            claim(funding(3), *lost.txid().as_byte_array(), 0),
+            claim(funding(4), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
+            claim(funding(5), [9; 32], TX_CONTEXT_RAW_IN_BLOCK),
+            claim(funding(8), *forgotten.txid().as_byte_array(), 0),
+            claim(funding(10), *settled.txid().as_byte_array(), 0),
+        ];
+
+        let coin = |(txid, vout): (Txid, u32), value_duffs, is_confirmed| UtxoRestoreEntryFFI {
+            type_tag: specs[0].type_tag,
+            standard_tag: specs[0].standard_tag,
+            account_index: specs[0].index,
+            registration_index: specs[0].registration_index,
+            key_class: specs[0].key_class,
+            user_identity_id: specs[0].user_identity_id,
+            friend_identity_id: specs[0].friend_identity_id,
+            prev_txid: *txid.as_byte_array(),
+            vout,
+            value_duffs,
+            script_pubkey: script.as_bytes().as_ptr(),
+            script_pubkey_len: script.len(),
+            height: if is_confirmed { 500 } else { 0 },
+            is_coinbase: false,
+            is_confirmed,
+            is_instantlocked: false,
+            is_locked: false,
+            parent_context: 0,
+            parent_block_height: 0,
+        };
+        let utxos = [
+            coin((funding(7).txid, 0), 1, true),
+            coin((newer.txid(), 0), 10, false),
+            coin((lost.txid(), 0), 100, false),
+            coin((related.txid(), 1), 1_000, false),
+            coin((child.txid(), 0), 10_000, false),
+            // Confirmed by its own row, so its transaction is not dead after all.
+            coin((lost.txid(), 1), 100_000, true),
+            coin((forgotten.txid(), 0), 1_000_000, false),
+            coin((settled.txid(), 0), 10_000_000, true),
+        ];
+        let mut entry = WalletRestoreEntryFFI {
+            wallet_id: wallet.wallet_id,
+            network: Network::Testnet.into(),
+            accounts: specs.as_ptr(),
+            accounts_count: specs.len(),
+            utxos: utxos.as_ptr(),
+            utxos_count: utxos.len(),
+            synced_height: 1_000,
+            last_processed_height: 1_000,
+            unconfirmed_outgoing_tx_records: offered.as_ptr(),
+            unconfirmed_outgoing_tx_records_count: offered.len(),
+            ..Default::default()
+        };
+        let restored = |entry: &WalletRestoreEntryFFI| {
+            let (state, _) = build_wallet_start_state(entry).expect("the wallet restores");
+            let balance = state.wallet_info.balance;
+            (
+                state.unconfirmed_outgoing_txs,
+                (balance.confirmed(), balance.unconfirmed()),
+            )
+        };
+        assert_eq!(
+            restored(&entry),
+            (
+                vec![
+                    older.clone(),
+                    lost,
+                    child,
+                    forgotten,
+                    settled.clone(),
+                    newer.clone()
+                ],
+                (10_100_001, 1_011_110)
+            )
+        );
+
+        entry.unconfirmed_related_tx_records = related_records.as_ptr();
+        entry.unconfirmed_related_tx_records_count = related_records.len();
+        entry.unconfirmed_input_coins = claims.as_ptr();
+        entry.unconfirmed_input_coins_count = claims.len();
+        assert_eq!(
+            restored(&entry),
+            (vec![older, settled, newer], (10_100_001, 10))
+        );
     }
 
     /// The BLS xpub decoder is the only account-xpub graph with a
