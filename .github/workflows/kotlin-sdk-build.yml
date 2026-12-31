@@ -124,6 +124,19 @@ jobs:
           # Preserve target/ and other untracked build outputs between runs.
           clean: false
 
+      # Every version and dependency set leaves several GB of its own libraries
+      # in target/. A build from scratch takes 10 GB and a few minutes.
+      - name: Remove an oversized Rust target directory
+        env:
+          MAX_GIB: "60"
+        run: |
+          used_kib=$( { du -sk target 2>/dev/null || true; } | cut -f1)
+          echo "target/ uses $(( ${used_kib:-0} / 1024 )) MiB (limit ${MAX_GIB} GiB)"
+          if (( ${used_kib:-0} > MAX_GIB * 1024 * 1024 )); then
+            echo "::notice::Removing target/, so this build starts from scratch."
+            rm -rf target
+          fi
+
       # The persistent runner image is the versioned CI environment. Keep
       # dependency installation out of the job: it required sudo and made a
       # CI job capable of mutating its container. Rebuild the runner image when
@@ -208,6 +221,11 @@ jobs:
         env:
           CARGO_PROFILE_DEV_ANDROID_DEBUG: "0"
           CARGO_PROFILE_DEV_ANDROID_LTO: "false"
+          # Internal to cargo: any value puts a hash in the file names of crates
+          # that are also a cdylib (dash-sdk and the FFI crates). Without it,
+          # builds of different versions overwrite each other's rlib in the
+          # kept target/, and cargo links the wrong one as up to date.
+          __CARGO_DEFAULT_LIB_METADATA: kotlin-ci
         run: ./build_android.sh --abi x86_64 --profile dev --verify --test-hooks
 
       - name: Setup Gradle
