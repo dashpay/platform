@@ -1347,6 +1347,67 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
         _ = await manager.shutdown()
     }
 
+    /// Through Rust, for a restored wallet: each contact's answer comes back at its place, for a
+    /// list and alone, and a question that Rust refuses is an error.
+    @MainActor
+    func testShouldAskRustHowTheRequestsToManyContactsWent() async throws {
+        let sdk = try SDK(mockVectorsDirectory: nil)
+        let container = try DashModelContainer.createInMemory()
+        let first = PlatformWalletManager()
+        try first.configure(sdk: sdk, modelContainer: container)
+        let walletId = try await first.createWallet(
+            mnemonic: Mnemonic.generate(wordCount: 12), network: sdk.network
+        ).walletId
+        _ = await first.shutdown()
+
+        let (sentTo, receivedFrom) = (Data(repeating: 0x5D, count: 32), counterpartyId)
+        let stranger = Data(repeating: 0x5E, count: 32)
+        let seed = ModelContext(container)
+        let owner = PersistentIdentity(identityId: ownerId, network: sdk.network)
+        seed.insert(owner)
+        owner.wallet = try XCTUnwrap(
+            seed.fetch(FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == walletId })).first
+        )
+        for (contact, isOutgoing) in [(sentTo, true), (receivedFrom, false)] {
+            seed.insert(PersistentDashpayContactRequest(
+                owner: owner, contactIdentityId: contact, isOutgoing: isOutgoing, senderKeyIndex: 2,
+                recipientKeyIndex: 3, accountReference: 0,
+                encryptedPublicKey: Data(repeating: 0x11, count: 96),
+                coreHeightCreatedAt: 1_234_567, createdAtMillis: 1_700_000_000_000
+            ))
+        }
+        try seed.save()
+
+        let manager = PlatformWalletManager()
+        try manager.configure(sdk: sdk, modelContainer: container)
+        let _: [ManagedPlatformWallet] = try await manager.loadFromPersistor()
+
+        let asked = [stranger, receivedFrom, sentTo, stranger]
+        let answers = try await manager.latestContactRequests(
+            walletId: walletId, identityId: ownerId, contactIds: asked)
+        XCTAssertEqual(answers.map(\.sent), [.none, .none, .olderType, .none])
+        XCTAssertEqual(answers.map(\.received), [.none, .olderType, .none, .none])
+        for (contact, answer) in zip(asked, answers) {
+            let alone = try await manager.latestContactRequests(
+                walletId: walletId, identityId: ownerId, contactId: contact)
+            XCTAssertEqual(alone, answer)
+        }
+        let none = try await manager.latestContactRequests(walletId: walletId, identityId: ownerId, contactIds: [])
+        XCTAssertEqual(none, [])
+
+        do {
+            _ = try await manager.latestContactRequests(
+                walletId: walletId, identityId: secondOwnerId, contactIds: asked)
+            XCTFail("the wallet does not hold that identity")
+        } catch PlatformWalletError.identityNotFound {}
+        do {
+            _ = try await manager.latestContactRequests(
+                walletId: walletId, identityId: ownerId, contactIds: [sentTo, Data(count: 31)])
+            XCTFail("a contact id of 31 bytes")
+        } catch PlatformWalletError.invalidParameter {}
+        _ = await manager.shutdown()
+    }
+
     /// Defensive path: an empty txid (degraded FFI row) is skipped.
     func testSkipsEmptyTxid() throws {
         let emptyTxid = DashPayPayment(
