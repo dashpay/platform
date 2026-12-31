@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import {
   createPrivateDocumentEntry,
+  createPrivateDocumentEntryWithWaitResult,
   fetchDataContractHistory,
   fetchDataContracts,
   fetchDataContractsByRange,
@@ -126,6 +127,18 @@ export function PrivateEntryCreateScreen({ params }: ScreenProps) {
   const [account, setAccount] = useState('');
   const [entryCount, setEntryCount] = useState('');
   const [properties, setProperties] = useState('{}');
+  /** The create's arguments, from the fields below. */
+  const entryArgs = () =>
+    withoutOmitted({
+      account: numberArg(account),
+      contractId: idAsHex(contractId),
+      documentTypeName: documentType,
+      senderIdentityId: sender,
+      recipientIdentityId: idAsHex(recipient),
+      recipientKeyId: requiredNumberArg(recipientKey),
+      auth,
+      propertiesJson: properties,
+    });
 
   return (
     <>
@@ -205,22 +218,7 @@ export function PrivateEntryCreateScreen({ params }: ScreenProps) {
       <Action
         call="createPrivateDocumentEntry"
         note="Uses managerId and walletId."
-        run={() =>
-          createPrivateDocumentEntry(
-            managerId,
-            walletId,
-            withoutOmitted({
-              account: numberArg(account),
-              contractId: idAsHex(contractId),
-              documentTypeName: documentType,
-              senderIdentityId: sender,
-              recipientIdentityId: idAsHex(recipient),
-              recipientKeyId: requiredNumberArg(recipientKey),
-              auth,
-              propertiesJson: properties,
-            }),
-          )
-        }
+        run={() => createPrivateDocumentEntry(managerId, walletId, entryArgs())}
       >
         <TextField
           testID="createPrivateDocumentEntry-recipientKey-input"
@@ -248,6 +246,11 @@ export function PrivateEntryCreateScreen({ params }: ScreenProps) {
           onChangeText={setProperties}
         />
       </Action>
+      <Action
+        call="createPrivateDocumentEntryWithWaitResult"
+        note="The same entry with the fields above, returning the commitment and the sender's key id as value beside the evidence of its wait: always one step, private_document_create, holding a wait. An entry that resolves always paid and waited. Press one of the two. A maybeSent rejection may be on chain: start no other write for it, as a shielded sync that does not show it proves nothing."
+        run={() => createPrivateDocumentEntryWithWaitResult(managerId, walletId, entryArgs())}
+      />
     </>
   );
 }

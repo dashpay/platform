@@ -2646,6 +2646,53 @@ export function createPrivateDocumentEntry(
   return call(() => NativeDashSdkContracts.createPrivateDocumentEntry(managerId, walletId, args));
 }
 
+/**
+ * {@link createPrivateDocumentEntry}, returning the entry it returns (its
+ * commitment and the sender's key id, unchanged) with the evidence of the
+ * create's wait: one step, `private_document_create`, `waited`. A create
+ * that resolves always paid and waited, so its steps are never empty.
+ *
+ * Where this call paid, which its evidence shows as a step under the write's
+ * own name holding a wait, the payment was submitted and its wait came back:
+ * the wait proves the notes the payment spent, and `executionProved` says
+ * whether a verified receipt showed its transition executed. After that wait
+ * the wallet marks the notes spent; they stay reserved until a later shielded
+ * sync settles them only where the confirmed activity row did not reach the
+ * host or the local spent-state update failed.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the payment may be on chain: do not start another
+ * write for it, as not seeing it after a shielded sync does not prove that
+ * it failed. The wallet saved the transition before broadcasting it and may
+ * broadcast the same saved bytes again during a later shielded sync while the
+ * spend is still eligible, so the write can still land later; that is not a
+ * second payment. Where no panic caused it, the wallet keeps the payment's
+ * notes reserved until a shielded sync settles it. On Android a panic in the
+ * native call rejects with `shieldedSpendUnconfirmed` and `maybeSent` too; the
+ * iOS library aborts on a panic.
+ *
+ * It pays, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.createPrivateDocumentEntryWithWaitResult(walletId:resolver:account:contractId:documentTypeName:senderIdentityId:recipientIdentityId:recipientKeyId:auth:propertiesJSON:)`.
+ * Android: `PlatformWalletManager.createPrivateDocumentEntryWithWaitResult(walletId, account, contractId, documentTypeName, senderIdentityId, recipientIdentityId, recipientKeyId, auth, propertiesJson)`.
+ */
+export function createPrivateDocumentEntryWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: CreatePrivateDocumentEntryArgs,
+): Promise<WalletWriteResult<PrivateDocumentEntryCreated>> {
+  return call(
+    () => NativeDashSdkContracts.createPrivateDocumentEntryWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<PrivateDocumentEntryCreated>>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // GroveDB
 // ---------------------------------------------------------------------------

@@ -2100,8 +2100,22 @@ export interface WaitEvidence {
  *   (`shieldedFundFromWalletDrainWithWaitResult`,
  *   `shieldedResumeFundFromAssetLockWithWaitResult`, when Platform proved the
  *   drain's lock consumed by an earlier attempt before anything was priced,
- *   proved or sent). A resumed top-up never does: the wallet refuses a lock
- *   that was already used.
+ *   proved or sent). A DashPay send or accept gives it for its
+ *   `dashpay_contact_request` step when a proved read of the same call
+ *   returned the very request (the same sender, recipient, account reference
+ *   and kind) and the call took it over: `sendContactRequestWithWaitResult`,
+ *   `sendContactRequestFromQrWithWaitResult`,
+ *   `acceptPublicContactRequestWithWaitResult`, and of the writes paid from
+ *   the shielded pool `sendPrivateContactRequestWithWaitResult`,
+ *   `acceptPrivateContactRequestWithWaitResult` and
+ *   `acceptContactRequestThroughKeyExchangeWithWaitResult`; the read shows a
+ *   `contactRequest` document on Platform, not which transition created it.
+ *   An invitation claim (`claimInvitationWithWaitResult`) gives it for its
+ *   `identity_create` step when Platform refused this call's one submission
+ *   because the voucher is spent and a proved read found, at the
+ *   invitation's id, an identity carrying exactly the keys submitted. A
+ *   resumed top-up never does: the wallet refuses a lock that was already
+ *   used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
  *   was not waited on), and proved reads made afterwards found the effect.
@@ -2118,21 +2132,29 @@ export interface WaitEvidence {
  *   call's submission as spending a lock that is already consumed, and a
  *   proved read then showed the lock consumed. That read proves the lock is
  *   consumed; it does not say which submission consumed it, this call's or
- *   an earlier attempt's. Whether either case gets a reason of its own is
- *   open (https://github.com/dashpay/platform/issues/8218); read the reason
- *   as it comes.
+ *   an earlier attempt's. For an invitation claim
+ *   (`claimInvitationWithWaitResult`) Platform refused a submission that
+ *   followed one of this call's whose result is not known, because the
+ *   voucher is spent, and the read found an identity carrying exactly the
+ *   submitted keys at the invitation's id; it does not show which transition
+ *   created it. The wallet is moving the reads that do not attribute the
+ *   effect to a new reason, `effect_proved_by_later_read`
+ *   (https://github.com/dashpay/platform/issues/8218), which this package
+ *   reads as `other`, with its tag and its JSON kept, until a small
+ *   follow-up names it: read the reason as it comes.
  * - `other`: a reason this version of the SDK does not know, passed on as it
  *   came (see {@link BatchOtherValue}).
  *
  * Every other identity credit write, and every document, token, data
  * contract, contract fee claim, identity key, DPNS, proposal, moderation,
- * masternode, fee share, shielded, token pool, asset-lock shielded and
- * Platform address funding write, gives `waited` steps only today, with the
- * exceptions named above: the `dpns_preorder` step of a DPNS registration
- * that revealed an earlier preorder, the identity create from the shielded
- * pool, and a wallet drain or a resume of a drain's lock. A later version
- * of the wallet may give any step a reason, so a host handles `absent` for
- * every step.
+ * masternode, fee share, shielded, token pool, asset-lock shielded,
+ * Platform address funding and DashPay write, gives `waited` steps only
+ * today, with the exceptions named above: the `dpns_preorder` step of a DPNS
+ * registration that revealed an earlier preorder, the identity create from
+ * the shielded pool, a wallet drain or a resume of a drain's lock, the
+ * DashPay sends and accepts that took a request over, and the invitation
+ * claim. A later version of the wallet may give any step a reason, so a
+ * host handles `absent` for every step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
@@ -2196,7 +2218,16 @@ export interface WalletWriteStepEvidence {
    *   `token_shield`, `token_direct_purchase_to_pool` and `token_mint_to_pool`
    *   (signed by an identity);
    * - Platform addresses: `address_funding_from_asset_lock` (a funding and its
-   *   resume).
+   *   resume);
+   * - DashPay: `dashpay_contact_request` (a public request or reply, and one a
+   *   send or accept took over), `dashpay_contact_info_create`,
+   *   `dashpay_contact_info_replace`, `dashpay_profile_create`,
+   *   `dashpay_profile_replace`, `identity_create` (an invitation claim);
+   *   paid from the shielded pool: `dashpay_private_contact_request` (a private
+   *   request or reply), `dashpay_key_exchange_contact_request` (a request
+   *   through a key exchange or its accept, with the key exchange where the
+   *   request starts one: one step) and `private_document_create` (a private
+   *   document entry).
    *
    * Find a step by this name, never by its position in `steps`: a write may
    * send more than one transition, and how many can differ between calls (a
@@ -2223,12 +2254,16 @@ export interface WalletWriteStepEvidence {
  *   gave every reason; nothing was read from the network again to fill it
  *   in. An empty `steps` is evidence, not missing evidence: this call holds
  *   no result of a wait. It never says that nothing was sent; the write's
- *   value decides whether to make it again. Today two writes give it: an
- *   erase that submitted nothing (`eraseDocumentWithWaitResult`), and a seed
+ *   value decides whether to make it again. These writes give it today: an
+ *   erase that submitted nothing (`eraseDocumentWithWaitResult`), a seed
  *   pool run that found the pool at its target
- *   (`seedShieldedPoolNotesWithWaitResult`). The seed run is the one write
- *   where empty steps do mean that nothing was sent: every batch it sends
- *   has a step.
+ *   (`seedShieldedPoolNotesWithWaitResult`), a contact info save that
+ *   published nothing (`setContactInfoWithWaitResult`), and a DashPay send
+ *   or accept whose request or reply the wallet tracked already (the public
+ *   and private sends and accepts, the sends through a key exchange and
+ *   their accept). The seed run and the contact info save are the writes
+ *   where empty steps do mean that nothing was sent; a private document
+ *   entry never has empty steps.
  * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
  *   for every successful write, so this is a bug on the Rust side.
  * - `unreadable`: the call succeeded and wrote evidence this version of the
@@ -2236,8 +2271,9 @@ export interface WalletWriteStepEvidence {
  *   read; `reason` says what did not read, for people (its text differs
  *   between the platforms).
  *
- * This shape for missing or unreadable evidence is provisional: an open
- * decision (D-100) may change what a host returns there.
+ * This shape for missing or unreadable evidence is the rule for every wallet
+ * write: the value always comes back, with the evidence or the reason there
+ * is none (decision D-100 = A).
  */
 export type WalletWriteEvidenceResult =
   | { kind: 'available'; steps: WalletWriteStepEvidence[] }

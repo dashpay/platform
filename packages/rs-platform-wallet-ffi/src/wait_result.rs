@@ -41,7 +41,16 @@
 //! - `{"type": "earlier_result_adopted", "tag": 0}`: an earlier call sent the transition; this
 //!   one found its result with a proved read, sent nothing and waited for nothing.
 //! - `{"type": "proved_by_later_read", "tag": 1}`: this call sent the transition and its wait
-//!   returned no verified result; proved reads made afterwards showed that it executed.
+//!   returned no verified result; a proved read made afterwards pins this call's own
+//!   transition: a proved block holds exactly the bytes it sent, with result code 0.
+//! - `{"type": "effect_proved_by_later_read", "tag": 2}`: this call sent the transition and
+//!   its wait returned no verified result; proved reads made afterwards show the state the
+//!   transition writes, and cannot tell this call's transition from another that writes the
+//!   same state (another device with the same seed, or an earlier attempt). The effect is
+//!   proved; which transition caused it is not.
+//!
+//! A write picks between the last two by what its read shows, not by which write it is. A
+//! host that does not know a reason keeps its name and its tag and reads it as another reason.
 //!
 //! A write of several transitions lists them all. A DPNS name registration lists
 //! `dpns_preorder`, then `dpns_domain`, and `dpns_expiring_preorder_delete` before them when a
@@ -60,8 +69,8 @@
 //!
 //! An identity create paid from the shielded pool
 //! (`platform_wallet_manager_shielded_identity_create_from_pool`) whose wait returned no
-//! result carries `proved_by_later_read` on its one step when proved reads then found an
-//! identity at the id the create derives, holding every submitted key. The reads show that
+//! result carries `effect_proved_by_later_read` on its one step when proved reads then found
+//! an identity at the id the create derives, holding every submitted key. The reads show that
 //! such an identity exists; they do not show which transition created it.
 //!
 //! A token pool write (a purchase, a transfer, an unshield, a shield, a mint or a burn of a
@@ -74,10 +83,19 @@
 //! A shield from an asset lock is one `shield_from_asset_lock` step. A wallet drain
 //! (`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`, or a resume of its lock) can
 //! complete with no wait of this call: with `earlier_result_adopted` when Platform proved its
-//! lock consumed before anything was sent, and with `proved_by_later_read` when this call's
-//! submission was refused as spending a lock that is already consumed and a proved read then
-//! showed the lock consumed. That read proves the lock is consumed; it does not say which
-//! submission consumed it.
+//! lock consumed before anything was sent, and with `effect_proved_by_later_read` when this
+//! call's submission was refused as spending a lock that is already consumed and a proved read
+//! then showed the lock consumed. That read proves the lock is consumed; it does not say
+//! which submission consumed it.
+//!
+//! The writes the wallet sends as a pending operation (an identity's credit transfers to an
+//! identity and to Platform addresses, its withdrawal and its shield, a transfer, a withdrawal
+//! and a shield from Platform addresses, a registration paid by an asset lock) name the reason
+//! by what their record keeps of the landing: `proved_by_later_read` where a proved block
+//! holds the write's own transition, and `effect_proved_by_later_read` where only its effect
+//! was recognised in proved state. The two credit transfers, and a transfer and a withdrawal
+//! from Platform addresses, are shown executed by their block alone, so they carry only the
+//! first.
 //!
 //! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
 //! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they
@@ -114,7 +132,8 @@
 //! gives ([`WritePanic`]): [`WRITE_PANIC_GUIDANCE`], or a text of its own where there is more
 //! to say. Those are:
 //!
-//! - a credit transfer to an identity and a credit withdrawal, which are pending operations;
+//! - a credit transfer to an identity or to Platform addresses and a credit withdrawal, which are
+//!   pending operations;
 //! - a top-up of an identity from Platform addresses;
 //! - a registration paid from Platform addresses;
 //! - the submission of an app transition;

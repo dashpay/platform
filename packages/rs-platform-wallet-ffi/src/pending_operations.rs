@@ -21,8 +21,8 @@ use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// What a host should know after a write the wallet keeps as a pending operation panicked (a
-/// credit transfer to an identity, a credit withdrawal): where the record is and that the
-/// wallet goes on looking.
+/// credit transfer to an identity or to Platform addresses, a credit withdrawal): where the
+/// record is and that the wallet goes on looking.
 pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
      broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
      record of it among its pending operations and looks for its outcome itself; until then a \
@@ -47,12 +47,20 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to another identity, which the row
     /// does not name.
     IdentityCreditTransfer = 16,
+    /// A transfer of the credits of the identity
+    /// `PendingOperationFFI::identity_id` to Platform addresses, which the
+    /// row does not name.
+    IdentityCreditTransferToAddresses = 17,
     /// A transfer from Platform addresses of the wallet to other Platform
     /// addresses. The row does not carry which ones: `identity_id` is zeros.
     AddressFundsTransfer = 19,
     /// A withdrawal from Platform addresses of the wallet to Core. The row
     /// carries neither them nor the Core address: `identity_id` is zeros.
     AddressCreditWithdrawal = 20,
+    /// A shield from Platform addresses of the wallet into the shielded pool,
+    /// for this wallet or for someone else. The row carries neither them nor
+    /// whom it pays: `identity_id` is zeros.
+    ShieldFromAddresses = 21,
     /// A shield of the credits of the identity
     /// `PendingOperationFFI::identity_id` into the shielded pool, for this
     /// wallet or for someone else, which the row does not tell.
@@ -104,17 +112,20 @@ pub struct PendingOperationFFI {
     /// The identity of an
     /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
     /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], an
-    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender) or a
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] or an
+    /// [`PendingOperationKindFFI::IdentityCreditTransferToAddresses`] (the
+    /// sender of either) or a
     /// [`PendingOperationKindFFI::ShieldFromIdentity`], zeros otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
     /// `Dispatched` operation one of whose attempts failed and was paid for,
-    /// the height of the block that holds that attempt. 0 otherwise.
+    /// the height that attempt is known to have failed by. 0 otherwise.
     pub height: u64,
     /// The error code of `FailedPaid`, or of the failed attempt of a
-    /// `Dispatched` operation. 0 otherwise, and for a `FailedPaid` that the
-    /// state of the asset lock proves: its code is not known.
+    /// `Dispatched` operation. 0 otherwise, and for a failure that the state
+    /// of the asset lock proves: its code is not known. Of a `Dispatched`
+    /// operation a non-zero `height` then shows that an attempt failed.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.
@@ -159,11 +170,19 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
+            PendingOperationKind::IdentityCreditTransferToAddresses { identity_id } => (
+                PendingOperationKindFFI::IdentityCreditTransferToAddresses,
+                0,
+                identity_id.to_buffer(),
+            ),
             PendingOperationKind::AddressFundsTransfer { .. } => {
                 (PendingOperationKindFFI::AddressFundsTransfer, 0, [0; 32])
             }
             PendingOperationKind::AddressCreditWithdrawal { .. } => {
                 (PendingOperationKindFFI::AddressCreditWithdrawal, 0, [0; 32])
+            }
+            PendingOperationKind::ShieldFromAddresses { .. } => {
+                (PendingOperationKindFFI::ShieldFromAddresses, 0, [0; 32])
             }
             PendingOperationKind::ShieldFromIdentity { identity_id } => (
                 PendingOperationKindFFI::ShieldFromIdentity,
@@ -488,6 +507,10 @@ mod tests {
                 PendingOperationKind::AddressCreditWithdrawal { account_index: 3 },
                 PendingOperationKindFFI::AddressCreditWithdrawal,
             ),
+            (
+                PendingOperationKind::ShieldFromAddresses { account_index: 3 },
+                PendingOperationKindFFI::ShieldFromAddresses,
+            ),
         ] {
             let row = PendingOperationFFI::from(&info(spend, PendingOperationStatus::Dispatched));
 
@@ -559,6 +582,24 @@ mod tests {
 
         assert_eq!(row.status, PendingOperationStatusFFI::Dispatched);
         assert_eq!((row.height, row.error_code), (30, 1_005));
+    }
+
+    #[test]
+    fn should_carry_the_sender_of_a_credit_transfer_to_addresses() {
+        let transfer = PendingOperationKind::IdentityCreditTransferToAddresses {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        assert_eq!(
+            row.kind,
+            PendingOperationKindFFI::IdentityCreditTransferToAddresses
+        );
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]

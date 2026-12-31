@@ -132,11 +132,11 @@ impl PlatformWallet {
     /// - [`AbsentWait::EarlierResultAdopted`]: before anything was priced, proved or sent,
     ///   Platform proved the drain's lock consumed by an earlier attempt. This call sent
     ///   nothing.
-    /// - [`AbsentWait::ProvedByLaterRead`]: this call submitted the transition, a node refused
-    ///   it as spending a lock that is already consumed, and a proved read made afterwards
-    ///   showed the lock consumed. That read proves the lock is consumed. It does not say
-    ///   which submission consumed it, this call's or an earlier attempt's, so it is not
-    ///   proof that the transition this call sent executed.
+    /// - [`AbsentWait::EffectProvedByLaterRead`]: this call submitted the transition, a node
+    ///   refused it as spending a lock that is already consumed, and a proved read made
+    ///   afterwards showed the lock consumed. That read proves the effect, the lock consumed.
+    ///   It does not say which submission consumed it, this call's or an earlier attempt's, so
+    ///   it is not proof that the transition this call sent executed.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(
@@ -1010,15 +1010,15 @@ enum DrainSubmission {
 /// - Nothing submitted: an earlier attempt's transition consumed the lock, and this call took
 ///   that result over ([`AbsentWait::EarlierResultAdopted`]).
 /// - Submitted and refused as consumed: this call sent the transition and its wait returned
-///   no verified result ([`AbsentWait::ProvedByLaterRead`]). The read proves that the lock is
-///   consumed. It does not say which submission consumed it, this call's or an earlier
-///   attempt's.
+///   no verified result ([`AbsentWait::EffectProvedByLaterRead`]). The read proves the effect,
+///   the lock consumed. It does not say which submission consumed it, this call's or an
+///   earlier attempt's.
 fn drain_proved_consumed(submission: DrainSubmission) -> WriteEvidence {
     WriteEvidence::absent(
         WriteStep::ShieldFromAssetLock,
         match submission {
             DrainSubmission::NotMade => AbsentWait::EarlierResultAdopted,
-            DrainSubmission::RefusedAsConsumed => AbsentWait::ProvedByLaterRead,
+            DrainSubmission::RefusedAsConsumed => AbsentWait::EffectProvedByLaterRead,
         },
     )
 }

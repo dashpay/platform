@@ -14,12 +14,15 @@ mod funding;
 mod identity_asset_lock;
 mod identity_credit_spend;
 mod identity_credit_transfer;
+mod identity_credit_transfer_to_addresses;
 mod identity_registration;
 pub(crate) mod identity_withdrawal;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
+#[cfg(feature = "shielded")]
+mod recorded_shield;
 mod recorded_spend;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::adopted_if_read;
@@ -28,6 +31,10 @@ use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
+#[cfg(feature = "shielded")]
+mod shield_from_addresses;
+#[cfg(feature = "shielded")]
+pub use shield_from_addresses::BegunAddressShield;
 #[cfg(feature = "shielded")]
 mod shield_from_identity;
 #[cfg(feature = "shielded")]
@@ -82,8 +89,6 @@ use super::persister::PrivatePaymentRestoreRetry;
 use super::persister::WalletPersister;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
-#[cfg(feature = "shielded")]
-use super::platform_addresses::refuse_fee_above_limit;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
@@ -1510,41 +1515,6 @@ impl PlatformWallet {
             .await;
         Ok(Written {
             value: registered_identity,
-            evidence,
-        })
-    }
-
-    /// Transfer credits from an identity to platform addresses, then reconcile any wallet-owned
-    /// recipient addresses' local balances from the proof-attested `AddressInfos` (recipients
-    /// belonging to third parties are skipped by the seam). Returns the identity's new balance
-    /// with what the wait for the transfer established.
-    pub async fn transfer_credits_to_addresses_with_external_signer<S>(
-        &self,
-        identity_id: &Identifier,
-        recipient_addresses: BTreeMap<PlatformAddress, Credits>,
-        signer: &S,
-        settings: Option<PutSettings>,
-    ) -> WalletResult<Written<Credits>>
-    where
-        S: Signer<IdentityPublicKey> + Send + Sync,
-    {
-        let Written {
-            value: (address_infos, new_balance, proof_height),
-            evidence,
-        } = self
-            .identity()
-            .transfer_credits_to_addresses_with_external_signer(
-                identity_id,
-                recipient_addresses,
-                signer,
-                settings,
-            )
-            .await?;
-        self.platform()
-            .reconcile_address_infos(&address_infos, proof_height, "credit transfer to addresses")
-            .await;
-        Ok(Written {
-            value: new_balance,
             evidence,
         })
     }

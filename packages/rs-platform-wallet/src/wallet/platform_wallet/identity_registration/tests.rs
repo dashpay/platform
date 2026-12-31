@@ -7,6 +7,7 @@ use std::pin::pin;
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
+use dash_sdk::platform::types::identity::PublicKeyHash;
 use dashcore::{InstantLock, Transaction};
 use dpp::address_funds::AddressWitness;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
@@ -14,6 +15,8 @@ use dpp::consensus::state::identity::duplicated_identity_public_key_state_error:
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
@@ -175,6 +178,34 @@ impl Platform {
             .unwrap();
     }
 
+    /// No identity has a key of `slot`.
+    async fn has_no_key_of(&self, slot: u32) {
+        fixtures::answer_for_the_keys(&self.0, &keys_at(slot), None).await;
+    }
+
+    /// `registered` is an identity on Platform. The lookup by a key of `slot` finds it as Platform's
+    /// does: only by a key of a type that belongs to one identity alone.
+    async fn has(&self, registered: &Identity, slot: u32) {
+        for (id, key) in keys_at(slot) {
+            let hash = key.public_key_hash().unwrap();
+            let found = registered.public_keys().values().any(|held| {
+                held.key_type().is_unique_key_type() && held.public_key_hash().unwrap() == hash
+            });
+            let holder = found.then(|| registered.clone());
+            fixtures::answer_for_the_keys(&self.0, &BTreeMap::from([(id, key)]), holder).await;
+        }
+    }
+
+    /// Reads of the identity with `key` fail from here on.
+    async fn stops_answering_for(&self, key: &IdentityPublicKey) {
+        let hash = key.public_key_hash().unwrap();
+        self.0
+            .clone()
+            .mock()
+            .remove_fetch_expectation::<Identity, _>(PublicKeyHash(hash))
+            .await;
+    }
+
     fn knows_core_up_to(&self, height: u32) {
         self.0
             .clone()
@@ -248,6 +279,9 @@ impl Fixture {
             out_point,
             keys: keys_at(SLOT),
         };
+        for slot in [SLOT, SLOT + 1] {
+            fixture.platform.has_no_key_of(slot).await;
+        }
         (fixture, manager)
     }
 
@@ -577,8 +611,12 @@ async fn should_return_the_identity_once_it_is_proved_and_store_it_with_its_used
 
     assert_eq!(registered.value.identity.id(), fixture.identity_id());
     assert_eq!(registered.value.identity_index, SLOT);
-    // The mock answers no result wait: reads made after it proved the registration.
-    assert_eq!(registered.evidence, no_wait(AbsentWait::ProvedByLaterRead));
+    // The mock answers no result wait, and no block is found to hold the registration: the
+    // read that proved it is of its effect, the identity at the lock's id with a signed key.
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EffectProvedByLaterRead)
+    );
     assert_eq!(
         fixture.identity_at_the_slot().await,
         Some(fixture.identity_id())
@@ -805,6 +843,61 @@ async fn should_tell_of_a_registration_that_was_open_when_the_call_began() {
     );
     assert_holds(&told, fixture.out_point);
     assert!(signer.asked().is_empty());
+}
+
+/// The same for a call that would pay with a new lock: the one that executed has settled its own,
+/// so nothing but its record stops a second payment.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_when_a_registration_executed_while_the_call_waited() {
+    let fixture = Fixture::new().await;
+    let earlier = fixture.sent().await;
+    fixture.fund().await;
+    let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+    let locks = fixture.tracked_locks().await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let source = ScriptedReads::left_to_the_handler();
+    let mut call = pin!(wallet.register_identity_with_funding_from(
+        &source,
+        a_new_lock(),
+        SLOT + 1,
+        keys_at(SLOT + 1),
+        &signer,
+        &fixture.core_signer,
+        test_wallet_seed(),
+        None,
+    ));
+
+    let mut storing_the_outcome = fixture.wallet.core().write_info().await.unwrap();
+    timeout(Duration::from_millis(50), call.as_mut())
+        .await
+        .expect_err("waits for the wallet");
+    storing_the_outcome
+        .tracked_asset_locks
+        .get_mut(&fixture.out_point)
+        .unwrap()
+        .status = AssetLockStatus::Consumed;
+    let landed = OperationState::Landed {
+        height: EXECUTED_AT,
+        by: LandedBy::Handler,
+    };
+    fixture
+        .wallet
+        .outbox()
+        .close_applied(earlier.id, landed, DurablyApplied::nothing_to_store())
+        .unwrap();
+    drop(storing_the_outcome);
+    let told = timeout(Duration::from_secs(10), call)
+        .await
+        .expect("no lock is left waiting for its proof")
+        .unwrap_err();
+
+    assert_eq!(told.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(
+        told.dispatched_source(),
+        PlatformWalletError::EarlierOperationExecuted { .. }
+    );
+    assert!(signer.asked().is_empty());
+    assert_eq!(fixture.tracked_locks().await, locks);
 }
 
 /// A registration recorded while this one waited for its lock's proof: nothing is signed, and the
@@ -1318,6 +1411,215 @@ async fn should_take_no_invitation_back_at_a_slot_of_an_identity_or_of_a_registr
 
     let sent = fixture.reclaim_at(SLOT + 2).await.unwrap_err();
     assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+/// Platform registers the keys of a slot once. A new lock paid for at the slot of an identity would
+/// be charged for a refusal, and has no other slot to register at.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_at_the_slot_of_an_identity_of_the_wallet() {
+    let refused_at_the_slot = async |fixture: &Fixture, taken: &str| {
+        fixture.fund().await;
+        let locks = fixture.tracked_locks().await;
+
+        let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{taken}: {refused:?}"
+        );
+        assert_matches!(refused, PlatformWalletError::InvalidParameter(_), "{taken}");
+        assert_eq!(fixture.tracked_locks().await, locks, "{taken}");
+        assert!(fixture.recorded().is_empty(), "{taken}");
+    };
+
+    let held = Fixture::with_an_invitation().await;
+    {
+        let mut info = held.wallet.core().write_info().await.unwrap();
+        let identity = fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new());
+        info.identity_manager
+            .add_identity_unstored(identity, SLOT, held.wallet.wallet_id())
+            .unwrap();
+    }
+    refused_at_the_slot(&held, "held").await;
+
+    // Only the look at the earlier lock takes its identity in, during the call itself.
+    let taken_in = Fixture::new().await;
+    taken_in
+        .platform
+        .executes_registration(taken_in.out_point, taken_in.keys.clone())
+        .await;
+    refused_at_the_slot(&taken_in, "taken in by the call").await;
+    assert_eq!(
+        taken_in.identity_at_the_slot().await,
+        Some(taken_in.identity_id())
+    );
+}
+
+/// The earlier lock may never pay, its rest being too small for one, and a host may register at one
+/// slot only. The user was told that both can pay.
+#[tokio::test(start_paused = true)]
+async fn should_pay_beside_an_unfinished_lock_of_the_same_slot_once_the_user_agreed() {
+    let fixture = Fixture::new().await;
+    fixture.fund().await;
+    let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let register = || {
+        wallet.register_identity_with_funding(
+            a_new_lock(),
+            SLOT,
+            fixture.keys.clone(),
+            &signer,
+            &fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        )
+    };
+    let named = register().await.unwrap_err();
+    assert_matches!(named, PlatformWalletError::UnfinishedAssetLocks { out_points, .. }
+        if out_points == [fixture.out_point]);
+    assert_eq!(fixture.tracked_locks().await, 1);
+
+    wallet
+        .identity()
+        .acknowledge_unfinished_lock(&fixture.out_point)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(60), register())
+        .await
+        .expect_err("it waits for the proof of its lock");
+
+    assert_eq!(fixture.tracked_locks().await, 2);
+}
+
+/// The identity on Platform whose keys are `keys`.
+fn on_platform(keys: Keys) -> Identity {
+    fixtures::identity(Identifier::from([0xB3; 32]), keys)
+}
+
+/// The hash-only key several identities may have, of the key `key`.
+fn hash_only(key: &IdentityPublicKey) -> IdentityPublicKey {
+    let mut hash = key.clone();
+    hash.set_data(BinaryData::new(key.public_key_hash().unwrap().to_vec()));
+    hash.set_key_type(KeyType::ECDSA_HASH160);
+    hash
+}
+
+/// An identity removed from the device, or registered by another device with the same seed: only
+/// Platform knows that a key is registered. Any one of them is enough for it to refuse the
+/// registration and charge the lock.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_when_platform_has_any_one_key_of_the_registration() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+
+    let mut refused_for = Vec::new();
+    for (id, key) in keys_at(SLOT) {
+        if !key.key_type().is_unique_key_type() {
+            continue;
+        }
+        let mut keys = keys_at(SLOT + 1);
+        keys.insert(id, key);
+        let registered = on_platform(keys);
+        fixture.platform.has(&registered, SLOT).await;
+
+        let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+        assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+            if reason.starts_with(&format!(
+                "key {id} of this registration is already registered on Platform, by identity {}",
+                registered.id()
+            )), "key {id}: {refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        refused_for.push(id);
+    }
+    // Not only the MASTER key.
+    assert!(refused_for.len() > 1, "{refused_for:?}");
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
+}
+
+/// The identity has the keys of the slot, its MASTER key as a hash only. Asked about the MASTER key
+/// alone, Platform finds no identity. It finds this one by the other keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_beside_an_identity_whose_master_key_is_of_another_type() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+    let mut keys = keys_at(SLOT);
+    let master = hash_only(&keys[&0]);
+    keys.insert(0, master);
+    let registered = on_platform(keys);
+    fixture.platform.has(&registered, SLOT).await;
+
+    let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+        if reason.contains(&format!("by identity {}:", registered.id())), "{refused:?}");
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
+}
+
+/// Anyone can register the hash of a key they have seen, or a key that signs nothing. Platform
+/// registers the wallet's keys all the same, so neither must keep the wallet from its slot.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_a_lock_when_platform_has_only_keys_that_several_identities_may_have() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+    let mut keys = keys_at(SLOT + 1);
+    keys.insert(0, hash_only(&keys_at(SLOT)[&0]));
+    for (id, key) in keys_at(SLOT) {
+        if !key.key_type().is_unique_key_type() {
+            keys.insert(id, key);
+        }
+    }
+    fixture.platform.has(&on_platform(keys), SLOT).await;
+    let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    timeout(
+        Duration::from_secs(60),
+        wallet.register_identity_with_funding(
+            a_new_lock(),
+            SLOT,
+            keys_at(SLOT),
+            &signer,
+            &fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        ),
+    )
+    .await
+    .expect_err("it waits for the proof of its lock");
+
+    assert_eq!(fixture.tracked_locks().await, locks + 1);
+}
+
+/// Without an answer for each key nothing is paid on a guess.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_while_platform_gives_no_answer_for_a_key() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+
+    for (id, key) in keys_at(SLOT) {
+        fixture.platform.has_no_key_of(SLOT).await;
+        fixture.platform.stops_answering_for(&key).await;
+
+        let not_known = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+        assert_matches!(
+            not_known.dispatched_source(),
+            PlatformWalletError::Sdk(_),
+            "key {id}: {not_known:?}"
+        );
+        assert_eq!(not_known.payment_delivery(), PaymentDelivery::NotSent);
+    }
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
 }
 
 /// Both read the lock before either has a record, and both would be signed for.
@@ -2236,8 +2538,9 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
             result,
             wait: full_wait(()),
         }));
+        // A wait that returned a result is the evidence, whatever showed the landing.
         assert_eq!(
-            proved_by_the_wait(&sdk, waited).await,
+            proved_by_the_wait(&sdk, waited, LandedBy::Handler).await,
             (
                 Some(identity.clone()),
                 WriteEvidence::waited(WriteStep::IdentityCreate, full_wait(()))
@@ -2245,14 +2548,22 @@ async fn should_hand_back_what_the_wait_established_with_no_other_read() {
         );
     }
 
-    for answer in [
-        SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
-        SpendAnswer::Waited(Err(refusal_of_the_wait())),
+    // Without one, the step names what showed the registration executed: a proved block
+    // that holds the registration itself, or only its effect in proved state.
+    for (by, reason) in [
+        (LandedBy::Hash, AbsentWait::ProvedByLaterRead),
+        (LandedBy::Handler, AbsentWait::EffectProvedByLaterRead),
     ] {
-        assert_eq!(
-            proved_by_the_wait(&sdk, answer).await,
-            (None, no_wait(AbsentWait::ProvedByLaterRead))
-        );
+        for answer in [
+            SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
+            SpendAnswer::Waited(Err(refusal_of_the_wait())),
+        ] {
+            assert_eq!(
+                proved_by_the_wait(&sdk, answer, by).await,
+                (None, no_wait(reason)),
+                "{by:?}"
+            );
+        }
     }
 }
 

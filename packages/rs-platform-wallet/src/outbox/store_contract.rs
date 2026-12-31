@@ -28,7 +28,7 @@ use super::kind::{Attribution, OperationKind, Probe};
 use super::policy::MAX_ATTEMPTS;
 use super::record::{
     Attempt, CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
-    OperationState, OperationSummary, PendingOperation,
+    OperationState, OperationSummary, PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::wallet::platform_wallet::WalletId;
@@ -922,6 +922,32 @@ pub fn should_keep_an_operation_open_when_one_of_its_attempts_failed_paid(store:
     );
 }
 
+/// Proved state can show the failure of an attempt before its block is found:
+/// the block gives the code then, and nothing takes it away again.
+pub fn should_let_only_a_known_code_replace_the_unknown_one_of_a_failed_attempt(
+    store: &dyn OutboxStore,
+) {
+    let without_code = |height| OperationState::AttemptFailedPaid {
+        height,
+        code: PAID_FAILURE_CODE_NOT_KNOWN,
+    };
+    let id = dispatched_twice(store);
+
+    store
+        .set_outcome(id, without_code(35))
+        .expect("a paid failure of one attempt");
+    assert!(not_allowed(store.set_outcome(id, without_code(36))));
+    assert_eq!(stored(store, id).state, without_code(35));
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("the code its block gives");
+    assert!(not_allowed(store.set_outcome(id, without_code(35))));
+
+    let record = stored(store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_PAID);
+    assert!(record.is_open());
+}
+
 pub fn should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid(
     store: &dyn OutboxStore,
 ) {
@@ -1058,6 +1084,7 @@ macro_rules! outbox_store_contract_tests {
             should_not_withdraw_a_dispatched_operation_that_took_a_further_attempt,
             should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_it_is_rebroadcast,
             should_keep_an_operation_open_when_one_of_its_attempts_failed_paid,
+            should_let_only_a_known_code_replace_the_unknown_one_of_a_failed_attempt,
             should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid,
             should_take_each_outcome_after_one_attempt_failed_paid,
             should_give_up_on_an_operation_one_of_whose_attempts_failed_paid,

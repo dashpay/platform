@@ -4053,6 +4053,43 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The release of a spend's notes fails its row only when that tells more than the row does. A row
+/// a scan confirmed stays confirmed, also the one an account's first scan derives, which has no
+/// height.
+#[test]
+fn should_not_take_a_confirmed_row_back_when_its_notes_are_released() {
+    use ShieldedActivityStatus::{Confirmed, Failed, Pending, Unknown};
+
+    let id = SubwalletId::new([0x11; 32], 0);
+    let activity_id = [0xAC; 32];
+    for (status, block_height, failed) in [
+        (Pending, None, true),
+        (Unknown, None, true),
+        (Confirmed, None, false),
+        (Confirmed, Some(90), false),
+    ] {
+        let mut store = InMemoryShieldedStore::new();
+        let row = ShieldedActivityEntry {
+            status,
+            block_height,
+            ..fixtures::outgoing(activity_id, ShieldedActivityKind::Unshield, 2_000)
+        };
+        store.save_activity(id, &row).unwrap();
+
+        let told = fail_released_spend_row(&mut store, id, &activity_id);
+
+        let case = format!("{status:?} at {block_height:?}");
+        let expected = if failed { Failed } else { status };
+        let kept = store.get_activity_by_entry_id(id, &activity_id).unwrap();
+        assert_eq!(kept.map(|row| row.status), Some(expected), "{case}");
+        assert_eq!(
+            told.map(|row| row.status),
+            failed.then_some(Failed),
+            "{case}"
+        );
+    }
+}
+
 /// A stranded reservation of an account purged or re-keyed since the snapshot's watch was taken
 /// is not released by that pass: what the store keeps of it may be the old key's. (Its row is
 /// failed and delivered only after the release, through the same `pass_delivery` guard that

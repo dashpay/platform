@@ -162,6 +162,21 @@ fn should_say_why_a_step_has_no_wait_and_write_no_evidence_for_it() {
             "absent": {"type": "proved_by_later_read", "tag": 1},
         }]})
     );
+
+    // The read showed the write's effect and not which transition caused it: a reason of
+    // its own, written with the name and the tag its owner gives it.
+    let effect_read_later = WriteEvidence::absent(
+        WriteStep::IdentityCreditWithdrawal,
+        AbsentWait::EffectProvedByLaterRead,
+    );
+    assert_eq!(
+        write_evidence_to_json(&effect_read_later),
+        json!({"steps": [{
+            "step": "identity_credit_withdrawal",
+            "wait_result": null,
+            "absent": {"type": "effect_proved_by_later_read", "tag": 2},
+        }]})
+    );
 }
 
 #[test]

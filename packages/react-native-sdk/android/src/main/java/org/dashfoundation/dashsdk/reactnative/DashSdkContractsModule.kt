@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.wallet.claimContractFeesWithWaitResult
 import org.dashfoundation.dashsdk.wallet.contractFeeClaimEligibility
 import org.dashfoundation.dashsdk.wallet.contractModerationOffer
 import org.dashfoundation.dashsdk.wallet.createPrivateDocumentEntry
+import org.dashfoundation.dashsdk.wallet.createPrivateDocumentEntryWithWaitResult
 import org.dashfoundation.dashsdk.wallet.deleteContractDocument
 import org.dashfoundation.dashsdk.wallet.deleteContractDocumentWithWaitResult
 import org.dashfoundation.dashsdk.wallet.moderateContractUser
@@ -1552,7 +1553,26 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { createPrivateEntry(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [createPrivateDocumentEntry] with `PlatformWalletManager.createPrivateDocumentEntryWithWaitResult`:
+     * `WalletWriteResult`.
+     */
+    override fun createPrivateDocumentEntryWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { createPrivateEntry(managerId, walletId, args, wantWaitResult = true) }
+
+    /** `createPrivateDocumentEntry`, or its `...WithWaitResult` form. */
+    private suspend fun ModuleCalls.createPrivateEntry(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val walletBytes = walletIdBytes(walletId)
         val given = ContractArgs.of(args, "args")
         val account = given.optCount("account")
@@ -1564,20 +1584,36 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val auth = ContractsArgs.senderAuth(given.string("auth"), "args.auth")
         val properties = given.string("propertiesJson")
         val manager = manager(managerId)
-        val created = if (account == null) {
-            manager.createPrivateDocumentEntry(
+        if (!wantWaitResult) {
+            val created = if (account == null) {
+                manager.createPrivateDocumentEntry(
+                    walletId = walletBytes, contractId = contract, documentTypeName = type, senderIdentityId = sender,
+                    recipientIdentityId = recipient, recipientKeyId = recipientKey, auth = auth,
+                    propertiesJson = properties,
+                )
+            } else {
+                manager.createPrivateDocumentEntry(
+                    walletId = walletBytes, account = account, contractId = contract, documentTypeName = type,
+                    senderIdentityId = sender, recipientIdentityId = recipient, recipientKeyId = recipientKey,
+                    auth = auth, propertiesJson = properties,
+                )
+            }
+            return map(ContractsResults.entryCreated(created))
+        }
+        val written = if (account == null) {
+            manager.createPrivateDocumentEntryWithWaitResult(
                 walletId = walletBytes, contractId = contract, documentTypeName = type, senderIdentityId = sender,
                 recipientIdentityId = recipient, recipientKeyId = recipientKey, auth = auth,
                 propertiesJson = properties,
             )
         } else {
-            manager.createPrivateDocumentEntry(
+            manager.createPrivateDocumentEntryWithWaitResult(
                 walletId = walletBytes, account = account, contractId = contract, documentTypeName = type,
                 senderIdentityId = sender, recipientIdentityId = recipient, recipientKeyId = recipientKey,
                 auth = auth, propertiesJson = properties,
             )
         }
-        map(ContractsResults.entryCreated(created))
+        return map(BatchMarshal.walletWriteResult(ContractsResults.entryCreated(written.value), written.evidence))
     }
 
     // ── GroveDB ────────────────────────────────────────────────────────

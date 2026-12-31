@@ -270,6 +270,45 @@ class BatchMarshalWalletWriteTest {
         "invitationClaimProvedLater" to available(
             StepEvidence(WriteStep.IdentityCreate, StepWait.Absent(AbsentWait.ProvedByLaterRead)),
         ),
+        // A private contact request paid from the shielded pool: the spent note's nullifier was absent at the block before.
+        "privateContactRequestPaid" to available(
+            waitedWithEntries(
+                WriteStep.named("dashpay_private_contact_request"),
+                null,
+                StateEntry(StateKey.CreditPoolNullifier("2d".repeat(32)), EntryState.Absent),
+                height = 48u,
+            ),
+        ),
+        // A request through a key exchange whose wait came back with the affected state only.
+        "keyExchangeRequestPaidWithoutReceipt" to available(
+            StepEvidence(
+                WriteStep.named("dashpay_key_exchange_contact_request"),
+                StepWait.Waited(
+                    WaitEvidence(
+                        guarantee = ProofGuarantee.AffectedState,
+                        executionProved = false,
+                        ownerBalance = null,
+                        metadata = metadata(49u),
+                        receipt = null,
+                        stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(
+                            listOf(StateEntry(StateKey.CreditPoolNullifier("2e".repeat(32)), EntryState.Absent)),
+                            null,
+                            metadata(48u),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        // A private document entry paid from the shielded pool, with two spent notes.
+        "privateDocumentEntryCreated" to available(
+            waitedWithEntries(
+                WriteStep.named("private_document_create"),
+                null,
+                StateEntry(StateKey.CreditPoolNullifier("2f".repeat(32)), EntryState.Absent),
+                StateEntry(StateKey.CreditPoolNullifier("30".repeat(32)), EntryState.Absent),
+                height = 50u,
+            ),
+        ),
         // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),
         // The Kotlin SDK keeps an identity id as the text Rust wrote; this one is not base58.

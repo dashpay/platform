@@ -37,7 +37,7 @@ use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
 use crate::outbox::record::{
-    IntentKey, OperationState, OperationSummary, PAID_FAILURE_CODE_NOT_KNOWN,
+    IntentKey, LandedBy, OperationState, OperationSummary, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::store::OutboxStoreError;
@@ -136,7 +136,10 @@ impl PlatformWallet {
     ///    its slot ([`PlatformWalletError::UnfinishedAssetLocks`]): the earlier registration may
     ///    still execute, and then both pay. Platform is asked about those locks first, and
     ///    `key_seed` is read for each it proves used, to take the identity it registered into the
-    ///    wallet. The locks are looked at once more where the new one is built.
+    ///    wallet. The locks are looked at once more where the new one is built. A new lock is paid
+    ///    only when Platform proves that none of `keys` is registered: one that is refuses the call
+    ///    with [`PlatformWalletError::InvalidParameter`], and one Platform gives no answer for
+    ///    refuses it as well. So does a slot the wallet has an identity at.
     /// 6. For a new lock `key_seed` is read when a key needs the wallet's seed to be known as its
     ///    own (`ML_DSA_65` among them), and only then. A seed that cannot be read, or is another
     ///    wallet's, stops nothing: such a key is stored without a derivation breadcrumb, and signs
@@ -187,8 +190,11 @@ impl PlatformWallet {
     /// The identity comes with what the wait for the identity create established
     /// ([`WriteStep::IdentityCreate`]), or with the reason there is none. An earlier attempt had
     /// registered it, so this call sent nothing ([`AbsentWait::EarlierResultAdopted`]). Or this
-    /// call's wait returned no verified result, and proved reads made afterwards showed that the
-    /// registration executed ([`AbsentWait::ProvedByLaterRead`]).
+    /// call's wait returned no verified result, and proved reads made afterwards showed the
+    /// registration: a proved block that holds this call's own transition
+    /// ([`AbsentWait::ProvedByLaterRead`]), or only its effect, an identity at the lock's id that
+    /// holds a key this call signed ([`AbsentWait::EffectProvedByLaterRead`]). The second does not
+    /// tell this call's registration from another one the same lock paid for.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
         &self,
@@ -532,13 +538,13 @@ impl PlatformWallet {
             // Proved executed. One the wallet's state does not hold yet is executed all the same:
             // its record stays open and stores the identity later.
             Ok(
-                Resolution::Closed(OperationState::Landed { height, .. })
+                Resolution::Closed(OperationState::Landed { height, by })
                 | Resolution::NotApplied {
-                    outcome: OperationState::Landed { height, .. },
+                    outcome: OperationState::Landed { height, by },
                     ..
                 },
             ) => {
-                let (proved, evidence) = proved_by_the_wait(self.sdk(), answer).await;
+                let (proved, evidence) = proved_by_the_wait(self.sdk(), answer, by).await;
                 let value = self
                     .landed_registration(&create, || Ok(signed), height, proved)
                     .await?;
@@ -862,10 +868,20 @@ fn adopted(registered: RegisteredAtSlot) -> Written<RegisteredAtSlot> {
 /// What `answer` tells of a registration this call sent and that is proved executed: the evidence of
 /// it, and the identity it created when the proof of the wait holds the whole of it. No other read
 /// has to succeed for that identity.
-async fn proved_by_the_wait(sdk: &Sdk, answer: SpendAnswer) -> (Option<Identity>, WriteEvidence) {
+///
+/// Where the wait returned no verified result, the evidence names why there is none by what
+/// showed the registration executed, `by`, as its record keeps it
+/// ([`AbsentWait::of_sent_and_landed`]): a proved block that holds the registration itself, or
+/// only its effect, an identity at the lock's id that holds a signed key, which another
+/// registration paid by the same lock would leave as well.
+async fn proved_by_the_wait(
+    sdk: &Sdk,
+    answer: SpendAnswer,
+    by: LandedBy,
+) -> (Option<Identity>, WriteEvidence) {
     let step = WriteStep::IdentityCreate;
     let SpendAnswer::Waited(Ok(WaitedResult { result, wait })) = answer else {
-        let evidence = WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead);
+        let evidence = WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(by));
         return (None, evidence);
     };
     let wait = wait.map(|()| result);

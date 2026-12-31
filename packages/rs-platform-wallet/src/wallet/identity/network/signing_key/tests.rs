@@ -854,19 +854,13 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     let holder_id = holder.id();
     let wallet = wallet_with_identity(holder).await;
     let signer = available(&[]);
-    let identity_wallet = wallet.identity();
     let errors = [
         wallet
             .transfer_identity_credits(&holder_id, &identifier(2), 1, &signer, None)
             .await
             .unwrap_err(),
-        identity_wallet
-            .transfer_credits_to_addresses_with_external_signer(
-                &holder_id,
-                BTreeMap::new(),
-                &signer,
-                None,
-            )
+        wallet
+            .transfer_identity_credits_to_addresses(&holder_id, BTreeMap::new(), &signer, None)
             .await
             .unwrap_err(),
         wallet
@@ -931,8 +925,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .transfer_credits_to_addresses_with_external_signer(
+        .transfer_identity_credits_to_addresses(
             &owner,
             [(PlatformAddress::P2pqkh([8; 32]), 1_000_000)].into(),
             &signer,
@@ -940,7 +933,8 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         )
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer to addresses", error));
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);

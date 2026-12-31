@@ -29,6 +29,10 @@ mod registration_tests;
 #[cfg(test)]
 mod scan_model_tests;
 mod spend;
+#[cfg(feature = "shielded")]
+pub(in crate::wallet) use spend::gates_of;
+#[cfg(feature = "shielded")]
+pub(crate) use spend::SHIELD_FROM_ADDRESSES;
 pub(crate) use spend::{AddressSpend, SignedAddressSpend};
 mod sync;
 mod transfer;
