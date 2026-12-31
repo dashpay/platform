@@ -360,7 +360,9 @@ class IdentityRegistration internal constructor(
 
     /**
      * [resumeWithExistingAssetLock] with the evidence of its waits beside the identity id:
-     * the same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * the same call, refusing, failing and succeeding exactly as it does. Its evidence reads as
+     * [registerWithWalletFundingWithWaitResult]'s: one identity create step, with its wait or one of
+     * the same three reasons. Port of Swift's
      * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
      * (`consumeInvitationVoucher: false`). See [IdentityRegistration] for what a returned
      * result and a thrown error mean.
@@ -457,7 +459,9 @@ class IdentityRegistration internal constructor(
 
     /**
      * [reclaimInvitationAsNewIdentity] with the evidence of its waits beside the identity id:
-     * the same call, refusing, failing and succeeding exactly as it does. Port of Swift's
+     * the same call, refusing, failing and succeeding exactly as it does. Its evidence reads as
+     * [registerWithWalletFundingWithWaitResult]'s: one identity create step, with its wait or one of
+     * the same three reasons. Port of Swift's
      * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
      * (`consumeInvitationVoucher: true`). See [IdentityRegistration] for what a returned
      * result and a thrown error mean.
@@ -580,13 +584,10 @@ class IdentityRegistration internal constructor(
      * instead:
      * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
      * where this call's one submission was refused outright, and
-     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]
+     * [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]
      * where the refusal came after a submission of this call whose result is not known. Either read
-     * shows that such an identity exists, and not which state transition created it. Whether the
-     * second case gets a reason of its own is open
-     * (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads the
-     * reason as the wallet writes it, and a reason this version does not know reads as
-     * [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     * shows that such an identity exists, and not which state transition created it, so the second
+     * case may still be an earlier call's claim. This write gives no other absent reason.
      *
      * A returned result means the claim succeeded. A thrown error is the plain form's, and does not
      * by itself mean that nothing was sent: read its payment class
@@ -1099,8 +1100,18 @@ class IdentityRegistration internal constructor(
 
     /**
      * [registerWithWalletFunding] with the evidence of its waits beside the identity id: the
-     * same call, refusing, failing and succeeding exactly as it does. Port of Swift's
-     * `ManagedPlatformWallet.registerIdentityWithFundingWithWaitResult`. See
+     * same call, refusing, failing and succeeding exactly as it does.
+     *
+     * The identity comes with what the wait for the identity create established
+     * ([WriteStep.IdentityCreate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreate]), or with the reason there is none:
+     * - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]: an earlier attempt had registered it, so this call sent nothing;
+     * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: this call's wait returned no verified result, and a proved block made afterwards
+     *   holds this call's own registration, with result code 0;
+     * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: this call's wait returned no verified result, and proved reads found only its
+     *   effect, an identity at the lock's id that holds a key this call signed, which another
+     *   registration the same lock paid for would leave as well.
+     *
+     * Port of Swift's `ManagedPlatformWallet.registerIdentityWithFundingWithWaitResult`. See
      * [IdentityRegistration] for what a returned result and a thrown error mean.
      */
     suspend fun registerWithWalletFundingWithWaitResult(

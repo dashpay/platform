@@ -3018,8 +3018,14 @@ class PlatformWalletManager(
     /**
      * [shieldedShieldFromIdentity] with the evidence of its wait: the same call, refusing, failing and succeeding
      * exactly as it does. Its one step, [WriteStep.ShieldFromIdentity][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromIdentity],
-     * holds what the wait established. The value is the balance [shieldedShieldFromIdentity] returns, not a receipt for this debit. The evidence form of Swift's
-     * `PlatformWalletManager.shieldedShieldFromIdentity`.
+     * holds what the wait established, or, when the wait returned no verified result, names what the
+     * proved reads made afterwards showed:
+     * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: a proved block holds this call's own shield, with result code 0;
+     * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: only its effect was read, the nonce it signed used and the pool recording the
+     *   nullifiers of its bundle as spent.
+     *
+     * The value is the balance [shieldedShieldFromIdentity] returns, not a receipt for this debit.
+     * The evidence form of Swift's `PlatformWalletManager.shieldedShieldFromIdentity`.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class
@@ -3230,14 +3236,10 @@ class PlatformWalletManager(
      * It holds what the create's wait established, or, when that wait returned no result and
      * proved reads then found an identity at the id the create derives that holds every
      * submitted key, it is absent with
-     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead].
+     * [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead], the only absent reason this write gives.
      * Those reads show that such an identity exists. They do not show which transition created
      * it: the id commits to the spent notes, so another device with the same seed that spends the
-     * same notes for the same keys makes the same identity. Whether this case gets a reason of its
-     * own, weaker than [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead],
-     * is open (https://github.com/dashpay/platform/issues/8218); until it is answered this form
-     * reads the reason as the wallet writes it, and a reason this version does not know reads as
-     * [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     * same notes for the same keys makes the same identity.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class
@@ -3300,14 +3302,11 @@ class PlatformWalletManager(
      *  - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]:
      *    before anything was priced, proved or sent, Platform proved the drain's lock consumed by
      *    an earlier attempt. This call sent nothing.
-     *  - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+     *  - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]:
      *    this call submitted the transition, a node refused it as spending a lock that is already
      *    consumed, and a proved read made afterwards showed the lock consumed. That read proves
      *    the lock is consumed. It does not say which submission consumed it, this call's or an
-     *    earlier attempt's. Whether this case gets a reason of its own is open
-     *    (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads
-     *    the reason as the wallet writes it, and a reason this version does not know reads as
-     *    [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+     *    earlier attempt's.
      *
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class

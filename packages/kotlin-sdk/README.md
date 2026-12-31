@@ -296,19 +296,43 @@ masternode and fee share writes holds what its wait established. The DPNS
 marketplace and the proposal writes are document writes and name their steps as
 those do, the six moderation writes all name `contract_user_moderation`, and a
 masternode withdrawal names `identity_credit_withdrawal`. A Platform address
-funding, its resume and a refund name `address_funding_from_asset_lock`, and an
-address withdrawal `address_credit_withdrawal`; they give no absent reason
-either. Each shielded write is one step: `shield`, `shield_from_identity`,
+funding, its resume and a refund name `address_funding_from_asset_lock`, and
+give no absent reason either; an address withdrawal names
+`address_credit_withdrawal` and can give `ProvedByLaterRead` (below). Each
+shielded write is one step: `shield`, `shield_from_identity`,
 `shielded_transfer` (a tip too), `unshield`, `shielded_withdrawal`,
 `identity_top_up_from_shielded_pool` or `identity_create_from_shielded_pool`.
-The identity create's step is absent with `ProvedByLaterRead` when its wait
-returned nothing and proved reads then found an identity at the id it derives
-holding every submitted key. Those reads show that such an identity exists, not
-which transition created it: another device with the same seed spending the same
-notes for the same keys makes the same identity. Whether that case gets a
-weaker reason of its own is open
-([#8218](https://github.com/dashpay/platform/issues/8218)); a reason this
-version does not know reads as `AbsentWait.Other`.
+The identity create's step is absent with `EffectProvedByLaterRead` when its
+wait returned nothing and proved reads then found an identity at the id it
+derives holding every submitted key. Those reads show that such an identity
+exists, not which transition created it: another device with the same seed
+spending the same notes for the same keys makes the same identity.
+
+Two reasons say that this call sent the transition and its wait returned no
+verified result, and differ in what the later read shows. With
+`ProvedByLaterRead` a proved block made afterwards holds exactly the bytes this
+call sent, with result code 0: it executed, and no other transition can be
+meant. With `EffectProvedByLaterRead` proved reads show the state the
+transition writes, and cannot tell this call's transition from another that
+writes the same state (another device with the same seed, or an earlier
+attempt). A write picks between them by how its success was proved. The forms
+that can return either one:
+
+| Form | Later-read reasons | What the effect read shows |
+|---|---|---|
+| `IdentityCredits.transferWithWaitResult` | `ProvedByLaterRead` only | |
+| `withdrawWithP2pqkhWithWaitResult` (Platform addresses) | `ProvedByLaterRead` only | |
+| `IdentityCredits.withdrawWithWaitResult` | both | the nonce used and the withdrawal document stored |
+| `shieldedShieldFromIdentityWithWaitResult` | both | the nonce used and the bundle's nullifiers spent |
+| `shieldedShieldWithP2pqkhWithWaitResult` | both | the nonces used and every nullifier of the bundle spent |
+| `registerWithWalletFundingWithWaitResult`, `resumeWithExistingAssetLockWithWaitResult`, `reclaimInvitationAsNewIdentityWithWaitResult` | both | an identity at the lock's id holding a key this call signed |
+| `shieldedIdentityCreateFromPoolWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the derived id holding every submitted key |
+| `shieldedFundFromWalletDrainWithWaitResult`, and `shieldedResumeFundFromAssetLockWithWaitResult` for a drain's lock | `EffectProvedByLaterRead` only | the lock consumed |
+| `claimInvitationWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the invitation's id with the submitted keys |
+
+No other form returns a later-read reason. A reason this version does not know
+reads as `AbsentWait.Other`, with its tag and object kept; since a later version
+can add a named reason, match `AbsentWait` with an `else` branch.
 
 A write of a token's shielded pool is one step, named for its transition:
 `token_purchase_from_shielded_pool`, `token_shielded_transfer_with_shielded_fee`
@@ -333,12 +357,11 @@ hands out no evidence, also when earlier batches succeeded. A drain, or a
 resume of a drain's lock, can complete with no wait of this call:
 `EarlierResultAdopted` when, before anything was priced, proved or sent,
 Platform proved the drain's lock consumed by an earlier attempt (this call sent
-nothing), and `ProvedByLaterRead` when this call submitted the transition, a
-node refused it as spending a lock that is already consumed, and a proved read
+nothing), and `EffectProvedByLaterRead` when this call submitted the transition,
+a node refused it as spending a lock that is already consumed, and a proved read
 made afterwards showed the lock consumed. That read proves the lock is consumed;
 it does not say which submission consumed it, this call's or an earlier
-attempt's. It is under the same open question
-([#8218](https://github.com/dashpay/platform/issues/8218)).
+attempt's.
 
 A DashPay contact request, sent by id or from a contact code, is one
 `dashpay_contact_request` step, and so is the reply an accept sends. A request
@@ -363,11 +386,10 @@ submission of this call created the identity. Where the wallet adopted a claim
 that had landed already (Platform refused this one because the voucher is spent,
 and a proved read found, at the invitation's id, an identity with exactly the
 keys submitted), the step is absent: `EarlierResultAdopted` where this call's one
-submission was refused outright, `ProvedByLaterRead` where the refusal came after
-a submission of this call whose result is not known. Either read shows that such
-an identity exists, not which transition created it, so in the second case it
-may still be an earlier call's. That case is under the same open question
-([#8218](https://github.com/dashpay/platform/issues/8218)).
+submission was refused outright, `EffectProvedByLaterRead` where the refusal
+came after a submission of this call whose result is not known. Either read
+shows that such an identity exists, not which transition created it, so in the
+second case it may still be an earlier call's.
 
 A DashPay write paid from the shielded pool is one state transition, a private
 document create that appends what the write sends: `dashpay_private_contact_request`
@@ -384,8 +406,8 @@ evidence has no steps. An accept through a key exchange that adopts a request
 sent before reads the same way, and a request through a key exchange the wallet
 had sent has no steps. Those empty steps say that this call holds no result of a
 wait, never that nothing was sent. A private document entry that returns always
-paid and waited, so its steps are never empty. None of these writes reports
-`ProvedByLaterRead`.
+paid and waited, so its steps are never empty. None of these writes reports a
+later-read reason.
 
 Where this call paid, which its evidence shows as a step under the write's own
 name holding a wait, the wait proves the notes the payment spent; that alone
@@ -444,9 +466,13 @@ never by funding again. A wallet drain throws none of these: its outcome
 carries the error, and its status and recovery are read by its operation id.
 The DashPay sends, the accept, the contact info write and the invitation claim
 report a panic as `TransactionBroadcastUnconfirmed` (`MAYBE_SENT`, not
-retryable): sync the contact requests, read the contact's details again, or read
-the invitation's claim status (the identity it names is there once a claim went
-through) before writing again. The profile write reports one as
+retryable): sync the contact requests, or read the invitation's claim status
+(the identity it names is there once a claim went through), before writing
+again. For contact info, run a DashPay sync and read the contact before deciding
+to save again, and do not take matching details alone as proof that the
+document was published: the wallet stores the edit locally before it sends and
+keeps it when the send fails, and a sync applies only documents it could fetch
+and decrypt. The profile write reports one as
 `WalletOperation` (`MAYBE_SENT`, not retryable): sync profiles before writing it
 again. The DashPay writes paid from the shielded pool report a panic as
 `ShieldedSpendUnconfirmed` (`MAYBE_SENT`, not retryable), the error they give a
