@@ -229,61 +229,9 @@ func kickDashPaySync(_ walletManager: PlatformWalletManager) {
     Task { _ = try? await walletManager.dashPaySyncNow() }
 }
 
-/// The wallet's two holds on `identityId`'s pairs with `contactIds`, one
-/// read of each per contact: held for a private request, as a send decides
-/// it (`ManagedPlatformWallet.privatePairHeld`: a private request in flight,
-/// paid and not yet read back, or kept by the shielded store's journal), with
-/// whether it is one through a key exchange
-/// (`ManagedIdentity.isKeyExchangeRequestPending`), and
-/// held for a public request whose broadcast may have been delivered
-/// (`ManagedPlatformWallet.publicContactRequestUnconfirmed`), which a DashPay
-/// sync settles. While either holds a pair, Rust refuses another send or
-/// reply to it, so the views offer neither. Empty when the wallet does not
-/// manage the identity, as it then holds nothing for it. Nil when the wallet
-/// could not be read (no loaded wallet, or a read failed), which the views
-/// keep apart from "nothing held" (`PrivateRepliesPendingSnapshot`).
-@MainActor
-func contactRequestHolds(
-    wallet: ManagedPlatformWallet?,
-    identityId: Data,
-    contactIds: [Data]
-) -> ContactRequestHolds? {
-    guard !contactIds.isEmpty else { return ContactRequestHolds() }
-    guard let wallet else { return nil }
-    return contactRequestHolds(
-        contactIds: contactIds,
-        privatePairHeld: { try wallet.privatePairHeld(senderId: identityId, recipientId: $0) },
-        keyExchangePending: {
-            // A new snapshot of the identity for each read
-            try wallet.managedIdentity(identityId: identityId)
-                .isKeyExchangeRequestPending(contactId: $0)
-        },
-        publicUnconfirmed: {
-            try wallet.publicContactRequestUnconfirmed(senderId: identityId, recipientId: $0)
-        }
-    )
-}
-
-/// The holds on `contactId` as the wallet has them at this moment. For what is
-/// decided once a send ended: the screen that started it may be gone, and with
-/// it the holds it last read.
-@MainActor
-func contactHoldsNow(
-    wallet: ManagedPlatformWallet?,
-    identityId: Data,
-    contactId: Data
-) -> PrivateRepliesPendingSnapshot {
-    var holds = PrivateRepliesPendingSnapshot()
-    holds.record(
-        contactRequestHolds(wallet: wallet, identityId: identityId, contactIds: [contactId]),
-        for: [contactId])
-    return holds
-}
-
 /// The wallet's readiness for `identityId`'s contact requests and, when it
 /// flags a failed restoration, why it failed; a nil readiness when it could
-/// not be read (`PrivateRepliesPendingSnapshot.recordReadiness` keeps the
-/// last one then).
+/// not be read.
 @MainActor
 func privateContactReadiness(
     wallet: ManagedPlatformWallet?,
@@ -305,6 +253,7 @@ func privateContactReadiness(
 /// other failure, or requests read but not saved, is reported.
 @MainActor
 func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
+    defer { ContactRequestActivity.shared.noteSync() }
     do {
         let result = try await wallet.syncPrivateContactRequests()
         return PrivateContactRefreshNotice.notice(
@@ -316,13 +265,21 @@ func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> Contac
     }
 }
 
+/// The read of the requests through key exchanges, with this device's Keychain. Every
+/// screen asks the wallet again once it ended, whoever asked for it.
+@MainActor
+func readKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async throws -> KeyExchangeContactRequestsResult {
+    defer { ContactRequestActivity.shared.noteSync() }
+    return try await wallet.syncKeyExchangeContactRequests(secretStore: KeyExchangeSecretStore())
+}
+
 /// Read the contact requests written through a key exchange (protocol version
 /// 16) for `wallet`, which tracks what it finds, so the lists show it from
 /// their stored rows. Returns why some may be missing, or nil.
 @MainActor
 func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> ContactRequestReadIssue? {
     do {
-        let result = try await wallet.syncKeyExchangeContactRequests(secretStore: KeyExchangeSecretStore())
+        let result = try await readKeyExchangeContactRequests(wallet)
         return KeyExchangeContactRefreshNotice.notice(
             of: result.disposition,
             secureStoreLocked: result.wrappingKeyUnavailable,
@@ -331,28 +288,6 @@ func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> Co
     } catch {
         return ContactRequestReadIssue(error)
     }
-}
-
-/// Read both private stores, the older one and the one of requests through a
-/// key exchange, as another sync ends a pending request of each. Returns why
-/// some may be missing.
-@MainActor
-func privateContactRequestIssues(_ wallet: ManagedPlatformWallet) async -> [ContactRequestReadIssue] {
-    [
-        await syncPrivateContactRequests(wallet),
-        await syncKeyExchangeContactRequests(wallet),
-    ].compactMap { $0 }
-}
-
-/// The same for a screen that has no list of them: what it should tell the
-/// user, or nil.
-@MainActor
-func syncAllPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
-    var texts: [String] = []
-    for issue in await privateContactRequestIssues(wallet) where !texts.contains(issue.text) {
-        texts.append(issue.text)
-    }
-    return texts.isEmpty ? nil : texts.joined(separator: "\n")
 }
 
 // MARK: - Row model + view
