@@ -5,6 +5,7 @@ use crate::document::{Document, DocumentV0Getters};
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityPublicKey;
@@ -476,12 +477,6 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV1 {
     ) -> Result<(), ProtocolError> {
         self.transitions = transitions;
         Ok(())
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        self.transitions
-            .iter_mut()
-            .for_each(|transition| transition.set_identity_contract_nonce(identity_contract_nonce));
     }
 
     fn all_conflicting_index_collateral_voting_funds(

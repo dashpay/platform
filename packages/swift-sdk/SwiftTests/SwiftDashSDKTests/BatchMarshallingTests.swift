@@ -422,19 +422,28 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(list, try BatchJSONValue(json: BatchItem.wireJSON(items)).arrayElements)
         XCTAssertEqual(list.map { $0.objectFields?["kind"] }, ["token_transfer", "token_mint", "document_delete"])
 
-        // From the floor up to the reserve the node refuses the signed batch:
-        // the same typed error, with the batch that may still execute.
+        // CheckTx reports the first item whose running reserve exceeds the balance.
         calls.removeAll()
         let byNode = Self.envelope(
-            error: #"{"type": "insufficient_balance", "tag": 0, "required": 24000000, "found": 23000000}"#,
+            error: """
+            {"type": "refused", "tag": 1, "consensus_code": 40210, "consensus_kind": "state",
+             "consensus_detail": null, "message": "insufficient balance", "item_index": 1,
+             "required": 24000000, "found": 23000000, "receipt": null, "proved_included_paid": false}
+            """,
             intent: Self.intentJSON(state: Self.unresolved))
         XCTAssertThrowsError(try BatchExecution.run(items, shape: .outcome) { itemsJSON in
             calls.append(itemsJSON)
             return BatchNativeOutput(succeeded: false, resultJSON: nil, errorMessage: "refused", errorJSON: byNode)
         }) { error in
-            guard case .insufficientBalance(24_000_000, 23_000_000, let intent?) = error as? BatchError else {
-                return XCTFail("expected the node's insufficient balance with its intent, got \(error)")
+            guard case .refused(let refusal, let intent?) = error as? BatchError else {
+                return XCTFail("expected an indexed refusal with its intent, got \(error)")
             }
+            XCTAssertNil(refusal.receipt)
+            XCTAssertFalse(refusal.provedIncludedPaid)
+            XCTAssertEqual(refusal.hint.consensusCode, 40210)
+            XCTAssertEqual(refusal.hint.itemIndex, 1)
+            XCTAssertEqual(refusal.hint.required, 24_000_000)
+            XCTAssertEqual(refusal.hint.found, 23_000_000)
             XCTAssertEqual(intent.state, .unresolved)
             XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
         }

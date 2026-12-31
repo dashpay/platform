@@ -397,6 +397,26 @@ class BatchTest {
     }
 
     @Test
+    fun should_keep_the_index_and_amounts_of_an_admission_shortfall() {
+        val text = """
+            {"error":{"type":"refused","tag":1,"consensus_code":40210,"consensus_kind":"state",
+                      "consensus_detail":null,"message":"insufficient balance","item_index":1,
+                      "required":24000000,"found":23000000,"receipt":null,"proved_included_paid":false},
+             "intent":$pending}
+        """
+        val error = BatchJson.failure(text, "refused") as BatchError.Refused
+        assertEquals(BatchIntent.State.Unresolved, error.intent?.state)
+        assertNull(error.refusal.receipt)
+        assertFalse(error.refusal.provedIncludedPaid)
+        with(error.refusal.hints) {
+            assertEquals(40210u, consensusCode)
+            assertEquals(1u, itemIndex)
+            assertEquals(24_000_000uL, required)
+            assertEquals(23_000_000uL, found)
+        }
+    }
+
+    @Test
     fun should_read_a_refusal_with_consensus_detail() {
         val actor = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
         fun detail(reason: String) = """
@@ -415,6 +435,8 @@ class BatchTest {
                 assertEquals("state", it.consensusKind)
                 assertEquals("node hint", it.message)
                 assertEquals(3u, it.itemIndex)
+                assertNull(it.required)
+                assertNull(it.found)
             }
         }
         for ((name, reason) in listOf(

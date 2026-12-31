@@ -15,6 +15,7 @@ use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
 use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
+use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::document::{Document, DocumentV0};
@@ -870,6 +871,21 @@ fn should_forward_consensus_detail_in_both_batch_error_forms() {
         }
         assert_eq!(code, expected_code);
     }
+}
+
+#[test]
+fn should_write_indexed_shortfall_amounts_beside_the_refusal() {
+    let error = BatchError::Refused(Box::new(BatchRefusal {
+        error: IdentityInsufficientBalanceError::new(OWNER.into(), 60, 100).into(),
+        item_index: Some(1),
+        receipt: None,
+        state_around_block: None,
+    }));
+    let json = batch_error_to_json(&error).unwrap();
+    assert_eq!(json["type"], "refused");
+    assert_eq!(json["item_index"], 1);
+    assert_eq!(json["required"], 100);
+    assert_eq!(json["found"], 60);
 }
 
 #[test]

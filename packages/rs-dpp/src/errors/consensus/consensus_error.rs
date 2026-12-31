@@ -58,6 +58,22 @@ pub enum ConsensusError {
     TestConsensusError(TestConsensusError),
 }
 
+impl ConsensusError {
+    /// Zero-based wire index of the offending batch item, if the error identifies one.
+    pub fn batch_item_index(&self) -> Option<u16> {
+        let Self::BasicError(error) = self else {
+            return None;
+        };
+        match error {
+            BasicError::NonIncreasingBatchNonceError(e) => Some(e.item_index()),
+            BasicError::MultipleBatchShieldedBundlesError(e) => Some(e.item_index()),
+            BasicError::BatchDocumentEraseError(e) => Some(e.item_index()),
+            BasicError::BatchMintMissingRecipientError(e) => Some(e.item_index()),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 impl From<TestConsensusError> for ConsensusError {
     fn from(error: TestConsensusError) -> Self {

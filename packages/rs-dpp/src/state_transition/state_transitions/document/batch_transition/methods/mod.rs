@@ -24,6 +24,7 @@ use crate::group::GroupStateTransitionInfoStatus;
 use crate::identity::signer::Signer;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::IdentityPublicKey;
+#[cfg(feature = "state-transition-signing")]
 use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::UserFeeIncrease;
@@ -324,13 +325,6 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         match self {
             BatchTransition::V0(v0) => v0.set_transitions(transitions),
             BatchTransition::V1(v1) => v1.set_transitions(transitions),
-        }
-    }
-
-    fn set_identity_contract_nonce(&mut self, identity_contract_nonce: IdentityNonce) {
-        match self {
-            BatchTransition::V0(v0) => v0.set_identity_contract_nonce(identity_contract_nonce),
-            BatchTransition::V1(v1) => v1.set_identity_contract_nonce(identity_contract_nonce),
         }
     }
 
