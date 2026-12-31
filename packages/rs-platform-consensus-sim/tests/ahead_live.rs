@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use platform_consensus_sim::cluster::ahead_live::{AheadNetwork, Settings};
 use sha2::{Digest, Sha256};
 
+/// How long the slowest node may complete no block.
 const PATIENCE: Duration = Duration::from_secs(120);
 
 async fn network(quorums: &[u64]) -> AheadNetwork {
@@ -125,7 +126,9 @@ async fn should_let_a_node_vote_on_orders_whose_signer_answers_late() {
     network.stop(3, false).await.expect("it stops");
     network.mute(3, true);
     network.start(3, 1).await.expect("the node starts");
-    let height = network.height(0) + 90;
+    // The others keep the orders of 64 completed heights, so by then they have forgotten the next one
+    // that it needs. Its signer has to answer within two minutes.
+    let height = network.height(0) + 70;
     network.reach(height, PATIENCE).await.expect("blocks");
     network.mute(3, false);
     network.reach(height + 8, PATIENCE).await.expect("blocks");

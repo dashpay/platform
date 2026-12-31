@@ -29,6 +29,9 @@ use super::platform::{params, Core, Platform, Rules, State, VERSION};
 use crate::mutate::Random;
 use crate::world::{genesis_params, World};
 
+/// How many times its patience a network may take that goes on, but slowly.
+const LONGEST_WAITS: u32 = 5;
+
 /// What a network is like.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -444,8 +447,11 @@ impl AheadNetwork {
     }
 
     /// Waits until the running nodes that do not stand still completed a height. Gives how long that took.
+    /// Gives up when the slowest of them completes nothing for as long as `patience`, or when it
+    /// all takes [`LONGEST_WAITS`] times that.
     pub async fn reach(&mut self, height: i64, patience: Duration) -> Result<Duration, String> {
         let start = Instant::now();
+        let mut last = (None, start);
         loop {
             let mut heights = BTreeMap::new();
             for (index, member) in self.members.iter_mut().enumerate() {
@@ -462,8 +468,15 @@ impl AheadNetwork {
             if heights.values().all(|reached| *reached >= height) {
                 return Ok(start.elapsed());
             }
-            if start.elapsed() > patience {
-                return Err(format!("the nodes only got to {heights:?}, not {height}"));
+            let slowest = heights.values().min().copied();
+            if slowest > last.0 {
+                last = (slowest, Instant::now());
+            }
+            let pause = last.1.elapsed();
+            if pause > patience || start.elapsed() > patience * LONGEST_WAITS {
+                return Err(format!(
+                    "the nodes only got to {heights:?}, not {height}, and to no new height for {pause:?}"
+                ));
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
