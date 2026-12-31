@@ -185,8 +185,8 @@ The contracts are on the types they bind. These rules span more than one type:
   into the pool (from Platform addresses, an identity or a Core asset lock)
   that pays the address the open transfer pays. Both fail with
   `ShieldedTransferUnresolved`, before anything is selected, built or sent. A
-  payment to an address of the wallet itself, and a resume of an asset lock
-  whose own row names the recipient, go through. A saved spend that does not
+  payment into the pool for an address of the wallet itself, and a resume of an
+  asset lock whose own row names the recipient, go through. A saved spend that does not
   read back holds the wallet as a transfer that pays anyone. The hold is read
   from the saved records and has no state of its own, so a restart restores it;
   a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no

@@ -6550,8 +6550,9 @@ fn catch_hold_panic(
 /// `ErrorShieldedTransferUnresolved` (133). It refuses a shield to a recipient
 /// or a fund-from-asset-lock with the same code only when it pays the
 /// `recipient` of a listed transfer, or when a listed transfer has no
-/// recipient, or when `out_unreadable` is true. A payment to an address of the
-/// wallet itself is never refused.
+/// recipient, or when `out_unreadable` is true. Such a payment into the pool
+/// is never refused when it pays an address of the wallet itself; a shielded
+/// transfer to one is.
 ///
 /// `out_unreadable` is true when a saved shielded spend of the wallet does not
 /// read back, so what it pays is not known.

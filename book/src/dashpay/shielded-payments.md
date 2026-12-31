@@ -126,7 +126,8 @@ record of its own.
 - **What is refused.** Another shielded transfer from the wallet, whoever it pays, and a payment
   into the pool (from Platform addresses, an identity or a Core asset lock) for the address the
   open transfer pays. Both fail with `shieldedTransferUnresolved` (code 133) and send nothing. A
-  payment to an address of the wallet itself goes through.
+  payment into the pool for an address of the wallet itself goes through; a shielded transfer to
+  one does not.
 - **How to show it.** Read the hold (`shielded_transfer_hold` in Rust,
   `platform_wallet_manager_shielded_transfer_hold` in C, `shieldedTransferHold` in Kotlin). It
   lists each open transfer with its recipient, amount, start time and history id. Read it again
