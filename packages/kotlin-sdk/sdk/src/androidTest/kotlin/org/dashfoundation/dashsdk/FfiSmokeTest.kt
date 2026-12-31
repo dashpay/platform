@@ -789,17 +789,38 @@ class FfiSmokeTest {
             DashpayNative.syncPrivateContactRequests(0L, 0L, 1)
         }
         if (Sdk.hasShielded()) {
-            assertThrows(DashSDKException::class.java) {
-                DashpayNative.sendPrivateContactRequest(
-                    0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
-                    0, false, null, null, 0L,
-                )
+            for (slot in listOf(null, arrayOfNulls<String>(1))) {
+                assertThrows(DashSDKException::class.java) {
+                    DashpayNative.sendPrivateContactRequestV2(
+                        0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
+                        0, false, null, null, 0L, slot,
+                    )
+                }
+                assertThrows(DashSDKException::class.java) {
+                    DashpayNative.acceptPrivateContactRequestV2(
+                        0L, ByteArray(32), 0L, 0, 0L, false, 0L, slot,
+                    )
+                }
             }
-            assertThrows(DashSDKException::class.java) {
-                DashpayNative.acceptPrivateContactRequest(
-                    0L, ByteArray(32), 0L, 0, 0L, false, 0L,
-                )
-            }
+            // An evidence slot that is not one element is refused first, with code 1.
+            val badSlot = arrayOfNulls<String>(2)
+            assertEquals(
+                1,
+                assertThrows(DashSDKException::class.java) {
+                    DashpayNative.sendPrivateContactRequestV2(
+                        0L, ByteArray(32), 0L, 0, ByteArray(32), ByteArray(32),
+                        0, false, null, null, 0L, badSlot,
+                    )
+                }.code,
+            )
+            assertEquals(
+                1,
+                assertThrows(DashSDKException::class.java) {
+                    DashpayNative.acceptPrivateContactRequestV2(
+                        0L, ByteArray(32), 0L, 0, 0L, false, 0L, badSlot,
+                    )
+                }.code,
+            )
         }
         // An unknown wallet handle is NotFound.
         assertThrows(DashSDKException::class.java) {
@@ -1163,11 +1184,13 @@ class FfiSmokeTest {
             recipient: ByteArray = id,
             intent: Int = 0,
             label: String? = null,
+            slot: Array<String?>? = null,
         ) = failure {
-            KeyExchangesNative.sendContactRequest(
-                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, intent, label,
+            KeyExchangesNative.sendContactRequestV2(
+                unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, intent, label, slot,
             )
         }
+        assertEquals(1, send(slot = arrayOfNulls(2)).code)
         assertEquals(1, send(walletId = shortId).code)
         assertEquals(1, send(account = -1).code)
         assertEquals(1, send(sender = shortId).code)
@@ -1192,11 +1215,14 @@ class FfiSmokeTest {
             account: Int = 0,
             sender: ByteArray = id,
             recipient: ByteArray = id,
+            slot: Array<String?>? = null,
         ) = failure {
-            KeyExchangesNative.sendContactRequestFromCode(
+            KeyExchangesNative.sendContactRequestFromCodeV2(
                 unknown, walletId, resolverHandle, storeHandle, account, sender, recipient, "dash:?du=bob&dapk=x",
+                slot,
             )
         }
+        assertEquals(1, sendFromCode(slot = arrayOfNulls(2)).code)
         assertEquals(1, sendFromCode(walletId = shortId).code)
         assertEquals(1, sendFromCode(account = -1).code)
         assertEquals(1, sendFromCode(sender = shortId).code)
@@ -1215,11 +1241,13 @@ class FfiSmokeTest {
             resolverHandle: Long = resolver,
             storeHandle: Long = store,
             account: Int = 0,
+            slot: Array<String?>? = null,
         ) = failure {
-            KeyExchangesNative.acceptContactRequest(
-                unknown, walletId, resolverHandle, storeHandle, account, unknown,
+            KeyExchangesNative.acceptContactRequestV2(
+                unknown, walletId, resolverHandle, storeHandle, account, unknown, slot,
             )
         }
+        assertEquals(1, accept(slot = arrayOfNulls(2)).code)
         assertEquals(1, accept(walletId = shortId).code)
         assertEquals(1, accept(account = -1).code)
         assertEquals(1000 + 3, accept(resolverHandle = 0L).code)
