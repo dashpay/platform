@@ -130,13 +130,13 @@ pub use wallet::identity::network::{
     PrivateContactRequestV2SyncReport,
 };
 #[cfg(feature = "shielded")]
-pub use wallet::identity::network::{
-    KeyExchangeRequestIntent, KeyExchangeRequestOutcome, LatestContactRequest,
-    LatestContactRequests, RotationReadiness,
-};
+pub use wallet::identity::network::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 pub use wallet::identity::network::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
     KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
+pub use wallet::identity::network::{
+    LatestContactRequest, LatestContactRequests, RotationReadiness,
 };
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;

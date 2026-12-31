@@ -180,9 +180,8 @@ data class LatestContactRequests(
  * How the latest contact requests between [identityId], one of [walletId]'s identities, and
  * [contactId] went, and whether another one can follow, as far as the wallet has read: run
  * [PlatformWalletManager.syncKeyExchangeContactRequests] first, and ask again after each read and each
- * send. It asks neither the network nor a signer. It needs the shielded store configured
- * ([PlatformWalletManager.configureShielded]) and waits while that store is written. An identity the
- * wallet does not manage is an error.
+ * send. It asks neither the network nor a signer. It needs a library with shielded support, and waits
+ * while the shielded store is written. An identity the wallet does not manage is an error.
  */
 suspend fun PlatformWalletManager.latestContactRequests(
     walletId: ByteArray,

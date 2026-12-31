@@ -237,6 +237,7 @@ KeyExchangesNative.createSecretStore(NativeKeyExchangeSecretStoreBridge): Long
 KeyExchangesNative.destroySecretStore(Long): Unit
 KeyExchangesNative.forgetWrappingKey(Long): Unit
 KeyExchangesNative.latestContactRequests(Long, ByteArray, ByteArray, ByteArray): LongArray
+KeyExchangesNative.latestContactRequestsWith(Long, ByteArray, ByteArray, ByteArray): LongArray
 KeyExchangesNative.managedIdentityContactRequestPending(Long, ByteArray): Boolean
 KeyExchangesNative.sendContactRequestFromCodeV2(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, String, Array<String>): LongArray
 KeyExchangesNative.sendContactRequestV2(Long, ByteArray, Long, Long, Int, ByteArray, ByteArray, Int, String, Array<String>): LongArray
