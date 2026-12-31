@@ -27,6 +27,10 @@ import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidence
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.WriteStep
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.wallet.WalletDrainOutcome
+import org.dashfoundation.dashsdk.wallet.WalletDrainOutpoint
+import org.dashfoundation.dashsdk.wallet.WalletDrainWithEvidence
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -404,6 +408,87 @@ class BatchMarshalWalletWriteTest {
         assertEquals(
             listOf("resolve" to canonical(mapOf("value" to "1900", "evidence" to expected["provedByLaterRead"]))),
             settled.toList(),
+        )
+    }
+
+    /**
+     * The drain's order in its module: the arguments are read and the manager is looked up before
+     * the native drain, so a rejection comes only from them, or from a teardown before the call
+     * started, and nothing was started then. A native drain that ran is never turned into a
+     * rejection: torn down while it runs, the promise still resolves with its outcome beside its
+     * evidence (here a failed drain's, with none). The fakes stand where the module's helper
+     * reads, looks up and calls; the module itself needs a React context the JVM tests lack.
+     */
+    @Test
+    fun shouldRejectADrainOnlyBeforeItsNativeCallAndResolveOneThatRan() {
+        class Settled : PromiseTarget {
+            val calls = Collections.synchronizedList(mutableListOf<Pair<String, Any?>>())
+            val done = CountDownLatch(1)
+
+            override fun resolve(value: Any?) {
+                calls += "resolve" to canonical(value)
+                done.countDown()
+            }
+
+            override fun reject(error: Throwable) {
+                calls += "reject" to error
+                done.countDown()
+            }
+        }
+        val entered = java.util.concurrent.atomic.AtomicInteger(0)
+        val failed = WalletDrainOutcome(
+            WalletDrainOutcome.State.Pending,
+            WalletDrainOutpoint(ByteArray(32) { 5 }, 1),
+            DashSdkError.PlatformWallet.WalletOperation("drain not finished"),
+        )
+        fun nativeDrain(): WalletDrainWithEvidence {
+            entered.incrementAndGet()
+            return WalletDrainWithEvidence(failed, null)
+        }
+
+        // What `registry.get` throws for an id that names no open manager.
+        fun lookUpClosedManager() {
+            throw BridgeException("managerId names no open manager")
+        }
+
+        // Torn down before the call started: rejected, and the native drain was never entered.
+        val tornDown = Settled()
+        val closed = CoroutineScope(SupervisorJob() + worker.asCoroutineDispatcher()).apply { cancel() }
+        closed.launchSettlingOnce(tornDown, { _, _ -> }) { ShieldedMarshal.drainWithEvidence(nativeDrain()) }
+        assertTrue("settled", tornDown.done.await(5, TimeUnit.SECONDS))
+
+        // A manager that is no longer open: the lookup rejects, before the native drain.
+        val unknown = Settled()
+        CoroutineScope(SupervisorJob() + worker.asCoroutineDispatcher()).launchSettlingOnce(unknown, { _, _ -> }) {
+            lookUpClosedManager()
+            ShieldedMarshal.drainWithEvidence(nativeDrain())
+        }
+        assertTrue("settled", unknown.done.await(5, TimeUnit.SECONDS))
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        assertEquals(0, entered.get())
+        assertTrue(tornDown.calls.toString(), tornDown.calls.single().let { (kind, error) -> kind == "reject" && error is CancellationException })
+        assertTrue(unknown.calls.toString(), unknown.calls.single().let { (kind, error) -> kind == "reject" && error is BridgeException })
+
+        // Torn down while the native drain runs: it resolves with what the SDK returned.
+        val ran = Settled()
+        val running = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + worker.asCoroutineDispatcher())
+        scope.launchSettlingOnce(ran, { _, _ -> }) {
+            running.countDown()
+            // The native call: it blocks and cannot see the cancellation.
+            release.await(5, TimeUnit.SECONDS)
+            ShieldedMarshal.drainWithEvidence(nativeDrain())
+        }
+        assertTrue("running", running.await(5, TimeUnit.SECONDS))
+        scope.cancel()
+        release.countDown()
+        assertTrue("settled", ran.done.await(5, TimeUnit.SECONDS))
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        assertEquals(1, entered.get())
+        assertEquals(
+            listOf("resolve" to canonical(mapOf("outcome" to ShieldedMarshal.drainOutcome(failed), "evidence" to null))),
+            ran.calls.toList(),
         )
     }
 

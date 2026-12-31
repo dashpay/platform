@@ -940,6 +940,22 @@ export function shieldedAssetLocks(managerId: ManagerId, walletId: WalletId): Pr
  * zero-value fillers. Batches run one after another and each waits for its
  * proven execution, so this can take a long time. `shieldedSeedProgress`
  * events report each batch. Reads the stored mnemonic.
+ *
+ * A failed run is classified as a whole and never names a lock. It rejects
+ * with `delivery: 'notSent'` only when it failed before anything was sent (on
+ * mainnet, which Rust refuses, or when the first batch was refused before its
+ * lock was built, for example). Any other failure is `maybeSent`, with no
+ * `heldAssetLock`, even when the failing batch holds a lock: batches before
+ * it may have executed, and it may have too. Do not start another run on that
+ * signal alone. Reconcile first: list the stored locks
+ * ({@link shieldedAssetLocks}) and finish a batch's lock that is still held
+ * with {@link shieldedResumeFundFromAssetLock} rather than funding it again.
+ * A new run reads the pool's note count before it sends anything and seeds
+ * only what is still missing (the failed run's last `shieldedSeedProgress`
+ * event shows the count it saw). On Android a panic in the native call comes
+ * back as `transactionBroadcastUnconfirmed` (wallet code 20): `maybeSent`,
+ * not retryable, with no lock named.
+ *
  * iOS: `seedShieldedPoolNotes(walletId:account:targetTotalNotes:fundingAccountIndex:progress:)`.
  * Android: `seedShieldedPoolNotes(walletId, targetTotalNotes, account, fundingAccountIndex, onProgress)`.
  */
@@ -962,14 +978,8 @@ export function seedShieldedPoolNotes(managerId: ManagerId, args: SeedShieldedPo
  * when earlier batches succeeded; the notes of those batches stay in the
  * pool.
  *
- * Each batch holds an asset lock. A rejection with `delivery: 'lockHeld'`
- * names the lock in `heldAssetLock`: finish it with
- * {@link shieldedResumeFundFromAssetLock} (or its `...WithWaitResult` form),
- * never by funding again. A rejected resume is resumed again only when it is
- * `lockHeld` too. On Android a panic in the native call comes back as
- * `transactionBroadcastUnconfirmed` (wallet code 20): `maybeSent`, not
- * retryable, with no lock named; reconcile the stored locks
- * ({@link shieldedAssetLocks}) before sending a replacement.
+ * It fails exactly as the plain form does: see {@link seedShieldedPoolNotes}
+ * for what a failed run reports and what to reconcile before another one.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1017,15 +1027,26 @@ export function shieldedWalletDrainPreview(
 /**
  * Drains the wallet's permitted Core accounts at `fundingAccount` into one
  * shielded recipient. Store `operationId` durably first; Rust picks the
- * inputs and the amount and ties the asset lock to the id before sending.
- * Ask {@link walletDrainStartOffered} before a new drain. Reads the stored
+ * inputs and the amount and ties the asset lock to the id before sending. Ask
+ * {@link walletDrainStartOffered} before a new drain. Reads the stored
  * mnemonic.
  *
- * A failed drain resolves: the outcome carries the state, the asset lock if
- * one exists and the error together (`error` then holds the SDK error's
- * fields). Do what the drain rules ({@link walletDrainAttemptFinished},
- * {@link walletDrainRecoveryAction}) say for it. Only an argument the module
- * cannot read rejects, before any SDK call.
+ * A failure the SDK reports resolves: the outcome carries the state, the
+ * asset lock if one exists and the error together (`error` then holds the SDK
+ * error's fields). Do what the drain rules
+ * ({@link walletDrainAttemptFinished}, {@link walletDrainRecoveryAction}) say
+ * for it.
+ *
+ * A rejection comes only from the bridge, before the native drain is entered:
+ * an argument the module cannot read, a `managerId` that names no open
+ * manager (closed or removed), or, on Android, the module torn down before
+ * the call started. That call started nothing. An earlier attempt with the
+ * same operation id may still have run, so keep the id: read its status
+ * ({@link shieldedWalletDrainStatus}) and do what the drain rules say before
+ * starting another drain. Once the native drain is entered the promise
+ * resolves with what the SDK returned, also when React Native tears the
+ * module down meanwhile, as long as React Native can still deliver it.
+ *
  * iOS: `shieldedFundFromWalletDrain(walletId:operationId:fundingAccountIndex:recipientRaw43:minimumLockDuffs:minimumRecipientCredits:)`.
  * Android: `shieldedFundFromWalletDrain(walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits)`.
  */
@@ -1042,11 +1063,13 @@ export function shieldedFundFromWalletDrain(
  * {@link shieldedFundFromWalletDrain}, resolving with the plain call's
  * outcome, unchanged, beside the evidence of the drain's wait (see
  * {@link WalletDrainWithEvidence}). Like the plain form it resolves for a
- * failed drain too, and only an argument the module cannot read rejects.
- * `evidence` is `null` whenever the outcome has an error: read the outcome's
- * `state` for whether anything was sent, and do what the drain rules
- * ({@link walletDrainAttemptFinished}, {@link walletDrainRecoveryAction}) say
- * for it, as for the plain call.
+ * failure the SDK reports, and rejects only in the bridge, before the native
+ * drain is entered (see {@link shieldedFundFromWalletDrain}): such a call
+ * started nothing, though an earlier attempt with the same operation id may
+ * have run. `evidence` is `null` whenever the outcome has an error: read the
+ * outcome's `state` for whether anything was sent, and do what the drain
+ * rules ({@link walletDrainAttemptFinished},
+ * {@link walletDrainRecoveryAction}) say for it, as for the plain call.
  *
  * The drain is one shield, so its evidence has one step,
  * `shield_from_asset_lock`. It holds what the wait established: the state the
@@ -1075,7 +1098,8 @@ export function shieldedFundFromWalletDrain(
  * retryable), with no evidence. When the Android SDK runs out of memory
  * holding the result, it resolves with the pending outcome the plain form
  * falls back to, carrying the prepared handback error and no evidence; read
- * the operation's status by its stored id ({@link shieldedWalletDrainStatus}).
+ * the operation's status by its stored id
+ * ({@link shieldedWalletDrainStatus}).
  *
  * It sends and fails exactly as the plain form does; only what it resolves
  * with differs. A broken or missing evidence never changes the outcome (see
@@ -1582,10 +1606,20 @@ export function shieldedTokenShieldFromIdentity(
  *
  * The shield spends no notes: the identity pays. A rejection with `delivery:
  * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
- * executed: do not send it again. While it is unsettled, a later deposit of
- * this token from this identity is refused with
- * `shieldedIdentityDebitPending` (wallet code 55) and never sent. On Android
- * a panic in the native call comes back as that error too.
+ * executed: do not repeat it blindly. The wallet keeps a record of it under
+ * the identity contract nonce it was signed with, and judges that record
+ * itself when the next deposit of this token from this identity (a shield, a
+ * purchase into the pool or a mint into the pool) is prepared: from what
+ * shielded syncs have scanned of the token's pool and a fresh proof of the
+ * nonce. Never settle it from a balance read
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits). That next deposit is not always refused:
+ * when the nonce is proved unused and no scan is outstanding, the wallet
+ * builds it on the same nonce and sends it, so that at most one of the two
+ * executes. Otherwise it refuses it before anything is sent, with
+ * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
+ * a shielded sync run first. On Android a panic in the native call comes back
+ * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1636,10 +1670,20 @@ export function shieldedTokenPurchaseToPoolFromIdentity(
  *
  * The purchase spends no notes: the identity pays. A rejection with
  * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means
- * it may have executed: do not send it again. While it is unsettled, a later
- * deposit of this token from this identity is refused with
- * `shieldedIdentityDebitPending` (wallet code 55) and never sent. On Android
- * a panic in the native call comes back as that error too.
+ * it may have executed: do not repeat it blindly. The wallet keeps a record
+ * of it under the identity contract nonce it was signed with, and judges that
+ * record itself when the next deposit of this token from this identity (a
+ * shield, a purchase into the pool or a mint into the pool) is prepared: from
+ * what shielded syncs have scanned of the token's pool and a fresh proof of
+ * the nonce. Never settle it from a balance read
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits). That next deposit is not always refused:
+ * when the nonce is proved unused and no scan is outstanding, the wallet
+ * builds it on the same nonce and sends it, so that at most one of the two
+ * executes. Otherwise it refuses it before anything is sent, with
+ * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
+ * a shielded sync run first. On Android a panic in the native call comes back
+ * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
@@ -1690,10 +1734,20 @@ export function shieldedTokenMintToPoolFromIdentity(
  *
  * The mint spends no notes: the identity pays. A rejection with `delivery:
  * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
- * executed: do not send it again. While it is unsettled, a later deposit of
- * this token from this identity is refused with
- * `shieldedIdentityDebitPending` (wallet code 55) and never sent. On Android
- * a panic in the native call comes back as that error too.
+ * executed: do not repeat it blindly. The wallet keeps a record of it under
+ * the identity contract nonce it was signed with, and judges that record
+ * itself when the next deposit of this token from this identity (a shield, a
+ * purchase into the pool or a mint into the pool) is prepared: from what
+ * shielded syncs have scanned of the token's pool and a fresh proof of the
+ * nonce. Never settle it from a balance read
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits). That next deposit is not always refused:
+ * when the nonce is proved unused and no scan is outstanding, the wallet
+ * builds it on the same nonce and sends it, so that at most one of the two
+ * executes. Otherwise it refuses it before anything is sent, with
+ * `shieldedIdentityDebitPending` (wallet code 55, `delivery: 'notSent'`): let
+ * a shielded sync run first. On Android a panic in the native call comes back
+ * as `shieldedSpendUnconfirmed` (code 18), never as code 55.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

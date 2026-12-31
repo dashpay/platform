@@ -974,9 +974,9 @@ again to fill it in.
 - The wallet drain (`shieldedFundFromWalletDrainWithWaitResult`) resolves
   with a `WalletDrainWithEvidence`: `outcome`, exactly what the plain form
   resolves with, and `evidence`, `null` whenever the outcome has an error
-  and otherwise a `WalletWriteEvidenceResult`. A drain reports a failure in
-  its outcome instead of rejecting, and a `WalletWriteResult` means the write
-  succeeded, so the drain does not use that type.
+  and otherwise a `WalletWriteEvidenceResult`. A drain reports a failure the
+  SDK sees in its outcome instead of rejecting, and a `WalletWriteResult`
+  means the write succeeded, so the drain does not use that type.
 
 ```typescript
 const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
@@ -1169,23 +1169,47 @@ What a rejection asks of you differs by write:
   transfer, the unshield and the burn from an identity) that rejects with
   `maybeSent` may have executed: never send it again. Its token notes stay
   reserved until a shielded sync settles it.
-- **A token pool write an identity signs that spends no notes** (the shield
-  of an identity's tokens, the purchase into the pool and the mint into the
-  pool) that rejects with `maybeSent` may have executed: never send it
-  again. While it is unsettled, a later deposit of that token from that
-  identity is refused with `shieldedIdentityDebitPending` (wallet code 55)
-  and never sent.
-- **A funding of the pool from an asset lock** (the funding, its resume and
-  each batch of a seed pool run) holds a lock. One that rejects with
-  `delivery: 'lockHeld'` names it in `heldAssetLock`: resume that outpoint
-  (`shieldedResumeFundFromAssetLock`, or its `...WithWaitResult` form), never
-  fund again. A rejected resume is resumed again only when it is `lockHeld`
-  too. On Android a panic in the native call of one of these comes back as
-  `transactionBroadcastUnconfirmed` (wallet code 20, `maybeSent`, not
-  retryable) with no lock named: reconcile the stored locks
-  (`shieldedAssetLocks`) before sending a replacement. A wallet drain does
-  not reject for a failure: an outcome that is not completed goes on only as
-  the drain rules say for its operation id, never as a new drain.
+- **A token pool deposit an identity signs** (the shield of an identity's
+  tokens, the purchase into the pool and the mint into the pool) spends no
+  notes. One that rejects with `maybeSent` (`shieldedSpendUnconfirmed`,
+  wallet code 18) may have executed: do not repeat it blindly. The wallet
+  keeps a record of it under the identity contract nonce it was signed with,
+  and judges that record itself when the next deposit of that token from
+  that identity is prepared: from what shielded syncs have scanned of the
+  token's pool and a fresh proof of the nonce. Never settle it from a balance
+  read (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from
+  an identity, not these deposits). That next deposit is not always refused:
+  when the nonce is proved unused and no scan is outstanding, the wallet
+  builds it on the same nonce and sends it, so that at most one of the two
+  executes. Otherwise it refuses it before anything is sent, with
+  `shieldedIdentityDebitPending` (wallet code 55, `notSent`): let a shielded
+  sync run first. On Android a panic in the native call comes back as code
+  18, never as code 55.
+- **A funding of the pool from an asset lock, or its resume,** holds a lock.
+  One that rejects with `delivery: 'lockHeld'` names it in `heldAssetLock`:
+  resume that outpoint (`shieldedResumeFundFromAssetLock`, or its
+  `...WithWaitResult` form), never fund again. A rejected resume is resumed
+  again only when it is `lockHeld` too. On Android a panic in the native
+  call comes back as `transactionBroadcastUnconfirmed` (wallet code 20,
+  `maybeSent`, not retryable) with no lock named: reconcile the stored locks
+  (`shieldedAssetLocks`) before sending a replacement.
+- **A seed pool run** is classified as a whole and never names a lock, even
+  when the batch that failed holds one. It rejects with `notSent` only when
+  it failed before anything was sent; any other failure is `maybeSent` with
+  no `heldAssetLock`, and the batches before the failing one, or that one,
+  may have executed. Before another run, list the stored locks
+  (`shieldedAssetLocks`) and finish a batch's lock that is still held with
+  `shieldedResumeFundFromAssetLock` rather than funding it again. A new run
+  reads the pool's note count first and seeds only what is still missing.
+- **A wallet drain** does not reject for a failure the SDK reports: it
+  resolves with an outcome, and one that is not completed goes on only as
+  the drain rules say for its operation id, never as a new drain. It rejects
+  only in the bridge, before the native drain is entered: for an argument
+  the module cannot read, a manager id that names no open manager (closed or
+  removed), or on Android a module torn down before the call started. That
+  call started nothing, but an earlier attempt with the same operation id
+  may have run: keep the id, read its status (`shieldedWalletDrainStatus`)
+  and do what the drain rules say before starting another drain.
 - **A Platform address funding from an asset lock** that rejects with
   `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
   outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its

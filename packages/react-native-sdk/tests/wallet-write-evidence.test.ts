@@ -1157,10 +1157,15 @@ describe('shieldedFundFromWalletDrainWithWaitResult', () => {
     expect(result.outcome.state).toBe('pending');
   });
 
-  it('should reject only as the plain form does, for an argument native cannot read', async () => {
+  // A rejection comes only from the bridge, before the native drain is entered: such a call
+  // started nothing, and the rejection keeps the bridge's fields as the plain form's does.
+  it.each([
+    ['an argument native cannot read', 'args.operationId is not a UUID'],
+    ['a manager that is no longer open', 'managerId names no open manager'],
+  ])('should reject only as the plain form does, for %s', async (_, message) => {
     nativeModuleOf('DashSdkShielded').shieldedFundFromWalletDrainWithWaitResult.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,
-      message: 'args.operationId is not a UUID',
+      message,
       userInfo: {
         domain: 'bridge',
         code: null,
@@ -1168,13 +1173,15 @@ describe('shieldedFundFromWalletDrainWithWaitResult', () => {
         consensusKind: null,
         delivery: null,
         retryable: false,
-        message: 'args.operationId is not a UUID',
+        message,
       },
     });
 
-    const error = await api.shieldedFundFromWalletDrainWithWaitResult(M, { ...drainArgs, operationId: 'x' })
+    const error = await api.shieldedFundFromWalletDrainWithWaitResult(M, drainArgs)
       .then(() => null, (reason: unknown) => reason);
 
     expect(api.isDashSdkError(error)).toBe(true);
+    expect((error as api.DashSdkError).domain).toBe('bridge');
+    expect((error as api.DashSdkError).message).toBe(message);
   });
 });

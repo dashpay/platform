@@ -137,7 +137,7 @@ export function ShieldedTokenActionsScreen() {
       </Action>
       <Action
         call="shieldedTokenShieldFromIdentityWithWaitResult"
-        note="The same shield with the fields above, returning the identity's token balance as value beside the evidence of its wait (one step, token_shield, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        note="The same shield with the fields above, returning the identity's token balance as value beside the evidence of its wait (one step, token_shield, as it came). Resolving means submitted, not executed. It spends no notes. A maybeSent rejection (code 18) may have executed: do not repeat it blindly. The next deposit of this token from this identity is either sent on the same nonce, so that at most one executes, or refused unsent with shieldedIdentityDebitPending (code 55) until a shielded sync has run. Press one of the two."
         run={() =>
           shieldedTokenShieldFromIdentityWithWaitResult(managerId, {
             walletId,
@@ -173,7 +173,7 @@ export function ShieldedTokenActionsScreen() {
       </Action>
       <Action
         call="shieldedTokenPurchaseToPoolFromIdentityWithWaitResult"
-        note="The same purchase with the fields above, returning the evidence of its wait (one step, token_direct_purchase_to_pool, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        note="The same purchase with the fields above, returning the evidence of its wait (one step, token_direct_purchase_to_pool, as it came). Resolving means submitted, not executed. It spends no notes. A maybeSent rejection (code 18) may have executed: do not repeat it blindly. The next deposit of this token from this identity is either sent on the same nonce, so that at most one executes, or refused unsent with shieldedIdentityDebitPending (code 55) until a shielded sync has run. Press one of the two."
         run={() =>
           shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(managerId, {
             walletId,
@@ -208,7 +208,7 @@ export function ShieldedTokenActionsScreen() {
       </Action>
       <Action
         call="shieldedTokenMintToPoolFromIdentityWithWaitResult"
-        note="The same mint with the fields above, returning the evidence of its wait (one step, token_mint_to_pool, as it came). Resolving means submitted, not executed. It spends no notes; after a maybeSent rejection a later deposit of this token from this identity is refused (shieldedIdentityDebitPending) until it settles. Press one of the two."
+        note="The same mint with the fields above, returning the evidence of its wait (one step, token_mint_to_pool, as it came). Resolving means submitted, not executed. It spends no notes. A maybeSent rejection (code 18) may have executed: do not repeat it blindly. The next deposit of this token from this identity is either sent on the same nonce, so that at most one executes, or refused unsent with shieldedIdentityDebitPending (code 55) until a shielded sync has run. Press one of the two."
         run={() =>
           shieldedTokenMintToPoolFromIdentityWithWaitResult(
             managerId,
