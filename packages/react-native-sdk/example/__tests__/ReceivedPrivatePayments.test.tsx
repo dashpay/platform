@@ -16,6 +16,7 @@ import type {
 import {
   open,
   press,
+  pressable,
   renderApp,
   shownTestIds,
   text,
@@ -23,6 +24,7 @@ import {
   unmountApp,
 } from '../jest/harness';
 import {
+  emitNativeEvent,
   nativeCalls,
   nativeModule,
   resetNativeModule,
@@ -30,7 +32,6 @@ import {
 import {
   creditsToDash,
   originText,
-  releaseMove,
 } from '../src/screens/shielded/receivedPayments';
 
 const W = 'aa'.repeat(32);
@@ -66,6 +67,23 @@ const received: ReceivedShieldedPayments = {
   ],
 };
 
+const NOT_HELD = { transfers: [], unreadable: false };
+/** What the wallet says once a move may have been sent. */
+const HELD = {
+  transfers: [
+    {
+      account: ACCOUNT,
+      activityId: 'ab'.repeat(32),
+      recipient: OWN,
+      amount: '850000000',
+      fee: '150000000',
+      startedAtMs: '1767225600000',
+      rebroadcasts: 0,
+    },
+  ],
+  unreadable: false,
+};
+
 function failed(delivery: PaymentDelivery | null) {
   return new DashSdkError({
     code: 18,
@@ -76,10 +94,10 @@ function failed(delivery: PaymentDelivery | null) {
 
 beforeEach(async () => {
   resetNativeModule();
-  releaseMove(W);
   nativeModule.receivedShieldedPayments.mockResolvedValue(received);
   nativeModule.shieldedDefaultAddress.mockResolvedValue(OWN);
   nativeModule.shieldedTransfer.mockResolvedValue(null);
+  nativeModule.shieldedTransferHold.mockResolvedValue(NOT_HELD);
   nativeModule.shieldedIdentityBalance.mockResolvedValue({
     kind: 'available',
     account: ACCOUNT,
@@ -94,6 +112,10 @@ beforeEach(async () => {
 afterEach(unmountApp);
 
 const isShown = (testID: string) => shownTestIds().has(testID);
+
+/** `press` presses a button that is off too, which a device does not. */
+const isMoveOff = () =>
+  pressable('identity.privateBalance.move-button').props.disabled === true;
 
 async function readAndMove() {
   await press('identity.privateBalance.read-button');
@@ -457,41 +479,62 @@ test('should say that a balance the fee would take cannot be moved, and never sh
   expect(isShown('identity.privateBalance.belowFee')).toBe(false);
 });
 
-test('should hold the wallet after a move that may have been sent, until the user releases it', async () => {
+test('should show the hold of the wallet after a move that may have been sent, and offer no other move', async () => {
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
   nativeModule.shieldedTransfer.mockRejectedValue(failed('maybeSent'));
-  await open('shielded');
-  await readAndMove();
-  expect(text('identity.privateBalance.held')).toContain(
-    'The private payment of 0.0085 DASH',
+  nativeModule.shieldedTransferHold.mockResolvedValue(HELD);
+  await press('identity.privateBalance.move-button');
+  expect(text('identity.privateBalance.held-0')).toContain(
+    `0.0085 DASH to ${OWN}`,
   );
-  expect(text('identity.privateBalance.held')).toContain(
-    'may have gone through',
+  expect(text('identity.privateBalance.move-output')).toContain(
+    'This may have gone through',
   );
 
-  // Also on a screen opened again, after a read and a sync
+  // Also on a screen opened again, after a read, and with the id in the other letter case
   await open('shielded');
-  await press('syncShieldedNow-button');
-  await readAndMove();
+  for (const walletId of [W, W.toUpperCase()]) {
+    await type('session-walletId-input', walletId);
+    await press('identity.privateBalance.read-button');
+    expect(text('privateBalance.move.amount')).toBe('0.0085 DASH');
+    expect(isShown('identity.privateBalance.held-0')).toBe(true);
+    expect(isMoveOff()).toBe(true);
+  }
   expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+});
 
-  // The same wallet, its id typed in the other letter case
-  await type('session-walletId-input', W.toUpperCase());
-  await readAndMove();
-  expect(nativeCalls().shieldedTransfer).toHaveLength(1);
-  expect(isShown('identity.privateBalance.held')).toBe(true);
+test('should offer a move again once the wallet says that nothing holds it, with nothing to release', async () => {
+  nativeModule.shieldedTransferHold.mockResolvedValue(HELD);
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
+  expect(isMoveOff()).toBe(true);
 
-  // What was read while it was on hold does not count after the release
-  expect(text('identity.privateBalance')).toBe('0.01 DASH');
-  await press('identity.privateBalance.release-button');
-  expect(isShown('identity.privateBalance.held')).toBe(false);
-  expect(text('identity.privateBalance')).toBe('Not read yet');
+  nativeModule.shieldedTransferHold.mockResolvedValue(NOT_HELD);
+  await act(async () =>
+    emitNativeEvent({
+      type: 'shieldedSyncCompleted',
+      managerId: 'm',
+      syncUnixSeconds: '1',
+      walletCount: 1,
+    }),
+  );
+  expect(isShown('identity.privateBalance.held-0')).toBe(false);
+  expect(isMoveOff()).toBe(false);
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toHaveLength(1);
+});
+
+/** The wallet alone says when it is held: the app adds no rule for a move that may have been sent. */
+test('should not hold a wallet that says nothing holds it, whatever became of the last move', async () => {
+  nativeModule.shieldedTransfer.mockRejectedValueOnce(failed('maybeSent'));
+  await open('shielded');
+  await readAndMove();
   await readAndMove();
   expect(nativeCalls().shieldedTransfer).toHaveLength(2);
 });
 
-/** The app forgets its hold with a restart, so the page would show 0 and no reason. */
+/** Without it the page would show 0 and no reason. */
 test('should show what an unsettled payment holds of the private balance', async () => {
   const reserved = (account: number, credits: string) => ({
     account,
@@ -549,7 +592,7 @@ test('should show what an unsettled payment holds of the private balance', async
   }
 });
 
-test("should hold a move that Platform refused too, and give the refusal in place of 'may have gone through'", async () => {
+test("should give Platform's refusal of a move in place of 'may have gone through'", async () => {
   nativeModule.shieldedTransfer.mockRejectedValueOnce(
     new DashSdkError({
       code: 18,
@@ -560,16 +603,38 @@ test("should hold a move that Platform refused too, and give the refusal in plac
   );
   await open('shielded');
   await readAndMove();
-  const held = text('identity.privateBalance.held');
-  expect(held).toContain('Platform refused this');
-  expect(held).not.toContain('may have gone through');
+  const output = text('identity.privateBalance.move-output');
+  expect(output).toContain('Platform refused this');
+  expect(output).not.toContain('may have gone through');
+});
+
+test('should say that a move refused for an earlier transfer was not sent', async () => {
+  await open('shielded');
+  await press('identity.privateBalance.read-button');
+  nativeModule.shieldedTransfer.mockRejectedValueOnce(
+    new DashSdkError({
+      domain: 'wallet',
+      code: 133,
+      message: 'an earlier one is not settled',
+      delivery: 'notSent',
+    } as never),
+  );
+  nativeModule.shieldedTransferHold.mockResolvedValue(HELD);
+  await press('identity.privateBalance.move-button');
+  const output = text('identity.privateBalance.move-output');
+  expect(output).toContain(
+    'Not sent. An earlier shielded transfer from this wallet is not settled.',
+  );
+  expect(output).not.toContain('may have gone through');
+  expect(isShown('identity.privateBalance.held-0')).toBe(true);
+  // Nothing was sent, so what was read still counts
+  expect(text('identity.privateBalance')).toBe('0.01 DASH');
 });
 
 test('should not send again what was read before a move that may have been sent', async () => {
   nativeModule.shieldedTransfer.mockRejectedValueOnce(failed('maybeSent'));
   await open('shielded');
   await readAndMove();
-  await press('identity.privateBalance.release-button');
   expect(text('identity.privateBalance')).toBe('Not read yet');
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toHaveLength(1);
@@ -603,7 +668,6 @@ test('should say on a screen opened again that a move runs, and drop what was re
 
   await act(async () => end());
   expect(isShown('identity.privateBalance.moving')).toBe(false);
-  expect(isShown('identity.privateBalance.held')).toBe(false);
   expect(text('identity.privateBalance')).toBe('Not read yet');
 });
 
@@ -660,7 +724,6 @@ test('should offer nothing from the last read once the check before a move faile
     await press('identity.privateBalance.move-button');
     expect(text('identity.privateBalance')).toBe('Not read yet');
     expect(isShown('privateBalance.move.amount')).toBe(false);
-    expect(isShown('identity.privateBalance.held')).toBe(false);
   }
   expect(nativeCalls().shieldedTransfer).toBeUndefined();
 });
@@ -677,7 +740,6 @@ test('should send nothing when what can be moved changed since it was shown', as
     'changed since it was read, so nothing was sent',
   );
   expect(nativeCalls().shieldedTransfer).toBeUndefined();
-  expect(isShown('identity.privateBalance.held')).toBe(false);
   expect(text('identity.privateBalance')).toBe('Not read yet');
 
   await readAndMove();
@@ -688,7 +750,6 @@ test('should leave the way free after a move that sent nothing', async () => {
   nativeModule.shieldedTransfer.mockRejectedValueOnce(failed('notSent'));
   await open('shielded');
   await readAndMove();
-  expect(isShown('identity.privateBalance.held')).toBe(false);
   await press('identity.privateBalance.move-button');
   expect(nativeCalls().shieldedTransfer).toHaveLength(2);
 });

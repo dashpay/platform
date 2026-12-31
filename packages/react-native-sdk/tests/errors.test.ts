@@ -267,6 +267,40 @@ describe('errors', () => {
     expect(api.SHIELDED_BALANCE_HELD_ERROR_CODE).toBe(130);
   });
 
+  it('should pass on the refusal of a payment for an earlier shielded transfer, by its named code, as not sent', async () => {
+    // `PlatformWalletFFIResultCode::ErrorShieldedTransferUnresolved`.
+    expect(api.SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE).toBe(133);
+    nativeModule.shieldedTransfer.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'an earlier one is not settled',
+      userInfo: {
+        domain: 'wallet',
+        code: 133,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'notSent',
+        heldAssetLock: null,
+        retryable: false,
+        message: 'an earlier one is not settled',
+      },
+    });
+
+    const error = await api
+      .shieldedTransfer('manager-1', {
+        walletId: 'aa'.repeat(32), account: 0, recipient: 'cc'.repeat(43), amount: '1',
+      })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      domain: 'wallet',
+      code: api.SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE,
+      delivery: 'notSent',
+      retryable: false,
+      platformRefusal: false,
+    });
+  });
+
   // The retry Rust's wallet classes each refusal with (`PlatformWalletError::class`). `readNotSettled`
   // has both: it is final only for a recipient with more keys than the wallet reads.
   it.each<[keyof typeof api.KEY_EXCHANGE_ERROR_CODES, boolean]>([

@@ -30,6 +30,23 @@ export type NativeShieldedIdentityDebitRecoveryRecord = {
   status: string;
 };
 
+/** Plain shape of `UnresolvedShieldedTransfer`. */
+export type NativeUnresolvedShieldedTransfer = {
+  account: number;
+  activityId: string;
+  recipient: string | null;
+  amount: string | null;
+  fee: string | null;
+  startedAtMs: string | null;
+  rebroadcasts: number;
+};
+
+/** Plain shape of `ShieldedTransferHold`. */
+export type NativeShieldedTransferHold = {
+  transfers: Array<NativeUnresolvedShieldedTransfer>;
+  unreadable: boolean;
+};
+
 /** Plain shape of `ShieldedAssetLock`. */
 export type NativeShieldedAssetLock = {
   outPoint: string;
@@ -145,6 +162,11 @@ export interface Spec extends TurboModule {
     walletId: string,
   ): Promise<Array<NativeShieldedIdentityDebitRecoveryRecord>>;
   abandonShieldedIdentityDebit(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+
+  // The wallet's hold after a shielded transfer of unknown outcome
+  shieldedTransferHold(managerId: string, walletId: string): Promise<NativeShieldedTransferHold>;
+  releaseShieldedTransferHold(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  releaseUnreadableShieldedTransferHold(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
 
   // Funding the pool from Core
   shieldedFundFromAssetLock(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;

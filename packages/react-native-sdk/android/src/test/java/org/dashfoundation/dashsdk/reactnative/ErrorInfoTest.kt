@@ -74,6 +74,13 @@ class ErrorInfoTest {
             )
         }
 
+        // A payment refused for an earlier shielded transfer that is not settled
+        // (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE` in `src/errors.ts`).
+        assertEquals(
+            ErrorInfo("wallet", 133, null, null, "notSent", false, "an earlier one is not settled"),
+            ErrorInfo.of(wallet(133, "an earlier one is not settled", delivery = NOT_SENT, retryable = false)),
+        )
+
         // Code 71 is another request's when it was not sent, and this one's when it may have been.
         for ((delivery, name) in listOf(NOT_SENT to "notSent", MAYBE_SENT to "maybeSent")) {
             val pending = ErrorInfo.of(wallet(71, "request pending", delivery = delivery, retryable = false))
