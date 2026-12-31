@@ -256,7 +256,7 @@ class AppContainer(private val context: Context) {
                 // manager knows less of.
                 if (previousManager != null && previousManager !== activatedManager) {
                     contactRequestReads.forgetAll()
-                    contactRequestCoordinator.forgetRefusals()
+                    contactRequestCoordinator.walletReplaced()
                 }
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
