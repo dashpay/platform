@@ -947,8 +947,8 @@ pub struct PersistenceCallbacksExtension {
             verdicts_count: usize,
         ) -> i32,
     >,
-    /// Additive sidecar: never change the stride of `IdentityEntryFFI` or
-    /// `IdentityRestoreEntryFFI`, which old hosts still allocate unchanged.
+    /// Additive sidecar: a host without it keeps working, its balances just
+    /// come back without their block time.
     pub on_persist_identity_balance_block_time_fn: Option<
         unsafe extern "C" fn(
             context: *mut c_void,
@@ -4279,7 +4279,12 @@ impl PlatformWalletPersistence for FFIPersister {
                 let mut upserts: Vec<IdentityEntryFFI> = id_cs
                     .identities
                     .values()
-                    .map(IdentityEntryFFI::from_entry)
+                    .map(|entry| {
+                        IdentityEntryFFI::from_entry_with_profiles(
+                            entry,
+                            changeset.dashpay_profiles.as_ref(),
+                        )
+                    })
                     .collect();
                 let removed: Vec<[u8; 32]> =
                     id_cs.removed.iter().map(|id| id.to_buffer()).collect();
@@ -8637,6 +8642,7 @@ fn build_wallet_identity_bucket(
         unsafe { restore_dashpay_payments(spec, &mut managed) };
         unsafe { restore_dashpay_ignored(spec, &mut managed) };
         unsafe { restore_contact_profiles(spec, &mut managed) };
+        unsafe { restore_own_profile(spec, &mut managed) };
         bucket.insert(spec.identity_index, managed);
     }
 
@@ -8771,6 +8777,24 @@ unsafe fn restore_contact_profiles(spec: &IdentityRestoreEntryFFI, managed: &mut
     }
     let rows = slice::from_raw_parts(spec.contact_profiles, spec.contact_profiles_count);
     apply_contact_profile_rows(rows, managed);
+}
+
+/// Restore the profile the identity publishes itself from the row the host
+/// stored, so that the wallet knows it before the first DashPay sync. No row
+/// leaves it unknown.
+///
+/// The identity is built anew here, and a load skips a wallet that is already
+/// registered, so a profile a sync has read is never replaced.
+///
+/// # Safety
+///
+/// `spec.dashpay_profile` must be either null or point at a valid
+/// [`ContactProfileRestoreEntryFFI`] whose c-strings the host owns for the
+/// duration of the load callback.
+unsafe fn restore_own_profile(spec: &IdentityRestoreEntryFFI, managed: &mut ManagedIdentity) {
+    if let Some(row) = spec.dashpay_profile.as_ref() {
+        *managed.dashpay_profile_mut() = Some(profile_from_restore_row(row));
+    }
 }
 
 /// Copy a host-owned profile row into a [`DashPayProfile`].
@@ -17953,6 +17977,224 @@ mod tests {
             assert_eq!(restore(buffer, 34, true), None, "{address:?}");
             assert_eq!(restore(buffer, u8::MAX, true), None, "{address:?}");
         }
+    }
+
+    /// A host that keeps the own profile of one identity the way the SDKs do: it copies what the
+    /// identity callback hands it, deletes on a removal, and hands the row back at the load.
+    #[derive(Default)]
+    struct OwnProfileHost {
+        row: std::sync::Mutex<Option<StoredOwnProfile>>,
+        /// The restore structs of the running load, freed by the free callback.
+        frees: std::sync::atomic::AtomicUsize,
+    }
+
+    struct StoredOwnProfile {
+        row: ContactProfileRestoreEntryFFI,
+        /// Display name, bio, avatar URL and public message, which `row` points into.
+        _text: [Option<std::ffi::CString>; 4],
+    }
+    // SAFETY: the row's pointers are into the strings stored beside it.
+    unsafe impl Send for StoredOwnProfile {}
+
+    const OWN_PROFILE_WALLET: [u8; 32] = [42; 32];
+    const OWN_PROFILE_IDENTITY: [u8; 32] = [7; 32];
+
+    impl OwnProfileHost {
+        unsafe extern "C" fn persist(
+            ctx: *mut c_void,
+            _: *const u8,
+            upserts: *const IdentityEntryFFI,
+            upserts_count: usize,
+            _: *const [u8; 32],
+            _: usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Self);
+            for e in slice::from_raw_parts(upserts, upserts_count) {
+                assert!(!(e.dashpay_profile_present && e.dashpay_profile_removed));
+                if e.dashpay_profile_removed {
+                    *host.row.lock().unwrap() = None;
+                }
+                if !e.dashpay_profile_present {
+                    continue;
+                }
+                let text = [
+                    e.dashpay_profile_display_name,
+                    e.dashpay_profile_bio,
+                    e.dashpay_profile_avatar_url,
+                    e.dashpay_profile_public_message,
+                ]
+                .map(|text| (!text.is_null()).then(|| CStr::from_ptr(text).to_owned()));
+                let pointer = |i: usize| text[i].as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+                let row = ContactProfileRestoreEntryFFI {
+                    contact_id: e.identity_id,
+                    display_name: pointer(0),
+                    bio: pointer(1),
+                    avatar_url: pointer(2),
+                    avatar_hash: e.dashpay_profile_avatar_hash,
+                    avatar_hash_present: e.dashpay_profile_avatar_hash_present,
+                    avatar_fingerprint: e.dashpay_profile_avatar_fingerprint,
+                    avatar_fingerprint_present: e.dashpay_profile_avatar_fingerprint_present,
+                    core_payment_address: e.dashpay_profile_core_payment_address,
+                    core_payment_address_present: e.dashpay_profile_core_payment_address_present,
+                    platform_payment_address: e.dashpay_profile_platform_payment_address,
+                    platform_payment_address_present: e
+                        .dashpay_profile_platform_payment_address_present,
+                    platform_payment_address_len: e.dashpay_profile_platform_payment_address_len,
+                    shielded_address: e.dashpay_profile_shielded_address,
+                    shielded_address_present: e.dashpay_profile_shielded_address_present,
+                    public_message: pointer(3),
+                    checked_at_ms: 0,
+                };
+                *host.row.lock().unwrap() = Some(StoredOwnProfile { row, _text: text });
+            }
+            0
+        }
+
+        unsafe extern "C" fn load(
+            ctx: *mut c_void,
+            entries: *mut *const WalletRestoreEntryFFI,
+            count: *mut usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Self);
+            // Integers and raw pointers only, so all-zero is a valid row.
+            let mut identity: IdentityRestoreEntryFFI = std::mem::zeroed();
+            identity.identity_id = OWN_PROFILE_IDENTITY;
+            if let Some(stored) = host.row.lock().unwrap().as_ref() {
+                identity.dashpay_profile = &stored.row;
+            }
+            *entries = Box::into_raw(Box::new(WalletRestoreEntryFFI {
+                wallet_id: OWN_PROFILE_WALLET,
+                identities: Box::into_raw(Box::new(identity)),
+                identities_count: 1,
+                ..Default::default()
+            }));
+            *count = 1;
+            0
+        }
+
+        unsafe extern "C" fn free(
+            ctx: *mut c_void,
+            entries: *const WalletRestoreEntryFFI,
+            _: usize,
+        ) {
+            let row = Box::from_raw(entries.cast_mut());
+            drop(Box::from_raw(row.identities.cast_mut()));
+            (*(ctx as *const Self))
+                .frees
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn persister(&self) -> FFIPersister {
+            FFIPersister::new(PersistenceCallbacks {
+                context: (self as *const Self).cast_mut().cast(),
+                on_persist_identities_fn: Some(Self::persist),
+                on_load_wallet_list_fn: Some(Self::load),
+                on_load_wallet_list_free_fn: Some(Self::free),
+                ..Default::default()
+            })
+        }
+
+        /// Store the identity with `profile`; `named` is what the round's `dashpay_profiles` says.
+        fn store(&self, profile: Option<&DashPayProfile>, named: bool) {
+            let id = Identifier::from(OWN_PROFILE_IDENTITY);
+            let mut managed = ManagedIdentity::new(
+                Identity::V0(IdentityV0 {
+                    id,
+                    ..Default::default()
+                }),
+                0,
+            );
+            managed.wallet_id = Some(OWN_PROFILE_WALLET);
+            *managed.dashpay_profile_mut() = profile.cloned();
+            let mut identities = platform_wallet::changeset::IdentityChangeSet::default();
+            identities.identities.insert(
+                id,
+                platform_wallet::changeset::IdentityEntry::from_managed(&managed),
+            );
+            self.persister()
+                .store(
+                    OWN_PROFILE_WALLET,
+                    PlatformWalletChangeSet {
+                        identities: Some(identities),
+                        dashpay_profiles: named.then(|| [(id, profile.cloned())].into()),
+                        ..Default::default()
+                    },
+                )
+                .expect("store the identity");
+        }
+
+        /// The own profile a wallet that starts now holds.
+        fn restored(&self) -> Option<DashPayProfile> {
+            let freed_before = self.frees.load(std::sync::atomic::Ordering::SeqCst);
+            let state = self.persister().load().expect("load the wallet");
+            assert_eq!(
+                self.frees.load(std::sync::atomic::Ordering::SeqCst),
+                freed_before + 1,
+                "the host gets its rows back once"
+            );
+            // Read after the host freed its rows: the wallet holds copies.
+            state.wallets[&OWN_PROFILE_WALLET]
+                .identity_manager
+                .wallet_identities[&OWN_PROFILE_WALLET][&0]
+                .dashpay()
+                .profile
+                .clone()
+        }
+    }
+
+    /// dashpay/platform#8274: a restarted wallet knows the profile its identity publishes, with
+    /// every field that was stored, before any sync.
+    #[test]
+    fn should_restore_the_own_profile_the_host_stored() {
+        let post_quantum = dpp::address_funds::PlatformAddress::P2pqkh([0x5A; 32]).to_bytes();
+        assert_eq!(post_quantum.len(), 33);
+        let full = DashPayProfile {
+            display_name: Some("Alice".into()),
+            bio: Some("bio".into()),
+            avatar_url: Some("https://example.com/a.png".into()),
+            avatar_hash: Some([0; 32]),
+            avatar_fingerprint: Some([0x22; 8]),
+            public_message: Some("gm".into()),
+            core_payment_address: Some(transparent_address(0x00, 0xC1).to_vec()),
+            platform_payment_address: Some(post_quantum),
+            shielded_address: Some(shielded_fixture().to_vec()),
+        };
+        let older_address = DashPayProfile {
+            platform_payment_address: Some(transparent_address(0x01, 0xD1).to_vec()),
+            ..full.clone()
+        };
+        let name_only = DashPayProfile {
+            display_name: Some("Alice".into()),
+            ..Default::default()
+        };
+        let host = OwnProfileHost::default();
+        for profile in [full, older_address, name_only] {
+            host.store(Some(&profile), true);
+            assert_eq!(host.restored(), Some(profile));
+        }
+    }
+
+    /// A profile that was never read is no removal: the host has no row, or keeps the one it has.
+    /// A removed one takes the row along, so it does not come back with the next start.
+    #[test]
+    fn should_restore_no_removed_own_profile_and_keep_one_a_snapshot_does_not_carry() {
+        let profile = DashPayProfile {
+            display_name: Some("Alice".into()),
+            ..Default::default()
+        };
+        let host = OwnProfileHost::default();
+        host.store(None, false);
+        assert_eq!(host.restored(), None, "never read");
+
+        host.store(Some(&profile), true);
+        host.store(None, false);
+        assert_eq!(host.restored(), Some(profile.clone()), "no update");
+
+        host.store(None, true);
+        assert_eq!(host.restored(), None, "removed");
+
+        host.store(Some(&profile), true);
+        assert_eq!(host.restored(), Some(profile), "published again");
     }
 
     /// Regression: ignored senders must be restored at load so a

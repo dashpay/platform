@@ -157,6 +157,12 @@ pub struct DashPayState {
     /// contract. `None` until the profile has been fetched or set.
     pub profile: Option<DashPayProfile>,
 
+    /// The highest block a proof of `profile` was taken at, by a sync or by
+    /// the wallet's own write: an answer proved below it is refused, so a
+    /// sync that was under way while the profile was written cannot take the
+    /// new one back. In-memory only: a relaunch takes the first answer.
+    pub(super) profile_height: Option<u64>,
+
     /// DashPay payment history keyed by transaction id (hex string).
     pub payments: BTreeMap<String, PaymentEntry>,
 

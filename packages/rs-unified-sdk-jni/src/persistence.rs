@@ -2731,6 +2731,22 @@ unsafe fn persist_identity_upsert(
         return Ok(code);
     }
 
+    // The wallet keeps no own profile for the identity any more: its stored
+    // row must go too, or a later load hands the old profile back.
+    if e.dashpay_profile_removed {
+        let code = env
+            .call_method(
+                bridge,
+                "onPersistDashpayProfileRemoval",
+                "([B[B)I",
+                &[wid.into(), (&identity_id).into()],
+            )?
+            .i()?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+
     // Cached contact profiles riding the identity entry
     // (`IdentityEntryFFI::contact_profiles`): one bridge call per row so
     // the flat args stay manageable, mirroring the per-delta contacts
@@ -3834,6 +3850,7 @@ unsafe extern "C" fn tramp_persist_shielded_viewing_keys(
 /// mid-load failure drops plain `Vec`s and never strands a raw buffer.
 /// [`seal_wallet_entries`] mints the raw pointers once the whole load
 /// succeeded.
+#[derive(Default)]
 struct WalletRestoreStaged {
     /// FFI row with `accounts` / `identities` / `platform_address_balances`
     /// / `utxos` still null / 0 until sealed.
@@ -3986,9 +4003,10 @@ unsafe fn free_provider_special_txs(
 }
 
 /// Staged identity-restore row: FFI struct with `keys` / `contacts` /
-/// `ignored_senders` / `payments` / `contact_profiles` still null / 0
-/// until sealed, plus the owned per-row staging. `dpns_names` is sealed the
-/// same way; `contested_dpns_names` is left null / 0 (not yet ported).
+/// `ignored_senders` / `payments` / `contact_profiles` /
+/// `dashpay_profile` still null / 0 until sealed, plus the owned per-row
+/// staging. `dpns_names` is sealed the same way; `contested_dpns_names` is
+/// left null / 0 (not yet ported).
 struct IdentityRestoreStaged {
     /// FFI entry with the nested arrays still null / 0 until sealed.
     entry: IdentityRestoreEntryFFI,
@@ -4001,6 +4019,8 @@ struct IdentityRestoreStaged {
     ignored_senders: Vec<[u8; 32]>,
     payments: Vec<PaymentRestoreStaged>,
     contact_profiles: Vec<ContactProfileRestoreStaged>,
+    /// The profile the identity publishes itself, when one is stored.
+    dashpay_profile: Option<ContactProfileRestoreStaged>,
 }
 
 /// Staged DashPay payment-history row: FFI struct with `txid` / `memo`
@@ -4019,7 +4039,8 @@ struct PaymentRestoreStaged {
 /// Staged cached contact-profile row: FFI struct with the four optional
 /// c-strings still null until sealed, plus the owned strings. Only
 /// **present** profiles are persisted (tombstones delete the Room row),
-/// so every staged row rehydrates as a present cache entry.
+/// so every staged row rehydrates as a present cache entry. The identity's
+/// own stored profile is staged as one such row too.
 struct ContactProfileRestoreStaged {
     /// FFI row with the string fields still null until sealed.
     row: ContactProfileRestoreEntryFFI,
@@ -4027,6 +4048,26 @@ struct ContactProfileRestoreStaged {
     bio: Option<CString>,
     avatar_url: Option<CString>,
     public_message: Option<CString>,
+}
+
+impl ContactProfileRestoreStaged {
+    /// Mint the row's strings; [`free_profile_restore_strings`] reclaims them.
+    fn seal(self) -> ContactProfileRestoreEntryFFI {
+        let mut row = self.row;
+        row.display_name = opt_cstring_into_raw(self.display_name);
+        row.bio = opt_cstring_into_raw(self.bio);
+        row.avatar_url = opt_cstring_into_raw(self.avatar_url);
+        row.public_message = opt_cstring_into_raw(self.public_message);
+        row
+    }
+}
+
+/// Reclaim the strings [`ContactProfileRestoreStaged::seal`] minted.
+unsafe fn free_profile_restore_strings(row: &ContactProfileRestoreEntryFFI) {
+    free_raw_cstring(row.display_name);
+    free_raw_cstring(row.bio);
+    free_raw_cstring(row.avatar_url);
+    free_raw_cstring(row.public_message);
 }
 
 /// Staged DashPay contact-restore row: FFI struct with every pointer
@@ -4223,6 +4264,7 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                              ignored_senders,
                              payments,
                              contact_profiles,
+                             dashpay_profile,
                          }| {
                             let dpns_names: Vec<*const c_char> = dpns_names
                                 .into_iter()
@@ -4304,25 +4346,14 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                             let contact_profiles: Vec<ContactProfileRestoreEntryFFI> =
                                 contact_profiles
                                     .into_iter()
-                                    .map(
-                                        |ContactProfileRestoreStaged {
-                                             mut row,
-                                             display_name,
-                                             bio,
-                                             avatar_url,
-                                             public_message,
-                                         }| {
-                                            row.display_name = opt_cstring_into_raw(display_name);
-                                            row.bio = opt_cstring_into_raw(bio);
-                                            row.avatar_url = opt_cstring_into_raw(avatar_url);
-                                            row.public_message =
-                                                opt_cstring_into_raw(public_message);
-                                            row
-                                        },
-                                    )
+                                    .map(ContactProfileRestoreStaged::seal)
                                     .collect();
                             (entry.contact_profiles, entry.contact_profiles_count) =
                                 vec_into_raw(contact_profiles);
+                            entry.dashpay_profile = dashpay_profile
+                                .map_or(ptr::null(), |profile| {
+                                    Box::into_raw(Box::new(profile.seal())).cast_const()
+                                });
                             entry
                         },
                     )
@@ -5185,6 +5216,21 @@ fn build_identity_restore(
         contact_profiles.push(cp);
     }
 
+    // The profile the identity publishes itself, so that the wallet knows it
+    // before the first DashPay sync. Null when Room holds none.
+    let own_profile = env
+        .get_field(
+            holder,
+            "dashpayProfile",
+            "Lorg/dashfoundation/dashsdk/ffi/ContactProfileRestoreData;",
+        )?
+        .l()?;
+    let dashpay_profile = if own_profile.is_null() {
+        None
+    } else {
+        Some(env.with_local_frame(16, |env| build_contact_profile_restore(env, &own_profile))?)
+    };
+
     let entry = IdentityRestoreEntryFFI {
         identity_id,
         balance,
@@ -5205,6 +5251,7 @@ fn build_identity_restore(
         ignored_senders_count: 0,
         contact_profiles: ptr::null(),
         contact_profiles_count: 0,
+        dashpay_profile: ptr::null(),
     };
     Ok(IdentityRestoreStaged {
         entry,
@@ -5214,6 +5261,7 @@ fn build_identity_restore(
         ignored_senders,
         payments,
         contact_profiles,
+        dashpay_profile,
     })
 }
 
@@ -5759,12 +5807,13 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                                 ident.contact_profiles_count,
                             ));
                         for cp in profiles.iter() {
-                            free_raw_cstring(cp.display_name);
-                            free_raw_cstring(cp.bio);
-                            free_raw_cstring(cp.avatar_url);
-                            free_raw_cstring(cp.public_message);
+                            free_profile_restore_strings(cp);
                         }
                         drop(profiles);
+                    }
+                    if !ident.dashpay_profile.is_null() {
+                        let profile = Box::from_raw(ident.dashpay_profile.cast_mut());
+                        free_profile_restore_strings(&profile);
                     }
                 }
                 drop(idents);
@@ -6726,6 +6775,7 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     ),
     ("onPersistIdentityUpsert", IDENTITY_UPSERT_DESCRIPTOR),
     ("onPersistIdentityRemoval", "([B[B)I"),
+    ("onPersistDashpayProfileRemoval", "([B[B)I"),
     (
         "onPersistContactProfileDelta",
         CONTACT_PROFILE_DELTA_DESCRIPTOR,
@@ -8075,5 +8125,83 @@ mod tests {
         assert_eq!(bytes, malformed);
         assert!(deserialize::<Transaction>(bytes).is_err());
         unsafe { free_provider_special_txs(ptr, count) };
+    }
+
+    fn staged_profile(name: &str) -> ContactProfileRestoreStaged {
+        let text = |text: &str| Some(CString::new(text).unwrap());
+        // Integers, booleans and raw pointers only, so all-zero is a valid row.
+        let mut row: ContactProfileRestoreEntryFFI = unsafe { std::mem::zeroed() };
+        row.platform_payment_address = [0x5A; 33];
+        row.platform_payment_address_len = 33;
+        row.platform_payment_address_present = true;
+        ContactProfileRestoreStaged {
+            row,
+            display_name: text(name),
+            bio: None,
+            avatar_url: text("https://example.com/a.png"),
+            public_message: text("gm"),
+        }
+    }
+
+    fn staged_identity(own: Option<ContactProfileRestoreStaged>) -> IdentityRestoreStaged {
+        IdentityRestoreStaged {
+            // Integers and raw pointers only, as above.
+            entry: unsafe { std::mem::zeroed() },
+            dpns_names: Vec::new(),
+            keys: Vec::new(),
+            contacts: Vec::new(),
+            ignored_senders: Vec::new(),
+            payments: Vec::new(),
+            contact_profiles: vec![staged_profile("Bob")],
+            dashpay_profile: own,
+        }
+    }
+
+    /// The identity's own profile is handed over beside its contacts' profiles, as null when Room
+    /// holds none, and the free callback takes both back.
+    #[test]
+    fn should_hand_over_the_own_profile_and_take_it_back() {
+        let entries = seal_wallet_entries(vec![WalletRestoreStaged {
+            identities: vec![
+                staged_identity(Some(staged_profile("Alice"))),
+                staged_identity(None),
+            ],
+            ..Default::default()
+        }]);
+        let (entries, count) = vec_into_raw(entries);
+        unsafe {
+            let text = |text: *const c_char| std::ffi::CStr::from_ptr(text).to_str().unwrap();
+            let identities = slice_or_empty((*entries).identities, (*entries).identities_count);
+            let own = identities[0]
+                .dashpay_profile
+                .as_ref()
+                .expect("an own profile");
+            assert_eq!(text(own.display_name), "Alice");
+            assert!(own.bio.is_null());
+            assert_eq!(text(own.avatar_url), "https://example.com/a.png");
+            assert_eq!(text(own.public_message), "gm");
+            assert_eq!(own.platform_payment_address, [0x5A; 33]);
+            assert_eq!(own.platform_payment_address_len, 33);
+            assert_eq!(identities[0].contact_profiles_count, 1);
+            assert_eq!(text((*identities[0].contact_profiles).display_name), "Bob");
+            assert!(identities[1].dashpay_profile.is_null());
+
+            tramp_load_wallet_list_free(ptr::null_mut(), entries, count);
+        }
+    }
+
+    /// The field and the method are found by name and type, and only on a device: hold both to
+    /// the Kotlin declarations here.
+    #[test]
+    fn should_name_the_own_profile_as_the_kotlin_bridge_declares_it() {
+        const BRIDGE_KT: &str = include_str!(
+            "../../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/NativePersistenceBridge.kt"
+        );
+        assert!(
+            BRIDGE_KT.contains("@JvmField var dashpayProfile: ContactProfileRestoreData? = null")
+        );
+        assert!(BRIDGE_KT.contains(
+            "open fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int"
+        ));
     }
 }

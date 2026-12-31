@@ -103,7 +103,14 @@ impl ManagedIdentity {
     /// Set the DashPay profile for this identity.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
-    /// Pass `None` to clear the profile.
+    /// Pass `None` to clear the profile. The changeset names the new profile, or its removal, in
+    /// `dashpay_profiles` too: a store that hands its profile back at a later load must drop a
+    /// removed one, and the snapshot alone does not say so. That holds for an observed identity
+    /// as well, whose stored profile comes back once the wallet has taken it in.
+    ///
+    /// This says nothing of the block the profile was proved at, so a sync that was reading before
+    /// it can still replace it. For a write confirmed at a known height use
+    /// [`Self::take_written_dashpay_profile`].
     ///
     /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
     /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
@@ -115,10 +122,58 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.dashpay.profile = profile;
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store_or_owe(cs.into()) {
+        let mut cs: PlatformWalletChangeSet = self.snapshot_changeset().into();
+        cs.dashpay_profiles = Some(BTreeMap::from([(self.id(), self.dashpay.profile.clone())]));
+        if let Err(e) = persister.store_or_owe(cs) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
+    }
+
+    /// Take the profile a proof at `height` shows (`None`: none the wallet keeps) from a sync.
+    /// One proved below the height already held is refused. A changed profile is stored, and so is
+    /// the first answer since the load when there is none: the store may still hold a row the
+    /// wallet was not handed back, as for an observed identity.
+    pub(crate) fn take_synced_dashpay_profile(
+        &mut self,
+        profile: Option<crate::wallet::identity::DashPayProfile>,
+        height: u64,
+        persister: &WalletPersister,
+    ) {
+        let first_answer = self.dashpay.profile_height.is_none();
+        if !self.raise_dashpay_profile_height(height) {
+            tracing::debug!(
+                identity = %self.id(),
+                height,
+                "Ignoring an own profile proved below the cached one"
+            );
+            return;
+        }
+        if self.dashpay.profile != profile || (first_answer && profile.is_none()) {
+            self.set_dashpay_profile(profile, persister);
+        }
+    }
+
+    /// Take a profile that was just written, confirmed by a proof at block `height`, unless a sync
+    /// has already read a later one. An older answer of a sync cannot replace it from then on.
+    pub fn take_written_dashpay_profile(
+        &mut self,
+        profile: Option<crate::wallet::identity::DashPayProfile>,
+        height: u64,
+        persister: &WalletPersister,
+    ) {
+        if self.raise_dashpay_profile_height(height) {
+            self.set_dashpay_profile(profile, persister);
+        }
+    }
+
+    /// Whether `height` is not below the one the profile was proved at, which it then becomes.
+    fn raise_dashpay_profile_height(&mut self, height: u64) -> bool {
+        let held = &mut self.dashpay.profile_height;
+        if held.is_some_and(|held| height < held) {
+            return false;
+        }
+        *held = Some(height);
+        true
     }
 
     /// Record a DashPay payment under its transaction id.

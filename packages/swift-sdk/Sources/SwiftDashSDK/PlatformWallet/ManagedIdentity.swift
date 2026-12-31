@@ -405,8 +405,8 @@ public final class ManagedIdentity: @unchecked Sendable {
 
     /// Read the cached DashPay profile for this identity.
     ///
-    /// Returns `nil` when no profile has been fetched from Platform
-    /// (or when the on-chain profile was explicitly cleared). This is
+    /// Returns `nil` when no profile is known: none was fetched from
+    /// Platform or restored from the store, or it was removed there. This is
     /// a sync, lock-free read of the in-memory cache — call
     /// `ManagedPlatformWallet.syncDashPayProfiles()` first when you
     /// want the freshest on-chain data.

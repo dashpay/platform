@@ -583,9 +583,15 @@ no `dashPaySyncing` event. `stopDashPaySync` does not stop the read.
 
 Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
 pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
-refreshes the cached profiles and contact lists: until it runs, or
-`dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
-cache.
+refreshes the cached profiles and contact lists. `loadWallets` brings back what
+an earlier sync stored, so after a restart `getOwnProfile` and
+`getContactProfile` give the last known profiles, also offline. A profile no
+sync has read yet is `null` until `startDashPaySync` or `dashPaySyncNow` has
+run: before that, `null` does not say that the identity has no profile. Before
+an app offers to create one, it asks Platform with `fetchProfile`. A profile
+there rules creating out. `null` there means no usable profile: a profile
+document with no field the SDK keeps reads the same, and `createProfile` then
+fails because the identity already has one, so use `updateProfile`.
 
 `dashPaySyncing` events depend on a separate read of the syncing flag. On
 iOS the Swift SDK reads it from `openManager` on, so a pass of either call
