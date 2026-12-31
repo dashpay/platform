@@ -668,8 +668,9 @@ async fn should_withdraw_all_but_the_minimum_fee() {
         }
     }
     assert_eq!(dearest, (330_036_260, 291_377_380));
-    // The book states these charges too (also in `book/src/fees/moving-credits-cost.md`): an
-    // identity with short key ids whose TRANSFER keys are all address keys.
+    // The same section states these charges too, and `book/src/fees/moving-credits-cost.md` the one
+    // that names its script: an identity with short key ids whose TRANSFER keys are all address
+    // keys.
     let balance = minimum + min_withdrawal_amount_with_core_fee(1, version);
     for (keys, charged) in [
         (Keys::Enabled(1), 212_237_830),
