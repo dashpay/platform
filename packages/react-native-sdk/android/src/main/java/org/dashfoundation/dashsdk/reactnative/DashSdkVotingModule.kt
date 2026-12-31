@@ -14,6 +14,7 @@ import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalEdit
 import org.dashfoundation.dashsdk.voting.MultipleChoiceProposalParams
 import org.dashfoundation.dashsdk.voting.ProposalChoiceParams
 import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVote
+import org.dashfoundation.dashsdk.wallet.castMasternodeContestedResourceVoteWithWaitResult
 import org.dashfoundation.dashsdk.wallet.fetchContestVoteState
 import org.dashfoundation.dashsdk.wallet.loadAndStoreMasternodeIdentity
 
@@ -140,7 +141,24 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         ownerIdentityId: String?,
         params: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { createDecisionProposal(managerId, walletId, ownerIdentityId, params, wantWaitResult = false) }
+
+    /** [createDecisionProposal] with `decisionProposals.createWithWaitResult`: `WalletWriteResult`. */
+    override fun createDecisionProposalWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        params: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { createDecisionProposal(managerId, walletId, ownerIdentityId, params, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.createDecisionProposal(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        params: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val given = VotingArgs.of(params, "params")
@@ -153,13 +171,17 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             endDateMs = given.decimal("endDateMs"),
         )
         val entry = entry(managerId)
-        val created = entry.manager.decisionProposals.create(
-            entry.wallet(wallet).handle,
-            owner,
-            proposal,
-            entry.manager.signerHandle,
+        val proposals = entry.manager.decisionProposals
+        val handle = entry.wallet(wallet).handle
+        if (!wantWaitResult) {
+            val created = proposals.create(handle, owner, proposal, entry.manager.signerHandle)
+            return map(VotingMarshal.createdDocument(created.id, created.documentJson))
+        }
+        val written = proposals.createWithWaitResult(handle, owner, proposal, entry.manager.signerHandle)
+        val created = written.value
+        return map(
+            BatchMarshal.walletWriteResult(VotingMarshal.createdDocument(created.id, created.documentJson), written.evidence),
         )
-        map(VotingMarshal.createdDocument(created.id, created.documentJson))
     }
 
     /** `PlatformWalletManager.decisionProposals.edit(walletHandle, ownerId, proposalId, edit, signerHandle)`. */
@@ -171,6 +193,29 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         edit: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
+        editDecisionProposal(managerId, walletId, ownerIdentityId, proposalId, edit, wantWaitResult = false)
+    }
+
+    /** [editDecisionProposal] with `decisionProposals.editWithWaitResult`: `WalletWriteResult`. */
+    override fun editDecisionProposalWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        edit: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        editDecisionProposal(managerId, walletId, ownerIdentityId, proposalId, edit, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.editDecisionProposal(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        edit: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val proposal = VotingBase58.id(Marshal.present(proposalId, "proposalId"), "proposalId")
@@ -181,13 +226,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             url = VotingMarshal.urlChange(given),
         )
         val entry = entry(managerId)
-        entry.manager.decisionProposals.edit(
-            entry.wallet(wallet).handle,
-            owner,
-            proposal,
-            change,
-            entry.manager.signerHandle,
-        )
+        val proposals = entry.manager.decisionProposals
+        val handle = entry.wallet(wallet).handle
+        if (!wantWaitResult) {
+            return proposals.edit(handle, owner, proposal, change, entry.manager.signerHandle)
+        }
+        val written = proposals.editWithWaitResult(handle, owner, proposal, change, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
 
     /** Inside `withStoredMasternodeVotingKey(voter.identityId)`, `Sdk.decisionProposals.castVote(proposalId, choice, proTxHash, voter)`. */
@@ -311,6 +356,27 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         params: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
+        createMultipleChoiceProposal(managerId, walletId, ownerIdentityId, params, wantWaitResult = false)
+    }
+
+    /** [createMultipleChoiceProposal] with `multipleChoiceProposals.createWithWaitResult`: `WalletWriteResult`. */
+    override fun createMultipleChoiceProposalWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        params: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        createMultipleChoiceProposal(managerId, walletId, ownerIdentityId, params, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.createMultipleChoiceProposal(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        params: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val given = VotingArgs.of(params, "params")
@@ -321,13 +387,17 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             open = given.bool("open"),
         )
         val entry = entry(managerId)
-        val created = entry.manager.multipleChoiceProposals.create(
-            entry.wallet(wallet).handle,
-            owner,
-            proposal,
-            entry.manager.signerHandle,
+        val proposals = entry.manager.multipleChoiceProposals
+        val handle = entry.wallet(wallet).handle
+        if (!wantWaitResult) {
+            val created = proposals.create(handle, owner, proposal, entry.manager.signerHandle)
+            return map(VotingMarshal.createdDocument(created.id, created.documentJson))
+        }
+        val written = proposals.createWithWaitResult(handle, owner, proposal, entry.manager.signerHandle)
+        val created = written.value
+        return map(
+            BatchMarshal.walletWriteResult(VotingMarshal.createdDocument(created.id, created.documentJson), written.evidence),
         )
-        map(VotingMarshal.createdDocument(created.id, created.documentJson))
     }
 
     /** `PlatformWalletManager.multipleChoiceProposals.edit(walletHandle, ownerId, proposalId, edit, signerHandle)`. */
@@ -339,6 +409,29 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         edit: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
+        editMultipleChoiceProposal(managerId, walletId, ownerIdentityId, proposalId, edit, wantWaitResult = false)
+    }
+
+    /** [editMultipleChoiceProposal] with `multipleChoiceProposals.editWithWaitResult`: `WalletWriteResult`. */
+    override fun editMultipleChoiceProposalWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        edit: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        editMultipleChoiceProposal(managerId, walletId, ownerIdentityId, proposalId, edit, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.editMultipleChoiceProposal(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        edit: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val proposal = VotingBase58.id(Marshal.present(proposalId, "proposalId"), "proposalId")
@@ -351,13 +444,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             url = VotingMarshal.change(given, "url") { it.string("value") },
         )
         val entry = entry(managerId)
-        entry.manager.multipleChoiceProposals.edit(
-            entry.wallet(wallet).handle,
-            owner,
-            proposal,
-            change,
-            entry.manager.signerHandle,
-        )
+        val proposals = entry.manager.multipleChoiceProposals
+        val handle = entry.wallet(wallet).handle
+        if (!wantWaitResult) {
+            return proposals.edit(handle, owner, proposal, change, entry.manager.signerHandle)
+        }
+        val written = proposals.editWithWaitResult(handle, owner, proposal, change, entry.manager.signerHandle)
+        return map(BatchMarshal.walletWriteResult(written.value, written.evidence))
     }
 
     /** `PlatformWalletManager.multipleChoiceProposals.enterChoice(walletHandle, ownerId, proposalId, params, signerHandle)`. */
@@ -369,20 +462,46 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         params: ReadableMap?,
         promise: Promise,
     ) = calls.run(promise) {
+        enterMultipleChoiceProposalChoice(managerId, walletId, ownerIdentityId, proposalId, params, wantWaitResult = false)
+    }
+
+    /** [enterMultipleChoiceProposalChoice] with `multipleChoiceProposals.enterChoiceWithWaitResult`: `WalletWriteResult`. */
+    override fun enterMultipleChoiceProposalChoiceWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        params: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        enterMultipleChoiceProposalChoice(managerId, walletId, ownerIdentityId, proposalId, params, wantWaitResult = true)
+    }
+
+    private suspend fun ModuleCalls.enterMultipleChoiceProposalChoice(
+        managerId: String?,
+        walletId: String?,
+        ownerIdentityId: String?,
+        proposalId: String?,
+        params: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val proposal = VotingBase58.id(Marshal.present(proposalId, "proposalId"), "proposalId")
         val given = VotingArgs.of(params, "params")
         val choice = ProposalChoiceParams(title = given.string("title"), description = given.optString("description"))
         val entry = entry(managerId)
-        val entered = entry.manager.multipleChoiceProposals.enterChoice(
-            entry.wallet(wallet).handle,
-            owner,
-            proposal,
-            choice,
-            entry.manager.signerHandle,
+        val proposals = entry.manager.multipleChoiceProposals
+        val handle = entry.wallet(wallet).handle
+        if (!wantWaitResult) {
+            val entered = proposals.enterChoice(handle, owner, proposal, choice, entry.manager.signerHandle)
+            return map(VotingMarshal.createdDocument(entered.id, entered.documentJson))
+        }
+        val written = proposals.enterChoiceWithWaitResult(handle, owner, proposal, choice, entry.manager.signerHandle)
+        val entered = written.value
+        return map(
+            BatchMarshal.walletWriteResult(VotingMarshal.createdDocument(entered.id, entered.documentJson), written.evidence),
         )
-        map(VotingMarshal.createdDocument(entered.id, entered.documentJson))
     }
 
     /** Inside `withStoredMasternodeVotingKey(voter.identityId)`, `Sdk.multipleChoiceProposals.castVote(proposalId, choice, proTxHash, voter)`. */
@@ -505,14 +624,50 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { castMasternodeContestedResourceVote(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [castMasternodeContestedResourceVote] with
+     * `PlatformWalletManager.castMasternodeContestedResourceVoteWithWaitResult`: `WalletWriteResult`, as a wallet
+     * write. Its evidence is converted behind [BatchMarshal.walletWriteEvidence], so a conversion failure after the
+     * vote went through gives `unreadable` with the key's index kept and never rejects. The `...WithWaitResult`
+     * forms of the three other votes resolve with a `WaitEvidence` alone and have no such guard yet (issue 8191).
+     */
+    override fun castMasternodeContestedResourceVoteWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { castMasternodeContestedResourceVote(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.castMasternodeContestedResourceVote(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val given = VotingArgs.of(args, "args")
         val poll = VotingMarshal.poll(given)
         val proTxHash = given.hex("proTxHash", VotingMarshal.PRO_TX_HASH_LENGTH)
         val choice = VotingMarshal.contestedChoice(given.obj("choice"))
-        val hint = given.optCount("votingKeyIndexHint")
-        val keyIndex = entry(managerId).manager.castMasternodeContestedResourceVote(
+        val hint = given.optCount("votingKeyIndexHint")?.toLong()
+        val manager = entry(managerId).manager
+        if (!wantWaitResult) {
+            val keyIndex = manager.castMasternodeContestedResourceVote(
+                walletId = wallet,
+                proTxHash = proTxHash,
+                dataContractId = poll.dataContractId,
+                documentTypeName = poll.documentTypeName,
+                indexName = poll.indexName,
+                indexValues = poll.indexValues,
+                choice = choice,
+                votingKeyIndexHint = hint,
+            )
+            // A u32, which a JavaScript number carries exactly.
+            return keyIndex.toDouble()
+        }
+        val written = manager.castMasternodeContestedResourceVoteWithWaitResult(
             walletId = wallet,
             proTxHash = proTxHash,
             dataContractId = poll.dataContractId,
@@ -520,10 +675,9 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             indexName = poll.indexName,
             indexValues = poll.indexValues,
             choice = choice,
-            votingKeyIndexHint = hint?.toLong(),
+            votingKeyIndexHint = hint,
         )
-        // A u32, which a JavaScript number carries exactly.
-        keyIndex.toDouble()
+        return map(BatchMarshal.walletWriteResult(written.value.toDouble(), written.evidence))
     }
 
     // ── Masternode voting keys ─────────────────────────────────────────

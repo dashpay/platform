@@ -91,19 +91,32 @@ class BatchMarshalWalletWriteTest {
 
     private fun id(byte: Int) = TokensBase58.encode(ByteArray(32) { byte.toByte() })
 
-    /** A waited step of [step] in block 44, with the keys of [entries] at the block before. */
-    private fun waitedWithEntries(step: WriteStep, ownerBalance: ULong?, vararg entries: StateEntry) = StepEvidence(
+    /** A waited step of [step] in block [height], with the keys of [entries] at the block before. */
+    private fun waitedWithEntries(
+        step: WriteStep,
+        ownerBalance: ULong?,
+        vararg entries: StateEntry,
+        height: ULong = 44u,
+    ) = StepEvidence(
         step,
         StepWait.Waited(
             WaitEvidence(
                 guarantee = ProofGuarantee.AffectedState,
                 executionProved = true,
                 ownerBalance = ownerBalance,
-                metadata = metadata(44u),
-                receipt = VerifiedTransactionReceipt(44u, 0u, 2100),
-                stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(entries.toList(), ownerBalance, metadata(43u)),
+                metadata = metadata(height),
+                receipt = VerifiedTransactionReceipt(height, 0u, 2100),
+                stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(entries.toList(), ownerBalance, metadata(height - 1u)),
             ),
         ),
+    )
+
+    /** The domain step of a DPNS registration: its document did not exist at the block before. */
+    private val dpnsDomain = waitedWithEntries(
+        WriteStep.named("dpns_domain"),
+        897_000u,
+        StateEntry(StateKey.Document(id(0x0e), "domain", id(0x1b), false), EntryState.Absent),
+        height = 46u,
     )
 
     private fun available(vararg steps: StepEvidence) =
@@ -148,6 +161,26 @@ class BatchMarshalWalletWriteTest {
                 880_000u,
                 StateEntry(StateKey.IdentityCreditBalance(id(0x0b)), EntryState.Value(StateValue.Credits(900_000u))),
             ),
+        ),
+        // A DPNS registration's three steps, in the order they were sent.
+        "dpnsRegistered" to available(
+            waitedWithEntries(
+                WriteStep.named("dpns_expiring_preorder_delete"),
+                899_000u,
+                StateEntry(StateKey.IdentityCreditBalance(id(0x0b)), EntryState.Value(StateValue.Credits(900_000u))),
+            ),
+            waitedWithEntries(
+                WriteStep.named("dpns_preorder"),
+                898_000u,
+                StateEntry(StateKey.IdentityCreditBalance(id(0x0b)), EntryState.Value(StateValue.Credits(899_000u))),
+                height = 45u,
+            ),
+            dpnsDomain,
+        ),
+        // A registration that revealed a preorder an earlier call sent: its preorder step has no wait.
+        "dpnsPreorderAdopted" to available(
+            StepEvidence(WriteStep.named("dpns_preorder"), StepWait.Absent(AbsentWait.EarlierResultAdopted)),
+            dpnsDomain,
         ),
         // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),

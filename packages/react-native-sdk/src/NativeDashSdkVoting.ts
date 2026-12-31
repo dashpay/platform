@@ -12,7 +12,10 @@
  * unions of object types, so a tagged union of `voting.ts` is one object here
  * with a `kind` string and every variant's fields optional. A method name is
  * unique across all the specs, and the function `voting.ts` exports for it
- * has the same name.
+ * has the same name. A `...WithWaitResult` method resolves with a
+ * `WaitEvidence` (a vote of `Sdk`) or a `WalletWriteResult` (a wallet write)
+ * of `tokens.ts`; the second is a union codegen cannot declare, so both
+ * results are an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -300,6 +303,12 @@ export interface Spec extends TurboModule {
     ownerIdentityId: string,
     params: CodegenTypes.UnsafeObject,
   ): Promise<NativeCreatedProposalDocument>;
+  createDecisionProposalWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    params: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   editDecisionProposal(
     managerId: string,
     walletId: string,
@@ -307,6 +316,13 @@ export interface Spec extends TurboModule {
     proposalId: string,
     edit: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  editDecisionProposalWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    proposalId: string,
+    edit: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   castDecisionProposalVote(
     managerId: string,
     proposalId: string,
@@ -346,6 +362,12 @@ export interface Spec extends TurboModule {
     ownerIdentityId: string,
     params: CodegenTypes.UnsafeObject,
   ): Promise<NativeCreatedProposalDocument>;
+  createMultipleChoiceProposalWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    params: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   editMultipleChoiceProposal(
     managerId: string,
     walletId: string,
@@ -353,6 +375,13 @@ export interface Spec extends TurboModule {
     proposalId: string,
     edit: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  editMultipleChoiceProposalWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    proposalId: string,
+    edit: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   enterMultipleChoiceProposalChoice(
     managerId: string,
     walletId: string,
@@ -360,6 +389,13 @@ export interface Spec extends TurboModule {
     proposalId: string,
     params: CodegenTypes.UnsafeObject,
   ): Promise<NativeCreatedProposalDocument>;
+  enterMultipleChoiceProposalChoiceWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ownerIdentityId: string,
+    proposalId: string,
+    params: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   castMultipleChoiceProposalVote(
     managerId: string,
     proposalId: string,
@@ -392,6 +428,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<number>;
+  castMasternodeContestedResourceVoteWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Masternode voting keys
   masternodeVotingAddress(managerId: string, privateKey: string): Promise<string>;
