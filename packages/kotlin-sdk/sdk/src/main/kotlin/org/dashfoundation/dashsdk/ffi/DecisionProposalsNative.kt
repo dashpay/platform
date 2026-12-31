@@ -3,9 +3,9 @@ package org.dashfoundation.dashsdk.ffi
 /**
  * Raw JNI surface for decision proposals (protocol version 15): mirrors
  * `rs-unified-sdk-jni/src/decision_proposals.rs`, one export per C function: each
- * `dash_sdk_decision_proposal_*` function of `rs-sdk-ffi` (the contract's names, the reads
- * and the masternode vote), and `platform_wallet_decision_proposal_create` / `_edit` of
- * `platform-wallet-ffi` (the create and the edit).
+ * `dash_sdk_decision_proposal_*` function of `rs-sdk-ffi` (the contract's names, the reads and the
+ * masternode vote), and `platform_wallet_decision_proposal_create_with_wait_result` /
+ * `_edit_with_wait_result` of `platform-wallet-ffi` (the create and the edit).
  *
  * Internal: the public API is [org.dashfoundation.dashsdk.voting.DecisionProposals] (reads
  * and the masternode vote) and [org.dashfoundation.dashsdk.voting.DecisionProposalTransactions]
@@ -31,11 +31,11 @@ internal object DecisionProposalsNative {
     external fun documentTypeName(): String
 
     /**
-     * Create + broadcast a decision proposal of [ownerId] asking [title], with its rule,
-     * signed via [signerHandle]. Bridges `platform_wallet_decision_proposal_create`: the
-     * wallet builds the proposal, whose create states the decision proposal fund (paid by
-     * the owner on top of the fees), picks the signing key, broadcasts and waits for
-     * Platform to confirm.
+     * Create + broadcast a decision proposal of [ownerId] asking [title], with its rule, signed
+     * via [signerHandle]. Bridges `platform_wallet_decision_proposal_create_with_wait_result`: the
+     * wallet builds the proposal, whose create states the decision proposal fund (paid by the
+     * owner on top of the fees), picks the signing key, broadcasts and waits for Platform to
+     * confirm.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param url null for none.
@@ -61,10 +61,10 @@ internal object DecisionProposalsNative {
     ): String
 
     /**
-     * Give the proposal [proposalId] of [ownerId] new text and broadcast the replace, signed
-     * via [signerHandle]. Bridges `platform_wallet_decision_proposal_edit`: the wallet reads
-     * the proposal once, edits it at the revision after the one read and picks the signing
-     * key as [create] does.
+     * Give the proposal [proposalId] of [ownerId] new text and broadcast the replace, signed via
+     * [signerHandle]. Bridges `platform_wallet_decision_proposal_edit_with_wait_result`: the
+     * wallet reads the proposal once, edits it at the revision after the one read and picks the
+     * signing key as [create] does.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param proposalId the proposal's 32-byte id.

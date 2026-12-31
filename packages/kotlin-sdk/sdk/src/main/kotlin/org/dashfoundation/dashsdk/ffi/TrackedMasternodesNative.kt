@@ -8,7 +8,7 @@ package org.dashfoundation.dashsdk.ffi
  * `platform_wallet_manager_list_tracked_masternodes`,
  * `platform_wallet_manager_refresh_tracked_masternode`,
  * `platform_wallet_masternode_capabilities`,
- * `platform_wallet_manager_tracked_masternode_withdraw`,
+ * `platform_wallet_manager_tracked_masternode_withdraw_with_wait_result`,
  * `platform_wallet_manager_locate_masternode`,
  * `platform_wallet_manager_masternode_verify_key`), implemented in
  * `rs-unified-sdk-jni/src/tracked_masternodes.rs`. The method descriptors

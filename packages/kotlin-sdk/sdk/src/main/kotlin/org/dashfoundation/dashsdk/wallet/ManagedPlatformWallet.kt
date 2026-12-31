@@ -2,6 +2,11 @@ package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
@@ -1086,27 +1091,48 @@ class ManagedPlatformWallet internal constructor(
         coreSignerHandle: Long,
         maxFeeDuffs: Long? = null,
     ): List<UpdatedBalance> = gate.opReturningCompletedResult {
-        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
-        require(fundingAccountIndex >= 0) {
-            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
-        }
-        require(platformAccountIndex >= 0) {
-            "platformAccountIndex must be non-negative, got $platformAccountIndex"
-        }
-        val blob = mapNativeErrors {
-            WalletManagerNative.walletFundFromAssetLockTyped(
-                walletHandle = handle,
-                amountDuffs = amountDuffs,
-                hasMaxFeeDuffs = maxFeeDuffs != null,
-                maxFeeDuffs = maxFeeDuffs ?: 0L,
-                accountIndex = fundingAccountIndex,
-                platformAccountIndex = platformAccountIndex,
-                recipientsBlob = encodeDestinationFundings(destinations),
-                signerHandle = signerHandle,
-                coreSignerHandle = coreSignerHandle,
+        sendAddressFundingToDestinations(
+            { handle }, amountDuffs, fundingAccountIndex, platformAccountIndex, destinations, signerHandle,
+            coreSignerHandle, maxFeeDuffs, null, PlatformAddressWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [fundFromAssetLockToDestinations] with the evidence of its wait beside the updated
+     * balances: the same call, refusing, failing and succeeding exactly as it does. Its one step,
+     * [WriteStep.AddressFundingFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.AddressFundingFromAssetLock],
+     * always holds what the wait established: a funding succeeds only once its wait returned, and
+     * a transition submitted again with a ChainLock proof gives the evidence of the submission
+     * whose wait returned. The evidence form of Swift's
+     * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable], [heldAssetLock][org.dashfoundation.dashsdk.errors.DashSdkError.heldAssetLock])
+     * and resume the tracked lock rather than start a fresh funding. A panic in the native call
+     * is such an error, possibly sent
+     * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]),
+     * its message naming the lock's resume. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     *
+     * Cancellation as for [fundFromAssetLockToDestinations].
+     */
+    suspend fun fundFromAssetLockToDestinationsWithWaitResult(
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
+    ): WalletWriteResult<List<UpdatedBalance>> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendAddressFundingToDestinations(
+                { handle }, amountDuffs, fundingAccountIndex, platformAccountIndex, destinations, signerHandle,
+                coreSignerHandle, maxFeeDuffs, out, PlatformAddressWritesNative.Jni,
             )
         }
-        decodeChangeset(blob)
     }
 
     /**
@@ -1126,25 +1152,45 @@ class ManagedPlatformWallet internal constructor(
         signerHandle: Long,
         coreSignerHandle: Long,
     ): List<UpdatedBalance> = gate.opReturningCompletedResult {
-        require(outPointTxid.size == 32) {
-            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
-        }
-        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
-        require(platformAccountIndex >= 0) {
-            "platformAccountIndex must be non-negative, got $platformAccountIndex"
-        }
-        val blob = mapNativeErrors {
-            WalletManagerNative.walletResumeFundFromAssetLockTyped(
-                walletHandle = handle,
-                outPointTxid = outPointTxid,
-                outPointVout = outPointVout,
-                platformAccountIndex = platformAccountIndex,
-                recipientsBlob = encodeDestinationFundings(destinations),
-                signerHandle = signerHandle,
-                coreSignerHandle = coreSignerHandle,
+        sendResumedAddressFundingToDestinations(
+            { handle }, outPointTxid, outPointVout, platformAccountIndex, destinations, signerHandle, coreSignerHandle,
+            null, PlatformAddressWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [resumeFundFromAssetLockToDestinations] with the evidence of its wait beside the updated
+     * balances: the same call, refusing, failing and succeeding exactly as it does. Its one step
+     * is [WriteStep.AddressFundingFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.AddressFundingFromAssetLock],
+     * as for [fundFromAssetLockToDestinationsWithWaitResult]. The evidence form of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLock(destinations:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable], [heldAssetLock][org.dashfoundation.dashsdk.errors.DashSdkError.heldAssetLock])
+     * and resume the tracked lock rather than start a fresh funding. A panic in the native call
+     * is such an error, possibly sent
+     * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]),
+     * its message naming the lock's resume. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     */
+    suspend fun resumeFundFromAssetLockToDestinationsWithWaitResult(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<List<UpdatedBalance>> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendResumedAddressFundingToDestinations(
+                { handle }, outPointTxid, outPointVout, platformAccountIndex, destinations, signerHandle,
+                coreSignerHandle, out, PlatformAddressWritesNative.Jni,
             )
         }
-        decodeChangeset(blob)
     }
 
     /**
@@ -1304,20 +1350,44 @@ class ManagedPlatformWallet internal constructor(
         signerHandle: Long,
         coreSignerHandle: Long,
     ): List<UpdatedBalance> = gate.opReturningCompletedResult {
-        require(outPointTxid.size == 32) {
-            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
-        }
-        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
-        val blob = mapNativeErrors {
-            WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(
-                walletHandle = handle,
-                outPointTxid = outPointTxid,
-                outPointVout = outPointVout,
-                signerHandle = signerHandle,
-                coreSignerHandle = coreSignerHandle,
+        sendResumeToRecordedRecipients(
+            { handle }, outPointTxid, outPointVout, signerHandle, coreSignerHandle, null, PlatformAddressWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [resumeFundFromAssetLockToRecordedRecipients] with the evidence of its wait beside the
+     * updated balances: the same call, refusing, failing and succeeding exactly as it does. Its
+     * one step is
+     * [WriteStep.AddressFundingFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.AddressFundingFromAssetLock],
+     * as for [fundFromAssetLockToDestinationsWithWaitResult]. The evidence form of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+     * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable], [heldAssetLock][org.dashfoundation.dashsdk.errors.DashSdkError.heldAssetLock])
+     * and resume the tracked lock rather than start a fresh funding. A panic in the native call
+     * is such an error, possibly sent
+     * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]),
+     * its message naming the lock's resume. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     */
+    suspend fun resumeFundFromAssetLockToRecordedRecipientsWithWaitResult(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteResult<List<UpdatedBalance>> = gate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            sendResumeToRecordedRecipients(
+                { handle }, outPointTxid, outPointVout, signerHandle, coreSignerHandle, out,
+                PlatformAddressWritesNative.Jni,
             )
         }
-        decodeChangeset(blob)
     }
 
     /**
@@ -1413,22 +1483,48 @@ class ManagedPlatformWallet internal constructor(
         signerHandle: Long,
         coreSignerHandle: Long,
     ): Unit = gate.opReturningCompletedResult {
-        require(outPointTxid.size == 32) {
-            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
-        }
-        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
-        // The changeset lists P2PKH addresses only, so a refund's is empty.
-        mapNativeErrors {
-            WalletManagerNative.walletRefundUnpayableExternalFunding(
-                walletHandle = handle,
-                outPointTxid = outPointTxid,
-                outPointVout = outPointVout,
-                confirmedRecipientsBlob = encodeDestinationFundings(confirmedRecipients),
-                signerHandle = signerHandle,
-                coreSignerHandle = coreSignerHandle,
-            )
-        }
-        Unit
+        sendExternalFundingRefund(
+            { handle }, outPointTxid, outPointVout, confirmedRecipients, signerHandle, coreSignerHandle, null,
+            PlatformAddressWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [refundUnpayableExternalFunding] with the evidence of its wait, or why the call handed out
+     * none: the same call, refusing, failing and succeeding exactly as it does. The evidence form
+     * of Swift's `ManagedPlatformAddressWallet.refundUnpayableExternalFunding`.
+     *
+     * A refund is a funding of this wallet's address from the lock, so its one step is
+     * [WriteStep.AddressFundingFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.AddressFundingFromAssetLock],
+     * holding what the wait established. One path has no step: a refund called again in the
+     * session after it executed and its record could not be stored stores the record and sends
+     * nothing, so its evidence has no steps. That evidence means this call holds no result of a
+     * wait (the refund's wait was the earlier call's), never that nothing was sent: the refund
+     * did execute.
+     *
+     * A returned result means the refund succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery]); under
+     * `MAYBE_SENT` calling again is safe, as [refundUnpayableExternalFunding] says. A panic in
+     * the native call is such an error, possibly sent
+     * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]).
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     */
+    suspend fun refundUnpayableExternalFundingWithWaitResult(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipients: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        sendExternalFundingRefund(
+            { handle }, outPointTxid, outPointVout, confirmedRecipients, signerHandle, coreSignerHandle, out,
+            PlatformAddressWritesNative.Jni,
+        )
+        walletWriteEvidenceResult(out[0])
     }
 
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
