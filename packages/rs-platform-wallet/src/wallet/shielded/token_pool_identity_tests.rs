@@ -44,6 +44,7 @@ use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
 
 use super::*;
+use crate::write_evidence::test_waits::full_wait;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::token_pool::{create_tables, purge_wallet, restart_scans},
@@ -967,6 +968,83 @@ async fn should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_un
     scanned(&store, &[[0xC1; 32]], 1, 400).await;
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
     assert_eq!(pending.landed, BTreeSet::from([9]));
+}
+
+/// An accepted deposit hands back what its wait established, whole, under the step of its own
+/// transition: a shield with the identity's proved token balance, a purchase and a mint with
+/// nothing beside it. The wait shows the state the deposit affects, not that it executed.
+#[test]
+fn should_hand_back_the_wait_of_an_accepted_deposit_under_its_own_step() {
+    let token = depositor().token_id();
+    let identity = Identifier::from(IDENTITY);
+
+    let shielded = shielded_token_balance(
+        identity,
+        full_wait(StateTransitionProofResult::VerifiedTokenBalance(
+            identity, 75,
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        shielded,
+        Written::waited(WriteStep::TokenShield, full_wait(75))
+    );
+
+    for (operation, step) in [
+        (
+            TOKEN_PURCHASE_TO_POOL_OPERATION,
+            WriteStep::TokenDirectPurchaseToPool,
+        ),
+        (TOKEN_MINT_TO_POOL_OPERATION, WriteStep::TokenMintToPool),
+    ] {
+        let deposited = deposited_into_pool(
+            full_wait(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token, 1_000)),
+            token,
+            operation,
+            step,
+        )
+        .unwrap();
+        assert_eq!(
+            deposited,
+            Written::waited(step, full_wait(())),
+            "{operation}"
+        );
+    }
+}
+
+/// A wait that proved something other than the deposit's own state hands out no evidence: the
+/// deposit is unconfirmed, as before.
+#[test]
+fn should_hand_back_nothing_for_a_deposit_whose_wait_proved_something_else() {
+    let token = depositor().token_id();
+    let another = Identifier::from([0x99; 32]);
+
+    let shield = shielded_token_balance(
+        Identifier::from(IDENTITY),
+        full_wait(StateTransitionProofResult::VerifiedTokenBalance(
+            another, 75,
+        )),
+    );
+    assert_matches!(
+        shield,
+        Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+            operation: TOKEN_SHIELD_OPERATION,
+            ..
+        })
+    );
+    let mint = deposited_into_pool(
+        full_wait(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(another, 1_000)),
+        token,
+        TOKEN_MINT_TO_POOL_OPERATION,
+        WriteStep::TokenMintToPool,
+    );
+    assert_matches!(
+        mint,
+        Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+            operation: TOKEN_MINT_TO_POOL_OPERATION,
+            ..
+        })
+    );
 }
 
 #[test]

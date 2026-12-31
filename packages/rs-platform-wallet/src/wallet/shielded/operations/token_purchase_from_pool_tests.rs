@@ -1,4 +1,5 @@
 use super::*;
+use crate::write_evidence::test_waits::full_wait;
 use crate::{
     test_support::prelude::*,
     wallet::shielded::{
@@ -138,7 +139,7 @@ async fn purchase_count(
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     token_count: TokenAmount,
     price: Credits,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     token_purchase_from_pool(
         sdk,
@@ -160,7 +161,7 @@ async fn purchase(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     price: Credits,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     purchase_count(sdk, store, 10, price).await
 }
 
@@ -499,11 +500,20 @@ async fn should_keep_a_purchase_pending_when_platform_answers_with_the_pool_bala
         entry.clone(),
         placeholder_purchase(),
         token_id(),
-        Ok(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token_id(), 5_000)),
+        Ok(full_wait(
+            StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token_id(), 5_000),
+        )),
     )
     .await
     .unwrap();
-    assert_eq!(outcome, ShieldedTokenPurchaseOutcome::Submitted);
+    // An accepted purchase hands back what its wait established, whole, under its own step.
+    assert_eq!(
+        outcome,
+        Written::waited(
+            WriteStep::TokenPurchaseFromShieldedPool,
+            full_wait(ShieldedTokenPurchaseOutcome::Submitted)
+        )
+    );
 
     let store = store.read().await;
     let row = store

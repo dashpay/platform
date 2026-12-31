@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use dash_sdk::platform::query::ProtocolRequirement;
-use dash_sdk::platform::transition::wait_result::TypedWaitResult;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dpp::balances::credits::TokenAmount;
@@ -712,6 +712,16 @@ where
         },
     )
     .await?;
+    shielded_token_balance(identity_id, waited)
+}
+
+/// The identity's token balance an accepted shield's wait proved, with what that wait
+/// established ([`WriteStep::TokenShield`]). A wait that proved anything else leaves the
+/// shield unconfirmed and hands out nothing.
+fn shielded_token_balance(
+    identity_id: Identifier,
+    waited: TypedWaitResult<StateTransitionProofResult>,
+) -> Result<Written<TokenAmount>, PlatformWalletError> {
     let (proved, wait) = split_typed_wait(waited);
     match proved {
         StateTransitionProofResult::VerifiedTokenBalance(owner, balance)
@@ -730,6 +740,23 @@ where
             refusal: None,
         }),
     }
+}
+
+/// An accepted deposit into `token_id`'s pool whose wait proved that pool's balance, with
+/// what that wait established, under `step`. A wait that proved anything else leaves the
+/// deposit unconfirmed and hands out nothing ([`expect_pool_balance_proof`]).
+fn deposited_into_pool(
+    waited: TypedWaitResult<StateTransitionProofResult>,
+    token_id: Identifier,
+    operation: &'static str,
+    step: WriteStep,
+) -> Result<Written<()>, PlatformWalletError> {
+    let (proved, wait) = split_typed_wait(waited);
+    expect_pool_balance_proof(&proved, token_id, operation)?;
+    Ok(Written {
+        value: (),
+        evidence: WriteEvidence::waited(step, wait),
+    })
 }
 
 fn expect_pool_balance_proof(
@@ -771,7 +798,7 @@ where
     P: OrchardProver,
 {
     let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
-    let (proved, wait) = submit_identity_signed_token_pool_deposit(
+    let waited = submit_identity_signed_token_pool_deposit(
         sdk,
         store,
         depositor,
@@ -801,17 +828,13 @@ where
             .map_err(map_shield_from_identity_build_error)
         },
     )
-    .await
-    .map(split_typed_wait)?;
-    expect_pool_balance_proof(
-        &proved,
+    .await?;
+    deposited_into_pool(
+        waited,
         depositor.token_id(),
         TOKEN_PURCHASE_TO_POOL_OPERATION,
-    )?;
-    Ok(Written {
-        value: (),
-        evidence: WriteEvidence::waited(WriteStep::TokenDirectPurchaseToPool, wait),
-    })
+        WriteStep::TokenDirectPurchaseToPool,
+    )
 }
 
 fn ensure_identity_may_mint_to_pool(
@@ -874,7 +897,7 @@ where
     P: OrchardProver,
 {
     let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
-    let (proved, wait) = submit_identity_signed_token_pool_deposit(
+    let waited = submit_identity_signed_token_pool_deposit(
         sdk,
         store,
         depositor,
@@ -905,13 +928,13 @@ where
             .map_err(map_shield_from_identity_build_error)
         },
     )
-    .await
-    .map(split_typed_wait)?;
-    expect_pool_balance_proof(&proved, depositor.token_id(), TOKEN_MINT_TO_POOL_OPERATION)?;
-    Ok(Written {
-        value: (),
-        evidence: WriteEvidence::waited(WriteStep::TokenMintToPool, wait),
-    })
+    .await?;
+    deposited_into_pool(
+        waited,
+        depositor.token_id(),
+        TOKEN_MINT_TO_POOL_OPERATION,
+        WriteStep::TokenMintToPool,
+    )
 }
 
 #[cfg(test)]

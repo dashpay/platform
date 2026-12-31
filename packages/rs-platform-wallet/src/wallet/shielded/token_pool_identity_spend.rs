@@ -59,9 +59,9 @@ use super::note_selection::{
     largest_action, max_bundle_actions, token_pool_spend_token_actions,
 };
 use super::operations::{
-    admit_re_broadcast, await_dispatch, broadcast_shielded_spend_waited,
-    default_orchard_address, deserialize_note, fetch_shielded_pool_token_contract,
-    fetch_token_pool_anchor_set, fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
+    admit_re_broadcast, await_dispatch, broadcast_shielded_spend_waited, default_orchard_address,
+    deserialize_note, fetch_shielded_pool_token_contract, fetch_token_pool_anchor_set,
+    fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
     map_shield_from_identity_build_error, ReBroadcastAnswer, ShieldedTokenSpendOutcome,
     SpendResultWait,
 };
@@ -169,6 +169,42 @@ pub(crate) struct IdentitySpendKind {
     /// token's configuration can refuse to this identity. `None` for a kind any holder of
     /// notes may make.
     pub admit: Option<SpendAdmission>,
+}
+
+impl IdentitySpendKind {
+    /// A transfer to an address in the token's pool (`TokenTransition::ShieldedTransfer`).
+    pub(crate) fn transfer() -> Self {
+        Self {
+            operation: TOKEN_TRANSFER_OPERATION,
+            max_notes: max_transfer_notes,
+            evidence: SpendEvidence::SpentNullifiers,
+            step: WriteStep::TokenShieldedTransfer,
+            admit: None,
+        }
+    }
+
+    /// An unshield into `recipient_id`'s token balance (`TokenTransition::Unshield`).
+    pub(crate) fn unshield(recipient_id: Identifier) -> Self {
+        Self {
+            operation: TOKEN_UNSHIELD_OPERATION,
+            max_notes: max_unshield_notes,
+            evidence: SpendEvidence::TokenBalanceOf(recipient_id),
+            step: WriteStep::TokenUnshield,
+            admit: None,
+        }
+    }
+
+    /// A burn from the token's pool (`TokenTransition::BurnFromPool`), which the token's
+    /// manual burning rule has to allow this identity alone.
+    pub(crate) fn burn() -> Self {
+        Self {
+            operation: TOKEN_BURN_OPERATION,
+            max_notes: max_burn_notes,
+            evidence: SpendEvidence::SpentNullifiers,
+            step: WriteStep::TokenBurnFromPool,
+            admit: Some(ensure_identity_may_burn_from_pool),
+        }
+    }
 }
 
 /// A refusal of a spend read from the token's verified contract, before a note is held.
@@ -1229,13 +1265,7 @@ where
         spender,
         signing_key.key_type(),
         amount,
-        IdentitySpendKind {
-            operation: TOKEN_TRANSFER_OPERATION,
-            max_notes: max_transfer_notes,
-            evidence: SpendEvidence::SpentNullifiers,
-            step: WriteStep::TokenShieldedTransfer,
-            admit: None,
-        },
+        IdentitySpendKind::transfer(),
         |inputs, nonce| async move {
             build_token_shielded_transfer_transition(
                 spender.token_id(),
@@ -1293,13 +1323,7 @@ where
         spender,
         signing_key.key_type(),
         amount,
-        IdentitySpendKind {
-            operation: TOKEN_UNSHIELD_OPERATION,
-            max_notes: max_unshield_notes,
-            evidence: SpendEvidence::TokenBalanceOf(recipient_id),
-            step: WriteStep::TokenUnshield,
-            admit: None,
-        },
+        IdentitySpendKind::unshield(recipient_id),
         |inputs, nonce| async move {
             build_token_unshield_transition(
                 spender.token_id(),
@@ -1412,13 +1436,7 @@ where
         spender,
         signing_key.key_type(),
         amount,
-        IdentitySpendKind {
-            operation: TOKEN_BURN_OPERATION,
-            max_notes: max_burn_notes,
-            evidence: SpendEvidence::SpentNullifiers,
-            step: WriteStep::TokenBurnFromPool,
-            admit: Some(ensure_identity_may_burn_from_pool),
-        },
+        IdentitySpendKind::burn(),
         |inputs, nonce| async move {
             build_token_burn_from_pool_transition(
                 spender.token_id(),

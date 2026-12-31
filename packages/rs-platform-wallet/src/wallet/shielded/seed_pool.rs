@@ -12,6 +12,7 @@ use crate::wallet::asset_lock::orchestration::{AssetLockFunding, CL_FALLBACK_TIM
 use crate::wallet::shielded::fund_from_asset_lock::shield_from_asset_lock_num_actions;
 use crate::wallet::shielded::CachedOrchardProver;
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{WriteEvidence, Written};
 use crate::PlatformWalletError;
 
 fn max_actions_per_batch(platform_version: &PlatformVersion) -> u64 {
@@ -86,6 +87,21 @@ impl PlatformWallet {
     /// Batches run **serially**: each waits for proven execution (the same `broadcast_and_wait` the
     /// single-note fund flow uses) before the next starts. A batch failure aborts the run and
     /// returns the error; notes from already-completed batches stay in the pool.
+    ///
+    /// # The evidence
+    ///
+    /// A run sends one `ShieldFromAssetLock` transition per batch, so its evidence has one
+    /// step per batch, in the order the batches were sent, and all of them are named
+    /// [`WriteStep::ShieldFromAssetLock`](crate::WriteStep::ShieldFromAssetLock). Each is the
+    /// evidence [`Self::shielded_fund_from_asset_lock`] returned for that batch, a batch that
+    /// resumed its lock after a finality timeout included: the step is of the attempt that
+    /// succeeded. Read the list ([`WriteEvidence::steps`]):
+    /// [`WriteEvidence::wait_of`] returns the first batch's wait only.
+    ///
+    /// A run that finds the pool at its target already sends nothing: its outcome says zero
+    /// batches and its evidence is empty ([`WriteEvidence::none`]). A run that fails returns
+    /// its error and no evidence, as every failed write does, also when earlier batches
+    /// succeeded.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_seed_pool_notes<AS, F>(
@@ -98,7 +114,7 @@ impl PlatformWallet {
         asset_lock_signer: &AS,
         progress: F,
         settings: Option<PutSettings>,
-    ) -> WalletResult<SeedPoolOutcome>
+    ) -> WalletResult<Written<SeedPoolOutcome>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         F: Fn(SeedPoolProgress) + Send + Sync,
@@ -151,7 +167,11 @@ impl PlatformWallet {
                 pool_notes_now: start_notes,
                 target: target_total_notes,
             });
-            return Ok(outcome);
+            // Nothing was sent: the pool holds the target already.
+            return Ok(Written {
+                value: outcome,
+                evidence: WriteEvidence::none(),
+            });
         }
 
         let recipient = self
@@ -163,6 +183,8 @@ impl PlatformWallet {
 
         let mut pool_notes_now = start_notes;
         let mut batches_submitted = 0u64;
+        // One step per batch, in the order the batches were sent.
+        let mut steps = Vec::new();
 
         while pool_notes_now < target_total_notes {
             let remaining = target_total_notes - pool_notes_now;
@@ -197,7 +219,7 @@ impl PlatformWallet {
                 })?;
             let amount_duffs = lock_credits.div_ceil(CREDITS_PER_DUFF);
 
-            fund_seed_batch(
+            let batch = fund_seed_batch(
                 batches_submitted,
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
@@ -220,6 +242,7 @@ impl PlatformWallet {
                 },
             )
             .await?;
+            steps.extend(batch.evidence.into_steps());
 
             batches_submitted += 1;
 
@@ -246,10 +269,13 @@ impl PlatformWallet {
             );
         }
 
-        Ok(SeedPoolOutcome {
-            final_pool_notes: pool_notes_now,
-            batches_submitted,
-            target: target_total_notes,
+        Ok(Written {
+            value: SeedPoolOutcome {
+                final_pool_notes: pool_notes_now,
+                batches_submitted,
+                target: target_total_notes,
+            },
+            evidence: WriteEvidence::new(steps),
         })
     }
 
@@ -271,14 +297,16 @@ impl PlatformWallet {
     }
 }
 
-async fn fund_seed_batch<F, Fut>(
+/// Fund one seed batch, resuming its lock after a finality timeout. The success handed back
+/// is the one of the attempt that succeeded, unchanged.
+async fn fund_seed_batch<T, F, Fut>(
     batches_submitted: u64,
     mut funding: AssetLockFunding,
     mut fund: F,
-) -> WalletResult<()>
+) -> WalletResult<T>
 where
     F: FnMut(AssetLockFunding) -> Fut,
-    Fut: std::future::Future<Output = WalletResult<()>>,
+    Fut: std::future::Future<Output = WalletResult<T>>,
 {
     let mut attempt = 0u32;
     loop {
@@ -289,7 +317,7 @@ where
                 .filter(|held| e.instant_lock_timeout() == Some(*held));
             (held_timeout, e)
         }) {
-            Ok(()) => return Ok(()),
+            Ok(funded) => return Ok(funded),
             Err((Some(out_point), _)) if attempt < SEED_BATCH_FINALITY_RETRIES => {
                 tracing::warn!(
                     batch = batches_submitted,

@@ -66,7 +66,7 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
     };
 
     let mut calls = Vec::new();
-    let error = fund_seed_batch(0, first_funding(), |funding| {
+    let error = fund_seed_batch::<(), _, _>(0, first_funding(), |funding| {
         calls.push(funding);
         let result = if calls.len() == 1 {
             Err(PlatformWalletError::FinalityTimeout(out_point))
@@ -86,7 +86,7 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
             AssetLockFunding::FromExistingAssetLock { out_point: resumed, .. }
         ] if *resumed == out_point);
 
-    let first = fund_seed_batch(0, first_funding(), |_| async { Err(refusal()) })
+    let first = fund_seed_batch::<(), _, _>(0, first_funding(), |_| async { Err(refusal()) })
         .await
         .unwrap_err();
     assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);

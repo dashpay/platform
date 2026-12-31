@@ -1877,8 +1877,8 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
     pending_entry: ShieldedActivityEntry,
     state_transition: StateTransition,
     token_id: Identifier,
-    outcome: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    outcome: Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
+) -> Result<Written<ShieldedTokenPurchaseOutcome>, PlatformWalletError> {
     let mut reservation = {
         let mut locked = store.write().await;
         locked

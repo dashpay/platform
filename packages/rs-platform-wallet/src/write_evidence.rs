@@ -88,7 +88,15 @@ impl WriteEvidence {
         &self.steps
     }
 
-    /// What this call's wait for `step` established, when it waited for it.
+    /// The write's steps, handed over: for a write made of other writes, which lists their
+    /// steps after one another, in the order they were sent.
+    pub fn into_steps(self) -> Vec<StepEvidence> {
+        self.steps
+    }
+
+    /// What this call's wait for `step` established, when it waited for it. A write that sent
+    /// several transitions of one kind lists a step of that name for each; this is the first,
+    /// and [`Self::steps`] holds them all.
     pub fn wait_of(&self, step: WriteStep) -> Option<&WaitResult> {
         self.steps
             .iter()
@@ -342,7 +350,9 @@ impl WriteStep {
             Self::IdentityTopUpFromShieldedPool => "identity_top_up_from_shielded_pool",
             Self::ShieldFromAssetLock => "shield_from_asset_lock",
             Self::TokenPurchaseFromShieldedPool => "token_purchase_from_shielded_pool",
-            Self::TokenShieldedTransferWithShieldedFee => "token_shielded_transfer_with_shielded_fee",
+            Self::TokenShieldedTransferWithShieldedFee => {
+                "token_shielded_transfer_with_shielded_fee"
+            }
             Self::TokenUnshieldWithShieldedFee => "token_unshield_with_shielded_fee",
             Self::TokenShield => "token_shield",
             Self::TokenDirectPurchaseToPool => "token_direct_purchase_to_pool",
