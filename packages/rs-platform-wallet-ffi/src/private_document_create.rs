@@ -18,6 +18,8 @@
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
+#[cfg(feature = "shielded")]
+use std::ptr;
 
 use dpp::identity::Purpose;
 #[cfg(any(test, feature = "shielded"))]
@@ -48,8 +50,14 @@ use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::private_contact_request::seed_mismatch_result;
 #[cfg(feature = "shielded")]
 use crate::shielded_send::{
-    catch_spend_panic, map_spend_result, poke_sync_on_unconfirmed, resolve_wallet_and_coordinator,
+    map_spend_result, poke_sync_on_unconfirmed, resolve_wallet_and_coordinator, spend_panic,
 };
+#[cfg(feature = "shielded")]
+use crate::wait_result::{guarded_write, keep};
+#[cfg(feature = "shielded")]
+use platform_wallet::Written;
+#[cfg(feature = "shielded")]
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// A key of an identity an entry of a private document type may be sealed
 /// to (`PrivateDocumentRecipientKey`).
@@ -385,35 +393,93 @@ pub unsafe extern "C" fn platform_wallet_manager_create_private_document_entry(
     properties_json: *const c_char,
     out_created: *mut PrivateDocumentEntryCreatedFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(out_created);
-    unsafe { *out_created = PrivateDocumentEntryCreatedFFI::default() };
-    // A panic in the proving task must not reach this `extern "C"` frame; the
-    // notes may already be spent when it strikes, so the ambiguous
-    // spend-unconfirmed contract applies (see `catch_spend_panic`).
-    catch_spend_panic(CREATE_OPERATION, || unsafe {
-        create_private_document_entry_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            data_contract_id,
-            document_type_name,
-            sender_identity_id,
-            recipient_identity_id,
-            recipient_key_id,
-            auth_mode,
-            properties_json,
-            out_created,
-        )
-    })
+    guarded_write(
+        CREATE_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            create_private_document_entry_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                data_contract_id,
+                document_type_name,
+                sender_identity_id,
+                recipient_identity_id,
+                recipient_key_id,
+                auth_mode,
+                properties_json,
+                out_created,
+                evidence,
+            )
+        },
+    )
 }
 
-/// The operation name the create export reports.
+/// [`platform_wallet_manager_create_private_document_entry`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// A create is one state transition, the private document create that appends the entry, paid
+/// from the shielded pool: the evidence is what the wait for that payment established, under
+/// `private_document_create`. A create that succeeds always paid and waited, so its steps are
+/// never empty.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
 #[cfg(feature = "shielded")]
-const CREATE_OPERATION: &str = "private document create";
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_create_private_document_entry_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    data_contract_id: *const u8,
+    document_type_name: *const c_char,
+    sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
+    recipient_key_id: u32,
+    auth_mode: u8,
+    properties_json: *const c_char,
+    out_created: *mut PrivateDocumentEntryCreatedFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        CREATE_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            create_private_document_entry_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                data_contract_id,
+                document_type_name,
+                sender_identity_id,
+                recipient_identity_id,
+                recipient_key_id,
+                auth_mode,
+                properties_json,
+                out_created,
+                evidence,
+            )
+        },
+    )
+}
+
+/// The operation name the create export reports, in a refusal of its spend and for a panic in
+/// either of its forms.
+#[cfg(feature = "shielded")]
+pub(crate) const CREATE_OPERATION: &str = "private document create";
 
 /// Body of [`platform_wallet_manager_create_private_document_entry`], as an
-/// ordinary Rust function so a panic unwinds into [`catch_spend_panic`].
+/// ordinary Rust function so a panic unwinds into the guard both forms share ([`guarded_write`]).
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -432,7 +498,10 @@ unsafe fn create_private_document_entry_inner(
     auth_mode: u8,
     properties_json: *const c_char,
     out_created: *mut PrivateDocumentEntryCreatedFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
+    check_ptr!(out_created);
+    unsafe { *out_created = PrivateDocumentEntryCreatedFFI::default() };
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
     check_ptr!(data_contract_id);
@@ -499,12 +568,26 @@ unsafe fn create_private_document_entry_inner(
         result
     });
     match result {
-        Ok(created) => {
-            unsafe { *out_created = created.into() };
-            PlatformWalletFFIResult::ok()
-        }
+        Ok(created) => unsafe { kept_private_document_entry(evidence, created, out_created) },
         Err(error) => create_error_result(error),
     }
+}
+
+/// The success exit both forms of a private document entry create share: the evidence of the
+/// payment's wait is kept first, where it is wanted, and then the entry is written to
+/// `out_created`.
+///
+/// # Safety
+/// `out_created` must be valid and writable.
+#[cfg(feature = "shielded")]
+pub(crate) unsafe fn kept_private_document_entry(
+    evidence: &mut WaitEvidence,
+    created: Written<PrivateDocumentEntryCreated>,
+    out_created: *mut PrivateDocumentEntryCreatedFFI,
+) -> PlatformWalletFFIResult {
+    let created = keep(evidence, created);
+    unsafe { *out_created = created.into() };
+    PlatformWalletFFIResult::ok()
 }
 
 /// The result a failed create reports: a refusal of what was asked keeps its

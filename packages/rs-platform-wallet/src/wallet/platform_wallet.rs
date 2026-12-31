@@ -21,6 +21,8 @@ mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
 mod recorded_spend;
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) use private_contact_requests_v2::adopted_if_read;
 #[cfg(feature = "shielded")]
 use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
@@ -106,10 +108,10 @@ use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 #[cfg(feature = "shielded")]
+use crate::write_evidence::WaitResult;
+#[cfg(feature = "shielded")]
 use crate::BlockTime;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
-#[cfg(feature = "shielded")]
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -128,15 +130,15 @@ use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
-        dashpay_contract, reply_paid_from_the_pool, restore_journaled_private_payments,
+        adopted_public_request_evidence, dashpay_contract, restore_journaled_private_payments,
         seed_verified_key_ids, JournaledPrivatePayment, KeyExchangeRequestClaim,
         KeyExchangeRequestVerdict, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
         PrivateContactRequestV2Source, ReplyOutcome, RequestAskedFor, RequestEvidence,
-        RequestPlace, SavedKeyExchangeRequest, POST_SEND_READ_BACK_ATTEMPTS,
+        RequestPlace, SavedKeyExchangeRequest, SentRequestsRead, POST_SEND_READ_BACK_ATTEMPTS,
         POST_SEND_READ_BACK_RETRY_DELAY,
     },
     super::shielded::operations::{
-        discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
+        discharge_read_back_private_payments, private_document_create_from_pool_waited,
         token_pool_spend, token_purchase_from_pool_dispatched, PrivateDocumentAppend,
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
         TokenPoolSpendTarget,
