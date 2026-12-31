@@ -63,6 +63,7 @@ use crate::support::{
     take_pwffi_error, throw_handback_failure, throw_pwffi_result, throw_sdk_exception,
     JCStringError, JVM,
 };
+use crate::wait_result::{wanted_into, WaitResultOut};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{
     jboolean, jbyteArray, jdoubleArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE,
@@ -2462,41 +2463,135 @@ fn resume_typed_ffi_for(scope: FundRecipientScope) -> ResumeFundFromAssetLockTyp
     }
 }
 
-/// The row format of a funding export's recipient BLOB.
+/// [`FundFromAssetLockTypedFfi`] with the evidence slot last: the
+/// `_with_wait_result` forms.
+type FundFromAssetLockTypedEvidenceFfi = unsafe extern "C" fn(
+    Handle,
+    u64,
+    u64,
+    u32,
+    u32,
+    *const platform_wallet_ffi::PlatformAddressDestinationFundingFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    platform_wallet_ffi::AssetLockBuiltFn,
+    *mut c_void,
+    *mut *mut c_char,
+) -> PlatformWalletFFIResult;
+
+/// [`ResumeFundFromAssetLockTypedFfi`] with the evidence slot last.
+type ResumeFundFromAssetLockTypedEvidenceFfi = unsafe extern "C" fn(
+    Handle,
+    *const platform_wallet_ffi::OutPointFFI,
+    u32,
+    *const platform_wallet_ffi::PlatformAddressDestinationFundingFFI,
+    usize,
+    *mut rs_sdk_ffi::SignerHandle,
+    *mut rs_sdk_ffi::MnemonicResolverHandle,
+    *mut platform_wallet_ffi::PlatformAddressChangeSetFFI,
+    *mut *mut c_char,
+) -> PlatformWalletFFIResult;
+
+/// The fresh-build typed evidence FFI that enforces `scope`'s recipient rule.
+fn fund_typed_evidence_ffi_for(scope: FundRecipientScope) -> FundFromAssetLockTypedEvidenceFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer_typed_with_wait_result
+        }
+    }
+}
+
+/// The resume typed evidence FFI that enforces `scope`'s recipient rule.
+fn resume_typed_evidence_ffi_for(
+    scope: FundRecipientScope,
+) -> ResumeFundFromAssetLockTypedEvidenceFfi {
+    match scope {
+        FundRecipientScope::Owned => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result
+        }
+        FundRecipientScope::External => {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed_with_wait_result
+        }
+    }
+}
+
+/// Where a typed funding export hands the evidence of its wait: a Kotlin
+/// `waitResultOut` slot, read before anything is sent.
+struct FundingEvidence<'a, 'local> {
+    wait_result_out: &'a JObjectArray<'local>,
+    wanted: jboolean,
+}
+
+/// Reads `wait_result_out` for a funding export that takes one; throws code 1
+/// and returns `Err` for a slot that is not a single element.
+fn funding_evidence<'a, 'local>(
+    env: &mut JNIEnv,
+    wait_result_out: Option<&'a JObjectArray<'local>>,
+) -> Result<Option<FundingEvidence<'a, 'local>>, ()> {
+    match wait_result_out {
+        None => Ok(None),
+        Some(wait_result_out) => match wanted_into(env, wait_result_out) {
+            Some(wanted) => Ok(Some(FundingEvidence {
+                wait_result_out,
+                wanted,
+            })),
+            None => Err(()),
+        },
+    }
+}
+
+/// The row format of a funding export's recipient BLOB, and where its
+/// evidence goes. Only the typed rows can carry an evidence slot: the fixed
+/// rows name P2PKH addresses only and their exports call the plain C forms,
+/// so a fixed funding has no slot for the helpers to ignore.
 #[derive(Clone, Copy)]
-enum RecipientRows {
+enum RecipientRows<'a, 'local> {
     /// [`decode_funding_recipients`]: a type byte and a 20-byte hash per
     /// row, P2PKH only.
     Fixed,
     /// [`parse_destination_funding_rows`]: each address's storage bytes
-    /// with their length, any address type.
-    Typed,
+    /// with their length, any address type; with the export's
+    /// `waitResultOut`, or `None` for an export that hands out no evidence.
+    Typed(Option<&'a JObjectArray<'local>>),
 }
 
-/// A recipient BLOB decoded per its [`RecipientRows`] format.
-enum DecodedRecipients {
+/// A recipient BLOB decoded per its [`RecipientRows`] format; typed rows keep
+/// their evidence slot, read.
+enum DecodedRecipients<'a, 'local> {
     Fixed(Vec<platform_wallet_ffi::FundingAddressEntryFFI>),
-    Typed(Vec<DestinationFundingRow>),
+    Typed(
+        Vec<DestinationFundingRow>,
+        Option<FundingEvidence<'a, 'local>>,
+    ),
 }
 
-/// Decode `recipients_blob` as `rows` says; throws and returns `None` on a
-/// malformed BLOB.
-fn decode_recipients(
+/// Decode `recipients_blob` as `rows` says, reading a typed funding's
+/// evidence slot first; throws and returns `None` on a malformed BLOB or a
+/// slot that is not a single element. Runs before anything is sent.
+fn decode_recipients<'a, 'local>(
     env: &mut JNIEnv,
-    rows: RecipientRows,
+    rows: RecipientRows<'a, 'local>,
     recipients_blob: &JByteArray,
-) -> Option<DecodedRecipients> {
+) -> Option<DecodedRecipients<'a, 'local>> {
     match rows {
         RecipientRows::Fixed => {
             decode_funding_recipients(env, recipients_blob).map(DecodedRecipients::Fixed)
         }
-        RecipientRows::Typed => decode_rows(
-            env,
-            recipients_blob,
-            "recipients blob",
-            parse_destination_funding_rows,
-        )
-        .map(DecodedRecipients::Typed),
+        RecipientRows::Typed(wait_result_out) => {
+            let evidence = funding_evidence(env, wait_result_out).ok()?;
+            let rows = decode_rows(
+                env,
+                recipients_blob,
+                "recipients blob",
+                parse_destination_funding_rows,
+            )?;
+            Some(DecodedRecipients::Typed(rows, evidence))
+        }
     }
 }
 
@@ -2717,26 +2812,57 @@ fn fund_from_asset_lock(
                 )
             })
         }
-        DecodedRecipients::Typed(rows) => {
+        DecodedRecipients::Typed(rows, evidence) => {
             // Borrows `rows`, which outlive the blocking call below.
             let entries = funding_destinations(rows);
-            let ffi = fund_typed_ffi_for(scope);
-            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-                ffi(
-                    addr_handle,
-                    amount_duffs as u64,
-                    max_fee_duffs,
-                    account_index as u32,
-                    platform_account_index as u32,
-                    entries.as_ptr(),
-                    entries.len(),
-                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
-                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-                    changeset,
-                    built_fn,
-                    built_ctx,
-                )
-            })
+            match evidence {
+                None => {
+                    let ffi = fund_typed_ffi_for(scope);
+                    run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                        ffi(
+                            addr_handle,
+                            amount_duffs as u64,
+                            max_fee_duffs,
+                            account_index as u32,
+                            platform_account_index as u32,
+                            entries.as_ptr(),
+                            entries.len(),
+                            signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                            changeset,
+                            built_fn,
+                            built_ctx,
+                        )
+                    })
+                }
+                Some(evidence) => {
+                    let ffi = fund_typed_evidence_ffi_for(scope);
+                    let mut out = WaitResultOut::wallet();
+                    let slot = out.slot(evidence.wanted);
+                    let changeset =
+                        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                            ffi(
+                                addr_handle,
+                                amount_duffs as u64,
+                                max_fee_duffs,
+                                account_index as u32,
+                                platform_account_index as u32,
+                                entries.as_ptr(),
+                                entries.len(),
+                                signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                                core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                                changeset,
+                                built_fn,
+                                built_ctx,
+                                slot,
+                            )
+                        });
+                    // A failed funding leaves its exception pending, and
+                    // `deliver` then hands back nothing.
+                    out.deliver(env, evidence.wait_result_out);
+                    changeset
+                }
+            }
         }
     };
     // The FFI can no longer fire the callback; release the bridge now.
@@ -2820,22 +2946,49 @@ fn resume_fund_from_asset_lock(
                 )
             })
         }
-        DecodedRecipients::Typed(rows) => {
+        DecodedRecipients::Typed(rows, evidence) => {
             // Borrows `rows`, which outlive the blocking call below.
             let entries = funding_destinations(rows);
-            let ffi = resume_typed_ffi_for(scope);
-            run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-                ffi(
-                    addr_handle,
-                    &out_point as *const platform_wallet_ffi::OutPointFFI,
-                    platform_account_index as u32,
-                    entries.as_ptr(),
-                    entries.len(),
-                    signer_handle as *mut rs_sdk_ffi::SignerHandle,
-                    core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
-                    changeset,
-                )
-            })
+            match evidence {
+                None => {
+                    let ffi = resume_typed_ffi_for(scope);
+                    run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                        ffi(
+                            addr_handle,
+                            &out_point as *const platform_wallet_ffi::OutPointFFI,
+                            platform_account_index as u32,
+                            entries.as_ptr(),
+                            entries.len(),
+                            signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                            core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                            changeset,
+                        )
+                    })
+                }
+                Some(evidence) => {
+                    let ffi = resume_typed_evidence_ffi_for(scope);
+                    let mut out = WaitResultOut::wallet();
+                    let slot = out.slot(evidence.wanted);
+                    let changeset =
+                        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+                            ffi(
+                                addr_handle,
+                                &out_point as *const platform_wallet_ffi::OutPointFFI,
+                                platform_account_index as u32,
+                                entries.as_ptr(),
+                                entries.len(),
+                                signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                                core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                                changeset,
+                                slot,
+                            )
+                        });
+                    // A failed resume leaves its exception pending, and
+                    // `deliver` then hands back nothing.
+                    out.deliver(env, evidence.wait_result_out);
+                    changeset
+                }
+            }
         }
     }
 }
@@ -3028,6 +3181,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 /// ownership, the types the wallet and the protocol accept) are
 /// `platform-wallet`'s. Returns the changeset blob of
 /// [`walletFundFromAssetLock`].
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletFundFromAssetLockTyped(
@@ -3042,6 +3197,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     recipients_blob: JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         fund_from_asset_lock(
@@ -3053,7 +3209,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             max_fee_duffs,
             account_index,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(Some(&wait_result_out)),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -3065,6 +3221,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 /// [`walletResumeFundFromAssetLock`] to recipients of any address type: the
 /// recipient blob of [`walletFundFromAssetLockTyped`], decoded by
 /// `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletResumeFundFromAssetLockTyped(
@@ -3077,6 +3235,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     recipients_blob: JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         resume_fund_from_asset_lock(
@@ -3086,7 +3245,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(Some(&wait_result_out)),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -3124,7 +3283,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             max_fee_duffs,
             account_index,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(None),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -3157,7 +3316,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             &out_point_txid,
             out_point_vout,
             platform_account_index,
-            RecipientRows::Typed,
+            RecipientRows::Typed(None),
             &recipients_blob,
             signer_handle,
             core_signer_handle,
@@ -3253,6 +3412,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 /// (`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`,
 /// which decides which locks may be resumed). Returns the changeset blob of
 /// [`walletResumeFundFromAssetLock`].
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletResumeFundFromAssetLockToRecordedRecipients(
     mut env: JNIEnv,
@@ -3262,20 +3423,31 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     out_point_vout: jni::sys::jint,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(out_point) = read_out_point(env, &out_point_txid, out_point_vout) else {
             return ptr::null_mut();
         };
-        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer(
+        let mut evidence = WaitResultOut::wallet();
+        let slot = evidence.slot(wanted);
+        let changeset = run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer_with_wait_result(
                 addr_handle,
                 &out_point as *const platform_wallet_ffi::OutPointFFI,
                 signer_handle as *mut rs_sdk_ffi::SignerHandle,
                 core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
                 changeset,
+                slot,
             )
-        })
+        });
+        // A failed resume leaves its exception pending, and `deliver` then
+        // hands back nothing.
+        evidence.deliver(env, &wait_result_out);
+        changeset
     })
 }
 
@@ -3315,6 +3487,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
 /// them against the lock. Returns the changeset blob of
 /// [`walletResumeFundFromAssetLock`], empty after a refund: it lists P2PKH
 /// addresses only.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
+/// A refund retried after its record could not be stored sends nothing, and
+/// its evidence has no steps.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletRefundUnpayableExternalFunding(
@@ -3326,8 +3502,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     confirmed_recipients_blob: JByteArray,
     signer_handle: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(out_point) = read_out_point(env, &out_point_txid, out_point_vout) else {
             return ptr::null_mut();
         };
@@ -3341,8 +3521,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
         };
         // Borrows `rows`, which outlive the blocking call below.
         let confirmed = funding_destinations(&rows);
-        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
-            platform_wallet_ffi::platform_address_wallet_refund_unpayable_external_funding_signer(
+        let mut evidence = WaitResultOut::wallet();
+        let slot = evidence.slot(wanted);
+        let changeset = run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_refund_unpayable_external_funding_signer_with_wait_result(
                 addr_handle,
                 &out_point as *const platform_wallet_ffi::OutPointFFI,
                 confirmed.as_ptr(),
@@ -3350,8 +3532,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
                 signer_handle as *mut rs_sdk_ffi::SignerHandle,
                 core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
                 changeset,
+                slot,
             )
-        })
+        });
+        // A failed refund leaves its exception pending, and `deliver` then
+        // hands back nothing.
+        evidence.deliver(env, &wait_result_out);
+        changeset
     })
 }
 
@@ -6945,7 +7132,14 @@ mod tests {
                 "walletResumeFundFromAssetLockToRecordedRecipients"
             ),
             (
-                types(&["Long", "ByteArray", "Int", "Long", "Long"]),
+                types(&[
+                    "Long",
+                    "ByteArray",
+                    "Int",
+                    "Long",
+                    "Long",
+                    "Array<String?>?"
+                ]),
                 "ByteArray".to_string()
             )
         );
@@ -6959,7 +7153,15 @@ mod tests {
                 "walletRefundUnpayableExternalFunding"
             ),
             (
-                types(&["Long", "ByteArray", "Int", "ByteArray", "Long", "Long"]),
+                types(&[
+                    "Long",
+                    "ByteArray",
+                    "Int",
+                    "ByteArray",
+                    "Long",
+                    "Long",
+                    "Array<String?>?"
+                ]),
                 "ByteArray".to_string()
             )
         );
@@ -7065,6 +7267,43 @@ mod tests {
         );
         assert_eq!(
             resume_typed_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    /// The evidence forms of the two scopes have the same pointer type, so a swapped arm would
+    /// compile and fund under the other recipient rule: hold each scope to its own function.
+    #[test]
+    fn should_route_each_typed_fund_scope_to_its_own_evidence_ffi() {
+        let owned: FundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result;
+        let external: FundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_fund_from_asset_lock_external_signer_typed_with_wait_result;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            fund_typed_evidence_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            fund_typed_evidence_ffi_for(FundRecipientScope::External) as usize,
+            external as usize
+        );
+    }
+
+    /// [`should_route_each_typed_fund_scope_to_its_own_evidence_ffi`] for the resume.
+    #[test]
+    fn should_route_each_typed_resume_scope_to_its_own_evidence_ffi() {
+        let owned: ResumeFundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result;
+        let external: ResumeFundFromAssetLockTypedEvidenceFfi =
+            platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed_with_wait_result;
+        assert_ne!(owned as usize, external as usize);
+        assert_eq!(
+            resume_typed_evidence_ffi_for(FundRecipientScope::Owned) as usize,
+            owned as usize
+        );
+        assert_eq!(
+            resume_typed_evidence_ffi_for(FundRecipientScope::External) as usize,
             external as usize
         );
     }

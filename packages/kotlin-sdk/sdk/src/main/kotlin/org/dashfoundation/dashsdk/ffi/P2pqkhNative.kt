@@ -82,7 +82,11 @@ internal object P2pqkhNative {
         resolverHandle: Long,
     ): ByteArray
 
-    /** [withdraw] of everything, refused when its fee would be above [maxFeeCredits]. */
+    /**
+     * [withdraw] of everything, refused when its fee would be above [maxFeeCredits].
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
+     */
     external fun withdrawWithinFeeLimit(
         walletHandle: Long,
         accountIndex: Int,
@@ -91,6 +95,7 @@ internal object P2pqkhNative {
         maxFeeCredits: Long,
         signerHandle: Long,
         resolverHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     external fun withdrawAmount(
