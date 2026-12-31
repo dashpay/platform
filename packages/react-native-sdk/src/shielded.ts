@@ -700,9 +700,15 @@ export function shieldedIdentityCreateFromPool(
  * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
  * reason as it comes.
  *
- * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
- * still execute: do not send it again; its note stays reserved until a
- * shielded sync settles it.
+ * A rejection with `delivery: 'maybeSent'` is one of two things, told apart
+ * by its wallet `code`, and neither is to be sent again. An unconfirmed
+ * create (wallet code 17 or 18) may still execute:
+ * show the identity as pending; its note stays reserved until a shielded
+ * sync settles it. A create whose inputs are consumed (code 91) can never
+ * execute: proved reads showed every note it spends already spent and the
+ * identity absent, so do not show an identity as pending for it. It stays
+ * `maybeSent` because the notes may have been used; they stay reserved until
+ * a shielded sync sees them spent.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

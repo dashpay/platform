@@ -964,9 +964,18 @@ export function resumeFundPlatformAddressesFromAssetLockToDestinations(
  * {@link resumeFundPlatformAddressesFromAssetLockToDestinations}, returning
  * the updated balances with the evidence of the funding's wait: one step,
  * `address_funding_from_asset_lock`, always `waited`, as for
- * {@link fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}. A
- * rejection keeps the lock tracked: resume the same outpoint again rather
- * than building a new lock.
+ * {@link fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult}.
+ *
+ * What a rejection asks for depends on its `delivery` and `retryable`, which
+ * are Rust's; a rejection does not by itself mean the lock can be resumed
+ * again. One with `delivery: 'lockHeld'` still holds the lock named in
+ * `heldAssetLock`: resume that outpoint rather than building a new lock. The
+ * wallet refuses a resume of a lock it does not track (wallet code 23,
+ * `notSent`; after a restart this can also be a lock already used) and of a
+ * lock that cannot be used again (wallet code 24, `maybeSent`): neither is
+ * to be resumed again, and the second does not say whether the funding it
+ * was built for went through, so treat that funding as possibly paid and do
+ * not pay it again on this signal alone.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

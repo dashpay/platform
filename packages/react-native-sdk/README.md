@@ -1101,13 +1101,21 @@ What a rejection asks of you differs by write:
   rejects with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
   still execute: never send it again. Its notes stay reserved until a
   shielded sync settles them.
+- **An identity create from the pool whose inputs are consumed** (wallet code
+  91) is also `maybeSent` and also never sent again, but it can no longer
+  execute: proved reads showed every note it spends already spent and the
+  identity absent. Do not show an identity as pending for it.
 - **A shield from an identity** spends no notes. One that may have been sent
   leaves the identity's debit to reconcile, which a sync may not do: read
   `shieldedIdentityDebitRecoveryRecords` before shielding again.
 - **A Platform address funding from an asset lock** that rejects with
   `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
   outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
-  `...WithWaitResult` form) rather than funding again.
+  `...WithWaitResult` form) rather than funding again. A rejected resume is
+  resumed again only when it is `lockHeld` too: the wallet refuses a lock it
+  does not track (wallet code 23) and a lock that cannot be used again
+  (wallet code 24, `maybeSent`, which does not say whether the funding went
+  through).
 
 A shielded write proves its spend before sending it, which takes tens of
 seconds; the `...WithWaitResult` forms wait for exactly what the plain forms
