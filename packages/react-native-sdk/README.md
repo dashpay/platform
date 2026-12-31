@@ -1361,8 +1361,8 @@ Not every wallet write has the form yet:
 - The DashPay writes paid from the shielded pool (the private contact
   request and its accept, the request and accept through a key exchange,
   the key exchange itself, a private document entry, and the accept that
-  replies in kind, `acceptContactRequest`): both SDKs' forms are in review
-  and not merged yet, so this package offers them on neither platform.
+  replies in kind, `acceptContactRequest`): both SDKs have their forms now
+  (#8253, #8254); this package bridges them in a part of its own.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
 - The shield from Platform addresses (`shieldFromPlatformAddress`): the
