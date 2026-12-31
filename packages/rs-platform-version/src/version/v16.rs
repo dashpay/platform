@@ -1584,6 +1584,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     difference, unless what is left is below the least a withdrawal may pay out.
 ///
 ///     The minimum balance a withdrawal needs is a check, not a fee, and this does not change it.
+///
+/// 63. **An identity credit withdrawal must cover less beside its amount**. `credit_withdrawal` of
+///     `STATE_TRANSITION_MIN_FEES_VERSION2` (`FEE_VERSION5`) is 340,000,000 credits, 400,000,000
+///     before. It is what the identity must hold beside the amount before the withdrawal is
+///     executed, not what it is charged, and wallets leave it behind when they withdraw
+///     everything. The minimum of a withdrawal from Platform addresses does not change.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
