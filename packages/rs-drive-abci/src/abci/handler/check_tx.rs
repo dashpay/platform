@@ -7,16 +7,29 @@ use crate::metrics::{
     check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
     LABEL_STATE_TRANSITION_NAME,
 };
-use crate::platform_types::platform::{Platform, PlatformRef};
-use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::platform::{CommittedStateWait, Platform, PlatformRef};
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::SignedCredits;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
+use std::time::Duration;
 use tenderdash_abci::proto::abci as proto;
 
+/// How long a check waits for the platform state and the committed Drive state to be of the same
+/// block, a quarter of a second in total.
+const COMMITTED_STATE_WAIT: CommittedStateWait = CommittedStateWait {
+    interval: Duration::from_millis(1),
+    max_waits: 250,
+};
+
+/// Checks a transaction with the state of one committed block, as queries read it. A node that has
+/// no such state in time answers with an error and not with a refusal, so that the transaction can
+/// be sent again.
 pub fn check_tx<C>(
     platform: &Platform<C>,
     core_rpc: &C,
@@ -25,19 +38,6 @@ pub fn check_tx<C>(
 where
     C: CoreRPCLike,
 {
-    let mut timer = crate::metrics::abci_request_duration("check_tx");
-
-    let platform_state = platform.state.load();
-
-    let platform_ref = PlatformRef {
-        drive: &platform.drive,
-        state: &platform_state,
-        config: &platform.config,
-        core_rpc,
-    };
-
-    let platform_version = platform_state.current_platform_version()?;
-
     let proto::RequestCheckTx {
         tx,
         r#type,
@@ -48,8 +48,75 @@ where
         transaction: tx,
         witness: Some(witness),
     };
+
+    with_committed_state(platform, |platform_state| {
+        check_tx_with_state(platform, platform_state, core_rpc, &raw, r#type)
+    })
+}
+
+fn with_committed_state<C>(
+    platform: &Platform<C>,
+    mut check: impl FnMut(&PlatformState) -> Result<proto::ResponseCheckTx, Error>,
+) -> Result<proto::ResponseCheckTx, Error> {
+    let invalid_proof = invalid_shielded_proof_code();
+    let mut refusal: Option<proto::ResponseCheckTx> = None;
+    platform
+        .read_committed_state(COMMITTED_STATE_WAIT, |platform_state| {
+            let checked = check(platform_state);
+            match (&checked, &refusal) {
+                // An invalid proof that an identity nonce names is not verified again for a while,
+                // so the run that found it has the answer. A pool that held too little has the
+                // same code, and its sender gets the old refusal if the node is busy by then.
+                (
+                    Err(Error::Execution(
+                        ExecutionError::CheckTxProofVerificationBusy
+                        | ExecutionError::CheckTxIdentityNonceCooldown { .. },
+                    )),
+                    Some(refusal),
+                ) => Ok(refusal.clone()),
+                (Ok(response), _) => {
+                    refusal = (response.code == invalid_proof).then(|| response.clone());
+                    checked
+                }
+                _ => checked,
+            }
+        })
+        .map_err(|error| {
+            tracing::debug!(
+                ?error,
+                "check tx found no platform state of the committed block"
+            );
+            Error::Execution(ExecutionError::CheckTxStateNotCommitted)
+        })?
+}
+
+fn invalid_shielded_proof_code() -> u32 {
+    ConsensusError::from(InvalidShieldedProofError::new(String::new())).code()
+}
+
+fn check_tx_with_state<C>(
+    platform: &Platform<C>,
+    platform_state: &PlatformState,
+    core_rpc: &C,
+    raw: &RawStateTransition,
+    r#type: i32,
+) -> Result<proto::ResponseCheckTx, Error>
+where
+    C: CoreRPCLike,
+{
+    let mut timer = crate::metrics::abci_request_duration("check_tx");
+
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: platform_state,
+        config: &platform.config,
+        core_rpc,
+    };
+
+    let platform_version = platform_state.current_platform_version()?;
+
     let validation_result = platform.check_tx(
-        CheckTxInput::Pair(&raw),
+        CheckTxInput::Pair(raw),
         r#type.try_into()?,
         &platform_ref,
         platform_version,
@@ -236,6 +303,7 @@ mod tests {
         set_pool_total_balance, setup_platform,
     };
     use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::dash_to_credits;
@@ -640,6 +708,61 @@ mod tests {
             "status message must not contain 'proof', got: {}",
             status.message()
         );
+    }
+
+    #[test]
+    fn should_refuse_an_invalid_proof_when_a_block_is_committed_during_its_verification() {
+        let mut platform = setup_platform();
+        let raw = RawStateTransition {
+            transaction: build_dummy_shield_from_identity_tx(
+                &mut platform,
+                PlatformVersion::latest(),
+            ),
+            witness: None,
+        };
+        let core_rpc = MockCoreRPCLike::new();
+        let mut checks = 0;
+
+        let response = with_committed_state(&platform.platform, |platform_state| {
+            checks += 1;
+            let checked =
+                check_tx_with_state(&platform.platform, platform_state, &core_rpc, &raw, 0);
+            if checks == 1 {
+                let height = platform_state.last_committed_block_height() + 1;
+                fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            }
+            checked
+        })
+        .expect("a refusal");
+
+        assert_eq!(response.code, invalid_shielded_proof_code());
+        assert_eq!(checks, 2);
+    }
+
+    /// A pool that holds too little is refused with the code of an invalid proof.
+    #[test]
+    fn should_check_again_what_a_block_may_have_made_valid() {
+        let platform = setup_platform();
+        let invalid = Some(invalid_shielded_proof_code());
+        // Each run but the last ends after another block, and one without a code finds the node busy
+        let answer = |runs: &[Option<u32>]| {
+            let mut runs = runs.iter();
+            with_committed_state(&platform.platform, |platform_state| {
+                let code = runs.next().expect("another run");
+                if runs.len() > 0 {
+                    let height = platform_state.last_committed_block_height() + 1;
+                    fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+                }
+                let busy = Error::Execution(ExecutionError::CheckTxProofVerificationBusy);
+                code.ok_or(busy).map(|code| proto::ResponseCheckTx {
+                    code,
+                    ..Default::default()
+                })
+            })
+        };
+
+        assert_eq!(answer(&[invalid, Some(0)]).expect("an answer").code, 0);
+        assert!(answer(&[invalid, Some(0), None]).is_err());
     }
 
     #[test]

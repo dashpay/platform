@@ -97,7 +97,9 @@ where
 
 pub fn error_into_status(error: Error) -> tonic::Status {
     match error {
-        Error::Execution(ExecutionError::CheckTxProofVerificationBusy) => {
+        Error::Execution(
+            ExecutionError::CheckTxProofVerificationBusy | ExecutionError::CheckTxStateNotCommitted,
+        ) => {
             tonic::Status::resource_exhausted(
                 "check tx verification capacity is temporarily unavailable",
             )
@@ -136,13 +138,20 @@ mod tests {
     }
 
     #[test]
-    fn error_into_status_marks_proof_capacity_as_retryable() {
-        let status = error_into_status(Error::Execution(
+    fn error_into_status_marks_a_busy_check_tx_as_retryable() {
+        for error in [
             ExecutionError::CheckTxProofVerificationBusy,
-        ));
+            ExecutionError::CheckTxStateNotCommitted,
+        ] {
+            let status = error_into_status(Error::Execution(error));
 
-        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
-        assert!(!status.message().contains("proof"));
+            assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+            // DAPI knows a busy node by this message
+            assert_eq!(
+                status.message(),
+                "check tx verification capacity is temporarily unavailable"
+            );
+        }
     }
 
     #[test]
