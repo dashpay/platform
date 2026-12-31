@@ -115,3 +115,21 @@ pub(crate) fn refuse_a_used_slot(
         lock.out_point
     )))
 }
+
+/// Refuse a new lock for a registration at `identity_index` when an identity or an open
+/// registration lock of the wallet has that slot. The new lock would register the same keys, so
+/// Platform would refuse whichever registration came second and charge its lock, which is for no
+/// other slot. Nothing is built yet.
+pub(crate) fn refuse_a_new_lock_at_a_used_slot(
+    info: &PlatformWalletInfo,
+    wallet_id: &WalletId,
+    identity_index: u32,
+) -> WalletResult<()> {
+    if !used_identity_slots(info, wallet_id).contains(&identity_index) {
+        return Ok(());
+    }
+    Err(PlatformWalletError::InvalidParameter(format!(
+        "identity slot {identity_index} of this wallet already has an identity or an unfinished \
+         registration: start again so that the wallet picks a free slot"
+    )))
+}
