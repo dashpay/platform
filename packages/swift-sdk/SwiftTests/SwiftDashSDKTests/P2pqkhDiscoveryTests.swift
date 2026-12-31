@@ -173,25 +173,30 @@ final class P2pqkhDiscoveryTests: XCTestCase {
     }
 
     /// The wallet holds the addresses of the default key type, so the native
-    /// search goes straight to a balance pass, which the mock cannot answer.
-    func testShouldReadNoMnemonicForAWalletThatLacksNothing() async throws {
+    /// search reads the mnemonic only to look at the other key types, in a
+    /// balance pass the mock cannot answer. The next search has the addresses
+    /// to look at and reads none.
+    func testShouldReadTheMnemonicOnceToLookAtTheOtherKeyTypes() async throws {
         let fixture = try await makeFixture()
         let addresses = try fixture.wallet.platformAddressWallet()
         let held = try addresses.p2pqkhAddresses()
         XCTAssertFalse(held.isEmpty)
-        await assertThrows(
-            {
-                try await fixture.manager.discoverP2pqkhAddresses(
-                    walletId: fixture.wallet.walletId, storage: fixture.storage)
-            }, { _ in true })
-        XCTAssertEqual(fixture.storage.requests, 0)
+        for _ in 0..<2 {
+            await assertThrows(
+                {
+                    try await fixture.manager.discoverP2pqkhAddresses(
+                        walletId: fixture.wallet.walletId, storage: fixture.storage)
+                }, { _ in true })
+            XCTAssertEqual(fixture.storage.requests, 1)
+        }
         XCTAssertEqual(try addresses.p2pqkhAddresses(), held)
         XCTAssertFalse(fixture.manager.hasAdmittedNativeOp)
         await fixture.manager.shutdown()
     }
 
     /// A search that failed after it derived keeps the addresses, also over a
-    /// restart: the next one has none left to derive.
+    /// restart: the next one derives no other. It reads the mnemonic again, as
+    /// no balance pass has answered its look at the third key type.
     func testShouldGoOnAfterARestartFromWhatAFailedSearchDerived() async throws {
         let fixture = try await makeFixture()
         let walletId = fixture.wallet.walletId
@@ -213,7 +218,10 @@ final class P2pqkhDiscoveryTests: XCTestCase {
         let restored = try XCTUnwrap(loaded.first).platformAddressWallet().p2pqkhAddresses()
         XCTAssertEqual(Set(restored.map(\.address)), Set(derived.map(\.address)))
         await assertThrows({ try await search(second) }, { _ in true })
-        XCTAssertEqual(fixture.storage.requests, 1, "nothing was left to derive")
+        XCTAssertEqual(fixture.storage.requests, 2)
+        let after = try XCTUnwrap(loaded.first).platformAddressWallet().p2pqkhAddresses()
+        XCTAssertEqual(
+            Set(after.map(\.address)), Set(derived.map(\.address)), "nothing was left to derive")
         await second.shutdown()
     }
 
