@@ -14,12 +14,16 @@ import Foundation
 public struct WalletWriteEvidence: Sendable, Equatable {
     /// The write's steps, in the order their transitions were sent.
     ///
+    /// A seed pool run (`PlatformWalletManager.seedShieldedPoolNotes`) has one
+    /// step per batch, all of the same name: read the list, not one step.
+    ///
     /// Empty when the call succeeded and holds no result of a write: an
     /// erase that submitted nothing (`eraseDocumentAndObserve`), an app
-    /// transition whose outcome is not confirmed (`submitAppTransition`), or
-    /// a refund of an unpayable funding called again only to store the record
+    /// transition whose outcome is not confirmed (`submitAppTransition`), a
+    /// refund of an unpayable funding called again only to store the record
     /// of the refund an earlier call sent
-    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`).
+    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`), or a
+    /// seed pool run that found the pool at its target and sent nothing.
     /// An empty list is evidence, not missing evidence: this call holds no
     /// result of a wait. It does not say that nothing was sent. An app
     /// transition that is `pending` may have reached a node, and that refund
@@ -34,7 +38,9 @@ public struct WalletWriteEvidence: Sendable, Equatable {
 
     /// What this call's wait for `step` established (the first step of that
     /// name), or `nil` when the write has no such step or this call holds no
-    /// result of a wait for it. Rust's `WriteEvidence::wait_of`.
+    /// result of a wait for it. Rust's `WriteEvidence::wait_of`. For a write
+    /// with several steps of one name, a seed pool run's batches, it is the
+    /// first one's: read ``steps`` for the others.
     public func waitEvidence(for step: WalletWriteStep) -> WaitEvidence? {
         guard case .waited(let evidence)? = steps.first(where: { $0.step == step })?.wait else {
             return nil
@@ -140,8 +146,14 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// For an identity create from the shielded pool
     /// (``WalletWriteStep/identityCreateFromShieldedPool``) the reads found an
     /// identity with the derived id holding every submitted key. That read
-    /// does not show which transition created the identity. Whether that case
-    /// gets a reason of its own is open (#8218).
+    /// does not show which transition created the identity. For a wallet
+    /// drain, or a resume of a drain's lock
+    /// (``WalletWriteStep/shieldFromAssetLock``), a node refused the
+    /// submission as spending a lock that is already consumed and the read
+    /// showed the lock consumed. That read proves the lock is consumed. It
+    /// does not say which submission consumed it, this call's or an earlier
+    /// attempt's. Whether these cases get a reason of their own is open
+    /// (#8218).
     case provedByLaterRead
     /// A reason this SDK version does not know, with the name, the tag and the
     /// other fields it came with.
@@ -270,6 +282,31 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case identityCreateFromShieldedPool
     /// The identity top-up paid from the shielded pool.
     case identityTopUpFromShieldedPool
+    /// The shield of an asset lock's credits into the shielded pool.
+    case shieldFromAssetLock
+    /// The purchase of tokens into their shielded pool, paid from the credit
+    /// pool.
+    case tokenPurchaseFromShieldedPool
+    /// The transfer of tokens inside their shielded pool, its fee paid from the
+    /// credit pool.
+    case tokenShieldedTransferWithShieldedFee
+    /// The unshield of tokens to an identity's balance, its fee paid from the
+    /// credit pool.
+    case tokenUnshieldWithShieldedFee
+    /// The shield of an identity's tokens into the token's shielded pool.
+    case tokenShield
+    /// The purchase of tokens into their shielded pool, paid by an identity.
+    case tokenDirectPurchaseToPool
+    /// The mint of tokens into their shielded pool.
+    case tokenMintToPool
+    /// The transfer of tokens inside their shielded pool, its fee paid by an
+    /// identity.
+    case tokenShieldedTransfer
+    /// The unshield of tokens to an identity's balance, its fee paid by an
+    /// identity.
+    case tokenUnshield
+    /// The burn of tokens from their shielded pool.
+    case tokenBurnFromPool
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -329,6 +366,16 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .shieldedWithdrawal,
         .identityCreateFromShieldedPool,
         .identityTopUpFromShieldedPool,
+        .shieldFromAssetLock,
+        .tokenPurchaseFromShieldedPool,
+        .tokenShieldedTransferWithShieldedFee,
+        .tokenUnshieldWithShieldedFee,
+        .tokenShield,
+        .tokenDirectPurchaseToPool,
+        .tokenMintToPool,
+        .tokenShieldedTransfer,
+        .tokenUnshield,
+        .tokenBurnFromPool,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -393,6 +440,16 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .shieldedWithdrawal: return "shielded_withdrawal"
         case .identityCreateFromShieldedPool: return "identity_create_from_shielded_pool"
         case .identityTopUpFromShieldedPool: return "identity_top_up_from_shielded_pool"
+        case .shieldFromAssetLock: return "shield_from_asset_lock"
+        case .tokenPurchaseFromShieldedPool: return "token_purchase_from_shielded_pool"
+        case .tokenShieldedTransferWithShieldedFee: return "token_shielded_transfer_with_shielded_fee"
+        case .tokenUnshieldWithShieldedFee: return "token_unshield_with_shielded_fee"
+        case .tokenShield: return "token_shield"
+        case .tokenDirectPurchaseToPool: return "token_direct_purchase_to_pool"
+        case .tokenMintToPool: return "token_mint_to_pool"
+        case .tokenShieldedTransfer: return "token_shielded_transfer"
+        case .tokenUnshield: return "token_unshield"
+        case .tokenBurnFromPool: return "token_burn_from_pool"
         case .other(let name): return name
         }
     }
