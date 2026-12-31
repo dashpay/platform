@@ -20,14 +20,9 @@ import {
   contactRequests,
   endOfSend,
   endOfSendFromCode,
-  heldRequest,
-  pairKey,
 } from './contactRequests';
-import type {
-  ContactRequest,
-  RequestEnd,
-  RequestKind,
-} from './contactRequests';
+import type { ContactRequest, RequestEnd } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import {
   nextStep,
   readContactRequestRoute,
@@ -74,7 +69,9 @@ async function showWhatChanged(pair: ContactPair): Promise<void> {
       .loadRows(pair.managerId, pair.walletId, pair.identityId)
       .catch(() => undefined);
   await load();
-  await dashPaySyncNow(pair.managerId).catch(() => undefined);
+  await thenAskShown(() => dashPaySyncNow(pair.managerId)).catch(
+    () => undefined,
+  );
   await load();
 }
 
@@ -101,18 +98,29 @@ function run(
   return running !== null;
 }
 
+/** What goes out with a request, and is for that one call alone. */
+interface Details {
+  /** The label that goes out with a first request. */
+  accountLabel?: string;
+  /**
+   * The contact code that a first request is sent from, which takes no label. It has a
+   * key in it: it is never shown, kept or logged.
+   */
+  code?: string;
+}
+
 function send(
   request: ContactRequest,
   intent: KeyExchangeRequestIntent,
+  { accountLabel, code }: Details = {},
 ): boolean {
-  const { account, accountLabel, code } = request;
   const { managerId, walletId, identityId, contactId } = request.pair;
   return run(request, async called => {
     called();
     if (code !== undefined) {
       return endOfSendFromCode(
         await sendKeyExchangeContactRequestFromCode(managerId, walletId, {
-          account,
+          account: PAYING_ACCOUNT,
           senderId: identityId,
           recipientId: contactId,
           code,
@@ -121,7 +129,7 @@ function send(
     }
     return endOfSend(
       await sendKeyExchangeContactRequest(managerId, walletId, {
-        account,
+        account: PAYING_ACCOUNT,
         senderId: identityId,
         recipientId: contactId,
         intent,
@@ -131,10 +139,35 @@ function send(
   });
 }
 
-/** Accepts with the reply `request`. */
-function reply(request: ContactRequest): boolean {
-  const { pair } = request;
-  return run(request, async called => {
+/**
+ * Sends the first request through a key exchange to the contact. One already sent
+ * that way is found and not paid for again. With `code`, the contact code the
+ * contact was found by, it is sent from that, so that it can carry the code's proof.
+ * Returns whether it started.
+ */
+export function sendFirstRequest(
+  pair: ContactPair,
+  contactName: string,
+  { accountLabel, code }: Details = {},
+): boolean {
+  return send({ pair, kind: 'first', contactName }, 'first', {
+    accountLabel,
+    code,
+  });
+}
+
+/**
+ * Sends another request, which gives the contact a new shielded address. Each
+ * one can be paid for, so it starts only from the user's own confirmation.
+ * Returns whether it started.
+ */
+export function sendRotation(pair: ContactPair, contactName: string): boolean {
+  return send({ pair, kind: 'rotation', contactName }, 'rotation');
+}
+
+/** Accepts the contact's request with a reply. Returns whether it started. */
+export function sendReply(pair: ContactPair, contactName: string): boolean {
+  return run({ pair, kind: 'reply', contactName }, async called => {
     const theirs = await requestFrom(pair);
     if (theirs === 'answered') {
       return { kind: 'alreadySent' };
@@ -148,68 +181,8 @@ function reply(request: ContactRequest): boolean {
       pair.walletId,
       pair.identityId,
       pair.contactId,
-      request.account,
+      PAYING_ACCOUNT,
     );
     return { kind: 'sent' };
   });
-}
-
-/** A request of the contact screens, not sent yet. */
-const newRequest = (
-  pair: ContactPair,
-  kind: RequestKind,
-  contactName: string,
-): ContactRequest => ({
-  pair,
-  kind,
-  contactName,
-  account: PAYING_ACCOUNT,
-  isRetry: false,
-});
-
-/**
- * Sends the first request through a key exchange to the contact. One already sent
- * that way is found and not paid for again. With `code`, the contact code the
- * contact was found by, it is sent from that, so that it can carry the code's proof.
- * Returns whether it started.
- */
-export function sendFirstRequest(
-  pair: ContactPair,
-  contactName: string,
-  { accountLabel, code }: { accountLabel?: string; code?: string } = {},
-): boolean {
-  return send(
-    { ...newRequest(pair, 'first', contactName), accountLabel, code },
-    'first',
-  );
-}
-
-/**
- * Sends another request, which gives the contact a new shielded address. Each
- * one can be paid for, so it starts only from the user's own confirmation, and
- * it cannot be asked for as a retry. Returns whether it started.
- */
-export function sendRotation(pair: ContactPair, contactName: string): boolean {
-  return send(newRequest(pair, 'rotation', contactName), 'rotation');
-}
-
-/** Accepts the contact's request with a reply. Returns whether it started. */
-export function sendReply(pair: ContactPair, contactName: string): boolean {
-  return reply(newRequest(pair, 'reply', contactName));
-}
-
-/**
- * Asks the wallet again about the request of the pair that may be paid for: the
- * same one, with its kind, its account, its label and the code it was sent from,
- * whatever a form or a list shows now. The wallet decides whether anything is sent. Returns whether it
- * started: not where this app does not know what it sent.
- */
-export function askWalletAgain(pair: ContactPair): boolean {
-  const held = heldRequest(contactRequests.current(), pairKey(pair));
-  if (held === null) {
-    return false;
-  }
-  // The handles of now: the manager may have been opened again.
-  const again = { ...held, pair, isRetry: true };
-  return again.kind === 'reply' ? reply(again) : send(again, 'first');
 }
