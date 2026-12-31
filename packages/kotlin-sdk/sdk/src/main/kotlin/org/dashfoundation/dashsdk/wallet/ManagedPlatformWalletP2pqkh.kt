@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.P2pqkhNative
@@ -365,19 +367,50 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
     coreFeePerByte: Int,
     maxFeeCredits: Long,
 ): List<ManagedPlatformWallet.UpdatedBalance> = gate.opReturningCompletedResult {
-    val blob = mapNativeErrors {
-        P2pqkhNative.withdrawWithinFeeLimit(
-            handle,
-            accountIndex,
-            coreAddress,
-            coreFeePerByte,
-            maxFeeCredits,
-            checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }(),
-            checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }(),
+    sendWithdrawalWithinFeeLimit(
+        handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits, ownSignerHandle(), ownResolverHandle(), null,
+        PlatformAddressWritesNative.Jni,
+    )
+}
+
+/**
+ * [withdrawWithP2pqkh] within a fee limit, with the evidence of its wait beside the updated
+ * balances: the same call, refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.AddressCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.AddressCreditWithdrawal],
+ * always holds what the wait established: this write gives no absent reason. The evidence form of
+ * Swift's `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
+ *
+ * A returned result means the withdrawal succeeded. A thrown error is the plain form's, and does
+ * not by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before withdrawing
+ * again. A panic in the native call is such an error, possibly sent
+ * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]).
+ * An evidence with no steps means this call holds no result of a wait; it never means that
+ * nothing was sent. A withdrawal that completed after the caller was cancelled still returns its
+ * result.
+ */
+suspend fun ManagedPlatformWallet.withdrawWithP2pqkhWithWaitResult(
+    accountIndex: Int,
+    coreAddress: String,
+    coreFeePerByte: Int,
+    maxFeeCredits: Long,
+): WalletWriteResult<List<ManagedPlatformWallet.UpdatedBalance>> = gate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        sendWithdrawalWithinFeeLimit(
+            handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits, ownSignerHandle(), ownResolverHandle(),
+            out, PlatformAddressWritesNative.Jni,
         )
     }
-    readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }
 }
+
+/** The manager's signer, read inside the gate. */
+private fun ManagedPlatformWallet.ownSignerHandle(): Long =
+    checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }()
+
+/** The manager's mnemonic resolver, read inside the gate. */
+private fun ManagedPlatformWallet.ownResolverHandle(): Long =
+    checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }()
 
 /**
  * Withdraw the credits [inputs] name, each from the address its row names,

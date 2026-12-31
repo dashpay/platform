@@ -425,22 +425,32 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `masternodeWithdraw` and its `...WithWaitResult` sibling.
+    private static func masternodeWithdrawInput(_ managerId: Any?, _ walletId: Any?, _ proTxHash: Any?, _ args: Any?)
+        throws -> (
+            manager: String, wallet: Data, proTxHash: Data, amount: UInt64,
+            signingKey: MasternodeWithdrawalSigningKey, destination: String?, hint: UInt32?
+        )
+    {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            proTxHash: try DashSdkCalls.id(proTxHash, "proTxHash"),
+            amount: try given.uint64("amount"),
+            signingKey: try DashSdkSyncArguments.signingKey(try given.string("signingKey"), "args.signingKey"),
+            destination: try DashSdkSyncArguments.cString(
+                try given.optionalString("destinationAddress"), "args.destinationAddress"),
+            hint: try given.optionalNumber("ownerKeyIndexHint"))
+    }
+
     @objc(masternodeWithdraw:walletId:proTxHash:args:resolve:reject:)
     public func masternodeWithdraw(
         _ managerId: Any?, walletId: Any?, proTxHash: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                proTxHash: try DashSdkCalls.id(proTxHash, "proTxHash"),
-                amount: try given.uint64("amount"),
-                signingKey: try DashSdkSyncArguments.signingKey(try given.string("signingKey"), "args.signingKey"),
-                destination: try DashSdkSyncArguments.cString(
-                    try given.optionalString("destinationAddress"), "args.destinationAddress"),
-                hint: try given.optionalNumber("ownerKeyIndexHint"))
+            try Self.masternodeWithdrawInput(managerId, walletId, proTxHash, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             // The SDK signs through the Keychain-backed resolver it builds
@@ -453,6 +463,27 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
                 destinationAddress: input.destination,
                 ownerKeyIndexHint: input.hint)
             return DashSdkMarshal.decimal(remaining)
+        }
+    }
+
+    @objc(masternodeWithdrawWithWaitResult:walletId:proTxHash:args:resolve:reject:)
+    public func masternodeWithdrawWithWaitResult(
+        _ managerId: Any?, walletId: Any?, proTxHash: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.masternodeWithdrawInput(managerId, walletId, proTxHash, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let written = try await self.entry(input.manager).manager.masternodeWithdrawWithWaitResult(
+                walletId: input.wallet,
+                proTxHash: input.proTxHash,
+                amountCredits: input.amount,
+                signingKey: input.signingKey,
+                destinationAddress: input.destination,
+                ownerKeyIndexHint: input.hint)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
         }
     }
 
@@ -607,21 +638,29 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `trackedMasternodeWithdraw` and its `...WithWaitResult`
+    /// sibling. `key` is the secret the caller passed for this one call.
+    private static func trackedWithdrawInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, proTxHash: Data, amount: UInt64, role: MasternodeKeyRole, key: String, destination: String?
+    ) {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: try DashSdkArguments.string(managerId, "managerId"),
+            proTxHash: try given.id("proTxHash"),
+            amount: try given.uint64("amountCredits"),
+            role: try DashSdkSyncArguments.keyRole(try given.string("role"), "args.role"),
+            key: try DashSdkSyncArguments.cString(try given.string("key"), "args.key"),
+            destination: try DashSdkSyncArguments.cString(
+                try given.optionalString("destinationAddress"), "args.destinationAddress"))
+    }
+
     @objc(trackedMasternodeWithdraw:args:resolve:reject:)
     public func trackedMasternodeWithdraw(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                proTxHash: try given.id("proTxHash"),
-                amount: try given.uint64("amountCredits"),
-                role: try DashSdkSyncArguments.keyRole(try given.string("role"), "args.role"),
-                key: try DashSdkSyncArguments.cString(try given.string("key"), "args.key"),
-                destination: try DashSdkSyncArguments.cString(
-                    try given.optionalString("destinationAddress"), "args.destinationAddress"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.trackedWithdrawInput(managerId, args) }) else {
+            return
+        }
         DashSdkCalls.run(resolve, reject) {
             // The key signs this one withdrawal; no resolver and no store is involved.
             let remaining = try await self.entry(input.manager).manager.trackedMasternodeWithdraw(
@@ -631,6 +670,26 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
                 key: input.key,
                 destinationAddress: input.destination)
             return DashSdkMarshal.decimal(remaining)
+        }
+    }
+
+    @objc(trackedMasternodeWithdrawWithWaitResult:args:resolve:reject:)
+    public func trackedMasternodeWithdrawWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.trackedWithdrawInput(managerId, args) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            // As for the plain form: the key signs this one withdrawal.
+            let written = try await self.entry(input.manager).manager.trackedMasternodeWithdrawWithWaitResult(
+                proTxHash: input.proTxHash,
+                amountCredits: input.amount,
+                role: input.role,
+                key: input.key,
+                destinationAddress: input.destination)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
         }
     }
 

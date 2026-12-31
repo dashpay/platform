@@ -250,7 +250,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     override fun registerIdentityFromAddresses(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) { registerIdentityFromAddresses(managerId, walletId, args, wantWaitResult = false) }
 
-    /** [registerIdentityFromAddresses] with `identityRegistration.registerFromAccountAddressesWithWaitResult`: `WalletWriteResult`. */
+    /**
+     * [registerIdentityFromAddresses] with `identityRegistration.registerFromAccountAddressesWithWaitResult`:
+     * `WalletWriteResult`.
+     */
     override fun registerIdentityFromAddressesWithWaitResult(
         managerId: String?,
         walletId: String?,
@@ -310,7 +313,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) { resumeIdentityWithAssetLock(managerId, walletId, args, wantWaitResult = false) }
 
-    /** [resumeIdentityWithAssetLock] with `identityRegistration.resumeWithExistingAssetLockWithWaitResult`: `WalletWriteResult`. */
+    /**
+     * [resumeIdentityWithAssetLock] with `identityRegistration.resumeWithExistingAssetLockWithWaitResult`:
+     * `WalletWriteResult`.
+     */
     override fun resumeIdentityWithAssetLockWithWaitResult(
         managerId: String?,
         walletId: String?,
@@ -495,7 +501,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         promise: Promise,
     ) = calls.run(promise) { topUpIdentityFromAccountAddresses(managerId, walletId, identityId, args, wantWaitResult = false) }
 
-    /** [topUpIdentityFromAccountAddresses] with `identityCredits.topUpIdentityFromAccountAddressesWithWaitResult`: `WalletWriteResult`. */
+    /**
+     * [topUpIdentityFromAccountAddresses] with `identityCredits.topUpIdentityFromAccountAddressesWithWaitResult`:
+     * `WalletWriteResult`.
+     */
     override fun topUpIdentityFromAccountAddressesWithWaitResult(
         managerId: String?,
         walletId: String?,
@@ -654,7 +663,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         promise: Promise,
     ) = calls.run(promise) { resumeTopUpToRecordedRecipient(managerId, walletId, outPoint, wantWaitResult = false) }
 
-    /** [resumeTopUpToRecordedRecipient] with `identityCredits.resumeTopUpToRecordedRecipientWithWaitResult`: `WalletWriteResult`. */
+    /**
+     * [resumeTopUpToRecordedRecipient] with `identityCredits.resumeTopUpToRecordedRecipientWithWaitResult`:
+     * `WalletWriteResult`.
+     */
     override fun resumeTopUpToRecordedRecipientWithWaitResult(
         managerId: String?,
         walletId: String?,
@@ -917,7 +929,27 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         identityId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { updateIdentity(managerId, walletId, identityId, args, wantWaitResult = false) }
+
+    /**
+     * [updateIdentity] with `identityUpdates.updateWithWaitResult`: the `WalletWriteEvidenceResult` alone, as the
+     * plain form returns nothing.
+     */
+    override fun updateIdentityWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { updateIdentity(managerId, walletId, identityId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.updateIdentity(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val id = identityIdBytes(identityId, "identityId")
         val given = IdentityArgs.of(args, "args")
         val add = given.identityKeys("addPublicKeys")
@@ -925,8 +957,13 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val disable = given.counts("disablePublicKeyIds")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
-        null
+        val updates = entry.manager.identityUpdates
+        if (!wantWaitResult) {
+            updates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
+            return null
+        }
+        val evidence = updates.updateWithWaitResult(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `identityUpdates.previewKeyLimitsUpdate(walletHandle, identityId, keyId, addBudget, expiresAt)`. */
@@ -952,11 +989,33 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         walletId: String?,
         preview: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { updateIdentityKeyLimitsAsReviewed(managerId, walletId, preview, wantWaitResult = false) }
+
+    /**
+     * [updateIdentityKeyLimitsAsReviewed] with `identityUpdates.updateKeyLimitsAsReviewedWithWaitResult`: the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        preview: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { updateIdentityKeyLimitsAsReviewed(managerId, walletId, preview, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.updateIdentityKeyLimitsAsReviewed(
+        managerId: String?,
+        walletId: String?,
+        preview: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val reviewed = IdentitiesMarshal.keyLimitsPreview(IdentityArgs.of(preview, "preview"))
         val wallet = wallet(managerId, walletId)
-        manager(managerId).identityUpdates.updateKeyLimitsAsReviewed(wallet.handle, reviewed)
-        null
+        val updates = manager(managerId).identityUpdates
+        if (!wantWaitResult) {
+            updates.updateKeyLimitsAsReviewed(wallet.handle, reviewed)
+            return null
+        }
+        return map(BatchMarshal.walletWriteEvidence(updates.updateKeyLimitsAsReviewedWithWaitResult(wallet.handle, reviewed)))
     }
 
     /** `Sdk.identities.fetchKeysRemainingBudgets(identityId, keyIds)`, its JSON as entries in key id order. */

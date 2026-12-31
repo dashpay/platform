@@ -393,6 +393,12 @@ export interface Spec extends TurboModule {
     identityId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  updateIdentityWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   previewIdentityKeyLimitsUpdate(
     managerId: string,
     walletId: string,
@@ -403,6 +409,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     preview: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  updateIdentityKeyLimitsAsReviewedWithWaitResult(
+    managerId: string,
+    walletId: string,
+    preview: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   fetchKeysRemainingBudgets(
     managerId: string,
     identityId: string,

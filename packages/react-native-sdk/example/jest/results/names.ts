@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const DOC = 'dd'.repeat(32);
 const ID = 'bb'.repeat(32);
 const B58 = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
@@ -90,4 +92,23 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   dpnsGetUsernames: [username],
   dpnsSearch: [username],
   dpnsGetAllContestedUsernames: ['a11ce', 'b0b'],
+  // A registration's evidence: the preorder, then the domain.
+  registerDpnsNameWithWaitResult: {
+    value: 'alice.dash',
+    evidence: {
+      kind: 'available',
+      steps: [
+        { step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } },
+        ...written('dpns_domain').steps,
+      ],
+    },
+  },
+  giveUpDpnsNameWithWaitResult: {
+    value: { documentId: DOC, method: 'delete', tombstoneId: null },
+    evidence: written('dpns_name_delete'),
+  },
+  setDpnsNamePriceWithWaitResult: { value: marketplaceName, evidence: written('document_set_price') },
+  delistDpnsNameWithWaitResult: { value: marketplaceName, evidence: written('document_transfer') },
+  transferDpnsNameWithWaitResult: { value: marketplaceName, evidence: written('document_transfer') },
+  purchaseDpnsNameWithWaitResult: { value: marketplaceName, evidence: written('document_purchase') },
 };

@@ -259,6 +259,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl updateIdentity:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
 }
 
+- (void)updateIdentityWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateIdentityWithWaitResult:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
 - (void)previewIdentityKeyLimitsUpdate:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl previewIdentityKeyLimitsUpdate:managerId walletId:walletId args:args resolve:resolve reject:reject];
@@ -267,6 +272,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
 - (void)updateIdentityKeyLimitsAsReviewed:(NSString *)managerId walletId:(NSString *)walletId preview:(NSDictionary *)preview resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl updateIdentityKeyLimitsAsReviewed:managerId walletId:walletId preview:preview resolve:resolve reject:reject];
+}
+
+- (void)updateIdentityKeyLimitsAsReviewedWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId preview:(NSDictionary *)preview resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateIdentityKeyLimitsAsReviewedWithWaitResult:managerId walletId:walletId preview:preview resolve:resolve reject:reject];
 }
 
 - (void)fetchKeysRemainingBudgets:(NSString *)managerId identityId:(NSString *)identityId keyIds:(NSArray *)keyIds resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

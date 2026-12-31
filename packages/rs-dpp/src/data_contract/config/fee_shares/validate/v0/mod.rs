@@ -1,6 +1,7 @@
 use crate::consensus::basic::contract_moderation::InvalidContractFeeSharesError;
 use crate::data_contract::config::fee_shares::accessors::v0::ContractFeeSharesV0Getters;
 use crate::data_contract::config::fee_shares::ContractFeeShares;
+use crate::identity::TimestampMillis;
 use crate::validation::SimpleConsensusValidationResult;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeSet;
@@ -9,11 +10,14 @@ impl ContractFeeShares {
     /// Generation 0. The rules, in the order they are checked:
     ///
     /// 1. `total` is from 1 to `SystemLimits::max_contract_fee_shares`;
-    /// 2. there is at least one allocation and at most
+    /// 2. `lockedUntil`, if there is one, is a time in milliseconds
+    ///    ([`implausible_time`]);
+    /// 3. there is at least one allocation and at most
     ///    `SystemLimits::max_contract_fee_share_allocations`;
-    /// 3. each allocation, in the order written, has at least one share, names an identity no
-    ///    earlier one names, and has a well formed release rule if it has one;
-    /// 4. the allocations add up to `total` exactly.
+    /// 4. each allocation, in the order written, has at least one share, names an identity no
+    ///    earlier one names, and, if it has a release rule, one whose times are in
+    ///    milliseconds and which is well formed;
+    /// 5. the allocations add up to `total` exactly.
     #[inline(always)]
     pub(super) fn validate_v0(
         &self,
@@ -38,6 +42,13 @@ impl ContractFeeShares {
             ));
         }
 
+        if let Some(reason) = self
+            .locked_until()
+            .and_then(|time| implausible_time("lockedUntil", time, platform_version))
+        {
+            return Some(reason);
+        }
+
         let allocations = self.allocations();
         let max_allocations = usize::from(limits.max_contract_fee_share_allocations);
         if allocations.is_empty() {
@@ -59,11 +70,13 @@ impl ContractFeeShares {
             if !identities.insert(identity) {
                 return Some(format!("{identity} has more than one allocation"));
             }
-            if let Some(reason) = allocation
-                .release
-                .as_ref()
-                .and_then(|release| release.validation_error())
-            {
+            if let Some(reason) = allocation.release.as_ref().and_then(|release| {
+                release
+                    .times()
+                    .into_iter()
+                    .find_map(|(key, time)| implausible_time(key, time, platform_version))
+                    .or_else(|| release.validation_error())
+            }) {
                 return Some(format!("the allocation to {identity}: {reason}"));
             }
         }
@@ -80,6 +93,29 @@ impl ContractFeeShares {
         }
         None
     }
+}
+
+/// Why the time `time` of the declaration's key `key` is refused, `None` for one from
+/// `SystemLimits::min_contract_fee_share_time_ms` to
+/// `SystemLimits::max_contract_fee_share_time_ms`. The range holds every time in milliseconds
+/// a contract can mean, and none of today's in seconds, microseconds or nanoseconds. It says
+/// nothing of a wrong date in the right unit, such as one already past. A bound the
+/// protocol version does not have holds nothing back; every version that selects this
+/// validation has both.
+fn implausible_time(
+    key: &str,
+    time: TimestampMillis,
+    platform_version: &PlatformVersion,
+) -> Option<String> {
+    let limits = &platform_version.system_limits;
+    let (Some(min), Some(max)) = (
+        limits.min_contract_fee_share_time_ms,
+        limits.max_contract_fee_share_time_ms,
+    ) else {
+        return None;
+    };
+    (time < min || time > max)
+        .then(|| format!("{key} is {time}, it must be a time in milliseconds, from {min} to {max}"))
 }
 
 #[cfg(test)]
@@ -251,14 +287,64 @@ mod tests {
             }));
             declaration(10, vec![vesting])
         };
-        assert_accepted(&with_release(1, 2, 3));
-        assert_accepted(&with_release(2, 2, 2));
-        assert_accepted(&with_release(0, 0, u64::MAX));
+        // Any time in milliseconds will do as the first of the three
+        let at = |offset: u64| 1_798_761_600_000 + offset;
+        assert_accepted(&with_release(at(1), at(2), at(3)));
+        assert_accepted(&with_release(at(2), at(2), at(2)));
         for (start, first_release, end) in [(2, 1, 3), (1, 3, 2), (3, 2, 1)] {
             assert_refused(
-                &with_release(start, first_release, end),
+                &with_release(at(start), at(first_release), at(end)),
                 "a gradual release needs start <= firstRelease <= end",
             );
+        }
+    }
+
+    /// 1 July 2027 in seconds, microseconds and nanoseconds, and the times just outside the
+    /// range: none is taken for a time in milliseconds, whichever key names it.
+    #[test]
+    fn should_refuse_a_time_that_is_not_in_milliseconds() {
+        let limits = &platform_version().system_limits;
+        let min = limits.min_contract_fee_share_time_ms.expect("a bound");
+        let max = limits.max_contract_fee_share_time_ms.expect("a bound");
+        assert_eq!((min, max), (1_000_000_000_000, 9_999_999_999_999));
+        let locked_until = |time| {
+            let mut declaration = declaration(10, vec![allocation(1, 10)]);
+            let ContractFeeShares::V0(v0) = &mut declaration;
+            v0.locked_until = Some(time);
+            declaration
+        };
+        let with_release = |start, first_release, end| {
+            let mut vesting = allocation(1, 10);
+            vesting.release = Some(FeeShareReleaseRule::Gradual(GradualFeeShareRelease {
+                start,
+                first_release,
+                end,
+            }));
+            declaration(10, vec![vesting])
+        };
+
+        for time in [min, 1_814_400_000_000, max] {
+            assert_accepted(&locked_until(time));
+        }
+        assert_accepted(&with_release(min, 1_814_400_000_000, max));
+
+        for time in [
+            0,
+            1_814_400_000,
+            min - 1,
+            max + 1,
+            1_814_400_000_000_000,
+            1_814_400_000_000_000_000,
+            u64::MAX,
+        ] {
+            let clause = |key: &str| {
+                format!("{key} is {time}, it must be a time in milliseconds, from {min} to {max}")
+            };
+            assert_refused(&locked_until(time), &clause("lockedUntil"));
+            // The unit is what is wrong, so it is named before the order of the times
+            assert_refused(&with_release(time, max, max), &clause("start"));
+            assert_refused(&with_release(min, time, max), &clause("firstRelease"));
+            assert_refused(&with_release(min, min, time), &clause("end"));
         }
     }
 }

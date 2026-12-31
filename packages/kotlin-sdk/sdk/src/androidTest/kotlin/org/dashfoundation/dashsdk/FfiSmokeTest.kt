@@ -37,6 +37,7 @@ import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.P2pqkhNative
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
@@ -362,8 +363,8 @@ class FfiSmokeTest {
     }
 
     /**
-     * The document, token, contract and DPNS marketplace writes take the evidence slot: one that
-     * is not a single element is refused (code 1) before anything is signed or sent.
+     * The document, token, contract, DPNS marketplace and Platform address writes take the evidence
+     * slot: one that is not a single element is refused (code 1) before anything is signed or sent.
      */
     @Test
     fun shouldRefuseAnEvidenceSlotThatIsNotOneElement() {
@@ -378,6 +379,10 @@ class FfiSmokeTest {
             DpnsMarketplaceNative.setPrice(0L, ByteArray(32), "alice", 1L, 1L, arrayOfNulls(2))
         }
         assertEquals(1, trade.code)
+        val withdrawal = assertThrows(DashSDKException::class.java) {
+            P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, 1L, 1L, 1L, arrayOfNulls(2))
+        }
+        assertEquals(1, withdrawal.code)
     }
 
     /** The token and group query exports bind; a null SDK handle is the FFI's error. */

@@ -38,9 +38,9 @@ internal object IdentityKeyLimitsNative {
     ): LongArray
 
     /**
-     * `platform_wallet_update_identity_key_limits_as_reviewed_with_signer`: sign exactly the
-     * limits [reviewed] (the slots [previewKeyLimitsUpdate] returned for key [keyId] of
-     * [identityId]) shows, or nothing.
+     * `platform_wallet_update_identity_key_limits_as_reviewed_with_signer_with_wait_result`: sign
+     * exactly the limits [reviewed] (the slots [previewKeyLimitsUpdate] returned for key [keyId]
+     * of [identityId]) shows, or nothing.
      */
     external fun updateKeyLimitsAsReviewed(
         walletHandle: Long,

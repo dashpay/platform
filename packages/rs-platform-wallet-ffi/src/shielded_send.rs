@@ -219,7 +219,8 @@ fn shielded_fee_formula(
 /// - `1` → Unshield (`compute_shielded_unshield_fee` — base + the flat
 ///   `AddBalanceToAddress` output-write cost),
 /// - `2` → ShieldedWithdrawal (`compute_shielded_withdrawal_fee` — base +
-///   the flat Core withdrawal-document cost),
+///   the flat Core withdrawal-document cost and, from protocol version 16,
+///   the charge for the quorum's threshold signature),
 /// - `3` → ShieldFromIdentity (`compute_shielded_identity_balance_write_fee`:
 ///   the conservative complete-fee floor, compute + note and nullifier write
 ///   allowance + identity write allowance, that consensus requires the
@@ -7060,6 +7061,33 @@ mod tests {
             226_480_000,
             "shielded withdrawal fee (2 actions, protocol 14)"
         );
+    }
+
+    /// From protocol version 16 a shielded withdrawal also pays for the quorum's threshold
+    /// signature on its asset unlock transaction, the charge an identity withdrawal pays. The
+    /// estimate must hold it, or a wallet shows a lower fee than the withdrawal pays.
+    #[test]
+    fn estimate_fee_holds_the_threshold_signing_charge_of_a_withdrawal_at_protocol_16() {
+        let version = dpp::version::PlatformVersion::get(16).expect("protocol version 16");
+        let signing = version
+            .fee_version
+            .processing
+            .perform_network_threshold_signing;
+        let flat = dpp::shielded::compute_shielded_withdrawal_fee(2, version)
+            .expect("flat withdrawal fee at protocol 16");
+        assert_eq!(
+            flat,
+            226_480_000 + signing,
+            "flat shielded withdrawal fee (2 actions, protocol 16)"
+        );
+        // The estimate adds the archive fee of the largest public fields: 8,225 bytes at
+        // 6,750 credits a byte in the legacy form.
+        assert_eq!(
+            estimate_at(2, 16),
+            flat + 55_518_750,
+            "shielded withdrawal fee estimate (2 actions, protocol 16)"
+        );
+        assert_eq!(estimate_at(2, 16), 381_998_750);
     }
 
     /// A submitted token purchase is a success (a shielded sync confirms it once

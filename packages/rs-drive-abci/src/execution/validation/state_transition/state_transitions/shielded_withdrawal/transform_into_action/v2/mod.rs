@@ -130,6 +130,8 @@ impl ShieldedWithdrawalStateTransitionTransformIntoActionValidationV2
         // cost of the Core withdrawal document this transition inserts (`AddWithdrawalDocument` —
         // a real document write into the withdrawals contract plus its index entries), so the
         // booking covers that write instead of diverting the proposer's processing reward to it.
+        // It includes the charge for the threshold signature the validator quorum makes on the
+        // withdrawal's asset unlock transaction too (`compute_shielded_withdrawal_fee` 1).
         // Because the validation gate passed using this same `compute_shielded_withdrawal_fee`,
         // the net amount withdrawn to Core (`unshielding_amount - fee_amount`) is guaranteed to
         // fall within `[MIN_WITHDRAWAL_AMOUNT, max_withdrawal_amount]`; the action transformer
