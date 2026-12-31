@@ -6,6 +6,7 @@ use super::guard::assert_family_report;
 use super::keys_names_teams::refused_alike;
 use super::*;
 use crate::contact_info::*;
+use crate::contact_request::contact_request_destroy;
 use crate::dashpay::*;
 use crate::dashpay_profile::*;
 use crate::error::{
@@ -13,7 +14,9 @@ use crate::error::{
 };
 use crate::identity_registration_with_signer::IdentityPubkeyFFI;
 use crate::invitation::*;
-use platform_wallet::panicked_payment_class;
+use platform_wallet::{
+    panicked_payment_class, ContactRequest, ContactRequestOutcome, PlatformWalletError,
+};
 use rs_sdk_ffi::{dash_sdk_signer_destroy, MnemonicResolverHandle};
 
 /// One DashPay export with the name it reports a panic under: the constant its source gives
@@ -191,6 +194,95 @@ fn should_tell_an_adopted_contact_request_from_one_the_wallet_tracked() {
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(unsafe { take_string(out) }, Some(json!({ "steps": steps })));
     }
+}
+
+/// The wallet's answer to a public contact request that this call sent and waited for.
+fn sent_contact_request() -> Result<Written<ContactRequestOutcome>, PlatformWalletError> {
+    Ok(Written {
+        value: ContactRequestOutcome::Sent {
+            request: ContactRequest::new(
+                Identifier::new([1; 32]),
+                Identifier::new([2; 32]),
+                0,
+                1,
+                7,
+                vec![7; 96],
+                100,
+                1_800_000_000_000,
+            ),
+            missing_shielded_address: None,
+        },
+        evidence: WriteEvidence::waited(WriteStep::DashPayContactRequest, wait()),
+    })
+}
+
+/// The tail both forms of a contact request send end in, run as the export runs it, with the
+/// wallet's success scripted: the form with the evidence gets its ordinary output and a JSON it
+/// can read, the plain form the same output and nothing else. A send that failed hands out
+/// neither.
+///
+/// No fixture of this crate reaches that tail through an export: the mock node answers a
+/// broadcast and a wait for the exact bytes it was told of, and a contact request document is
+/// created with fresh entropy at every send.
+#[test]
+fn should_hand_out_the_request_and_the_evidence_of_a_send_that_succeeded() {
+    let export = |out: *mut *mut c_char,
+                  sent: Result<Written<ContactRequestOutcome>, PlatformWalletError>,
+                  handle: *mut Handle,
+                  outcome: *mut u8| unsafe {
+        let mut missing = MissingShieldedAddressFFI::default();
+        guarded_write(
+            SEND_CONTACT_REQUEST_OPERATION,
+            WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+            out,
+            |evidence| kept_contact_request(evidence, sent, handle, outcome, &mut missing),
+        )
+    };
+
+    let mut out: *mut c_char = ptr::null_mut();
+    let (mut handle, mut outcome) = (NULL_HANDLE, u8::MAX);
+    let result = export(&mut out, sent_contact_request(), &mut handle, &mut outcome);
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_ne!(handle, NULL_HANDLE);
+    assert_eq!(outcome, CONTACT_REQUEST_OUTCOME_SENT);
+    assert!(!out.is_null(), "a success hands out its evidence");
+    assert_eq!(
+        unsafe { take_string(out) },
+        Some(json!({"steps": [{
+            "step": "dashpay_contact_request",
+            "wait_result": wait_result_to_json(&wait()),
+            "absent": null,
+        }]}))
+    );
+    contact_request_destroy(handle);
+
+    let (mut handle, mut outcome) = (NULL_HANDLE, u8::MAX);
+    let result = export(
+        ptr::null_mut(),
+        sent_contact_request(),
+        &mut handle,
+        &mut outcome,
+    );
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_ne!(handle, NULL_HANDLE, "the plain form writes the same output");
+    assert_eq!(outcome, CONTACT_REQUEST_OUTCOME_SENT);
+    contact_request_destroy(handle);
+
+    let mut out: *mut c_char = ptr::null_mut();
+    let (mut handle, mut outcome) = (NULL_HANDLE, u8::MAX);
+    let mut refused = export(
+        &mut out,
+        Err(PlatformWalletError::ContactRequestNotFound(
+            Identifier::new([2; 32]),
+        )),
+        &mut handle,
+        &mut outcome,
+    );
+    assert_ne!(refused.code, PlatformWalletFFIResultCode::Success);
+    assert!(out.is_null(), "a failure hands out no evidence");
+    assert_eq!(handle, NULL_HANDLE, "a failure hands out no request");
+    assert_eq!(outcome, u8::MAX);
+    unsafe { platform_wallet_ffi_result_free(&mut refused) };
 }
 
 /// A profile write that panics is reported as its own guard reported it before the helper:

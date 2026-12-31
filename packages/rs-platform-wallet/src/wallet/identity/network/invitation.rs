@@ -17,6 +17,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 
 use crate::changeset::PersistenceCapabilities;
 
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use dash_sdk::platform::dashpay::InvitationError;
@@ -586,7 +587,9 @@ impl IdentityWallet {
     /// voucher is spent and the identity at the invitation's id carries exactly the keys
     /// submitted. Its result is then that of a proved read of the identity, not of a wait: the
     /// read's metadata, the guarantee that the state was affected, no receipt and no state
-    /// before a block. It is passed on as the SDK gives it, under the same step.
+    /// before a block. That read shows the effect and no more: an identity with those keys is
+    /// at the invitation's id. It does not show which state transition created it. The result
+    /// is passed on as the SDK gives it, under the same step.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,
@@ -657,15 +660,27 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         refuse_classical_dashpay_keys_now(&self.core.sdk, keys_map.values()).await?;
-        let (identity, wait) = match self
+        let claimed = match self
             .core
             .sdk
             .claim_invitation_with_wait_result(invitation, keys_map, identity_signer, settings)
             .await
         {
-            Ok(claimed) => claimed.split(),
+            Ok(claimed) => claimed,
             Err(error) => return Err(self.claim_refusal(error).await),
         };
+        Ok(self.record_claimed_identity(identity_index, claimed).await)
+    }
+
+    /// What a claim comes to once the SDK returned `claimed`: the identity is recorded in this
+    /// wallet at `identity_index`, and handed back with what the SDK's claim returned for its
+    /// create ([`WriteStep::IdentityCreate`]).
+    pub(super) async fn record_claimed_identity(
+        &self,
+        identity_index: u32,
+        claimed: TypedWaitResult<Identity>,
+    ) -> Written<Identity> {
+        let (identity, wait) = claimed.split();
 
         // Best-effort local bookkeeping — Platform has already accepted the
         // registration, so a local failure must NOT propagate (mirrors
@@ -700,10 +715,10 @@ impl IdentityWallet {
             }
         }
 
-        Ok(Written {
+        Written {
             value: identity,
             evidence: WriteEvidence::waited(WriteStep::IdentityCreate, wait),
-        })
+        }
     }
 }
 

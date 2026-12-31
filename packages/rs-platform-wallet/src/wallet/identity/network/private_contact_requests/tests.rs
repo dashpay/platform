@@ -49,6 +49,7 @@ use crate::wallet::shielded::{
     PaidContactRequest, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
     SubwalletId,
 };
+use crate::write_evidence::test_waits::full_wait;
 use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep, Written};
 use crate::EstablishedContact;
 use crate::{
@@ -3101,8 +3102,9 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
 }
 
 /// The end of a public send, once its document is proved: the request is recorded, and the result says
-/// why it carries no shielded address, or nothing where it carries one. The mock network answers no
-/// wait, so the send is taken up here after it.
+/// why it carries no shielded address, or nothing where it carries one, and hands back what the wait
+/// established, whole, under the request's step. The mock network answers no wait, so the send is
+/// taken up here after it, with the wait's result.
 #[tokio::test]
 async fn should_give_why_a_public_request_that_was_sent_carries_no_shielded_address() {
     let (alice, bob) = participants();
@@ -3114,17 +3116,21 @@ async fn should_give_why_a_public_request_that_was_sent_carries_no_shielded_addr
             .receiving_xpub_for(&alice.id(), &bob.id(), 0, &alice_crypto)
             .await
             .unwrap();
-        let outcome = view
+        let sent = view
             .record_confirmed_public_request(
                 (&alice.id(), &bob.id()),
                 (ENCRYPTION_KEY_ID, DECRYPTION_KEY_ID),
                 7,
-                &sent_request_document(&alice, &bob, 7),
+                full_wait(sent_request_document(&alice, &bob, 7)),
                 (0, xpub),
                 missing,
             )
             .await
             .unwrap();
+        let step = WriteStep::DashPayContactRequest;
+        assert_eq!(sent.evidence.wait_of(step), Some(&full_wait(())));
+        assert_eq!(sent.evidence, WriteEvidence::waited(step, full_wait(())));
+        let outcome = sent.value;
         let ContactRequestOutcome::Sent {
             request,
             missing_shielded_address,

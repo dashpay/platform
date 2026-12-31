@@ -17,7 +17,7 @@ use crate::wallet::identity::crypto::contact_info::{
     decode_private_data, decode_private_data_exact, derive_contact_info_keys,
     encode_private_data_bounded, ContactInfoPrivateData,
 };
-use crate::write_evidence::{WriteEvidence, WriteStep, Written};
+use crate::write_evidence::{WaitResult, WriteEvidence, WriteStep, Written};
 
 const CONTACT_INFO_PAGE: u32 = 100;
 
@@ -734,7 +734,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .to_owned_document_type();
 
         let (document, document_type) = (&document, &document_type);
-        let (_document, wait) = attempts
+        let published = attempts
             .sign_with_a_usable_key_after(signing_key, select_signing_key, |signing_public_key| {
                 self.put_document(super::sdk_writer::PutDocumentParams {
                     document: document.clone(),
@@ -743,10 +743,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     signer: attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
                 })
             })
-            .await?
-            .split();
-        self.persist_proven_owner_balance(identity_id, wait.owner_balance, wait.metadata.clone())
-            .await;
+            .await?;
 
         tracing::info!(
             identity = %identity_id,
@@ -755,15 +752,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             updated = doc_id.is_some(),
             "Published contactInfo document"
         );
-        let step = if doc_id.is_some() {
+        Ok(self
+            .contact_info_published(identity_id, doc_id.is_some(), published.split().1)
+            .await)
+    }
+
+    /// What a save comes to once the wait for its document returned `wait`: the owner's proved
+    /// balance is kept, and the outcome is handed back with what the wait established, under the
+    /// replace's step where the contact's document was rewritten (`replaced`) and the create's
+    /// where it had none.
+    pub(super) async fn contact_info_published(
+        &self,
+        identity_id: &Identifier,
+        replaced: bool,
+        wait: WaitResult,
+    ) -> Written<ContactInfoPublishOutcome> {
+        self.persist_proven_owner_balance(identity_id, wait.owner_balance, wait.metadata.clone())
+            .await;
+        let step = if replaced {
             WriteStep::DashPayContactInfoReplace
         } else {
             WriteStep::DashPayContactInfoCreate
         };
-        Ok(Written {
+        Written {
             value: ContactInfoPublishOutcome::Published,
             evidence: WriteEvidence::waited(step, wait),
-        })
+        }
     }
 }
 

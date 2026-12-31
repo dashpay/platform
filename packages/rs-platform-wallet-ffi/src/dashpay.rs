@@ -51,7 +51,7 @@ use platform_wallet::{
     contact_code_kind, contact_code_username, AcceptedContactRequest, ContactCodeKind,
     ContactRequest, ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
     KeyExchangeDecapsulation, KeyExchangeWrappingKey, MissingShieldedAddress, PlatformWalletError,
-    PrivateDocumentKeyPaths, ShieldedAddressChoice,
+    PrivateDocumentKeyPaths, ShieldedAddressChoice, Written,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -450,6 +450,32 @@ pub(crate) unsafe fn hand_out_contact_request(
     }
 }
 
+/// The end both forms of a public contact request send share, once the wallet answered. A send
+/// that succeeded keeps the evidence of its wait first, where it is wanted, and then hands out the
+/// request ([`hand_out_contact_request`]). One that failed hands out nothing: the out pointers stay
+/// as the export reset them, and no evidence is kept.
+///
+/// # Safety
+/// The out pointers must be valid and writable.
+pub(crate) unsafe fn kept_contact_request(
+    evidence: &mut WaitEvidence,
+    sent: Result<Written<ContactRequestOutcome>, PlatformWalletError>,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+) -> PlatformWalletFFIResult {
+    let outcome = keep(evidence, unwrap_result_or_return!(sent));
+    unsafe {
+        hand_out_contact_request(
+            outcome,
+            out_request_handle,
+            out_outcome,
+            out_missing_address,
+        )
+    };
+    PlatformWalletFFIResult::ok()
+}
+
 /// Hands an accept with a reply of DashPay's older types to the host: the contact as a handle, and
 /// why the reply that was sent carries no shielded address.
 ///
@@ -692,17 +718,16 @@ unsafe fn send_contact_request(
                 .await
         })
     });
-    let result = unwrap_option_or_return!(option);
-    let outcome = keep(evidence, unwrap_result_or_return!(result));
+    let sent = unwrap_option_or_return!(option);
     unsafe {
-        hand_out_contact_request(
-            outcome,
+        kept_contact_request(
+            evidence,
+            sent,
             out_request_handle,
             out_outcome,
             out_missing_address,
         )
-    };
-    PlatformWalletFFIResult::ok()
+    }
 }
 
 /// Copy an optional auto-accept proof from `(ptr, len)`; `(null, 0)` omits it.
@@ -899,17 +924,16 @@ unsafe fn send_contact_request_from_code(
                 .await
         })
     });
-    let result = unwrap_option_or_return!(option);
-    let outcome = keep(evidence, unwrap_result_or_return!(result));
+    let sent = unwrap_option_or_return!(option);
     unsafe {
-        hand_out_contact_request(
-            outcome,
+        kept_contact_request(
+            evidence,
+            sent,
             out_request_handle,
             out_outcome,
             out_missing_address,
         )
-    };
-    PlatformWalletFFIResult::ok()
+    }
 }
 
 /// Write to `out_username` the username a scanned contact code names

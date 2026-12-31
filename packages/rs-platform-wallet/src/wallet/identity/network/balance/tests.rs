@@ -929,3 +929,77 @@ async fn should_stop_waiting_for_a_refresh_that_hangs() {
     drop(held);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
 }
+
+/// The end of a profile write, of a contact info save and of a claim, once the wait returned:
+/// each hands back what that wait established, whole, under the step of its own transition. A
+/// step given another write's name, or a wait cut down on the way, fails here.
+#[tokio::test]
+async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
+    use crate::write_evidence::test_waits::full_wait;
+    use crate::write_evidence::{WriteEvidence, WriteStep};
+
+    let (iw, id, _backend) = fixture(None).await;
+    let dashpay = iw.dashpay();
+    let profile = || {
+        Document::V0(DocumentV0 {
+            owner_id: id,
+            properties: BTreeMap::from([(
+                "displayName".to_string(),
+                Value::Text("Alice".to_string()),
+            )]),
+            ..Default::default()
+        })
+    };
+    let claimed = Identity::V0(IdentityV0 {
+        id: Identifier::from([0xBB; 32]),
+        public_keys: BTreeMap::new(),
+        balance: 0,
+        revision: 0,
+    });
+
+    let evidence = [
+        (
+            WriteStep::DashPayProfileCreate,
+            dashpay
+                .own_profile_written(&id, WriteStep::DashPayProfileCreate, full_wait(profile()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayProfileReplace,
+            dashpay
+                .own_profile_written(&id, WriteStep::DashPayProfileReplace, full_wait(profile()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayContactInfoCreate,
+            dashpay
+                .contact_info_published(&id, false, full_wait(()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::DashPayContactInfoReplace,
+            dashpay
+                .contact_info_published(&id, true, full_wait(()))
+                .await
+                .evidence,
+        ),
+        (
+            WriteStep::IdentityCreate,
+            iw.record_claimed_identity(1, full_wait(claimed))
+                .await
+                .evidence,
+        ),
+    ];
+
+    for (step, evidence) in evidence {
+        assert_eq!(evidence.wait_of(step), Some(&full_wait(())), "{step:?}");
+        assert_eq!(
+            evidence,
+            WriteEvidence::waited(step, full_wait(())),
+            "{step:?}: one transition, and nothing beside its wait"
+        );
+    }
+}

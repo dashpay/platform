@@ -68,6 +68,7 @@ use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 #[cfg(test)]
 use dash_sdk::platform::private_document_seal::seal_private_document;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::transition::waitable::WaitableWithWaitResult;
 use dash_sdk::platform::{DataContract, DocumentQuery, Fetch, FetchMany};
@@ -439,6 +440,11 @@ impl From<ContactRequestOutcome> for ReplyOutcome {
 /// A public send that came to `request`, which this call found on Platform with a proved read and
 /// took over: an earlier send published it, and this call sent nothing and waited for nothing
 /// ([`AbsentWait::EarlierResultAdopted`]).
+///
+/// The read shows the effect and no more: at its height a `contactRequest` document of the
+/// sender, to the recipient, with the account reference this send computes, is on Platform. It
+/// does not show which state transition created the document, on which device, or in which
+/// block.
 fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
@@ -692,7 +698,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// - [`ContactRequestOutcome::AlreadySent`] for a request this call found on Platform with a
     ///   proved read, and took over, names the step with [`AbsentWait::EarlierResultAdopted`]:
     ///   an earlier send, of this device or another, published it, and this call sent nothing
-    ///   and waited for nothing;
+    ///   and waited for nothing. That read shows the effect and no more: a `contactRequest`
+    ///   document of the sender, to the recipient, with this send's account reference, is on
+    ///   Platform at the read's height. It does not show which state transition created it;
     /// - [`ContactRequestOutcome::AlreadySent`] for a request the wallet tracked as sent
     ///   already has no step ([`WriteEvidence::none`]). That says that this call holds no
     ///   result of a wait, not that nothing was ever sent: the request is on Platform, and the
@@ -1138,39 +1146,37 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             }
         };
-        let (document, wait) = confirmed
-            .map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?
-            .split();
+        let confirmed = confirmed.map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?;
 
         let outcome = self
             .record_confirmed_public_request(
                 (sender_identity_id, recipient_identity_id),
                 (sender_key_index, recipient_key_index),
                 account_reference,
-                &document,
+                confirmed,
                 (account_index, contact_xpub_ext),
                 missing_shielded_address,
             )
             .await?;
         claim.settled();
-        Ok(Written {
-            value: outcome,
-            evidence: WriteEvidence::waited(WriteStep::DashPayContactRequest, wait),
-        })
+        Ok(outcome)
     }
 
-    /// Records the request that `document`, as the wait for it proved it on Platform, holds, and
-    /// gives what the send of it came to. `receiving` is the account the sender gave the contact, by
-    /// its index and its key, and `missing_shielded_address` why the request carries no shielded one.
+    /// Records the request that the document of `confirmed`, as the wait for it proved it on
+    /// Platform, holds, and gives what the send of it came to, with what that wait established
+    /// ([`WriteStep::DashPayContactRequest`]). `receiving` is the account the sender gave the
+    /// contact, by its index and its key, and `missing_shielded_address` why the request carries
+    /// no shielded one.
     pub(super) async fn record_confirmed_public_request(
         &self,
         (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
         (sender_key_index, recipient_key_index): (u32, u32),
         account_reference: u32,
-        document: &Document,
+        confirmed: TypedWaitResult<Document>,
         (account_index, contact_xpub_ext): (u32, ExtendedPubKey),
         missing_shielded_address: Option<MissingShieldedAddress>,
-    ) -> WalletResult<ContactRequestOutcome> {
+    ) -> WalletResult<Written<ContactRequestOutcome>> {
+        let (document, wait) = confirmed.split();
         let encrypted_public_key = document
             .properties()
             .get("encryptedPublicKey")
@@ -1219,9 +1225,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_xpub_ext,
             )
             .await?;
-        Ok(ContactRequestOutcome::Sent {
-            request: recorded,
-            missing_shielded_address,
+        Ok(Written {
+            value: ContactRequestOutcome::Sent {
+                request: recorded,
+                missing_shielded_address,
+            },
+            evidence: WriteEvidence::waited(WriteStep::DashPayContactRequest, wait),
         })
     }
 
