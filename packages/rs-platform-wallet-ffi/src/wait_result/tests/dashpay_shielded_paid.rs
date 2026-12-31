@@ -368,12 +368,12 @@ fn should_report_a_panicked_shielded_paid_write_as_its_own_guard_did() {
 }
 
 /// The evidence of a shielded-paid DashPay write is kept in a shared success exit and nowhere
-/// else (`guard::shared_success_exits`, the check the shielded exports are held to over their
+/// else (`success_exits::shared_success_exits`, the check the shielded exports are held to over their
 /// own files; the two lists of files share none). So no export here has a success tail of its
 /// own that the tests above do not reach.
 #[test]
 fn should_keep_the_evidence_of_a_shielded_paid_write_only_in_a_shared_success_exit() {
-    let exits = super::guard::shared_success_exits(&[
+    let exits = super::success_exits::shared_success_exits(&[
         "dashpay.rs",
         "private_contact_request.rs",
         "key_exchange_contact_requests.rs",

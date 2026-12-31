@@ -596,7 +596,7 @@ fn should_hand_out_a_step_for_each_batch_of_a_seed_pool_run() {
 /// `kept_...`. So no export has a success tail of its own that the tests above do not reach.
 #[test]
 fn should_keep_the_evidence_of_a_shielded_write_only_in_a_shared_success_exit() {
-    let exits = super::guard::shared_success_exits(&[
+    let exits = super::success_exits::shared_success_exits(&[
         "shielded_send.rs",
         "shielded_tip.rs",
         "shielded_token_deposit.rs",

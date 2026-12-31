@@ -36,6 +36,7 @@ mod platform_addresses;
 #[cfg(feature = "shielded")]
 mod shielded;
 mod shielded_operations;
+mod success_exits;
 
 fn metadata(height: u64) -> ResponseMetadata {
     ResponseMetadata {
