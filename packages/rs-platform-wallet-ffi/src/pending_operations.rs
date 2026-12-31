@@ -21,8 +21,8 @@ use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// What a host should know after a write the wallet keeps as a pending operation panicked (a
-/// credit transfer to an identity, a credit withdrawal): where the record is and that the
-/// wallet goes on looking.
+/// credit transfer to an identity or to Platform addresses, a credit withdrawal): where the
+/// record is and that the wallet goes on looking.
 pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
      broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
      record of it among its pending operations and looks for its outcome itself; until then a \
@@ -47,6 +47,10 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to another identity, which the row
     /// does not name.
     IdentityCreditTransfer = 16,
+    /// A transfer of the credits of the identity
+    /// `PendingOperationFFI::identity_id` to Platform addresses, which the
+    /// row does not name.
+    IdentityCreditTransferToAddresses = 17,
     /// A transfer from Platform addresses of the wallet to other Platform
     /// addresses. The row does not carry which ones: `identity_id` is zeros.
     AddressFundsTransfer = 19,
@@ -104,7 +108,9 @@ pub struct PendingOperationFFI {
     /// The identity of an
     /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
     /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], an
-    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender) or a
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] or an
+    /// [`PendingOperationKindFFI::IdentityCreditTransferToAddresses`] (the
+    /// sender of either) or a
     /// [`PendingOperationKindFFI::ShieldFromIdentity`], zeros otherwise.
     pub identity_id: [u8; 32],
     pub status: PendingOperationStatusFFI,
@@ -157,6 +163,11 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             ),
             PendingOperationKind::IdentityCreditTransfer { identity_id, .. } => (
                 PendingOperationKindFFI::IdentityCreditTransfer,
+                0,
+                identity_id.to_buffer(),
+            ),
+            PendingOperationKind::IdentityCreditTransferToAddresses { identity_id } => (
+                PendingOperationKindFFI::IdentityCreditTransferToAddresses,
                 0,
                 identity_id.to_buffer(),
             ),
@@ -467,17 +478,30 @@ mod tests {
 
     #[test]
     fn should_carry_the_sender_of_a_credit_transfer() {
-        let transfer = PendingOperationKind::IdentityCreditTransfer {
-            identity_id: Identifier::from([8; 32]),
-            recipient_id: Identifier::from([9; 32]),
-        };
+        for (transfer, named) in [
+            (
+                PendingOperationKind::IdentityCreditTransfer {
+                    identity_id: Identifier::from([8; 32]),
+                    recipient_id: Identifier::from([9; 32]),
+                },
+                PendingOperationKindFFI::IdentityCreditTransfer,
+            ),
+            (
+                PendingOperationKind::IdentityCreditTransferToAddresses {
+                    identity_id: Identifier::from([8; 32]),
+                },
+                PendingOperationKindFFI::IdentityCreditTransferToAddresses,
+            ),
+        ] {
+            let row =
+                PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
 
-        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
-
-        // The stored tag and the C value are the same number.
-        assert_eq!(row.kind as u16, transfer.stored_tag());
-        assert_eq!(row.kind_tag, 0);
-        assert_eq!(row.identity_id, [8; 32]);
+            assert_eq!(row.kind, named);
+            // The stored tag and the C value are the same number.
+            assert_eq!(row.kind as u16, transfer.stored_tag());
+            assert_eq!(row.kind_tag, 0);
+            assert_eq!(row.identity_id, [8; 32]);
+        }
     }
 
     #[test]

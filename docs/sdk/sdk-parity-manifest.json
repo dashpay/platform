@@ -11136,13 +11136,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. The kinds with a case of their own are an address top-up, an identity credit withdrawal, an identity credit transfer, a Platform address transfer and a Platform address withdrawal to Core. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
+          "reason": "PlatformWalletManager.configure(sdk:modelContainer:) hands Rust a SwiftData row store (PendingOperationRowStore over PersistentPendingOperation, per network, through PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, and is not guaranteed across power loss; pendingOperations(walletId:), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event, and codes 101 to 104 are typed in PlatformWalletError. The kinds with a case of their own are an address top-up, an identity credit withdrawal, an identity credit transfer, an identity credit transfer to Platform addresses, a Platform address transfer and a Platform address withdrawal to Core. SwiftExampleApp configures with its model container and shows PendingOperationsView from WalletDetailView (TEST_PLAN ID-21 to ID-24). Those rows need a new device run since the records moved to SwiftData; the resume itself is tested in Rust from the rows, and the SwiftData store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
+          "reason": "PlatformWalletManager hands Rust a Room row store (PendingOperationRowStore over PendingOperationEntity and PendingOperationGateEntity, per network, through NativePendingOperationStoreBridge and PendingOperationStoreCallbacksFFI); a saved row survives a killed process and an app crash, a sync of the write-ahead log is requested after each save, and power loss was not measured; pendingOperations(walletId), pendingOperationStoreStatus(), abandonPendingOperation and lastResolvedPendingOperation bridge the list, the store status, giving up and the resolved event through rs-unified-sdk-jni, and codes 101 to 104 are typed in DashSdkError. An identity credit transfer is recorded and listed as Unknown(16), one to Platform addresses as Unknown(17), a Platform address transfer as Unknown(19) and a Platform address withdrawal to Core as Unknown(20): they have no case or label of their own yet. KotlinExampleApp shows PendingOperationsScreen from WalletDetailScreen; the restart was run on an emulator on testnet with a kill at each of the six stages. It has no banner for an operation a relaunch settled (the Swift pendingOperations.resolved.banner). The resume itself is tested in Rust from the rows, and the Room store passes Rust's check of a host store (platform_wallet_pending_operation_store_check)."
         }
       },
       "verification": [
@@ -11160,6 +11160,14 @@
           "file": "packages/rs-platform-wallet/src/wallet/platform_wallet/identity_credit_transfer/tests.rs",
           "id": "should_pass_over_the_nonce_of_an_open_transfer_after_a_restart",
           "command": "cargo test -p platform-wallet --features shielded --lib identity_credit_transfer",
+          "covers_restart": true
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_wallet/identity_credit_transfer_to_addresses/tests.rs",
+          "id": "should_pass_over_the_nonce_of_an_open_transfer_after_a_restart",
+          "command": "cargo test -p platform-wallet --features shielded --lib identity_credit_transfer_to_addresses",
           "covers_restart": true
         },
         {

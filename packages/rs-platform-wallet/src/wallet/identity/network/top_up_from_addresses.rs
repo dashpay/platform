@@ -605,7 +605,7 @@ impl IdentityWallet {
                         )
                         .await?,
                 );
-                proved_top_up(identity_id, &submitted, &result)
+                proved_identity_and_addresses(identity_id, submitted.keys(), &result)
                     .map(|(infos, balance)| (infos, balance, wait))
             })
             .await?;
@@ -803,28 +803,30 @@ where
     bind_to_submitted_nonces(submitted, balance_before, confirmed)
 }
 
-/// The proved identity balance and input addresses of a top-up's result proof: the proof must name
-/// `identity_id`, carry its balance and show exactly the `submitted` input addresses.
-pub(crate) fn proved_top_up(
+/// What the result proof of a transition between an identity and Platform addresses (a top-up from
+/// them, a credit transfer to them) shows of both: the proof must name `identity_id`, carry its
+/// balance and show exactly `transition_addresses`, the ones the transition names, ascending.
+pub(crate) fn proved_identity_and_addresses<'a>(
     identity_id: Identifier,
-    submitted: &BTreeMap<PlatformAddress, AddressNonce>,
+    transition_addresses: impl Iterator<Item = &'a PlatformAddress>,
     result: &StateTransitionProofResult,
 ) -> Result<(AddressInfos, Credits), dash_sdk::Error> {
     let StateTransitionProofResult::VerifiedIdentityWithAddressInfos(identity, addresses) = result
     else {
         return Err(dash_sdk::Error::InvalidProvedResponse(format!(
-            "identity top-up proof was expected for {identity_id}, but received {result:?}"
+            "a proof of identity {identity_id} and Platform addresses was expected, but received \
+             {result:?}"
         )));
     };
     if identity.id != identity_id {
         return Err(dash_sdk::Error::InvalidProvedResponse(format!(
-            "proof returned identity {} but {identity_id} was topped up",
+            "proof returned identity {} instead of {identity_id}",
             identity.id
         )));
     }
-    if !addresses.keys().eq(submitted.keys()) {
+    if !addresses.keys().eq(transition_addresses) {
         return Err(dash_sdk::Error::InvalidProvedResponse(
-            "proof returned different addresses than the top-up spent".to_string(),
+            "proof returned different addresses than the transition names".to_string(),
         ));
     }
     let balance = identity.balance.ok_or_else(|| {
