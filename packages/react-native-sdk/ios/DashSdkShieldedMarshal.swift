@@ -276,6 +276,25 @@ enum DashSdkShieldedMarshal {
         }
     }
 
+    static func transferHold(_ hold: ShieldedTransferHold) -> [String: Any] {
+        [
+            "transfers": hold.transfers.map(unresolvedTransfer),
+            "unreadable": hold.unreadable,
+        ]
+    }
+
+    static func unresolvedTransfer(_ transfer: UnresolvedShieldedTransfer) -> [String: Any] {
+        [
+            "account": NSNumber(value: transfer.accountIndex),
+            "activityId": DashSdkMarshal.hex(transfer.activityId),
+            "recipient": DashSdkMarshal.orNull(transfer.recipient.map(DashSdkMarshal.hex)),
+            "amount": DashSdkMarshal.orNull(transfer.amount.map(DashSdkMarshal.decimal)),
+            "fee": DashSdkMarshal.orNull(transfer.fee.map(DashSdkMarshal.decimal)),
+            "startedAtMs": DashSdkMarshal.orNull(transfer.startedAtMs.map(DashSdkMarshal.decimal)),
+            "rebroadcasts": NSNumber(value: transfer.rebroadcasts),
+        ]
+    }
+
     /// `ShieldedAssetLock`: one `PersistentAssetLock` row, its values unchanged.
     static func assetLock(_ row: PersistentAssetLock) -> [String: Any] {
         [

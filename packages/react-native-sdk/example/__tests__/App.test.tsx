@@ -357,6 +357,11 @@ test('createWallet passes the mnemonic as typed, leaves out empty fields, and fi
 
   expect(nativeCalls()).toStrictEqual({
     createWallet: [['m', { mnemonic: ' some words ', birthHeight: 0 }]],
+    // The screen's own read of what holds the wallet: for the new id, and once it is added
+    shieldedTransferHold: [
+      ['m', WALLET_ID],
+      ['m', WALLET_ID],
+    ],
   });
   expect(inputValue('session-walletId-input')).toBe(WALLET_ID);
   // The phrase is cleared once the wallet exists.
@@ -375,6 +380,11 @@ test('createWallet passes mnemonicStorage only when one is chosen', async () => 
   expect(nativeCalls()).toStrictEqual({
     createWallet: [
       ['m', { mnemonic: 'some words', mnemonicStorage: 'hostHeld' }],
+    ],
+    // The screen's own read of what holds the wallet: for the new id, and once it is added
+    shieldedTransferHold: [
+      ['m', WALLET_ID],
+      ['m', WALLET_ID],
     ],
   });
 });
@@ -405,6 +415,8 @@ test('unlockWalletWithMnemonic passes the mnemonic as typed, masks it, and clear
       ['m', WALLET_ID, ' some words '],
     ],
     lockWallet: [['m', WALLET_ID]],
+    // The screen's own read of what holds the wallet
+    shieldedTransferHold: [['m', WALLET_ID]],
   });
   expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe('');
 });

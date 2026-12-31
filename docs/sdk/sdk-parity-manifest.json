@@ -231,6 +231,10 @@
     "platform_wallet_manager_shielded_shield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_identity_debit_recovery_records": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_abandon_shielded_identity_debit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_shielded_transfer_hold_free": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_release_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_release_unreadable_shielded_transfer_hold": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_preview_identity_key_limits_update": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
@@ -9904,6 +9908,153 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldFromIdentityToRecipientBindingTest.kt",
           "id": "shouldReachTheFfiInvalidHandlePathForWellFormedCalls",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.transfer_hold",
+      "title": "The wallet's own hold after a shielded transfer of unknown outcome: its read, the refusal it causes (code 133) and the user's release",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_transfer_hold",
+        "platform_wallet_shielded_transfer_hold_free",
+        "platform_wallet_manager_release_shielded_transfer_hold",
+        "platform_wallet_manager_release_unreadable_shielded_transfer_hold"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold (PlatformWalletManagerShieldedTransferHold.swift) bridge the read and the two releases as admitted native operations, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as PlatformWalletError.shieldedTransferUnresolved. The hold needs no host storage: Rust reads it from the recovery records in the shielded store file, so it outlives the process and the wallet's removal. SwiftExampleApp shows what the wallet reports (ShieldedTransferHoldRows, read on appear, after every shielded sync and after every send) on the Send form, the private balance section, the Move private balance sheet and the asset lock shielding screen, keeps Send off for a shielded transfer meanwhile, passes the user's confirmed release on, and states the hold in the Delete Wallet confirmation; it keeps no record of its own, except that a file an earlier version left under Application Support/ShieldedTransfers still holds its wallet until the wallet's hold has been read once (EarlierShieldedTransferFiles, to be removed one release later). Partial because TEST_PLAN SH-05, CORE-17, DP-66 step 7 and DP-68 have not been run on a device or simulator since the hold moved into the wallet; the restart is tested in Rust only. The React Native SDK bridges both hosts' calls under the same three names and names code 133 SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE; its example app shows the wallet's hold on the Shielded pool screen, turns its shielded transfers off meanwhile and keeps no hold of its own (ShieldedTransferHold.test.tsx, ReceivedPrivatePayments.test.tsx), not run on a device yet."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold bridge the exports through FundingNative, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as DashSdkError.PlatformWallet.ShieldedTransferUnresolved. KotlinExampleApp does not show the wallet's hold yet: it still keeps a record of its own (ShieldedTransferCoordinator with ShieldedTransferStore), which part 3 of https://github.com/dashpay/platform/issues/8115 replaces, mirroring SwiftExampleApp's ShieldedTransferHoldRows and its send.shieldedTransfer.* identifiers as testTags. The wallet refuses a held payment on Android all the same. The restart is tested in Rust only."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_hold_a_wallet_while_a_transfer_record_is_on_file_and_free_it_when_the_record_goes",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_refuse_a_second_shielded_transfer_while_one_is_unresolved",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_refuse_a_payment_into_the_pool_only_for_the_recipient_of_an_unresolved_transfer",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_hold_a_wallet_added_again_and_bind_it_without_the_account_of_the_kept_transfer",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/transfer_hold/tests.rs",
+          "id": "should_keep_a_release_across_a_restart_a_resave_and_the_wallets_removal",
+          "command": "RUST_TEST_THREADS=1 RUST_MIN_STACK=4194304 cargo test -p platform-wallet --all-features --lib wallet::shielded::transfer_hold",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldListWhatTheWalletReportsAndFreeItOnce",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldReadNoValueWhosePresenceBitIsFalse",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTransferHoldTests.swift",
+          "id": "testShouldPassAReleaseOnAsItWasAsked",
+          "command": "swift test --package-path packages/swift-sdk --filter ShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ShieldedTransferHoldsTests.swift",
+          "id": "testShouldHoldByAFileOfTheEarlierVersionUntilTheWalletWasRead",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ShieldedTransferHoldsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/SendShieldedTransferHoldTests.swift",
+          "id": "testShouldKeepSendOffForAShieldedTransferWhileTheWalletReportsAHold",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/SendShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/SendShieldedTransferHoldTests.swift",
+          "id": "testShouldSayThatAHeldPaymentWasNotSent",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/SendShieldedTransferHoldTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/DeleteWalletMessageTests.swift",
+          "id": "testShouldSayThatTheWalletStaysHeldByAShieldedTransfer",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/DeleteWalletMessageTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-05",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedTransferHoldTest.kt",
+          "id": "shouldReadAWalletThatNothingHolds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShieldedTransferHoldTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedTransferHoldTest.kt",
+          "id": "shouldPreserveUnsignedValuesAndTheRecipient",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShieldedTransferHoldTest*'",
           "covers_restart": false
         }
       ]

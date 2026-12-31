@@ -29,6 +29,20 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
       status: 'retrying',
     },
   ],
+  shieldedTransferHold: {
+    transfers: [
+      {
+        account: 0,
+        activityId: 'ab'.repeat(32),
+        recipient: 'ef'.repeat(43),
+        amount: '100000',
+        fee: null,
+        startedAtMs: '1700000000000',
+        rebroadcasts: 1,
+      },
+    ],
+    unreadable: true,
+  },
   shieldedTokenPoolBalances: [
     {
       tokenId: 'cd'.repeat(32),

@@ -180,6 +180,8 @@ test('should recover an orphan on the manager of its stored network, from its bi
   expect(calls.openManager).toHaveLength(1);
   delete calls.openManager;
   expect(calls).toStrictEqual({
+    // Read by Manager and wallets, for the wallet of the session
+    shieldedTransferHold: [['m', WALLET]],
     storedWallets: [['m'], ['m']],
     walletIdsWithMnemonic: [['m'], ['m']],
     walletMnemonic: [['m', ORPHAN]],

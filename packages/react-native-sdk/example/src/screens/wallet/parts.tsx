@@ -86,6 +86,7 @@ export function Flow({
   clearKey,
   disabled,
   pays = false,
+  noteOfError,
   children,
 }: {
   name: string;
@@ -96,6 +97,8 @@ export function Flow({
   disabled?: boolean;
   /** Keeps what the run came to in view. */
   pays?: boolean;
+  /** Words beside an error that could be misread alone. */
+  noteOfError?: (error: unknown) => string | null;
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -131,7 +134,7 @@ export function Flow({
       },
       error => {
         setStatus('error');
-        setText(failureText(1, error));
+        setText(failureText(1, error, noteOfError?.(error)));
       },
     );
   };

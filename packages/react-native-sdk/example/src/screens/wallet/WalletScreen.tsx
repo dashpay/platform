@@ -40,6 +40,8 @@ import { useSession } from '../../session';
 import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { contactRequestReads } from '../dashpay/contactRequestReads';
 import { contactRequests } from '../dashpay/contactRequests';
+import { ShieldedTransferHoldNotice } from '../shielded/ShieldedTransferHoldNotice';
+import { readHold, useWalletHold } from '../shielded/shieldedTransferHolds';
 
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
@@ -76,6 +78,7 @@ export function WalletScreen() {
     forgetManagerNetwork,
     filesDirectory,
   } = session;
+  const walletHold = useWalletHold(managerId, walletId);
 
   const [network, setNetwork] = useState<Network>('testnet');
   const [devnetName, setDevnetName] = useState('');
@@ -245,6 +248,8 @@ export function WalletScreen() {
           postQuantumSearches.searchLoaded(managerId, ids);
           if (ids.length > 0) {
             setWalletId(ids[0]);
+            // Also where the id stood there already: only now can the wallet answer
+            readHold(managerId, ids[0]);
           }
         }}
       />
@@ -296,6 +301,8 @@ export function WalletScreen() {
         }
         onSuccess={createdWalletId => {
           setWalletId(createdWalletId);
+          // Added again, it can be held by a transfer from before it was deleted
+          readHold(managerId, createdWalletId);
           // The phrase may have used more addresses than the wallet derived.
           postQuantumSearches.searchAgain(managerId, createdWalletId);
           // The SDK keeps its own encrypted copy, or the native module holds
@@ -337,7 +344,7 @@ export function WalletScreen() {
 
       <Action
         call="deleteWallet"
-        note="Uses managerId and walletId."
+        note="Uses managerId and walletId. It does not cancel a shielded transfer that is not settled: added again from its phrase, the wallet is still held (shieldedTransferHold)."
         run={() =>
           postQuantumSearches.withNoneRunning(managerId, () =>
             deleteWallet(managerId, walletId).then(result => {
@@ -349,7 +356,14 @@ export function WalletScreen() {
             }),
           )
         }
-      />
+      >
+        <ShieldedTransferHoldNotice
+          name="deleteWallet"
+          managerId={managerId}
+          walletId={walletId}
+          walletHold={walletHold}
+        />
+      </Action>
 
       <Action
         call="unlockWalletWithMnemonic"

@@ -898,6 +898,10 @@ public class PlatformWalletManager: ObservableObject {
     /// [`nativeTeardownCalls`].
     internal var nativeShieldedSpendCalls = PlatformWalletNativeShieldedSpendCalls.live
 
+    /// Test seam for the native calls of the shielded transfer hold (its
+    /// read and its two releases); same contract as [`nativeTeardownCalls`].
+    internal var nativeShieldedTransferHoldCalls = PlatformWalletNativeShieldedTransferHoldCalls.live
+
     /// Test seam for the native calls of the admitted masternode withdrawals
     /// (`masternodeWithdraw`, `trackedMasternodeWithdraw` and their
     /// `...WithWaitResult` forms); same contract as [`nativeTeardownCalls`].

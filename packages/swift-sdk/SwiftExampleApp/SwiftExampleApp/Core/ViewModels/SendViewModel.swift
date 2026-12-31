@@ -363,9 +363,9 @@ class SendViewModel: ObservableObject {
     }
 
     private let network: Network
-    /// The wallet that pays, whose `shieldedTransfers` this form follows.
+    /// The wallet that pays, whose shielded transfer hold this form shows.
     private let walletId: Data?
-    private let shieldedTransfers: ShieldedTransfers
+    private let shieldedTransferHolds: ShieldedTransferHolds
 
     /// The recipient of a form opened to pay one contact, which only the
     /// shielded balance pays. Nil where the user names the recipient.
@@ -376,12 +376,12 @@ class SendViewModel: ObservableObject {
     init(
         network: Network,
         walletId: Data? = nil,
-        shieldedTransfers: ShieldedTransfers? = nil,
+        shieldedTransferHolds: ShieldedTransferHolds? = nil,
         recipient: FixedShieldedRecipient? = nil
     ) {
         self.network = network
         self.walletId = walletId
-        self.shieldedTransfers = shieldedTransfers ?? .shared
+        self.shieldedTransferHolds = shieldedTransferHolds ?? .shared
         fixedRecipient = recipient
         if let recipient {
             recipientAddress = recipient.address
@@ -400,24 +400,27 @@ class SendViewModel: ObservableObject {
         return amountCredits > 0 && amountCredits < fee
     }
 
-    /// What a form opened later says of a shielded transfer that is held.
-    func recordOfShieldedTransfer(of credits: UInt64, to address: String) -> ShieldedTransferRecord {
-        ShieldedTransferRecord(
-            credits: credits, recipient: fixedRecipient?.name ?? address, address: address, startedAt: Date())
+    /// What the wallet last said holds its shielded transfers, with what an earlier
+    /// version of the app left (`ShieldedTransferHolds`). Nothing for a form without a
+    /// wallet.
+    private var shieldedTransferHold: WalletShieldedTransferHold {
+        walletId.map { shieldedTransferHolds.hold(of: $0) } ?? WalletShieldedTransferHold()
     }
 
-    /// Whether another shielded transfer of the wallet runs, or may have gone
-    /// through: no form offers a second one meanwhile.
+    /// Whether the form keeps Send off for a shielded transfer: the wallet said that an
+    /// earlier one holds it. The wallet refuses a second one itself; this spares the tap.
+    /// A payment into the pool stays on: the wallet refuses it only for the recipient of
+    /// the earlier transfer.
     var isShieldedTransferHeld: Bool {
-        isShieldedTransfer && walletId.map { shieldedTransfers.permitsTransfer(from: $0) } == false
+        isShieldedTransfer && shieldedTransferHold.isOn
     }
 
-    /// Whether the form tells of that transfer. One that may have gone through stands on
-    /// every form of the wallet: its notes may be all there were, and then no shielded
-    /// source is offered to release it by. One that runs, only where it keeps Send off.
+    /// Whether the form tells of the hold. It stands on every form of the wallet,
+    /// whatever its route: the notes of the earlier transfer may be all there were, and
+    /// then no shielded source is offered to release it by, and a payment into the pool
+    /// can be refused for it.
     var showsShieldedTransfer: Bool {
-        guard !isSending, let walletId else { return false }
-        return shieldedTransfers.failure(of: walletId) != nil || isShieldedTransferHeld
+        !isSending && shieldedTransferHold.isOn
     }
 
     /// Amount in duffs (1 DASH = 1e8). Used by core/L1 flows.
@@ -1080,11 +1083,16 @@ class SendViewModel: ObservableObject {
                     return
                 }
                 let trimmedMemo = memoText.trimmingCharacters(in: .whitespacesAndNewlines)
+                // The wallet refuses a transfer that an earlier one holds. Behind the file
+                // of an earlier version of the app stands no refusal of the wallet yet.
+                guard !shieldedTransferHold.isHeldByEarlierVersion else {
+                    error = ShieldedTransferHolds.earlierVersionRefusal
+                    return
+                }
                 // Per-operation spend authority: the resolver fires
                 // exactly for this spend (launch binds are
                 // viewing-key only and never read the mnemonic).
-                let record = recordOfShieldedTransfer(of: amountCredits, to: trimmed)
-                let isSent = try await shieldedTransfers.run(record, from: wallet.walletId) {
+                do {
                     try await walletManager.shieldedTransfer(
                         walletId: wallet.walletId,
                         resolver: MnemonicResolver(),
@@ -1093,9 +1101,10 @@ class SendViewModel: ObservableObject {
                         amount: amountCredits,
                         memo: trimmedMemo.isEmpty ? nil : trimmedMemo
                     )
+                } catch {
+                    throw ShieldedTransferNotStarted(error) ?? error
                 }
-                // Otherwise another one holds the wallet, which the form says
-                if isSent { successMessage = "Shielded transfer complete" }
+                successMessage = "Shielded transfer complete"
 
             case .shieldedToPlatform:
                 // Shielded → Platform: spend notes, credit the
@@ -1283,6 +1292,9 @@ class SendViewModel: ObservableObject {
         } catch {
             applySendFailure(error, flow: flow)
         }
+        // A payment can start a hold on the wallet's shielded transfers, or meet one.
+        // Read while `isSending` still keeps the form off.
+        await shieldedTransferHolds.read(wallet.walletId, from: walletManager)
     }
 
     nonisolated static let platformFeeNotKnownMessage =
