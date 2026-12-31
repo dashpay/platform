@@ -45,6 +45,7 @@ use simple_signer::signer::SimpleSigner;
 
 use super::*;
 use crate::write_evidence::test_waits::full_wait;
+use crate::write_evidence::WriteStep;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing, sdk_refusing_connections, sdk_without_addresses},
     wallet::shielded::token_pool::{create_tables, purge_wallet, restart_scans},
@@ -990,26 +991,50 @@ fn should_hand_back_the_wait_of_an_accepted_deposit_under_its_own_step() {
         Written::waited(WriteStep::TokenShield, full_wait(75))
     );
 
-    for (operation, step) in [
+    for (deposit, step) in [
         (
-            TOKEN_PURCHASE_TO_POOL_OPERATION,
+            PoolDeposit::purchase(),
             WriteStep::TokenDirectPurchaseToPool,
         ),
-        (TOKEN_MINT_TO_POOL_OPERATION, WriteStep::TokenMintToPool),
+        (PoolDeposit::mint(), WriteStep::TokenMintToPool),
     ] {
         let deposited = deposited_into_pool(
             full_wait(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token, 1_000)),
             token,
-            operation,
-            step,
+            deposit,
         )
         .unwrap();
         assert_eq!(
             deposited,
             Written::waited(step, full_wait(())),
-            "{operation}"
+            "{}",
+            deposit.operation
         );
     }
+}
+
+/// A purchase and a mint into the pool each own the name they are reported under and the
+/// write their step is read from, as a pair: neither can be given the other's.
+#[test]
+fn should_pair_each_pool_deposit_with_its_own_name_and_step() {
+    assert_eq!(
+        PoolDeposit::purchase(),
+        PoolDeposit {
+            operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+            write: TokenPoolWrite::PurchaseToPool,
+        }
+    );
+    assert_eq!(
+        PoolDeposit::mint(),
+        PoolDeposit {
+            operation: TOKEN_MINT_TO_POOL_OPERATION,
+            write: TokenPoolWrite::MintToPool,
+        }
+    );
+    assert_ne!(
+        PoolDeposit::purchase().write.step(),
+        PoolDeposit::mint().write.step()
+    );
 }
 
 /// A wait that proved something other than the deposit's own state hands out no evidence: the
@@ -1035,8 +1060,7 @@ fn should_hand_back_nothing_for_a_deposit_whose_wait_proved_something_else() {
     let mint = deposited_into_pool(
         full_wait(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(another, 1_000)),
         token,
-        TOKEN_MINT_TO_POOL_OPERATION,
-        WriteStep::TokenMintToPool,
+        PoolDeposit::mint(),
     );
     assert_matches!(
         mint,

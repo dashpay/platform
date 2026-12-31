@@ -121,9 +121,10 @@ impl PlatformWallet {
     ///
     /// A funding is one state transition, and it comes with what its wait established
     /// ([`WriteStep::ShieldFromAssetLock`]). When the transition was submitted again with a
-    /// ChainLock proof, the evidence is of the submission whose wait returned. That wait shows
-    /// the state the transition affects (the lock, consumed), not by itself that this
-    /// transition executed.
+    /// ChainLock proof, the evidence is of the submission whose wait returned. The proof in
+    /// that wait shows the state the transition affects (the lock, consumed), which alone
+    /// does not prove that this transition executed; a verified receipt of its success, when
+    /// the node sent one, does.
     ///
     /// A wallet drain can complete with no wait of this call, and its step then carries the
     /// reason and no wait:

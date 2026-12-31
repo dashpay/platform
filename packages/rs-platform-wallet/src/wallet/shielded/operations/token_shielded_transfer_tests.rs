@@ -466,6 +466,29 @@ async fn should_broadcast_a_token_transfer_its_dispatch_hook_accepts() {
     assert_eq!(outcome.value, ShieldedTokenSpendOutcome::Submitted);
 }
 
+/// A token pool spend paid from the credit pool is reported under the step of the transition
+/// its target makes: a transfer inside the pool and an unshield to an identity each their own.
+#[test]
+fn should_read_the_step_of_a_token_pool_spend_off_its_target() {
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
+    let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
+
+    assert_eq!(
+        TokenPoolSpendTarget::ShieldedTransfer {
+            recipient: &recipient
+        }
+        .step(),
+        WriteStep::TokenShieldedTransferWithShieldedFee
+    );
+    assert_eq!(
+        TokenPoolSpendTarget::Unshield {
+            recipient_id: Identifier::from([0x5E; 32])
+        }
+        .step(),
+        WriteStep::TokenUnshieldWithShieldedFee
+    );
+}
+
 #[tokio::test]
 async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     let dir = tempfile::tempdir().unwrap();

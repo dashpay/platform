@@ -115,9 +115,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_shield_from_iden
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// The write is one state transition, and its step carries the wait as it came. That wait shows
-/// the state the transition affects. It does not prove that this transition executed: the
-/// write stays pending until a shielded sync confirms it, as the plain form's success says.
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -322,9 +324,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_purchase_to_pool
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// The write is one state transition, and its step carries the wait as it came. That wait shows
-/// the state the transition affects. It does not prove that this transition executed: the
-/// write stays pending until a shielded sync confirms it, as the plain form's success says.
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -524,9 +528,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_token_mint_to_pool_fro
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// The write is one state transition, and its step carries the wait as it came. That wait shows
-/// the state the transition affects. It does not prove that this transition executed: the
-/// write stays pending until a shielded sync confirms it, as the plain form's success says.
+/// The write is one state transition, and its step carries the wait as it came. The proof in
+/// that wait shows the state the transition affects, which alone does not prove that this
+/// transition executed. A verified receipt of its success, when the node sent one, does: the
+/// step's `execution_proved` says which. The wallet keeps the write pending until a shielded
+/// sync confirms it either way, as the plain form's success says.
 ///
 /// # Safety
 /// - As for the plain form.

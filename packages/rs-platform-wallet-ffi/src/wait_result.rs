@@ -65,9 +65,11 @@
 //! such an identity exists; they do not show which transition created it.
 //!
 //! A token pool write (a purchase, a transfer, an unshield, a shield, a mint or a burn of a
-//! token's shielded pool) carries the wait of its one transition as it came. That wait shows
-//! the state the transition affects and does not prove that this transition executed: the
-//! write succeeds as submitted and stays pending until a shielded sync confirms it.
+//! token's shielded pool) carries the wait of its one transition as it came. The proof in that
+//! wait shows the state the transition affects, which alone does not prove that this
+//! transition executed; a verified receipt of its success, when the node sent one, does
+//! (`execution_proved`). That is separate from what the wallet does with the write: it
+//! succeeds as submitted and stays pending until a shielded sync confirms it, either way.
 //!
 //! A shield from an asset lock is one `shield_from_asset_lock` step. A wallet drain
 //! (`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`, or a resume of its lock) can

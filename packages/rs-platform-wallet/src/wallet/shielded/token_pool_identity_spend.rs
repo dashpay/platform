@@ -76,6 +76,7 @@ use super::token_pool_identity::{
 };
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::TokenPoolWrite;
 use crate::wallet::platform_wallet::WalletId;
 use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
@@ -178,7 +179,7 @@ impl IdentitySpendKind {
             operation: TOKEN_TRANSFER_OPERATION,
             max_notes: max_transfer_notes,
             evidence: SpendEvidence::SpentNullifiers,
-            step: WriteStep::TokenShieldedTransfer,
+            step: TokenPoolWrite::Transfer.step(),
             admit: None,
         }
     }
@@ -189,7 +190,7 @@ impl IdentitySpendKind {
             operation: TOKEN_UNSHIELD_OPERATION,
             max_notes: max_unshield_notes,
             evidence: SpendEvidence::TokenBalanceOf(recipient_id),
-            step: WriteStep::TokenUnshield,
+            step: TokenPoolWrite::Unshield.step(),
             admit: None,
         }
     }
@@ -201,7 +202,7 @@ impl IdentitySpendKind {
             operation: TOKEN_BURN_OPERATION,
             max_notes: max_burn_notes,
             evidence: SpendEvidence::SpentNullifiers,
-            step: WriteStep::TokenBurnFromPool,
+            step: TokenPoolWrite::Burn.step(),
             admit: Some(ensure_identity_may_burn_from_pool),
         }
     }

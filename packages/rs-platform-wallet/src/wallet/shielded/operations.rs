@@ -30,7 +30,9 @@ use crate::broadcast_outcome::{
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
-use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
+use crate::wallet::identity::network::{
+    refuse_keys_the_network_refuses_now, PaymentStarted, TokenPoolWrite,
+};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::write_evidence::{split_typed_wait, split_wait, WriteEvidence, WriteStep, Written};
@@ -1500,8 +1502,11 @@ pub enum ShieldedTokenPurchaseOutcome {
     /// known limitation of every pending spend kind, tracked separately.
     ///
     /// The outcome comes with what the purchase's wait established
-    /// ([`WriteStep::TokenPurchaseFromShieldedPool`]), as it came: the state the purchase
-    /// affects, which is not proof that it executed.
+    /// ([`WriteStep::TokenPurchaseFromShieldedPool`]), as it came. Its proof shows the state
+    /// the purchase affects, which alone does not prove that it executed; a verified receipt
+    /// of its success, when the node sent one, does
+    /// ([`TypedWaitResult::is_execution_proved`]). The wallet keeps the purchase pending
+    /// until a sync confirms it either way.
     Submitted,
 }
 
@@ -1854,7 +1859,10 @@ async fn settle_token_purchase<S: ShieldedStore>(
             }
             Ok(Written {
                 value: ShieldedTokenPurchaseOutcome::Submitted,
-                evidence: WriteEvidence::waited(WriteStep::TokenPurchaseFromShieldedPool, wait),
+                evidence: WriteEvidence::waited(
+                    TokenPoolWrite::PurchaseFromCreditPool.step(),
+                    wait,
+                ),
             })
         }
         Err(failure) => Err(settle_failed_spend(
@@ -1950,8 +1958,8 @@ impl TokenPoolSpendTarget<'_> {
     /// established.
     fn step(&self) -> WriteStep {
         match self {
-            Self::ShieldedTransfer { .. } => WriteStep::TokenShieldedTransferWithShieldedFee,
-            Self::Unshield { .. } => WriteStep::TokenUnshieldWithShieldedFee,
+            Self::ShieldedTransfer { .. } => TokenPoolWrite::TransferWithShieldedFee.step(),
+            Self::Unshield { .. } => TokenPoolWrite::UnshieldWithShieldedFee.step(),
         }
     }
 
@@ -1983,8 +1991,11 @@ pub enum ShieldedTokenSpendOutcome {
     /// the step of its transition ([`WriteStep::TokenShieldedTransferWithShieldedFee`] and
     /// [`WriteStep::TokenUnshieldWithShieldedFee`] for a spend paid from the credit pool,
     /// [`WriteStep::TokenShieldedTransfer`], [`WriteStep::TokenUnshield`] and
-    /// [`WriteStep::TokenBurnFromPool`] for one an identity signs), as it came: the state the
-    /// spend affects, which is not proof that it executed.
+    /// [`WriteStep::TokenBurnFromPool`] for one an identity signs), as it came. Its proof
+    /// shows the state the spend affects, which alone does not prove that it executed; a
+    /// verified receipt of its success, when the node sent one, does
+    /// ([`TypedWaitResult::is_execution_proved`]). The wallet keeps the spend pending until
+    /// a sync confirms it either way.
     Submitted,
 }
 

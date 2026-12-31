@@ -1,10 +1,12 @@
 //! Deposits into a token's shielded pool that an identity signs and pays for in credits.
 //!
 //! An accepted deposit comes with what its wait established, under the step of its transition
-//! ([`WriteStep::TokenShield`], [`WriteStep::TokenDirectPurchaseToPool`],
-//! [`WriteStep::TokenMintToPool`]). That wait shows the state the deposit affects (the
-//! identity's token balance for a shield, the pool's balance for a purchase and a mint), not
-//! by itself that this transition executed.
+//! (`token_shield`, `token_direct_purchase_to_pool`, `token_mint_to_pool`, read from
+//! [`TokenPoolWrite`]). The proof in that wait shows the state the deposit
+//! affects (the identity's token balance for a shield, the pool's balance for a purchase and
+//! a mint), which alone does not prove that this transition executed. A verified receipt of
+//! its success, when the node sent one, does
+//! ([`TypedWaitResult::is_execution_proved`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -62,9 +64,9 @@ use super::token_pool::{
     from_sql_u64, insert_watch, storage, to_sql_u64, ShieldedTokenPoolWatch, TokenPoolConnection,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::is_pool_deposit;
+use crate::wallet::identity::network::{is_pool_deposit, TokenPoolWrite};
 use crate::wallet::platform_wallet::WalletId;
-use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
+use crate::write_evidence::{split_typed_wait, WriteEvidence, Written};
 
 const TOKEN_SHIELD_OPERATION: &str = "token shield from identity";
 
@@ -722,7 +724,7 @@ where
 }
 
 /// The identity's token balance an accepted shield's wait proved, with what that wait
-/// established ([`WriteStep::TokenShield`]). A wait that proved anything else leaves the
+/// established ([`TokenPoolWrite::Shield`]). A wait that proved anything else leaves the
 /// shield unconfirmed and hands out nothing.
 fn shielded_token_balance(
     identity_id: Identifier,
@@ -735,7 +737,7 @@ fn shielded_token_balance(
         {
             Ok(Written {
                 value: balance,
-                evidence: WriteEvidence::waited(WriteStep::TokenShield, wait),
+                evidence: WriteEvidence::waited(TokenPoolWrite::Shield.step(), wait),
             })
         }
         other => Err(PlatformWalletError::ShieldedSpendUnconfirmed {
@@ -748,20 +750,46 @@ fn shielded_token_balance(
     }
 }
 
-/// An accepted deposit into `token_id`'s pool whose wait proved that pool's balance, with
-/// what that wait established, under `step`. A wait that proved anything else leaves the
-/// deposit unconfirmed and hands out nothing ([`expect_pool_balance_proof`]).
+/// A deposit into a token's pool whose accepted wait proves the pool's balance: the name it
+/// goes by in logs and in an unconfirmed outcome, and the write its step is read from. The
+/// two are paired here and nowhere else, so a purchase cannot be reported as a mint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PoolDeposit {
+    operation: &'static str,
+    write: TokenPoolWrite,
+}
+
+impl PoolDeposit {
+    /// A purchase of the token into its pool (`TokenTransition::DirectPurchaseToPool`).
+    const fn purchase() -> Self {
+        Self {
+            operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
+            write: TokenPoolWrite::PurchaseToPool,
+        }
+    }
+
+    /// A mint of the token into its pool (`TokenTransition::MintToPool`).
+    const fn mint() -> Self {
+        Self {
+            operation: TOKEN_MINT_TO_POOL_OPERATION,
+            write: TokenPoolWrite::MintToPool,
+        }
+    }
+}
+
+/// An accepted `deposit` into `token_id`'s pool whose wait proved that pool's balance, with
+/// what that wait established, under the deposit's step. A wait that proved anything else
+/// leaves the deposit unconfirmed and hands out nothing ([`expect_pool_balance_proof`]).
 fn deposited_into_pool(
     waited: TypedWaitResult<StateTransitionProofResult>,
     token_id: Identifier,
-    operation: &'static str,
-    step: WriteStep,
+    deposit: PoolDeposit,
 ) -> Result<Written<()>, PlatformWalletError> {
     let (proved, wait) = split_typed_wait(waited);
-    expect_pool_balance_proof(&proved, token_id, operation)?;
+    expect_pool_balance_proof(&proved, token_id, deposit.operation)?;
     Ok(Written {
         value: (),
-        evidence: WriteEvidence::waited(step, wait),
+        evidence: WriteEvidence::waited(deposit.write.step(), wait),
     })
 }
 
@@ -803,6 +831,7 @@ where
     Sig: Signer<IdentityPublicKey>,
     P: OrchardProver,
 {
+    let deposit = PoolDeposit::purchase();
     let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
     let waited = submit_identity_signed_token_pool_deposit(
         sdk,
@@ -810,7 +839,7 @@ where
         depositor,
         signing_key.key_type(),
         total_agreed_price,
-        TOKEN_PURCHASE_TO_POOL_OPERATION,
+        deposit.operation,
         any_pool_token,
         |nonce| async move {
             build_token_direct_purchase_to_pool_transition(
@@ -835,12 +864,7 @@ where
         },
     )
     .await?;
-    deposited_into_pool(
-        waited,
-        depositor.token_id(),
-        TOKEN_PURCHASE_TO_POOL_OPERATION,
-        WriteStep::TokenDirectPurchaseToPool,
-    )
+    deposited_into_pool(waited, depositor.token_id(), deposit)
 }
 
 fn ensure_identity_may_mint_to_pool(
@@ -902,6 +926,7 @@ where
     Sig: Signer<IdentityPublicKey>,
     P: OrchardProver,
 {
+    let deposit = PoolDeposit::mint();
     let recipient = default_orchard_address(keys).map_err(PlatformWalletError::before_dispatch)?;
     let waited = submit_identity_signed_token_pool_deposit(
         sdk,
@@ -909,7 +934,7 @@ where
         depositor,
         signing_key.key_type(),
         0, // a mint pays its fee only
-        TOKEN_MINT_TO_POOL_OPERATION,
+        deposit.operation,
         |contract| ensure_identity_may_mint_to_pool(contract, depositor),
         |nonce| async move {
             build_token_mint_to_pool_transition(
@@ -935,12 +960,7 @@ where
         },
     )
     .await?;
-    deposited_into_pool(
-        waited,
-        depositor.token_id(),
-        TOKEN_MINT_TO_POOL_OPERATION,
-        WriteStep::TokenMintToPool,
-    )
+    deposited_into_pool(waited, depositor.token_id(), deposit)
 }
 
 #[cfg(test)]
