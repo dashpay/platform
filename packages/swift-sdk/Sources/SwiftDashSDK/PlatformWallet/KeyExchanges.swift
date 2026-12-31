@@ -239,6 +239,66 @@ extension PlatformWalletManager {
         initiatorIdentityId: Identifier,
         recipientIdentityId: Identifier
     ) async throws -> KeyExchangeSendResult {
+        try await sendKeyExchange(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            initiatorIdentityId: initiatorIdentityId, recipientIdentityId: recipientIdentityId,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendKeyExchange(walletId:resolver:secretStore:account:initiatorIdentityId:recipientIdentityId:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// result, as the plain call returns it. Refuses, fails and succeeds
+    /// exactly as the plain call does. An error does not by itself mean that
+    /// nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`). After `.shieldedSpendUnconfirmed`
+    /// the payment may already be on chain: do not send it again.
+    ///
+    /// A key exchange is one state transition, the private document create
+    /// that appends it. Its step, ``WalletWriteStep/keyExchange``, holds
+    /// what the wait for that payment established. A send that succeeds
+    /// always paid and waited, so its steps are never empty.
+    ///
+    /// It is paid from the shielded pool. A ``WalletWriteStep/keyExchange``
+    /// step that holds a wait means this call paid: the payment was
+    /// submitted and its wait came back. The proof in that wait shows the
+    /// state the payment affects (its notes spent), which alone does not
+    /// prove that this transition executed; a verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
+    public func sendKeyExchangeWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        initiatorIdentityId: Identifier,
+        recipientIdentityId: Identifier
+    ) async throws -> WalletWriteResult<KeyExchangeSendResult> {
+        let (value, evidence) = try await sendKeyExchange(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            initiatorIdentityId: initiatorIdentityId, recipientIdentityId: recipientIdentityId,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendKeyExchange<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32,
+        initiatorIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: KeyExchangeSendResult, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
         }
@@ -253,29 +313,34 @@ extension PlatformWalletManager {
         // waits for this call to return before it frees the manager.
         try admitNativeOp("sendKeyExchange")
         defer { finishNativeOp() }
-        return try await Task.detached(priority: .userInitiated) { () -> KeyExchangeSendResult in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: KeyExchangeSendResult, evidence: Evidence) in
             var sent = KeyExchangeSentFFI()
             // Guaranteed keepalive of the resolver and the store across the
             // FFI call, whose callbacks fire during it.
-            try withExtendedLifetime((resolver, secretStore)) {
-                try walletId.withFFIBytes { widPtr in
-                    try initiatorIdentityId.withFFIBytes { initiatorPtr in
-                        try recipientIdentityId.withFFIBytes { recipientPtr in
-                            try platform_wallet_manager_send_key_exchange(
-                                handle,
-                                widPtr,
-                                resolver.handle,
-                                secretStore.handle,
-                                account,
-                                initiatorPtr,
-                                recipientPtr,
-                                &sent
-                            ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, secretStore)) {
+                    try walletId.withFFIBytes { widPtr in
+                        try initiatorIdentityId.withFFIBytes { initiatorPtr in
+                            try recipientIdentityId.withFFIBytes { recipientPtr in
+                                platform_wallet_manager_send_key_exchange_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    resolver.handle,
+                                    secretStore.handle,
+                                    account,
+                                    initiatorPtr,
+                                    recipientPtr,
+                                    &sent,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-            return KeyExchangeSendResult(ffi: sent)
+            }, value: {
+                return KeyExchangeSendResult(ffi: sent)
+            })
         }.value
     }
 }

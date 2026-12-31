@@ -331,6 +331,77 @@ extension PlatformWalletManager {
         intent: KeyExchangeRequestIntent,
         accountLabel: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
+        try await sendKeyExchangeContactRequest(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, accountLabel: accountLabel, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:intent:accountLabel:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome, as the plain call returns it. Refuses, fails and succeeds
+    /// exactly as the plain call does. An error does not by itself mean that
+    /// nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`). After a `.maybeSent` error
+    /// (`.privateContactRequestPending` for this request,
+    /// `.shieldedSpendUnconfirmed`) do not send again.
+    ///
+    /// The request is one state transition, a private document create that
+    /// appends the request and, where the request starts one, its key
+    /// exchange. Its step,
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest``, holds what the
+    /// wait for that payment established when this call paid. Where the
+    /// wallet had sent the request and nothing was paid, the evidence has no
+    /// steps, which says that this call holds no result of a wait, never
+    /// that nothing was sent.
+    ///
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest`` step that holds
+    /// a wait means this call paid: the payment was submitted and its wait
+    /// came back. No steps mean that this call paid nothing. The proof in
+    /// that wait shows the state the payment affects (its notes spent),
+    /// which alone does not prove that this transition executed; a
+    /// verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
+    public func sendKeyExchangeContactRequestWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: KeyExchangeRequestIntent,
+        accountLabel: String? = nil
+    ) async throws -> WalletWriteResult<KeyExchangeRequestOutcome> {
+        let (value, evidence) = try await sendKeyExchangeContactRequest(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, accountLabel: accountLabel, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendKeyExchangeContactRequest<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: KeyExchangeRequestIntent,
+        accountLabel: String?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: KeyExchangeRequestOutcome, evidence: Evidence) {
         if let accountLabel { try KeyDerivation.requireNoNUL(accountLabel, "accountLabel") }
         let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
         // Counted as the other native manager operations are, so a teardown
@@ -338,38 +409,42 @@ extension PlatformWalletManager {
         try admitNativeOp("sendKeyExchangeContactRequest")
         defer { finishNativeOp() }
         return try await Task.detached(priority: .userInitiated) {
-            () -> KeyExchangeRequestOutcome in
+            () -> (value: KeyExchangeRequestOutcome, evidence: Evidence) in
             var requestHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
             // Guaranteed keepalive of the resolver and the store across the
             // FFI call, whose callbacks fire during it.
-            try withExtendedLifetime((resolver, secretStore)) {
-                try walletId.withFFIBytes { widPtr in
-                    try senderIdentityId.withFFIBytes { senderPtr in
-                        try recipientIdentityId.withFFIBytes { recipientPtr in
-                            try KeyDerivation.withOptionalCString(accountLabel) { labelPtr in
-                                try platform_wallet_manager_send_private_contact_request_v2(
-                                    handle,
-                                    widPtr,
-                                    resolver.handle,
-                                    secretStore.handle,
-                                    account,
-                                    senderPtr,
-                                    recipientPtr,
-                                    intent.ffi,
-                                    labelPtr,
-                                    &requestHandle,
-                                    &outcome
-                                ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, secretStore)) {
+                    try walletId.withFFIBytes { widPtr in
+                        try senderIdentityId.withFFIBytes { senderPtr in
+                            try recipientIdentityId.withFFIBytes { recipientPtr in
+                                KeyDerivation.withOptionalCString(accountLabel) { labelPtr in
+                                    platform_wallet_manager_send_private_contact_request_v2_with_wait_result(
+                                        handle,
+                                        widPtr,
+                                        resolver.handle,
+                                        secretStore.handle,
+                                        account,
+                                        senderPtr,
+                                        recipientPtr,
+                                        intent.ffi,
+                                        labelPtr,
+                                        &requestHandle,
+                                        &outcome,
+                                        waitResultOut
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            return try PlatformWalletError.readingPaidOutput {
-                try KeyExchangeRequestOutcome(
-                    ffi: outcome, request: ContactRequest(handle: requestHandle))
-            }
+            }, value: {
+                return try PlatformWalletError.readingPaidOutput {
+                    try KeyExchangeRequestOutcome(
+                        ffi: outcome, request: ContactRequest(handle: requestHandle))
+                }
+            })
         }.value
     }
 
@@ -404,41 +479,114 @@ extension PlatformWalletManager {
         recipientIdentityId: Identifier,
         contactCode: String
     ) async throws -> KeyExchangeRequestOutcome {
+        try await sendKeyExchangeContactRequest(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            contactCode: contactCode, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:contactCode:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome, as the plain call returns it. Refuses, fails and succeeds
+    /// exactly as the plain call does. An error does not by itself mean that
+    /// nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`). After a `.maybeSent` error
+    /// (`.privateContactRequestPending` for this request,
+    /// `.shieldedSpendUnconfirmed`) do not send again.
+    ///
+    /// The request is one state transition, a private document create that
+    /// appends the request and, where the request starts one, its key
+    /// exchange. Its step,
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest``, holds what the
+    /// wait for that payment established when this call paid. Where the
+    /// wallet had sent the request and nothing was paid, the evidence has no
+    /// steps, which says that this call holds no result of a wait, never
+    /// that nothing was sent.
+    ///
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest`` step that holds
+    /// a wait means this call paid: the payment was submitted and its wait
+    /// came back. No steps mean that this call paid nothing. The proof in
+    /// that wait shows the state the payment affects (its notes spent),
+    /// which alone does not prove that this transition executed; a
+    /// verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
+    public func sendKeyExchangeContactRequestWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        contactCode: String
+    ) async throws -> WalletWriteResult<KeyExchangeRequestOutcome> {
+        let (value, evidence) = try await sendKeyExchangeContactRequest(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            contactCode: contactCode, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendKeyExchangeContactRequest<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        contactCode: String,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: KeyExchangeRequestOutcome, evidence: Evidence) {
         // The C text would end at it
         try KeyDerivation.requireNoNUL(contactCode, "contactCode")
         let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
         try admitNativeOp("sendKeyExchangeContactRequestFromCode")
         defer { finishNativeOp() }
         return try await Task.detached(priority: .userInitiated) {
-            () -> KeyExchangeRequestOutcome in
+            () -> (value: KeyExchangeRequestOutcome, evidence: Evidence) in
             var requestHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
             // Guaranteed keepalive of the resolver and the store across the
             // FFI call, whose callbacks fire during it.
-            try withExtendedLifetime((resolver, secretStore)) {
-                try walletId.withFFIBytes { widPtr in
-                    try senderIdentityId.withFFIBytes { senderPtr in
-                        try recipientIdentityId.withFFIBytes { recipientPtr in
-                            try platform_wallet_manager_send_private_contact_request_v2_from_code(
-                                handle,
-                                widPtr,
-                                resolver.handle,
-                                secretStore.handle,
-                                account,
-                                senderPtr,
-                                recipientPtr,
-                                contactCode,
-                                &requestHandle,
-                                &outcome
-                            ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, secretStore)) {
+                    try walletId.withFFIBytes { widPtr in
+                        try senderIdentityId.withFFIBytes { senderPtr in
+                            try recipientIdentityId.withFFIBytes { recipientPtr in
+                                platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    resolver.handle,
+                                    secretStore.handle,
+                                    account,
+                                    senderPtr,
+                                    recipientPtr,
+                                    contactCode,
+                                    &requestHandle,
+                                    &outcome,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
-            }
-            return try PlatformWalletError.readingPaidOutput {
-                try KeyExchangeRequestOutcome(
-                    ffi: outcome, request: ContactRequest(handle: requestHandle))
-            }
+            }, value: {
+                return try PlatformWalletError.readingPaidOutput {
+                    try KeyExchangeRequestOutcome(
+                        ffi: outcome, request: ContactRequest(handle: requestHandle))
+                }
+            })
         }.value
     }
 
@@ -460,26 +608,96 @@ extension PlatformWalletManager {
         account: UInt32 = 0,
         request: ContactRequest
     ) async throws -> EstablishedContact {
+        try await acceptContactRequestThroughKeyExchange(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            request: request, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``acceptContactRequestThroughKeyExchange(walletId:resolver:secretStore:account:request:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// contact, as the plain call returns it. Refuses, fails and succeeds
+    /// exactly as the plain call does. An error does not by itself mean that
+    /// nothing was sent: read its payment class
+    /// (`PlatformWalletError.payment`). After a `.maybeSent` error
+    /// (`.privateContactRequestPending` for this request,
+    /// `.shieldedSpendUnconfirmed`) do not send again.
+    ///
+    /// An accept sends one state transition at most, its reply. Its step,
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest``, holds what the
+    /// wait for the reply's payment established. Where a request sent before
+    /// was adopted as the reply and nothing was paid, the step is
+    /// ``WalletWriteStep/dashpayContactRequest`` with
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` for a public request
+    /// that a proved read of this call returned, and the evidence has no
+    /// steps for one the wallet only tracked. So the evidence says what the
+    /// plain call does not: whether this call paid for a reply. No steps
+    /// never mean that no reply was sent.
+    ///
+    /// It is paid from the shielded pool. A
+    /// ``WalletWriteStep/dashpayKeyExchangeContactRequest`` step that holds
+    /// a wait means this call paid: the payment was submitted and its wait
+    /// came back. ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps
+    /// mean that this call paid nothing. The proof in that wait shows the
+    /// state the payment affects (its notes spent), which alone does not
+    /// prove that this transition executed; a verified receipt of its
+    /// success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
+    /// the wallet marks the payment's notes spent. They stay reserved until
+    /// the next scan or shielded sync settles them in two cases: the
+    /// confirmed activity row did not reach the host, or that local
+    /// spent-state update failed. After a thrown `.shieldedSpendUnconfirmed`
+    /// the notes stay reserved until a shielded sync settles them. The app
+    /// must not start another write for it, but the wallet may rebroadcast
+    /// the same saved transition during a later shielded sync, so it can
+    /// still land later; that is not a second payment.
+    public func acceptContactRequestThroughKeyExchangeWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        request: ContactRequest
+    ) async throws -> WalletWriteResult<EstablishedContact> {
+        let (value, evidence) = try await acceptContactRequestThroughKeyExchange(
+            walletId: walletId, resolver: resolver, secretStore: secretStore, account: account,
+            request: request, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func acceptContactRequestThroughKeyExchange<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32,
+        request: ContactRequest,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: EstablishedContact, evidence: Evidence) {
         let handle = try keyExchangeContactRequestHandle(walletId: walletId, resolver: resolver)
         try admitNativeOp("acceptContactRequestThroughKeyExchange")
         defer { finishNativeOp() }
-        return try await Task.detached(priority: .userInitiated) { () -> EstablishedContact in
+        return try await Task.detached(priority: .userInitiated) {
+            () -> (value: EstablishedContact, evidence: Evidence) in
             var establishedHandle: Handle = NULL_HANDLE
             // The request too: its `deinit` destroys the handle.
-            try withExtendedLifetime((resolver, secretStore, request)) {
-                try walletId.withFFIBytes { widPtr in
-                    try platform_wallet_manager_accept_contact_request_v2(
-                        handle,
-                        widPtr,
-                        resolver.handle,
-                        secretStore.handle,
-                        account,
-                        request.handle,
-                        &establishedHandle
-                    ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, secretStore, request)) {
+                    try walletId.withFFIBytes { widPtr in
+                        platform_wallet_manager_accept_contact_request_v2_with_wait_result(
+                            handle,
+                            widPtr,
+                            resolver.handle,
+                            secretStore.handle,
+                            account,
+                            request.handle,
+                            &establishedHandle,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            return EstablishedContact(handle: establishedHandle)
+            }, value: {
+                return EstablishedContact(handle: establishedHandle)
+            })
         }.value
     }
 
