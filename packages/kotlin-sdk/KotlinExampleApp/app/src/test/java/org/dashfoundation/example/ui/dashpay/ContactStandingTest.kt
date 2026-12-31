@@ -109,16 +109,15 @@ class ContactStandingTest {
 
         val calls = ContactRequestAnswers.Calls(
             payments = { _, _ -> payments },
-            ask = {
+            ask = { keys ->
                 askWallet(
-                    hasShielded = true,
+                    keys,
                     latest = {
-                        asked += it
+                        asked += keys
                         meanwhile()
-                        answer
+                        answer?.let { answer -> keys.map { answer } }
                     },
                     unsettled = { unsettled },
-                    isPublicUnconfirmed = { error("not asked where there is a whole answer") },
                 )
             },
         )
@@ -246,14 +245,14 @@ class ContactStandingTest {
         val coordinator = coordinator()
         val answers = ContactRequestAnswers()
         val wallet = Wallet()
-        assertFalse("not asked yet", answers.showsRotation(key, hasSentRequest = true))
+        assertFalse("not asked yet", answers.showsRotation(key, hasSentRequest = true, hasShielded = true))
         answers.ask(listOf(key), coordinator, wallet.calls)
         val unknown = answers.standing(key, coordinator.state.value)
         assertEquals(ContactStanding.Unknown, unknown)
         assertEquals(ContactStanding.UNKNOWN_MESSAGE, unknown.wait?.text)
         assertEquals(ContactRequestSync.SYNC_PRIVATE, row(State(), unknown).sync)
-        assertTrue("the section says it", answers.showsRotation(key, hasSentRequest = true))
-        assertFalse("nothing of ours to follow", answers.showsRotation(key, hasSentRequest = false))
+        assertTrue("the section says it", answers.showsRotation(key, hasSentRequest = true, hasShielded = true))
+        assertFalse("nothing of ours to follow", answers.showsRotation(key, hasSentRequest = false, hasShielded = true))
 
         for (sent in LatestContactRequest.entries) {
             wallet.answer = latest(NOTHING_TO_FOLLOW, sent)
@@ -264,92 +263,67 @@ class ContactStandingTest {
             assertEquals(
                 "what it said before",
                 sent == LatestContactRequest.KEY_EXCHANGE,
-                answers.showsRotation(key, hasSentRequest = true),
+                answers.showsRotation(key, hasSentRequest = true, hasShielded = true),
             )
         }
     }
 
     // endregion
-    // region A build without shielded support
+    // region Many contacts and a build without shielded support
 
-    /** `build_android.sh --no-shielded`: the wallet sends public requests alone, and says of those. */
-    private suspend fun askWithoutShielded(isPublicUnconfirmed: suspend () -> Boolean) = askWallet(
-        hasShielded = false,
-        latest = { error("that build has no such call") },
-        unsettled = { error("nor is it needed") },
-        isPublicUnconfirmed,
-    )
-
+    /** A list asks once for each identity. Each contact gets its own answer, and one that fails is no answer for any. */
     @Test
-    fun `should offer a request and a reply without shielded support while no public one awaits its outcome`() =
-        runTest {
-            val coordinator = coordinator()
-            val answers = ContactRequestAnswers()
-            var read: suspend () -> Boolean = { false }
-            var payments = PrivatePaymentsStanding(readiness(restored = true))
-            val calls = ContactRequestAnswers.Calls({ _, _ -> payments }, { askWithoutShielded { read() } })
-            suspend fun ask(): ContactStanding {
-                answers.ask(listOf(key), coordinator, calls)
-                assertFalse("the section stays away", answers.showsRotation(key, hasSentRequest = true))
-                assertNull("nothing is made up of what was sent", answers.lastKnown(key))
-                return answers.standing(key, coordinator.state.value)
-            }
-
-            val free = ask()
-            assertTrue(free.offersSubmission && row(State(), free).offersAnswer)
-            assertFalse(free.offersRotation || free.hasOurRequest)
-            assertEquals("no word that is not known", AddContactNotes(), form(State(), free))
-            assertNull(row(State(), free).message)
-
-            read = { true }
-            val waiting = ask()
-            assertEquals(ContactStanding.Unsettled(UnsettledContactRequest.PUBLIC), waiting)
-            assertFalse(waiting.offersSubmission)
-            assertEquals(ContactRequestSync.CHECK_PUBLIC, row(State(), waiting).sync)
-
-            read = { throw DashSdkError.PlatformWallet.WalletOperation("x") }
-            assertEquals(ContactStanding.Unknown, ask())
-
-            read = { false }
-            payments = PrivatePaymentsStanding(readiness(restored = false))
-            assertTrue("that comes first there too", ask() is ContactStanding.Restoring)
+    fun `should ask once for all contacts of an identity`() = runTest {
+        val coordinator = coordinator()
+        val answers = ContactRequestAnswers()
+        val another = Key("bb", "01")
+        val said = mapOf(key to EARLIER_UNSETTLED, other to NOTHING_TO_FOLLOW, another to NOT_READ_YET)
+        val asked = mutableListOf<List<Key>>()
+        val looked = mutableListOf<Key>()
+        var couldSay = true
+        val calls = ContactRequestAnswers.Calls({ _, last -> last }) { keys ->
+            asked += keys
+            askWallet(
+                keys,
+                latest = { keys.map { latest(said.getValue(it)) }.takeIf { couldSay } },
+                unsettled = { UnsettledContactRequest.PUBLIC.also { _ -> looked += it } },
+            )
         }
+        fun standing(of: Key) = answers.standing(of, coordinator.state.value)
 
-    /** What only this wallet cannot say is not taken for its answer: a shielded build stays off. */
-    @Test
-    fun `should not fall back to the public requests where a shielded wallet could not say`() = runTest {
-        val answer = askWallet(
-            hasShielded = true,
-            latest = { null },
-            unsettled = { error("nothing is known to be unsettled") },
-            isPublicUnconfirmed = { error("must not be asked") },
-        )
-        assertEquals(WalletAnswer(ContactStanding.Unknown), answer)
-        assertFalse(answer.standing.offersSubmission)
+        answers.ask(listOf(key, another, other), coordinator, calls)
+        assertEquals(listOf(listOf(key, other), listOf(another)), asked)
+        assertEquals("only what is unsettled is looked at", listOf(key), looked)
+        assertEquals(ContactStanding.Unsettled(UnsettledContactRequest.PUBLIC), standing(key))
+        assertEquals(ContactStanding.Settled(latest(NOTHING_TO_FOLLOW)), standing(other))
+        assertEquals(ContactStanding.NotReadYet, standing(another))
+
+        couldSay = false
+        answers.ask(listOf(key, another, other), coordinator, calls)
+        for (contact in said.keys) assertEquals(ContactStanding.Unknown, standing(contact))
     }
 
-    /** It is settled, and the wallet does not say whether it arrived, so neither does the text. */
+    /** An attempt for one contact of a list began while the wallet was asked: the answers about the others count. */
     @Test
-    fun `should say without shielded support that nothing is on its way any more`() = runTest {
-        for (request in listOf(first, reply).map { it.copy(way = Way.PUBLIC) }) for (end in unsettledEnds) {
-            val coordinator = coordinator()
-            val answers = ContactRequestAnswers()
-            var isUnconfirmed = true
-            val calls = ContactRequestAnswers.Calls({ _, last -> last }, { askWithoutShielded { isUnconfirmed } })
-            coordinator.start(key, request) { end }
-            val before = coordinator.state.value
-            answers.ask(listOf(key), coordinator, calls)
-            assertEquals("it may still arrive", before, coordinator.state.value)
+    fun `should drop only the answer about a contact with a new attempt`() = runTest {
+        val coordinator = coordinator()
+        val answers = ContactRequestAnswers()
+        val wallet = Wallet().apply { answer = latest(NOTHING_TO_FOLLOW) }
+        wallet.meanwhile = { coordinator.start(key, first) { failed(MayHaveGoneThrough) } }
+        answers.ask(listOf(key, other), coordinator, wallet.calls)
+        assertEquals(ContactStanding.NotAsked, answers.standing(key, coordinator.state.value))
+        assertTrue(answers.standing(other, coordinator.state.value).offersSubmission)
+        assertTrue("nor is it settled", coordinator.state.value.ended.getValue(key).isUnsettled)
+    }
 
-            isUnconfirmed = false
-            answers.ask(listOf(key), coordinator, calls)
-            val expected = if (end.mayHaveBeenSent) NOTHING_ON_ITS_WAY_MESSAGE else EARLIER_SETTLED_MESSAGE
-            for (state in listOf(before, coordinator.state.value)) {
-                val row = row(state, ContactStanding.NothingPublicOnItsWay)
-                assertEquals(expected, row.message)
-                assertTrue(row.offersAnswer && !row.isError && row.sync == null)
-            }
-        }
+    /** `build_android.sh --no-shielded`: it cannot pay for a rotation, whatever the wallet read of one. */
+    @Test
+    fun `should show no rotation without shielded support`() = runTest {
+        val answers = ContactRequestAnswers()
+        val wallet = Wallet().apply { answer = latest(POSSIBLE, LatestContactRequest.KEY_EXCHANGE) }
+        answers.ask(listOf(key), coordinator(), wallet.calls)
+        assertTrue(answers.showsRotation(key, hasSentRequest = true, hasShielded = true))
+        assertFalse(answers.showsRotation(key, hasSentRequest = true, hasShielded = false))
     }
 
     // endregion
@@ -491,7 +465,7 @@ class ContactStandingTest {
                     read += identity
                     PrivatePaymentsStanding(readiness(restored = identity != restoring))
                 },
-                ask = { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) },
+                ask = { keys -> keys.map { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) } },
             )
             answers.ask(listOf(key, other, another), coordinator, calls)
             assertEquals("once for each identity", listOf("aa", "bb"), read)
@@ -513,7 +487,7 @@ class ContactStandingTest {
         var left = 3
         val calls = ContactRequestAnswers.Calls(
             payments = { identity, _ -> PrivatePaymentsStanding(readiness(restored = identity == "aa" || left == 0)) },
-            ask = { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) },
+            ask = { keys -> keys.map { WalletAnswer(standing(latest(NOTHING_TO_FOLLOW))) } },
         )
         val keys = listOf(key, Key("bb", "01"))
         answers.ask(keys, coordinator, calls)

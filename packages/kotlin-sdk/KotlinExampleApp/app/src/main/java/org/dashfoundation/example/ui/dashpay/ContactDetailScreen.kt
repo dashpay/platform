@@ -429,7 +429,8 @@ fun ContactDetailScreen(
             // Another request through a key exchange follows one that went that
             // way, so it is offered only then.
             val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
-            if (contactWallet != null && answers.showsRotation(pairKey, hasSentRequest)) {
+            val hasShielded = container.shieldedService.isAvailable
+            if (contactWallet != null && answers.showsRotation(pairKey, hasSentRequest, hasShielded)) {
                 KeyExchangeRotationSection(
                     manager = manager!!,
                     wallet = contactWallet,
@@ -439,7 +440,7 @@ fun ContactDetailScreen(
                     lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
                     answers = answers,
                     coordinator = container.contactRequestCoordinator,
-                    hasShielded = container.shieldedService.isAvailable,
+                    hasShielded = hasShielded,
                     isSyncing = requestsRead == ContactRequestReadState.Reading,
                     onSync = {
                         identity?.let {
