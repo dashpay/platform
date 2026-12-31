@@ -3,9 +3,13 @@ package org.dashfoundation.dashsdk.identity
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import org.dashfoundation.dashsdk.batch.AbsentWait
 import org.dashfoundation.dashsdk.batch.BlockingNative
+import org.dashfoundation.dashsdk.batch.StepWait
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.WriteStep
 import org.dashfoundation.dashsdk.batch.resultReachingACancelledCaller
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.Slot
 import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceFixtures.cases
@@ -140,6 +144,97 @@ class IdentityRegistrationWaitResultTest {
         }
     }
 
+    @Test
+    fun `invitation claim returns the id with the evidence`() = runTest {
+        for (case in cases) {
+            val slot = Slot(case.text)
+            val destroyed = mutableListOf<Long>()
+            val registration = IdentityRegistration(
+                claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, out ->
+                    slot.fill(out)
+                    IdentityRegistrationNativeResult(identityId.copyOf(), 55L)
+                },
+                destroyManagedIdentity = destroyed::add,
+            )
+
+            assertArrayEquals(identityId, registration.claimInvitation(1, INVITATION, 7, keySet(), 2, 3))
+            val claimed = registration.claimInvitationWithWaitResult(1, INVITATION, 7, keySet(), 2, 3)
+            assertArrayEquals(identityId, claimed.value)
+            case.expect(claimed.evidence)
+            slot.assertPlainThenAsked()
+            assertEquals(listOf(55L, 55L), destroyed)
+        }
+    }
+
+    /**
+     * A claim the wallet adopted carries the reason on its one `identity_create` step, read as the
+     * wallet writes it: the two it writes today, and one this version does not know, which is kept.
+     */
+    @Test
+    fun `an adopted claim reads the reason its step carries`() = runTest {
+        fun adopted(type: String, tag: Int) =
+            """{"steps":[{"step":"identity_create","wait_result":null,"absent":{"type":"$type","tag":$tag}}]}"""
+        for ((text, reason) in listOf(
+            adopted("earlier_result_adopted", 0) to AbsentWait.EarlierResultAdopted,
+            adopted("proved_by_later_read", 1) to AbsentWait.ProvedByLaterRead,
+            adopted("a_later_reason", 9) to null,
+        )) {
+            val registration = IdentityRegistration(
+                claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, out ->
+                    out?.set(0, text)
+                    IdentityRegistrationNativeResult(identityId.copyOf(), 55L)
+                },
+                destroyManagedIdentity = {},
+            )
+            val claimed = registration.claimInvitationWithWaitResult(1, INVITATION, 7, keySet(), 2, 3)
+            assertArrayEquals(identityId, claimed.value)
+            val step = (claimed.evidence as WalletWriteEvidenceResult.Available).evidence.steps.single()
+            assertEquals(WriteStep.IdentityCreate, step.step)
+            val absent = (step.wait as StepWait.Absent).reason
+            if (reason == null) {
+                assertEquals(9, (absent as AbsentWait.Other).tag)
+            } else {
+                assertEquals(reason, absent)
+            }
+        }
+    }
+
+    /**
+     * A claim that completes after its caller was cancelled still hands back the identity's id, in
+     * the twin with the evidence and in the plain form, which moved to `opReturningCompletedResult`
+     * with this twin. With and without a teardown gate.
+     */
+    @Test
+    fun `a cancelled caller still receives a completed claim's id`() {
+        for (gate in listOf(TeardownGate(), null)) {
+            for (twin in listOf(true, false)) {
+                val blocking = BlockingNative()
+                val result = resultReachingACancelledCaller(blocking) {
+                    val registration = IdentityRegistration(
+                        gate = gate,
+                        claimInvitationNative = ClaimInvitationNativeCall { _, _, _, _, _, _, out ->
+                            blocking.block()
+                            out?.set(0, WalletWriteEvidenceFixtures.PROVED_LATER)
+                            IdentityRegistrationNativeResult(identityId.copyOf(), 55L)
+                        },
+                        destroyManagedIdentity = {},
+                    )
+                    if (twin) {
+                        registration.claimInvitationWithWaitResult(1, INVITATION, 7, keySet(), 2, 3)
+                    } else {
+                        registration.claimInvitation(1, INVITATION, 7, keySet(), 2, 3)
+                    }
+                }
+                if (twin) {
+                    assertEquals(WalletWriteResult(identityId, WalletWriteEvidenceFixtures.provedLater), result)
+                } else {
+                    assertArrayEquals(identityId, result as ByteArray)
+                }
+            }
+            gate?.let { runBlocking { withTimeout(5_000) { it.closeAndAwait() } } }
+        }
+    }
+
     private fun keySet() = RegistrationKeySet(identityIndex = 7, rows = listOf(key()))
 
     private fun key() = IdentityPubkey(
@@ -159,4 +254,9 @@ class IdentityRegistrationWaitResultTest {
         instantLockPresent = false,
         chainLockHeight = 0,
     )
+
+    private companion object {
+        /** An invitation link: a bearer credential in real use, a placeholder here. */
+        const val INVITATION = "dashpay://invite?x"
+    }
 }

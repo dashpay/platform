@@ -20,11 +20,12 @@ use dpp::identity::{
 };
 use dpp::state_transition::identity_key_limits_update_transition::methods::IdentityKeyLimitsUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::version::PlatformVersion;
 
 use crate::platform::identity_keys::check_temporary_key_limits;
 use crate::platform::readable::{dash_text, utc_text_pair};
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::platform::{FetchMany, IdentityKeysQuery};
@@ -245,8 +246,9 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
             None => signing_key_for_key_limits_update(self, &signer)?,
         };
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+        let signer = &signer;
+        let sign = || {
+            sdk.sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
                 let state_transition =
                     IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
                         self,
@@ -256,7 +258,7 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
                         expires_at,
                         new_identity_nonce,
                         user_fee_increase.unwrap_or_default(),
-                        &signer,
+                        signer,
                         sdk.version(),
                         None,
                     )
@@ -264,12 +266,11 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
                 ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
                 Ok(state_transition)
             })
-            .await?;
+        };
 
         // The proof shows the rewritten key, not this exact transition (the nonce is not
         // stored), so it is waited for as affected state.
-        state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+        sdk.sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
             .await?
             .try_map(|mut identity: PartialIdentity| {
                 identity.loaded_public_keys.remove(&key_id).ok_or_else(|| {

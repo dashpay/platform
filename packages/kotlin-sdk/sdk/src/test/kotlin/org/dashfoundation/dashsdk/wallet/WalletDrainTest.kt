@@ -165,10 +165,10 @@ class WalletDrainTest {
      * The packed-outcome layout and the drain's arguments are named by the
      * JNI entry points: a native library that still packs an older header
      * (the 50-byte one, or the 92-byte one without the Platform refusal
-     * flag), or whose drain lacks the recipient minimum, exports no `fundFromWalletDrainV5`, so
-     * this SDK fails to link it before a drain runs instead of misreading its
-     * arguments or decoding the old bytes after funds moved. Change the suffix
-     * with the layout or the arguments.
+     * flag), or whose drain lacks the recipient minimum or the evidence slot,
+     * exports no `fundFromWalletDrainV6`, so this SDK fails to link it before a
+     * drain runs instead of misreading its arguments or decoding the old bytes
+     * after funds moved. Change the suffix with the layout or the arguments.
      */
     @Test
     fun shouldReachTheDrainThroughTheEntryPointsThatNameItsLayout() {
@@ -176,8 +176,9 @@ class WalletDrainTest {
             .filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
             .map { it.name }
             .toSet()
-        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV5", "statusV3")))
+        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV6", "statusV3")))
         assertFalse("fundFromWalletDrain" in natives)
+        assertFalse("fundFromWalletDrainV5" in natives)
         assertFalse("fundFromWalletDrainV4" in natives)
         assertFalse("fundFromWalletDrainV3" in natives)
         assertFalse("fundFromWalletDrainV2" in natives)
@@ -345,6 +346,35 @@ class WalletDrainTest {
         assertTrue("an operation entered again is counted afresh", WalletDrainActiveCalls.isActive(9L, walletId, first))
         WalletDrainActiveCalls.leave(again)
         assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+    }
+
+    /**
+     * Both drain forms take their fallback from [preparedDrainOutcome], which runs the loader
+     * before it reads Rust's prepared handback failure: the loader is what installs it, so on the
+     * first drain of a process, read first, it could still be null, and an outcome the heap could
+     * not hold after the drain ran would surface as a bare OutOfMemoryError. A library that cannot
+     * prepare it throws from the loader, before anything is read.
+     */
+    @Test
+    fun shouldRunTheLoaderBeforeReadingThePreparedOutcome() {
+        val seen = mutableListOf<String>()
+        val error = DashSdkError.InternalError("prepared")
+        val outcome = preparedDrainOutcome(load = { seen += "load" }, prepared = { seen += "read"; error })
+        assertEquals(listOf("load", "read"), seen)
+        assertSame(error, outcome?.error)
+        assertEquals(WalletDrainOutcome.State.Pending, outcome?.state)
+        assertNull(outcome?.outpoint)
+        assertNull(preparedDrainOutcome(load = {}, prepared = { null }))
+
+        seen.clear()
+        val refused = runCatching {
+            preparedDrainOutcome(
+                load = { throw IllegalStateException("the handback failure could not be prepared") },
+                prepared = { seen += "read"; error },
+            )
+        }.exceptionOrNull()
+        assertTrue(refused is IllegalStateException)
+        assertEquals(emptyList<String>(), seen)
     }
 
     /**

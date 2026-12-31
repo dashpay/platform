@@ -13,6 +13,9 @@
  * a `kind` or `type` string, bytes are lowercase hex and 64-bit quantities
  * decimal strings. Every promise rejects with code `NATIVE_ERROR_CODE` and
  * the `DashSdkErrorInfo` fields.
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -116,9 +119,25 @@ export interface Spec extends TurboModule {
 
   // Spends from the pool
   shieldedUnshield(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedUnshieldWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedWithdraw(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedWithdrawWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedIdentityTopUpFromPool(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedIdentityTopUpFromPoolWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedIdentityCreateFromPool(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  shieldedIdentityCreateFromPoolWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Identity debit recovery
   shieldedIdentityDebitRecoveryRecords(
@@ -129,9 +148,21 @@ export interface Spec extends TurboModule {
 
   // Funding the pool from Core
   shieldedFundFromAssetLock(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedFundFromAssetLockWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedResumeFundFromAssetLock(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedResumeFundFromAssetLockWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedAssetLocks(managerId: string, walletId: string): Promise<Array<NativeShieldedAssetLock>>;
   seedShieldedPoolNotes(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  seedShieldedPoolNotesWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Wallet drains ("Max")
   shieldedWalletDrainPreview(
@@ -140,6 +171,10 @@ export interface Spec extends TurboModule {
     fundingAccount: number | null,
   ): Promise<NativeWalletDrainPreview>;
   shieldedFundFromWalletDrain(managerId: string, args: CodegenTypes.UnsafeObject): Promise<NativeWalletDrainOutcome>;
+  shieldedFundFromWalletDrainWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedWalletDrainStatus(
     managerId: string,
     walletId: string,
@@ -166,19 +201,55 @@ export interface Spec extends TurboModule {
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeShieldedTokenSpendPreview>;
   shieldedTokenTransfer(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenTransferWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenUnshield(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenUnshieldWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenPurchaseAvailability(
     managerId: string,
     contractId: string,
     tokenPosition: number | null,
   ): Promise<string>;
   shieldedTokenPurchaseFromPool(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenPurchaseFromPoolWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenTransferFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenTransferFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenUnshieldFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenUnshieldFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenBurnFromPoolFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenShieldFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  shieldedTokenShieldFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenPurchaseToPoolFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedTokenMintToPoolFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTokenMintToPoolFromIdentityWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkShielded');

@@ -13,13 +13,12 @@ struct ContactRequestPair: Hashable {
 ///
 /// One goes on when its screen is left, and can take a minute or more. For the
 /// first part of it, while the requests are read and Rust is asked for the
-/// route, the wallet holds nothing for the contact, and after that a hold looks
-/// like one that outlived its send. So every place that offers a send, an
-/// accept, a rotation or another look at a held request (`HeldRequestRetryButton`)
-/// reads this one store, whichever screen started what runs, and offers nothing
-/// for that contact until it ended. Whether a payment is settled is the wallet's
-/// to say (`PrivateRepliesPendingSnapshot`). This store only remembers that one
-/// may have gone out, where the wallet's hold does not say so any more.
+/// route, the wallet waits for nothing yet, and after that the request that runs
+/// looks like one that outlived its send. So every place that offers a send, an
+/// accept or a rotation reads this one store, whichever screen started what runs,
+/// and offers nothing for that contact until it ended. That is the only thing the
+/// app holds a contact for: whether a request is settled is the wallet's to say
+/// (`ContactStanding`). How the last attempt ended is kept as text alone.
 @MainActor
 final class ContactRequestActivity: ObservableObject {
     static let shared = ContactRequestActivity()
@@ -48,8 +47,11 @@ final class ContactRequestActivity: ObservableObject {
         var accountLabel: String?
         /// The scanned text of the contact code a first request through a key
         /// exchange is sent from. The wallet makes the proof that it came from the
-        /// code with it, so it is sent again from it too.
+        /// code with it.
         var contactCode: String?
+        /// Whether it follows a request that the contact has: a rotation, or an older
+        /// one sent again. That the contact has a request says nothing of this one.
+        var isAnother = false
 
         private var noun: String {
             "\(way == .privately ? "private " : "")\(kind.rawValue) to \(contactName)"
@@ -75,8 +77,11 @@ final class ContactRequestActivity: ObservableObject {
         case sending(Submission)
     }
 
-    /// A screen that can be left while its request runs.
+    /// A screen that says how an attempt ended.
     enum Place: Hashable {
+        case addContact
+        /// Add via QR
+        case contactCode
         case requests
         case contactPage
     }
@@ -88,18 +93,25 @@ final class ContactRequestActivity: ObservableObject {
         var isSuccess = false
         /// Whether the text asks for a sync, which is then offered beside it.
         var asksForSync = false
-        /// Whether the wallet was asked again about a request it holds
-        /// (`HeldRequestRetryButton`): the text then stands beside that hold,
-        /// which alone would not say that it was asked.
-        var isAnswer = false
         /// Whether a rotation found that the contact has a newer address already.
         var isAlreadySent = false
         /// Whether it is about a read that failed. A read to the end ends it.
         var isOfRead = false
+        /// The attempt, where the text says that a request may be on its way. Once the
+        /// wallet says that none is, another text takes its place (`settle`).
+        var unsettled: UnsettledAttempt?
+        /// Whether it took the place of such a text.
+        var isSettled = false
+        /// Why the last sync that was asked for beside an `unsettled` one, or since it was
+        /// settled, failed.
+        var syncFailure: String?
 
-        /// How the text is marked, nil for one that is no failure. One that a
-        /// request in flight is told by is not kept here (`keepRefusal`).
-        var mark: FailureMark? { isSuccess || isAlreadySent ? nil : .failed }
+        /// How the text is marked, nil for one that is no failure.
+        var mark: FailureMark? {
+            if unsettled != nil { return .unsettled }
+            if syncFailure != nil { return .failed }
+            return isSuccess || isAlreadySent || isSettled ? nil : .failed
+        }
 
         static let rotationSent = Ending(
             text: "Sent. Once they read it, this contact pays you at the new address.", isSuccess: true)
@@ -124,17 +136,9 @@ final class ContactRequestActivity: ObservableObject {
     private(set) var moment = 0
     /// When the last attempt for a contact began or ended.
     private var lastMoments: [ContactRequestPair: Int] = [:]
-    /// When the requests were last read again for a contact (`noteCheck`).
-    @Published private var checks: [ContactRequestPair: Int] = [:]
-    /// The same for all contacts of an identity (`noteRead`): when it was noted, and
-    /// when that read started.
-    @Published private var identityReads: [Data: (noted: Int, started: Int)] = [:]
-    /// The first requests and replies through a key exchange that may be paid
-    /// for, until one ended as sent or the wallet has the request (`notice`).
-    @Published private var unsettled: [ContactRequestPair: Told] = [:]
-    /// The attempts that the wallet refused because of an earlier request to the
-    /// contact (`keepRefusal`).
-    @Published private var refusals: [ContactRequestPair: Told] = [:]
+    /// Counts the syncs that ended and can have changed what the wallet answers, whoever
+    /// started them and however they ended (`noteSync`).
+    @Published private(set) var syncs = 0
 
     /// An incoming request whose accept would be paid for.
     struct Question: Equatable {
@@ -222,10 +226,17 @@ final class ContactRequestActivity: ObservableObject {
         endings[Attempt(pair: pair, place: place)] = ending
     }
 
-    /// Keeps what a read that started at `moment` has to say, nil for nothing. An
-    /// attempt since then has the last word.
-    func keep(_ found: Ending?, of pair: ContactRequestPair, at place: Place, readAt moment: Int) {
-        if !hasAttempt(for: pair, after: moment) { keep(found, of: pair, at: place) }
+    /// Keeps what came of a sync that the user asked for beside the ending, and that started
+    /// at `moment`: why it failed, nil when it did not. An attempt since then has the last
+    /// word, and what became of a request that may be on its way stays.
+    func keepSync(_ failure: String?, of pair: ContactRequestPair, at place: Place, startedAt moment: Int) {
+        guard !hasAttempt(for: pair, after: moment) else { return }
+        if var before = ending(of: pair, at: place), before.unsettled != nil || before.isSettled {
+            before.syncFailure = failure
+            keep(before, of: pair, at: place)
+        } else {
+            keep(failure.map { .init(text: $0, asksForSync: true, isOfRead: true) }, of: pair, at: place)
+        }
     }
 
     /// Drops what `identityId`'s attempts at `place` left to say, those to
@@ -246,368 +257,167 @@ final class ContactRequestActivity: ObservableObject {
     }
 }
 
+extension ContactRequestActivity {
+    /// A sync that can settle a request, or read one, ended: every screen asks the wallet
+    /// again (`asksWallet`).
+    func noteSync() { syncs += 1 }
+
+    /// The requests of `identityId` were read to the end by a refresh that started at
+    /// `moment`: what was said of a read that failed is over. What came of an attempt
+    /// since then stands.
+    func endReadFailures(of identityId: Data, readAt moment: Int = .max) {
+        for (attempt, ending) in endings
+        where attempt.pair.identityId == identityId && !hasAttempt(for: attempt.pair, after: moment) {
+            if ending.isOfRead {
+                endings[attempt] = nil
+            } else if ending.syncFailure != nil {
+                endings[attempt]?.syncFailure = nil
+            }
+        }
+    }
+
+    /// The wallet, asked since the last attempt for `pair` ended, answered `latest`. Where
+    /// that says that nothing is on its way any more, no text may go on saying that
+    /// something is: what became of the attempt takes its place, on every screen.
+    func settle(_ pair: ContactRequestPair, by latest: LatestContactRequests) {
+        guard latest.isSettled else { return }
+        for (attempt, ending) in endings where attempt.pair == pair {
+            if let unsettled = ending.unsettled { endings[attempt] = unsettled.ending(by: latest) }
+        }
+    }
+}
+
+/// An attempt that may have been sent, or that the wallet refused because an earlier
+/// request was not settled.
+struct UnsettledAttempt: Equatable {
+    let submission: ContactRequestActivity.Submission
+    /// How it went out, or was to.
+    let route: ContactRequestRoute
+    /// Whether this one may have been sent, and not only the one before it.
+    let mayHaveBeenSent: Bool
+
+    /// What there is to say once the wallet answered `latest`, which says that nothing is
+    /// on its way.
+    func ending(by latest: LatestContactRequests) -> ContactRequestActivity.Ending {
+        // An older request from before says nothing of one through a key exchange
+        let arrived = !submission.isAnother
+            && (route == .keyExchange ? latest.sent == .throughKeyExchange : latest.sent != .none)
+        switch (mayHaveBeenSent, arrived) {
+        case (true, true):
+            return .init(text: submission.sentText, isSuccess: true, isSettled: true)
+        case (true, false):
+            guard submission.isAnother else { return .init(text: submission.notFoundText, isSettled: true) }
+            return .init(
+                text: route == .keyExchange ? Self.rotationSettledMessage : Self.nothingOnItsWayMessage,
+                isSettled: true)
+        case (false, true):
+            return .init(text: ContactRequestSubmissionOutcome.alreadySentMessage, isSettled: true)
+        case (false, false):
+            return .init(text: Self.earlierSettledMessage, isSettled: true)
+        }
+    }
+
+    static let nothingOnItsWayMessage = "Nothing is on its way to this contact any more."
+
+    /// Of a rotation. The page says above it when the last one was sent.
+    static let rotationSettledMessage = nothingOnItsWayMessage + " Check when the last private address was sent "
+        + "before you send another: each one sent is paid for."
+
+    static let earlierSettledMessage = "Nothing new was sent, because an earlier request to this contact was not "
+        + "settled. It is now, so you can try again."
+}
+
+extension ContactRequestActivity.Submission {
+    fileprivate var notFoundText: String {
+        "Your \(noun) did not arrive, and nothing is on its way any more. You can send it again."
+    }
+}
+
 extension ContactRequestActivity.Ending {
-    /// What an accept that ended in `outcome` with `error` left to say on its row;
-    /// nil where a hold or a request in flight is told instead (`keepRefusal`).
-    /// `wasCalled`: the accept itself threw, not what is read before it.
-    /// `isRetry`: the user had the wallet asked again.
-    static func ofAccept(
-        outcome: ContactRequestSubmissionOutcome, error: Error, wasCalled: Bool, isRetry: Bool
+    /// What `submission`, which ended in `outcome` with `error`, left to say. `route` is the
+    /// one the send or the accept was called on, nil where what is read before it threw.
+    /// Nil while the wallet's private payments are not restored: its answer says that.
+    static func of(
+        _ outcome: ContactRequestSubmissionOutcome, error: Error,
+        _ submission: ContactRequestActivity.Submission, on route: ContactRequestRoute?
     ) -> ContactRequestActivity.Ending? {
-        // Asked again about a request that may have been sent
-        let answer = ContactRequestActivity.Ending(
-            text: ContactRequestSubmissionOutcome.sayingNothingNewSent(outcome.text(for: error)), isAnswer: true,
-            isOfRead: outcome.isFailedRead(error))
-        switch outcome {
-        case .privateStoreNotRead, .failed:
-            return isRetry ? answer : .init(
-                text: outcome.textOfAccept(for: error, wasCalled: wasCalled), isOfRead: outcome.isFailedRead(error))
-        case .privatePaymentsNotRestored:
-            return isRetry ? answer : nil
-        case .mayHaveGoneThrough, .paidNotReadBack, .privateRequestPending, .keyExchangePending,
-             .publicRequestUnconfirmed:
-            return nil
+        guard outcome != .privatePaymentsNotRestored else { return nil }
+        let text = submission.kind == .reply
+            ? outcome.textOfAccept(for: error, wasCalled: route != nil) : outcome.text(for: error)
+        return .init(
+            text: text, isOfRead: outcome.isFailedRead(error),
+            unsettled: outcome.mark == .unsettled
+                ? route.map { .init(submission: submission, route: $0, mayHaveBeenSent: outcome.mayHaveBeenSent) }
+                : nil)
+    }
+
+    /// The text, with why the last sync beside it failed.
+    var wholeText: String { [text, syncFailure].compactMap { $0 }.joined(separator: "\n") }
+
+    /// Whether the text asks for a sync, which is then offered beside it.
+    var offersSync: Bool { asksForSync || unsettled != nil || syncFailure != nil }
+
+    /// What is left to say beside how the wallet says that the requests stand. A text that a
+    /// request may be on its way never stands beside a wallet that knows better:
+    /// where the wallet tells of an earlier request itself, only why the last sync failed is
+    /// left, and where it knows of none and has not read everything, that is said.
+    func shown(beside standing: ContactStanding) -> ContactRequestActivity.Ending? {
+        guard unsettled != nil else { return self }
+        switch standing {
+        case .notAsked, .unknown, .settled:
+            return self
+        case .restoring, .unsettled:
+            return syncFailure.map { .init(text: $0, asksForSync: true, isOfRead: true) }
+        case .notReadYet:
+            return .init(
+                text: ContactStanding.notReadYetMessage, asksForSync: true, isSettled: true,
+                syncFailure: syncFailure)
         }
     }
 }
 
 /// What an incoming row of Requests shows and offers, from what runs or ended
-/// for its contact (`ContactRequestActivity`) and what the wallet holds. A
-/// screen made anew while an accept runs shows the same.
+/// for its contact (`ContactRequestActivity`) and how the wallet says that its requests
+/// stand. A screen made anew while an accept runs shows the same.
 struct IncomingRequestState: Equatable {
-    /// A spinner stands in place of **Accept** and **Ignore**.
+    /// **Accept** and **Ignore** stand on the row.
+    let offersAnswer: Bool
+    /// A spinner stands in their place.
     let isBusy: Bool
     let running: String?
     let message: String?
-    /// How `message` is marked: what the contact waits for may be paid for. Else
-    /// it is how the last accept, or Ignore, ended.
-    let mark: FailureMark
-    let offersRetry: Bool
-    /// What the wallet answered when it was last asked again, while that is still
-    /// offered.
-    let retryAnswer: String?
-    let retryMark: FailureMark
+    /// How `message` is marked: unsettled where a request may be on its way, failed where
+    /// the last accept, or Ignore, failed.
+    let mark: FailureMark?
+    /// The sync that `message` asks for.
+    let sync: ContactRequestWait.Control?
 
     @MainActor
     init(
         of pair: ContactRequestPair,
         activity: ContactRequestActivity,
-        holds: PrivateRepliesPendingSnapshot,
-        shieldedStoreFailure: String? = nil,
+        standing: ContactStanding,
         isIgnoring: Bool = false,
         ignoreError: String? = nil
     ) {
-        let contactId = pair.contactId
         let isRunning = activity.isRunning(pair)
-        let ending = activity.ending(of: pair, at: .requests)
-        // An incoming row has no request of ours read yet, so none is a rotation
-        let offers = activity.offers(pair, holds: holds, sentThroughKeyExchange: false)
-        let notice = activity.notice(of: pair, holds: holds, sentThroughKeyExchange: false)
-        isBusy = isIgnoring || !offers.submit
+        let isWorking = isRunning || isIgnoring
+        let wait = isRunning ? nil : standing.wait
+        let ending = activity.ending(of: pair, at: .requests)?.shown(beside: standing)
         running = activity.runningNote(of: pair)
-        let message: String?
-        if let waiting = holds.wait(
-            of: contactId, isSubmitting: isRunning, shieldedStoreFailure: shieldedStoreFailure)?.text {
-            (message, mark) = (waiting, .unsettled)
-        } else if isRunning {
-            (message, mark) = (nil, .failed)
-        } else if case .inFlight(let text)? = notice {
-            (message, mark) = (text, .unsettled)
-        } else if let ignoreError {
-            (message, mark) = (ignoreError, .failed)
-        } else {
-            (message, mark) = (ending?.text, ending?.mark ?? .failed)
-        }
-        self.message = message
-        offersRetry = !isIgnoring && offers.retry
-        if offersRetry, case .answer(let text)? = notice {
-            (retryAnswer, retryMark) = (text, .unsettled)
-        } else {
-            retryAnswer = offersRetry && ending?.isAnswer == true ? ending?.text : nil
-            retryMark = .failed
-        }
-    }
-}
-
-/// What the user was told of a request that was not settled.
-private struct Told {
-    let text: String
-    /// The attempt that was told so, nil for one of the older kinds.
-    let submission: ContactRequestActivity.Submission?
-    /// Whether it was a rotation: that the contact has a request of ours says
-    /// nothing about it.
-    var isRotation = false
-    /// Whether the user had the wallet asked again about a request it holds: the
-    /// hold alone would not say that it was asked.
-    var isAnswer = false
-    /// Whether the text is about a hold that the wallet showed, or the requests
-    /// were read since. It then goes with the hold.
-    var endsWithHold = false
-    /// Whether the requests were read to the end since a rotation was told so: only
-    /// then can the wallet's answer retire it.
-    var isRead = false
-}
-
-/// What there is to say of an earlier request beside the wallet's holds, or where
-/// they say nothing (`ContactRequestActivity.notice`).
-enum EarlierRequestNotice: Equatable {
-    /// What the wallet answered about the request it holds the contact for.
-    case answer(String)
-    /// It may be on its way or paid for: nothing that sends stands beside this.
-    case inFlight(String)
-    /// The contact has it.
-    case arrived(String)
-}
-
-/// What a screen may offer for a contact (`ContactRequestActivity.offers`).
-struct ContactRequestOffers: Equatable {
-    /// A send or an accept.
-    var submit = false
-    /// `HeldRequestRetryButton`.
-    var retry = false
-}
-
-/// A first request, or a reply, through a key exchange that may be paid for.
-///
-/// A later attempt that sent nothing says nothing about that payment, and
-/// neither does a wallet that holds nothing for the contact: its hold goes with
-/// a later attempt that failed before it paid. So until the request is known to
-/// have arrived, only another look by the wallet is offered. Kept in memory:
-/// after a restart the wallet's saved payment decides.
-extension ContactRequestActivity {
-    /// Runs `call`, a first request to `pair`'s contact or a reply to theirs
-    /// through a key exchange, and remembers one that may be paid for.
-    func tracking<T>(_ pair: ContactRequestPair, _ call: () async throws -> T) async throws -> T {
-        do {
-            let result = try await call()
-            settle(pair)
-            return result
-        } catch {
-            let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
-            if outcome.mayHaveBeenSent {
-                unsettled[pair] = Told(text: outcome.text(for: error), submission: submission(of: pair))
-            }
-            throw error
-        }
-    }
-
-    private func submission(of pair: ContactRequestPair) -> Submission? {
-        if case .sending(let submission)? = running[pair] { return submission }
-        return nil
-    }
-
-    /// The first request or the reply that "Ask the wallet again" repeats: the one
-    /// this app sent that may be paid for, with all that went out with it, whatever
-    /// a form or a list shows now. Nil where the app knows of none, as after a
-    /// restart: a request built anew could be another one than the wallet holds.
-    func heldSubmission(of pair: ContactRequestPair) -> Submission? { unsettled[pair]?.submission }
-
-    /// The contact has the request.
-    func settle(_ pair: ContactRequestPair) {
-        unsettled[pair] = nil
-        refusals[pair] = nil
-    }
-
-    /// Keeps what an attempt that ended in `outcome` with `error`, before it is
-    /// over (`end`), was told of a request to `pair`'s contact that is not
-    /// settled. `holds` were read since. Every screen then offers the contact
-    /// nothing that sends while the text stands, whichever one was refused.
-    func keepRefusal(
-        _ outcome: ContactRequestSubmissionOutcome, error: Error, of pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot, isRotation: Bool = false, isRetry: Bool = false
-    ) {
-        guard outcome.mark == .unsettled else {
-            // It says nothing about the request the last one was refused for
-            refusals[pair]?.isAnswer = false
+        offersAnswer = !isWorking && standing.offersSubmission
+        sync = isWorking ? nil : wait?.control ?? (ending?.offersSync == true ? .syncPrivate : nil)
+        isBusy = !offersAnswer && sync == nil
+        guard !isRunning else {
+            (message, mark) = (nil, nil)
             return
         }
-        // Of a public request the wallet always holds the contact, or it is settled
-        let endsWithHold = outcome == .publicRequestUnconfirmed || holds.showsHold(of: pair.contactId)
-        refusals[pair] = Told(
-            text: outcome.text(for: error), submission: submission(of: pair), isRotation: isRotation,
-            isAnswer: isRetry, endsWithHold: endsWithHold)
-    }
-
-    /// The requests of `identityId` were read to the end: that ends every refusal
-    /// no hold was shown for, and what was said of a read that failed. What is left
-    /// to say is that a request arrived. What was told since the read started, at
-    /// `moment`, stands until the next. What a rotation was told stands too: that it
-    /// was not found settles no payment, so the wallet is asked (`acceptAnswer`).
-    func endRefusals(of identityId: Data, readAt moment: Int = .max) {
-        endings = endings.filter { attempt, ending in
-            !ending.isOfRead || attempt.pair.identityId != identityId
-                || hasAttempt(for: attempt.pair, after: moment)
-        }
-        for (pair, told) in refusals
-        where pair.identityId == identityId && !hasAttempt(for: pair, after: moment) {
-            if told.isRotation {
-                refusals[pair]?.isRead = true
-                noteCheck(of: pair, readAt: moment)
-            } else {
-                refusals[pair]?.endsWithHold = true
-            }
-        }
-    }
-
-    /// What there is to say of an earlier request to `pair`'s contact that the
-    /// wallet's `holds` do not say. `sentThroughKeyExchange` as in `offers`.
-    func notice(
-        of pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot,
-        sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> EarlierRequestNotice? {
-        guard !isRunning(pair) else { return nil }
-        guard holds.allowsSubmission(to: pair.contactId) else {
-            return refusals[pair].flatMap { $0.isAnswer ? .answer($0.text) : nil }
-        }
-        return unheldNotice(of: pair, isWithContact: sentThroughKeyExchange())
-    }
-
-    /// `notice` where the wallet holds nothing for the contact.
-    private func unheldNotice(
-        of pair: ContactRequestPair, isWithContact: @autoclosure () -> Bool?
-    ) -> EarlierRequestNotice? {
-        // What was told last, else what may be paid for
-        let told = [refusals[pair], unsettled[pair]].compactMap { $0 }
-        if let first = told.first(where: { !$0.isRotation }), isWithContact() == true,
-           !told.contains(where: { $0.isRotation && !$0.endsWithHold }) {
-            let submission = unsettled[pair]?.submission ?? first.submission
-            return .arrived(submission?.sentText ?? ContactRequestSubmissionOutcome.alreadySentMessage)
-        }
-        return told.first { !$0.endsWithHold }.map { .inFlight($0.text) }
-    }
-
-    /// What the last rotation to `pair`'s contact was told, where it, or the request
-    /// it was refused for, may be on its way. The answer to a tap that can pay has to
-    /// be seen, so it stands whatever the wallet holds and answers meanwhile, until the
-    /// requests were read to the end and the wallet, asked since, retires it
-    /// (`acceptAnswer`).
-    func unsettledRotationText(of pair: ContactRequestPair) -> String? {
-        refusals[pair].flatMap { $0.isRotation ? $0.text : nil }
-    }
-
-    /// The user had the requests read, whatever came of that, by a read that started
-    /// at `moment`: what the wallet answered before is over, and it is asked again. Not
-    /// by a read that ran already when the last attempt ended. One that failed settles
-    /// nothing of what a rotation was told (`endRefusals`).
-    func noteCheck(of pair: ContactRequestPair, readAt moment: Int) {
-        guard !hasAttempt(for: pair, after: moment) else { return }
-        self.moment += 1
-        checks[pair] = self.moment
-    }
-
-    /// A refresh for `identities`, the identity id of each stored row, that started at
-    /// `moment` came to `outcome`. A public read that failed keeps no page from going on
-    /// after a rotation: the private requests say how that ended.
-    func noteRead(_ outcome: ContactRequestReads.Outcome, of identities: [AnyHashable: Data], readAt moment: Int) {
-        for (row, identityId) in identities {
-            noteRead(of: identityId, readAt: moment, isComplete: outcome.readPrivately.contains(row))
-        }
-    }
-
-    /// The requests of `identityId` were read for all its contacts, by a refresh that
-    /// started at `moment`, the private ones to the end (`isComplete`) or not. What the
-    /// wallet answered before about any of them is over, as after a check of each
-    /// (`noteCheck`): no page goes on saying that they are not read. One that ends after a
-    /// newer one says nothing of what that one covered.
-    func noteRead(of identityId: Data, readAt moment: Int, isComplete: Bool) {
-        if isComplete { endRefusals(of: identityId, readAt: moment) }
-        self.moment += 1
-        let started = max(moment, identityReads[identityId]?.started ?? moment)
-        identityReads[identityId] = (noted: self.moment, started: started)
-    }
-
-    /// Changes with each check of `pair`: the wallet has to be asked again then.
-    func lastCheck(of pair: ContactRequestPair) -> Int? {
-        let read = identityReads[pair.identityId].flatMap { hasAttempt(for: pair, after: $0.started) ? nil : $0.noted }
-        return [checks[pair], read].compactMap { $0 }.max()
-    }
-
-    /// Whether what the wallet answered about `pair` still holds when it was asked at
-    /// `moment`: no attempt began or ended since, and the requests were not read again.
-    func isCurrent(for pair: ContactRequestPair, askedAt moment: Int) -> Bool {
-        !hasAttempt(for: pair, after: moment) && lastCheck(of: pair).map { moment >= $0 } ?? true
-    }
-
-    /// Takes what the wallet answered about `pair` when it was asked at `moment`. Once
-    /// the requests were read to the end and it says that a rotation can follow, the
-    /// last one is on its way no more: what it was told goes for good, and does not
-    /// come back with a later answer. After a sync that failed the user has not seen
-    /// yet how it ended, although the wallet may know.
-    func acceptAnswer(_ answer: LatestContactRequests, of pair: ContactRequestPair, askedAt moment: Int) {
-        guard answer.rotation == .possible, let told = refusals[pair], told.isRotation, told.isRead,
-              isCurrent(for: pair, askedAt: moment) else { return }
-        refusals[pair] = nil
-    }
-
-    /// `sentThroughKeyExchange`: whether the wallet has a request of this
-    /// identity to the contact that went this way, nil when it could not say.
-    /// What is held then is a rotation, which is never tried again. Read only
-    /// where it matters.
-    func offers(
-        _ pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot,
-        sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> ContactRequestOffers {
-        guard !isRunning(pair) else { return ContactRequestOffers() }
-        let isFree = holds.allowsSubmission(to: pair.contactId)
-        let isHeld = holds.offersKeyExchangeRetry(to: pair.contactId, isRotation: false, isSubmitting: false)
-        guard isHeld || unsettled[pair] != nil || refusals[pair] != nil else {
-            return ContactRequestOffers(submit: isFree)
-        }
-        let isWithContact = sentThroughKeyExchange()
-        var isInFlight = false
-        if case .inFlight? = unheldNotice(of: pair, isWithContact: isWithContact) { isInFlight = true }
-        return ContactRequestOffers(
-            submit: isFree && !isInFlight,
-            retry: isWithContact == false && heldSubmission(of: pair) != nil && (isHeld || isFree))
-    }
-
-    /// What is known of an earlier request to `pair`'s contact that may be paid
-    /// for: the wallet's hold, else what the user was told of it. The caller's own
-    /// attempt may still run.
-    func earlierRequest(
-        to pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot,
-        sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> String? {
-        if holds.showsHold(of: pair.contactId) { return holds.wait(of: pair.contactId, isSubmitting: false)?.text }
-        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: sentThroughKeyExchange()) else {
-            return nil
-        }
-        return text
-    }
-
-    /// The whole text of an attempt that ended in `outcome` with `error`, for a
-    /// screen with one place for it: what is known of an earlier request first.
-    func text(
-        of outcome: ContactRequestSubmissionOutcome, error: Error, for pair: ContactRequestPair,
-        holds: PrivateRepliesPendingSnapshot, sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> String {
-        let text = outcome.text(for: error)
-        // An unsettled one names the earlier request itself
-        guard outcome.mark == .failed, let earlier = earlierRequest(
-            to: pair, holds: holds, sentThroughKeyExchange: sentThroughKeyExchange()) else { return text }
-        return "\(earlier)\n\(ContactRequestSubmissionOutcome.sayingNothingNewSent(text))"
-    }
-
-    /// Why no first request is offered to a contact that no form or row stands
-    /// for, nil when one is. The caller's own attempt may run already.
-    /// Where the `route` lacks keys none goes out anyway, for a reason of its own.
-    func refusalOfFirstRequest(
-        to pair: ContactRequestPair,
-        on route: ContactRequestRoute,
-        holds: PrivateRepliesPendingSnapshot,
-        sentThroughKeyExchange: @autoclosure () -> Bool?
-    ) -> String? {
-        guard route.missingKeys == nil else { return nil }
-        guard holds.allowsSubmission(to: pair.contactId) else {
-            return holds.wait(of: pair.contactId, isSubmitting: false)?.text
-                ?? PrivateRepliesPendingSnapshot.unavailableMessage
-        }
-        guard case .inFlight(let text)? = unheldNotice(of: pair, isWithContact: sentThroughKeyExchange()) else {
-            return nil
-        }
-        return text
+        // What may be paid for comes first, with why the last sync failed below it. Beside
+        // anything else the last tap is answered first.
+        let isHeld = standing.speaksForEarlierRequest
+        let answer = isHeld && ending?.offersSync != true ? nil : ignoreError ?? ending?.wholeText
+        let lines = (isHeld ? [wait?.text, answer] : [answer, wait?.text]).compactMap { $0 }
+        message = lines.isEmpty ? nil : lines.joined(separator: "\n")
+        mark = isHeld || answer == nil ? wait?.mark : ignoreError == nil ? ending?.mark : .failed
     }
 }

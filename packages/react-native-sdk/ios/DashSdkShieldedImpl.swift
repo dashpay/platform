@@ -84,19 +84,24 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
 
     // MARK: - Spends from the pool
 
+    /// The arguments of `shieldedUnshield` and its `...WithWaitResult` sibling.
+    private static func unshieldInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, address: String, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            address: try given.string("toPlatformAddress"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldedUnshield:args:resolve:reject:)
     public func shieldedUnshield(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                address: try given.string("toPlatformAddress"),
-                amount: try given.uint64("amount"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.unshieldInput(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedUnshield(
                 walletId: input.wallet,
@@ -108,20 +113,42 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedUnshieldWithWaitResult:args:resolve:reject:)
+    public func shieldedUnshieldWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.unshieldInput(managerId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.shieldedUnshieldWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                toPlatformAddress: input.address,
+                amount: input.amount)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedWithdraw` and its `...WithWaitResult` sibling.
+    private static func withdrawInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, address: String, amount: UInt64, feeRate: UInt32?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            address: try given.string("toCoreAddress"),
+            amount: try given.uint64("amount"),
+            feeRate: try given.optionalNumber("coreFeePerByte"))
+    }
+
     @objc(shieldedWithdraw:args:resolve:reject:)
     public func shieldedWithdraw(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                address: try given.string("toCoreAddress"),
-                amount: try given.uint64("amount"),
-                feeRate: try given.optionalNumber("coreFeePerByte"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.withdrawInput(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             // Omitted: the default the Swift SDK's own parameter has.
             try await DashSdkCalls.entry(input.manager).manager.shieldedWithdraw(
@@ -135,19 +162,43 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedWithdrawWithWaitResult:args:resolve:reject:)
+    public func shieldedWithdrawWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.withdrawInput(managerId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.shieldedWithdrawWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                toCoreAddress: input.address,
+                amount: input.amount,
+                coreFeePerByte: input.feeRate ?? WithdrawalFees.defaultCoreFeePerByte)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedIdentityTopUpFromPool` and its
+    /// `...WithWaitResult` sibling.
+    private static func topUpInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, identity: Data, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            identity: try given.id("identityId"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldedIdentityTopUpFromPool:args:resolve:reject:)
     public func shieldedIdentityTopUpFromPool(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                identity: try given.id("identityId"),
-                amount: try given.uint64("amount"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.topUpInput(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedIdentityTopUpFromPool(
                 walletId: input.wallet,
@@ -159,23 +210,50 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedIdentityTopUpFromPoolWithWaitResult:args:resolve:reject:)
+    public func shieldedIdentityTopUpFromPoolWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.topUpInput(managerId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager
+                .shieldedIdentityTopUpFromPoolWithWaitResult(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    account: input.account,
+                    identityId: input.identity,
+                    amount: input.amount)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedIdentityCreateFromPool` and its
+    /// `...WithWaitResult` sibling.
+    private static func createInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, identityIndex: UInt32,
+        keys: [ManagedPlatformWallet.IdentityPubkey], denomination: UInt64, fallback: Data
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            identityIndex: try given.number("identityIndex"),
+            keys: try given.objects("keys").map(DashSdkShieldedMarshal.identityPubkey),
+            denomination: try given.uint64("denomination"),
+            fallback: try given.bytes("fallbackAddress"))
+    }
+
     @objc(shieldedIdentityCreateFromPool:args:resolve:reject:)
     public func shieldedIdentityCreateFromPool(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                identityIndex: try given.number("identityIndex"),
-                keys: try given.objects("keys").map(DashSdkShieldedMarshal.identityPubkey),
-                denomination: try given.uint64("denomination"),
-                fallback: try given.bytes("fallbackAddress"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.createInput(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             let identityId = try await entry.manager.shieldedIdentityCreateFromPool(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
@@ -184,8 +262,31 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 identityPubkeys: input.keys,
                 denomination: input.denomination,
                 sendToAddressOnCreationFailure: input.fallback,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return DashSdkMarshal.hex(identityId)
+        }
+    }
+
+    @objc(shieldedIdentityCreateFromPoolWithWaitResult:args:resolve:reject:)
+    public func shieldedIdentityCreateFromPoolWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.createInput(managerId, args) }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let written = try await entry.manager.shieldedIdentityCreateFromPoolWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                identityIndex: input.identityIndex,
+                identityPubkeys: input.keys,
+                denomination: input.denomination,
+                sendToAddressOnCreationFailure: input.fallback,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.hex(written.value), evidence: written.evidence)
         }
     }
 
@@ -230,20 +331,28 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
 
     // MARK: - Funding the pool from Core
 
+    /// The arguments of `shieldedFundFromAssetLock` and its `...WithWaitResult` sibling.
+    private static func shieldedFundFromAssetLockInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, fundingAccount: UInt32, amountDuffs: UInt64, recipient: Data,
+        surplus: Data?, operationId: String?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            fundingAccount: try given.number("fundingAccount"),
+            amountDuffs: try given.uint64("amountDuffs"),
+            recipient: try given.shieldedAddress("recipient"),
+            surplus: try given.optionalBytes("surplusOutput"),
+            operationId: try given.optionalString("operationId"))
+    }
+
     @objc(shieldedFundFromAssetLock:args:resolve:reject:)
     public func shieldedFundFromAssetLock(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                fundingAccount: try given.number("fundingAccount"),
-                amountDuffs: try given.uint64("amountDuffs"),
-                recipient: try given.shieldedAddress("recipient"),
-                surplus: try given.optionalBytes("surplusOutput"),
-                operationId: try given.optionalString("operationId"))
+            try Self.shieldedFundFromAssetLockInput(managerId, args)
         }) else { return }
         let emit = self.emit
         DashSdkCalls.run(resolve, reject) {
@@ -265,6 +374,48 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedFundFromAssetLockWithWaitResult:args:resolve:reject:)
+    public func shieldedFundFromAssetLockWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedFundFromAssetLockInput(managerId, args)
+        }) else { return }
+        let emit = self.emit
+        DashSdkCalls.run(resolve, reject) {
+            // Runs on the SDK's worker thread before the lock is stored or
+            // sent: it only forwards the outpoint as an event.
+            let built: AssetLockBuiltHandler = { outPoint in
+                emit(DashSdkShieldedMarshal.assetLockBuiltEvent(
+                    managerId: input.manager, walletId: input.wallet, operationId: input.operationId,
+                    outPoint: outPoint))
+            }
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.shieldedFundFromAssetLockWithWaitResult(
+                walletId: input.wallet,
+                fundingAccountIndex: input.fundingAccount,
+                amountDuffs: input.amountDuffs,
+                recipients: [ShieldedFundFromAssetLockRecipient(recipientRaw43: input.recipient)],
+                surplusOutput: input.surplus,
+                onAssetLockBuilt: built)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedResumeFundFromAssetLock` and its `...WithWaitResult` sibling.
+    private static func shieldedResumeFundFromAssetLockInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, txid: Data, vout: UInt32, recipient: Data, surplus: Data?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            txid: try given.txid("txid"),
+            vout: try given.number("vout"),
+            recipient: try given.shieldedAddress("recipient"),
+            surplus: try given.optionalBytes("surplusOutput"))
+    }
+
     /// `PlatformWalletManager.shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)`,
     /// the display-order `txid` reversed to the wire order the SDK takes.
     @objc(shieldedResumeFundFromAssetLock:args:resolve:reject:)
@@ -272,14 +423,7 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                txid: try given.txid("txid"),
-                vout: try given.number("vout"),
-                recipient: try given.shieldedAddress("recipient"),
-                surplus: try given.optionalBytes("surplusOutput"))
+            try Self.shieldedResumeFundFromAssetLockInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedResumeFundFromAssetLock(
@@ -289,6 +433,26 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 recipients: [ShieldedFundFromAssetLockRecipient(recipientRaw43: input.recipient)],
                 surplusOutput: input.surplus)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedResumeFundFromAssetLockWithWaitResult:args:resolve:reject:)
+    public func shieldedResumeFundFromAssetLockWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedResumeFundFromAssetLockInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let manager = try DashSdkCalls.entry(input.manager).manager
+            let evidence = try await manager.shieldedResumeFundFromAssetLockWithWaitResult(
+                walletId: input.wallet,
+                outPointTxid: input.txid,
+                outPointVout: input.vout,
+                recipients: [ShieldedFundFromAssetLockRecipient(recipientRaw43: input.recipient)],
+                surplusOutput: input.surplus)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -311,19 +475,26 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `seedShieldedPoolNotes` and its `...WithWaitResult` sibling.
+    private static func seedShieldedPoolNotesInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, target: UInt64, fundingAccount: UInt32, operationId: String?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            target: try given.uint64("targetTotalNotes"),
+            fundingAccount: try given.number("fundingAccount"),
+            operationId: try given.optionalString("operationId"))
+    }
+
     @objc(seedShieldedPoolNotes:args:resolve:reject:)
     public func seedShieldedPoolNotes(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                target: try given.uint64("targetTotalNotes"),
-                fundingAccount: try given.number("fundingAccount"),
-                operationId: try given.optionalString("operationId"))
+            try Self.seedShieldedPoolNotesInput(managerId, args)
         }) else { return }
         let emit = self.emit
         DashSdkCalls.run(resolve, reject) {
@@ -338,6 +509,30 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                         progress: progress))
                 })
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(seedShieldedPoolNotesWithWaitResult:args:resolve:reject:)
+    public func seedShieldedPoolNotesWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.seedShieldedPoolNotesInput(managerId, args)
+        }) else { return }
+        let emit = self.emit
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.seedShieldedPoolNotesWithWaitResult(
+                walletId: input.wallet,
+                account: input.account,
+                targetTotalNotes: input.target,
+                fundingAccountIndex: input.fundingAccount,
+                progress: { progress in
+                    emit(DashSdkShieldedMarshal.seedProgressEvent(
+                        managerId: input.manager, walletId: input.wallet, operationId: input.operationId,
+                        progress: progress))
+                })
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -361,20 +556,28 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `shieldedFundFromWalletDrain` and its `...WithWaitResult` sibling.
+    private static func shieldedFundFromWalletDrainInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, operationId: UUID, fundingAccount: UInt32, recipient: Data,
+        minimumLock: UInt64?, minimumRecipient: UInt64?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            operationId: try given.uuid("operationId"),
+            fundingAccount: try given.number("fundingAccount"),
+            recipient: try given.shieldedAddress("recipient"),
+            minimumLock: try given.optionalUInt64("minimumLockDuffs"),
+            minimumRecipient: try given.optionalUInt64("minimumRecipientCredits"))
+    }
+
     @objc(shieldedFundFromWalletDrain:args:resolve:reject:)
     public func shieldedFundFromWalletDrain(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                operationId: try given.uuid("operationId"),
-                fundingAccount: try given.number("fundingAccount"),
-                recipient: try given.shieldedAddress("recipient"),
-                minimumLock: try given.optionalUInt64("minimumLockDuffs"),
-                minimumRecipient: try given.optionalUInt64("minimumRecipientCredits"))
+            try Self.shieldedFundFromWalletDrainInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let manager = try DashSdkCalls.entry(input.manager).manager
@@ -387,6 +590,29 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 minimumLockDuffs: input.minimumLock,
                 minimumRecipientCredits: input.minimumRecipient)
             return DashSdkShieldedMarshal.drainOutcome(outcome)
+        }
+    }
+
+    /// Resolves with `{ outcome, evidence }`: the plain form's outcome, and the
+    /// evidence only when the outcome carries no error (`null` otherwise).
+    @objc(shieldedFundFromWalletDrainWithWaitResult:args:resolve:reject:)
+    public func shieldedFundFromWalletDrainWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedFundFromWalletDrainInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let manager = try DashSdkCalls.entry(input.manager).manager
+            // Never throws: a failed drain is an outcome, and it hands out no evidence.
+            let written = await manager.shieldedFundFromWalletDrainWithWaitResult(
+                walletId: input.wallet,
+                operationId: input.operationId,
+                fundingAccountIndex: input.fundingAccount,
+                recipientRaw43: input.recipient,
+                minimumLockDuffs: input.minimumLock,
+                minimumRecipientCredits: input.minimumRecipient)
+            return DashSdkShieldedMarshal.drainWithEvidence(written.outcome, written.evidence)
         }
     }
 
@@ -579,20 +805,28 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `shieldedTokenTransfer` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenTransferInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, contract: Data, position: UInt16, recipient: Data,
+        amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            recipient: try given.shieldedAddress("recipient"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldedTokenTransfer:args:resolve:reject:)
     public func shieldedTokenTransfer(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                recipient: try given.shieldedAddress("recipient"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenTransferInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedTokenTransfer(
@@ -607,20 +841,49 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenTransferWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenTransferWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenTransferInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.shieldedTokenTransferWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                recipientRaw43: input.recipient,
+                amount: input.amount)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenUnshield` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenUnshieldInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, contract: Data, position: UInt16, recipient: Data,
+        amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            recipient: try given.id("recipientIdentityId"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldedTokenUnshield:args:resolve:reject:)
     public func shieldedTokenUnshield(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                recipient: try given.id("recipientIdentityId"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenUnshieldInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedTokenUnshield(
@@ -632,6 +895,27 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 recipientIdentityId: input.recipient,
                 amount: input.amount)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenUnshieldWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenUnshieldWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenUnshieldInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await DashSdkCalls.entry(input.manager).manager.shieldedTokenUnshieldWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                recipientIdentityId: input.recipient,
+                amount: input.amount)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -652,20 +936,27 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `shieldedTokenPurchaseFromPool` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenPurchaseFromPoolInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, contract: Data, position: UInt16, count: UInt64, price: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            count: try given.uint64("tokenCount"),
+            price: try given.uint64("totalAgreedPrice"))
+    }
+
     @objc(shieldedTokenPurchaseFromPool:args:resolve:reject:)
     public func shieldedTokenPurchaseFromPool(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                count: try given.uint64("tokenCount"),
-                price: try given.uint64("totalAgreedPrice"))
+            try Self.shieldedTokenPurchaseFromPoolInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).manager.shieldedTokenPurchaseFromPool(
@@ -680,24 +971,56 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenPurchaseFromPoolWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenPurchaseFromPoolWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenPurchaseFromPoolInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let manager = try DashSdkCalls.entry(input.manager).manager
+            let evidence = try await manager.shieldedTokenPurchaseFromPoolWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                contractId: input.contract,
+                tokenPosition: input.position,
+                tokenCount: input.count,
+                totalAgreedPrice: input.price)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenTransferFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenTransferFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, identity: Data, contract: Data, position: UInt16,
+        recipient: Data, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            recipient: try given.shieldedAddress("recipient"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldedTokenTransferFromIdentity:args:resolve:reject:)
     public func shieldedTokenTransferFromIdentity(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                recipient: try given.shieldedAddress("recipient"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenTransferFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             try await entry.manager.shieldedTokenTransferFromIdentity(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
@@ -707,9 +1030,52 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 tokenContractPosition: input.position,
                 recipientRaw43: input.recipient,
                 amount: input.amount,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return nil
         }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenTransferFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenTransferFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenTransferFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let evidence = try await entry.manager.shieldedTokenTransferFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                recipientRaw43: input.recipient,
+                amount: input.amount,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenUnshieldFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenUnshieldFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, identity: Data, contract: Data, position: UInt16,
+        recipient: Data, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            recipient: try given.id("recipientIdentityId"),
+            amount: try given.uint64("amount"))
     }
 
     @objc(shieldedTokenUnshieldFromIdentity:args:resolve:reject:)
@@ -717,19 +1083,12 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                recipient: try given.id("recipientIdentityId"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenUnshieldFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             try await entry.manager.shieldedTokenUnshieldFromIdentity(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
@@ -739,9 +1098,50 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 tokenContractPosition: input.position,
                 recipientIdentityId: input.recipient,
                 amount: input.amount,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return nil
         }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenUnshieldFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenUnshieldFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenUnshieldFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let evidence = try await entry.manager.shieldedTokenUnshieldFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                recipientIdentityId: input.recipient,
+                amount: input.amount,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenBurnFromPoolFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenBurnFromPoolFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, identity: Data, contract: Data, position: UInt16, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            amount: try given.uint64("amount"))
     }
 
     @objc(shieldedTokenBurnFromPoolFromIdentity:args:resolve:reject:)
@@ -749,18 +1149,12 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenBurnFromPoolFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             try await entry.manager.shieldedTokenBurnFromPoolFromIdentity(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
@@ -769,9 +1163,50 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 dataContractId: input.contract,
                 tokenContractPosition: input.position,
                 amount: input.amount,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return nil
         }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenBurnFromPoolFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenBurnFromPoolFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let evidence = try await entry.manager.shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                amount: input.amount,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenShieldFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenShieldFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, shieldedAccount: UInt32, identity: Data, contract: Data,
+        position: UInt16, amount: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            shieldedAccount: try given.number("shieldedAccount"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            amount: try given.uint64("amount"))
     }
 
     @objc(shieldedTokenShieldFromIdentity:args:resolve:reject:)
@@ -779,18 +1214,12 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                shieldedAccount: try given.number("shieldedAccount"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                amount: try given.uint64("amount"))
+            try Self.shieldedTokenShieldFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             let balance = try await entry.manager.shieldedTokenShieldFromIdentity(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
@@ -798,9 +1227,52 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 dataContractId: input.contract,
                 tokenContractPosition: input.position,
                 amount: input.amount,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return DashSdkMarshal.decimal(balance)
         }
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the token balance the
+    /// plain form resolves with.
+    @objc(shieldedTokenShieldFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenShieldFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenShieldFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let written = try await entry.manager.shieldedTokenShieldFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                amount: input.amount,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenPurchaseToPoolFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenPurchaseToPoolFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, shieldedAccount: UInt32, identity: Data, contract: Data,
+        position: UInt16, count: UInt64, price: UInt64
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            shieldedAccount: try given.number("shieldedAccount"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            count: try given.uint64("tokenCount"),
+            price: try given.uint64("totalAgreedPrice"))
     }
 
     @objc(shieldedTokenPurchaseToPoolFromIdentity:args:resolve:reject:)
@@ -808,19 +1280,12 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                shieldedAccount: try given.number("shieldedAccount"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                count: try given.uint64("tokenCount"),
-                price: try given.uint64("totalAgreedPrice"))
+            try Self.shieldedTokenPurchaseToPoolFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             try await entry.manager.shieldedTokenPurchaseToPoolFromIdentity(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
@@ -829,9 +1294,51 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 tokenContractPosition: input.position,
                 tokenCount: input.count,
                 totalAgreedPrice: input.price,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return nil
         }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenPurchaseToPoolFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenPurchaseToPoolFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let evidence = try await entry.manager.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                tokenCount: input.count,
+                totalAgreedPrice: input.price,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTokenMintToPoolFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldedTokenMintToPoolFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, shieldedAccount: UInt32, identity: Data, contract: Data,
+        position: UInt16, amount: UInt64, note: String?
+    ) {
+        let (manager, given) = try Self.managerAndArgs(managerId, args)
+        return (
+            manager: manager,
+            wallet: try given.id("walletId"),
+            shieldedAccount: try given.number("shieldedAccount"),
+            identity: try given.id("identityId"),
+            contract: try given.id("contractId"),
+            position: try given.uint16("tokenPosition"),
+            amount: try given.uint64("amount"),
+            note: try given.optionalString("publicNote"))
     }
 
     @objc(shieldedTokenMintToPoolFromIdentity:args:resolve:reject:)
@@ -839,19 +1346,12 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let (manager, given) = try Self.managerAndArgs(managerId, args)
-            return (
-                manager: manager,
-                wallet: try given.id("walletId"),
-                shieldedAccount: try given.number("shieldedAccount"),
-                identity: try given.id("identityId"),
-                contract: try given.id("contractId"),
-                position: try given.uint16("tokenPosition"),
-                amount: try given.uint64("amount"),
-                note: try given.optionalString("publicNote"))
+            try Self.shieldedTokenMintToPoolFromIdentityInput(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
             try await entry.manager.shieldedTokenMintToPoolFromIdentity(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
@@ -860,8 +1360,33 @@ public final class DashSdkShieldedImpl: NSObject, Sendable {
                 tokenContractPosition: input.position,
                 amount: input.amount,
                 publicNote: input.note,
-                identitySigner: Self.identitySigner(entry))
+                identitySigner: identitySigner)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTokenMintToPoolFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldedTokenMintToPoolFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.shieldedTokenMintToPoolFromIdentityInput(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let identitySigner = Self.identitySigner(entry)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let evidence = try await entry.manager.shieldedTokenMintToPoolFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                identityId: input.identity,
+                dataContractId: input.contract,
+                tokenContractPosition: input.position,
+                amount: input.amount,
+                publicNote: input.note,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 }

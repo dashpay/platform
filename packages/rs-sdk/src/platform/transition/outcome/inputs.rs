@@ -27,6 +27,8 @@ use dpp::state_transition::identity_credit_withdrawal_transition::accessors::Ide
 use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
+use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
@@ -272,6 +274,16 @@ fn credit_spend(nullifiers: Vec<[u8; 32]>, anchor: [u8; 32]) -> TransitionInputs
 
 fn identity_nonce(identity_id: Identifier, nonce: IdentityNonce) -> TransitionInputs {
     TransitionInputs::Nonces(vec![NonceInput::Identity { identity_id, nonce }])
+}
+
+/// The nonce the SDK signs `vote` with: its voter identity's. It decides no outcome
+/// ([`TransitionInputs::of`] refuses votes), as an earlier protocol version takes the
+/// masternode identity's instead; a refusal of the nonce names the identity it was read for.
+pub(super) fn voter_identity_nonce(vote: &MasternodeVoteTransition) -> NonceInput {
+    NonceInput::Identity {
+        identity_id: vote.voter_identity_id(),
+        nonce: vote.nonce(),
+    }
 }
 
 fn unsupported(transition: &StateTransition, why: &str) -> Error {

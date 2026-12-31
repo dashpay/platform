@@ -21,11 +21,15 @@ mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
 mod private_payments;
 mod recorded_spend;
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) use private_contact_requests_v2::adopted_if_read;
 #[cfg(feature = "shielded")]
 use private_contact_requests_v2::RunningContactRequests;
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
+#[cfg(feature = "shielded")]
+mod shield_from_identity;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
 #[cfg(feature = "shielded")]
@@ -104,10 +108,10 @@ use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 #[cfg(feature = "shielded")]
+use crate::write_evidence::WaitResult;
+#[cfg(feature = "shielded")]
 use crate::BlockTime;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
-#[cfg(feature = "shielded")]
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -126,15 +130,15 @@ use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
-        dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment, KeyExchangeRequestClaim, KeyExchangeRequestVerdict,
-        KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+        adopted_public_request_evidence, dashpay_contract, restore_journaled_private_payments,
+        seed_verified_key_ids, JournaledPrivatePayment, KeyExchangeRequestClaim,
+        KeyExchangeRequestVerdict, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
         PrivateContactRequestV2Source, ReplyOutcome, RequestAskedFor, RequestEvidence,
-        RequestPlace, SavedKeyExchangeRequest, POST_SEND_READ_BACK_ATTEMPTS,
+        RequestPlace, SavedKeyExchangeRequest, SentRequestsRead, POST_SEND_READ_BACK_ATTEMPTS,
         POST_SEND_READ_BACK_RETRY_DELAY,
     },
     super::shielded::operations::{
-        discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
+        discharge_read_back_private_payments, private_document_create_from_pool_waited,
         token_pool_spend, token_purchase_from_pool_dispatched, PrivateDocumentAppend,
         PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
         TokenPoolSpendTarget,
@@ -1884,13 +1888,20 @@ impl PlatformWallet {
     ///
     /// A removed or replaced wallet publishes nothing, and wallet removal waits for a write in
     /// flight. A caller must not hold the wallet generation's lifecycle gate.
+    ///
+    /// # The evidence
+    ///
+    /// The profile comes with what the wait for its one state transition established:
+    /// [`WriteStep::DashPayProfileCreate`](crate::WriteStep::DashPayProfileCreate) for a create,
+    /// [`WriteStep::DashPayProfileReplace`](crate::WriteStep::DashPayProfileReplace) for an
+    /// update. A profile write always sends and waits, so its evidence always has that step.
     pub async fn write_dashpay_profile<S>(
         &self,
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
         create: bool,
-    ) -> WalletResult<DashPayProfile>
+    ) -> WalletResult<Written<DashPayProfile>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

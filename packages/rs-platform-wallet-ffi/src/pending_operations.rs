@@ -17,6 +17,7 @@ use crate::check_ptr;
 use crate::dpns_marketplace::publish_array;
 use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
+use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// What a host should know after a write the wallet keeps as a pending operation panicked (a
@@ -53,6 +54,10 @@ pub enum PendingOperationKindFFI {
     /// A withdrawal from Platform addresses of the wallet to Core. The row
     /// carries neither them nor the Core address: `identity_id` is zeros.
     AddressCreditWithdrawal = 20,
+    /// A shield of the credits of the identity
+    /// `PendingOperationFFI::identity_id` into the shielded pool, for this
+    /// wallet or for someone else, which the row does not tell.
+    ShieldFromIdentity = 23,
 }
 
 /// Where a pending operation stands.
@@ -100,9 +105,9 @@ pub struct PendingOperationFFI {
     pub kind_tag: u16,
     /// The identity of an
     /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], an
-    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`] or an
-    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender),
-    /// zeros otherwise.
+    /// [`PendingOperationKindFFI::IdentityCreditWithdrawal`], an
+    /// [`PendingOperationKindFFI::IdentityCreditTransfer`] (the sender) or a
+    /// [`PendingOperationKindFFI::ShieldFromIdentity`], zeros otherwise.
     pub identity_id: [u8; 32],
     /// The identity that receives an
     /// [`PendingOperationKindFFI::IdentityCreditTransfer`], zeros otherwise.
@@ -175,6 +180,12 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 PendingOperationKindFFI::AddressCreditWithdrawal,
                 0,
                 [0; 32],
+                [0; 32],
+            ),
+            PendingOperationKind::ShieldFromIdentity { identity_id } => (
+                PendingOperationKindFFI::ShieldFromIdentity,
+                0,
+                identity_id.to_buffer(),
                 [0; 32],
             ),
             // A registration paid by an asset lock has no value of its own here yet.
@@ -327,8 +338,12 @@ pub unsafe extern "C" fn platform_wallet_pending_operations_free(
 /// balance before sending again. A host says so to the user first and passes `acknowledge_possible_execution` only once the
 /// user accepted it; without it the call changes nothing.
 ///
-/// Taken only for an operation whose `can_abandon` is set. Every refusal
-/// changes nothing and returns `ErrorPendingOperationNotAbandoned`.
+/// Taken only for an operation whose `can_abandon` is set, and only once the
+/// wallet wrote what giving up leaves in its state (the activity row of a
+/// shield then reads as unknown). Every refusal leaves the operation as it
+/// was and returns `ErrorPendingOperationNotAbandoned`. The call waits a
+/// second at most for a busy wallet; a write to the host's storage or to the
+/// store of the operations, once started, is not cut off.
 ///
 /// # Safety
 /// - `wallet_id`, when not null, must point to 32 readable bytes.
@@ -350,14 +365,21 @@ pub unsafe extern "C" fn platform_wallet_manager_abandon_pending_operation(
             check_ptr!(operation_id);
             let wallet_id: [u8; 32] = unsafe { ptr::read_unaligned(wallet_id.cast()) };
             let operation_id: [u8; 16] = unsafe { ptr::read_unaligned(operation_id.cast()) };
-            let abandoned = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE.with_item(
-                manager_handle,
-                |manager| manager.abandon_pending_operation(
-                    &wallet_id,
-                    operation_id,
-                    acknowledge_possible_execution
-                )
-            ));
+            // Polled on the big-stack thread: a host calls this on any thread
+            // it has, and the future borrows the manager.
+            let spawned = run_on_big_stack_thread(|| {
+                PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
+                    runtime().block_on(manager.abandon_pending_operation(
+                        &wallet_id,
+                        operation_id,
+                        acknowledge_possible_execution,
+                    ))
+                })
+            });
+            let abandoned = match spawned {
+                Ok(abandoned) => unwrap_option_or_return!(abandoned),
+                Err(error) => return big_stack_spawn_failed("giving up on an operation", error),
+            };
             unwrap_result_or_return!(abandoned);
             PlatformWalletFFIResult::ok()
         },
@@ -597,6 +619,20 @@ mod tests {
         assert_eq!(row.kind_tag, 3);
         assert_eq!(row.identity_id, [0; 32]);
         assert!(row.can_abandon);
+    }
+
+    #[test]
+    fn should_carry_the_identity_of_a_shield() {
+        let shield = PendingOperationKind::ShieldFromIdentity {
+            identity_id: Identifier::from([8; 32]),
+        };
+
+        let row = PendingOperationFFI::from(&info(shield, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::ShieldFromIdentity);
+        assert_eq!(row.kind as u32, 23);
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [8; 32]);
     }
 
     #[test]

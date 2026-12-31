@@ -44,6 +44,21 @@ pub enum ShieldedActivityStatus {
     Unknown,
 }
 
+impl ShieldedActivityStatus {
+    /// Whether a row of this status may be given `next`. A row only moves forward, to a status
+    /// that tells more: pending, given up on without proof, proved not executed, executed. So an
+    /// answer that comes late, or once more after a restart, takes nothing back.
+    pub(in crate::wallet::shielded) fn may_become(self, next: Self) -> bool {
+        let tells = |status| match status {
+            Self::Pending => 0,
+            Self::Unknown => 1,
+            Self::Failed => 2,
+            Self::Confirmed => 3,
+        };
+        tells(self) <= tells(next)
+    }
+}
+
 /// The classified kind of a shielded operation.
 ///
 /// Designed to be **upgradeable in place**: a rescan or a later correlation pass may refine

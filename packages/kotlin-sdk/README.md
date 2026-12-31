@@ -231,15 +231,48 @@ from protocol version 16, the state before the block.
   the withdrawal, the top-up and the tip, `shieldedShield`,
   `shieldedShieldToRecipient`, `shieldedShieldFromIdentityToRecipient` and the
   shield from P2PQKH addresses without a fee limit have no twin yet.
+- The writes of a token's shielded pool: `shieldedTokenPurchaseFromPool`,
+  `shieldedTokenTransfer` and `shieldedTokenUnshield` (paid from the credit
+  pool), and `shieldedTokenTransferFromIdentity`,
+  `shieldedTokenUnshieldFromIdentity`, `shieldedTokenBurnFromPoolFromIdentity`,
+  `shieldedTokenPurchaseToPoolFromIdentity` and
+  `shieldedTokenMintToPoolFromIdentity` (signed and paid by an identity) return
+  the `WalletWriteEvidenceResult` alone; `shieldedTokenShieldFromIdentityWithWaitResult`
+  returns `WalletWriteResult` with the identity's token balance.
+- The shielded writes that hold an asset lock: `shieldedFundFromAssetLock`,
+  `shieldedResumeFundFromAssetLock` and `seedShieldedPoolNotes` return the
+  `WalletWriteEvidenceResult` alone. `shieldedFundFromWalletDrainWithWaitResult`
+  returns a `WalletDrainWithEvidence`: the outcome exactly as the plain call
+  returns it, and the evidence only when that outcome has no error (null
+  otherwise). The drain does not throw, it reports a failure in its outcome, and
+  the wallet writes evidence only for a drain that succeeded, so it is the one
+  twin that returns no `WalletWriteResult`. `shieldedFundFromCoinJoinDrain` has
+  no twin yet.
+- The DashPay writes that publish a document or claim an invitation:
+  `sendContactRequest`, `sendContactRequestFromQr`, `acceptContactRequest`,
+  `acceptIncomingRequest`, `setContactInfo` and `createOrUpdateProfile` on
+  `wallet.dashpay`, and `claimInvitation` on `manager.identityRegistration`,
+  return `WalletWriteResult` with what the plain call returns: the request, the
+  contact (null from `acceptIncomingRequestWithWaitResult` where the plain call
+  gives null), the contact info outcome, the profile or the new identity's id.
+  The reason a request or a reply carries no shielded address comes back as the
+  plain call gives it. The private contact requests and their accepts, the key
+  exchanges, the private documents and the accept that replies in kind have no
+  twin yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
 evidence with no steps is evidence too: this call holds no result of a wait (an
-erase that submitted nothing). It never means that nothing was sent, and the
-write's value, not its evidence, decides whether to try again.
+erase that submitted nothing). It never means by itself that nothing was sent,
+and the write's value, not its evidence, decides whether to try again. Some
+values say that this call sent nothing: a seed of the shielded pool that found
+the pool at its target and a contact info write whose outcome is
+`DEFERRED_UNTIL_TWO_CONTACTS` or `SKIPPED_WATCH_ONLY` (the edit is stored and
+not published), whose evidence has no steps, and a contact request whose outcome
+is `ALREADY_SENT`, whose evidence is described below.
 
-Look a step up by its name (`WalletWriteEvidence.waitEvidenceFor`), never by its
-position. A DPNS registration is made of up to three steps: `dpns_expiring_preorder_delete`,
+Look a step up by its name (`WalletWriteEvidence.waitEvidenceFor`, which returns
+the first step of that name), never by its position. A DPNS registration is made of up to three steps: `dpns_expiring_preorder_delete`,
 only when a pending preorder about to expire was deleted first, then
 `dpns_preorder` and `dpns_domain`. Its preorder step is absent with
 `EarlierResultAdopted` when a preorder an earlier registration left was revealed
@@ -262,6 +295,65 @@ notes for the same keys makes the same identity. Whether that case gets a
 weaker reason of its own is open
 ([#8218](https://github.com/dashpay/platform/issues/8218)); a reason this
 version does not know reads as `AbsentWait.Other`.
+
+A write of a token's shielded pool is one step, named for its transition:
+`token_purchase_from_shielded_pool`, `token_shielded_transfer_with_shielded_fee`
+and `token_unshield_with_shielded_fee` (paid from the credit pool), or
+`token_shield`, `token_direct_purchase_to_pool`, `token_mint_to_pool`,
+`token_shielded_transfer`, `token_unshield` and `token_burn_from_pool` (paid by
+an identity). Its step carries the wait as it came. The proof in that wait shows
+the state the transition affects, which alone does not prove that this
+transition executed; a verified receipt of its success, when the node sent one,
+does (`WaitEvidence.executionProved` says which). The wallet keeps the write
+pending until a shielded sync confirms it either way. So a returned result of
+these writes means the write was submitted and its wait came back, not that it
+executed.
+
+A funding of the shielded pool from an asset lock, its resume and a wallet drain
+are one `shield_from_asset_lock` step. A seed of the pool sends one transition
+per batch, so its evidence has one `shield_from_asset_lock` step per batch, in
+the order the batches were sent: read the whole list, since `waitEvidenceFor`
+finds the first batch only. A seed that found the pool at its target sends
+nothing and its evidence has no steps; a seed that fails throws its error and
+hands out no evidence, also when earlier batches succeeded. A drain, or a
+resume of a drain's lock, can complete with no wait of this call:
+`EarlierResultAdopted` when, before anything was priced, proved or sent,
+Platform proved the drain's lock consumed by an earlier attempt (this call sent
+nothing), and `ProvedByLaterRead` when this call submitted the transition, a
+node refused it as spending a lock that is already consumed, and a proved read
+made afterwards showed the lock consumed. That read proves the lock is consumed;
+it does not say which submission consumed it, this call's or an earlier
+attempt's. It is under the same open question
+([#8218](https://github.com/dashpay/platform/issues/8218)).
+
+A DashPay contact request, sent by id or from a contact code, is one
+`dashpay_contact_request` step, and so is the reply an accept sends. A request
+this call sent (`ContactRequestOutcome.SENT`) holds its wait. With
+`ALREADY_SENT` this call sent nothing: the step is absent with
+`EarlierResultAdopted` where a proved read of this call returned the very
+request handed back (the same sender, recipient, account reference and kind),
+and the evidence has no steps where the wallet only tracked that request as sent
+already. A send that read one request and is handed a newer one the wallet
+tracked meanwhile returns the newer one with no step. An accept reads the same
+way: a reply it sent holds its wait, a reply a proved read of this call found is
+`EarlierResultAdopted`, and an accept whose reply the wallet tracked already has
+no steps. Those empty steps say that this call holds no result of a wait, never
+that nothing was sent, and not that any call waited for the request. A contact
+info write that publishes is one `dashpay_contact_info_create` step (the contact
+had no document yet) or `dashpay_contact_info_replace` step. A profile write is
+one `dashpay_profile_create` or `dashpay_profile_replace` step, and its steps are
+never empty.
+
+An invitation claim is one `identity_create` step. It holds the wait where a
+submission of this call created the identity. Where the wallet adopted a claim
+that had landed already (Platform refused this one because the voucher is spent,
+and a proved read found, at the invitation's id, an identity with exactly the
+keys submitted), the step is absent: `EarlierResultAdopted` where this call's one
+submission was refused outright, `ProvedByLaterRead` where the refusal came after
+a submission of this call whose result is not known. Either read shows that such
+an identity exists, not which transition created it, so in the second case it
+may still be an earlier call's. That case is under the same open question
+([#8218](https://github.com/dashpay/platform/issues/8218)).
 
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
@@ -291,7 +383,25 @@ A panic in the native call is such an error too, classed as possibly sent
 pool keeps its notes reserved until a shielded sync resolves it. A shield spends
 no notes: a shield from addresses stays pending until the shielded scan sees
 its note, and a shield from an identity leaves its debit to reconcile, which a
-sync may not do (`shieldedIdentityDebitRecoveryRecords`).
+sync may not do (`shieldedIdentityDebitRecoveryRecords`). The token pool writes
+paid from the credit pool keep their credit notes reserved, and the transfer
+and the unshield their token notes too; the transfer, the unshield and the burn
+an identity pays for keep their token notes reserved; the shield, the purchase
+and the mint into a token's pool spend no notes, and while one is unsettled a
+later deposit of that token from that identity is refused with
+`ShieldedIdentityDebitPending` and never sent. A write that holds an asset lock
+reports a panic as `TransactionBroadcastUnconfirmed` (`MAYBE_SENT`, not
+retryable, no lock named): reconcile the lock before sending a replacement, and
+under `LOCK_HELD` finish the named lock with `shieldedResumeFundFromAssetLock`,
+never by funding again. A wallet drain throws none of these: its outcome
+carries the error, and its status and recovery are read by its operation id.
+The DashPay sends, the accept, the contact info write and the invitation claim
+report a panic as `TransactionBroadcastUnconfirmed` (`MAYBE_SENT`, not
+retryable): sync the contact requests, read the contact's details again, or read
+the invitation's claim status (the identity it names is there once a claim went
+through) before writing again. The profile write reports one as
+`WalletOperation` (`MAYBE_SENT`, not retryable): sync profiles before writing it
+again.
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and

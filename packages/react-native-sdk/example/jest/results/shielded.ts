@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   shieldedAssetLocks: [
     {
@@ -57,4 +59,27 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     error: null,
   },
   shieldedIdentityCreateFromPool: 'cd'.repeat(32),
+  shieldedUnshieldWithWaitResult: written('unshield'),
+  shieldedWithdrawWithWaitResult: written('shielded_withdrawal'),
+  shieldedIdentityTopUpFromPoolWithWaitResult: written('identity_top_up_from_shielded_pool'),
+  shieldedIdentityCreateFromPoolWithWaitResult: {
+    value: 'cd'.repeat(32),
+    evidence: written('identity_create_from_shielded_pool'),
+  },
+  shieldedFundFromAssetLockWithWaitResult: written('shield_from_asset_lock'),
+  shieldedResumeFundFromAssetLockWithWaitResult: written('shield_from_asset_lock'),
+  seedShieldedPoolNotesWithWaitResult: written('shield_from_asset_lock'),
+  shieldedFundFromWalletDrainWithWaitResult: {
+    outcome: { state: 'completed', outpoint: { txid: 'ee'.repeat(32), vout: 0 }, error: null },
+    evidence: written('shield_from_asset_lock'),
+  },
+  shieldedTokenTransferWithWaitResult: written('token_shielded_transfer_with_shielded_fee'),
+  shieldedTokenUnshieldWithWaitResult: written('token_unshield_with_shielded_fee'),
+  shieldedTokenPurchaseFromPoolWithWaitResult: written('token_purchase_from_shielded_pool'),
+  shieldedTokenTransferFromIdentityWithWaitResult: written('token_shielded_transfer'),
+  shieldedTokenUnshieldFromIdentityWithWaitResult: written('token_unshield'),
+  shieldedTokenBurnFromPoolFromIdentityWithWaitResult: written('token_burn_from_pool'),
+  shieldedTokenShieldFromIdentityWithWaitResult: { value: '90', evidence: written('token_shield') },
+  shieldedTokenPurchaseToPoolFromIdentityWithWaitResult: written('token_direct_purchase_to_pool'),
+  shieldedTokenMintToPoolFromIdentityWithWaitResult: written('token_mint_to_pool'),
 };

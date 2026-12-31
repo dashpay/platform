@@ -2,13 +2,27 @@
  * Forwarding cases of `shielded.ts` (native module `DashSdkShielded`), run
  * by `tests/forwarding.test.ts`.
  */
-import { ADDR, C, forward, I, M, W } from '../helpers/forwarding';
+import { ADDR, C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
 const OPERATION = '6f1c2b0e-8d3a-4b5c-9e7f-0a1b2c3d4e5f';
 const TXID = 'ee'.repeat(32);
 const ACTIVITY = 'ab'.repeat(32);
 const TOKEN = 'cd'.repeat(32);
+
+/** One batch of a seed pool run: a waited `shield_from_asset_lock` step. */
+const [seedBatch] = (written('shield_from_asset_lock') as Extract<WalletWriteEvidenceResult, { kind: 'available' }>)
+  .steps;
+
+/** A seed pool run of two batches: two steps of one name, in the order they were sent. */
+const seeded: WalletWriteEvidenceResult = { kind: 'available', steps: [seedBatch, { ...seedBatch }] };
+
+/** A resume of a drain's lock refused as consumed, whose lock a proved read then showed consumed. */
+const lockProvedLater: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+};
 
 const outcome = {
   state: 'pending',
@@ -120,6 +134,54 @@ export const cases: ForwardCase[] = [
     };
     return forward('shieldedIdentityCreateFromPool', [M, args], 'shieldedIdentityCreateFromPool', [M, args], I);
   })(),
+  (() => {
+    const args = { walletId: W, account: 0, toPlatformAddress: 'tdash1qq', amount: '100000' };
+    return forward('shieldedUnshieldWithWaitResult', [M, args], 'shieldedUnshieldWithWaitResult', [M, args], written('unshield'));
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, toCoreAddress: 'yXy', amount: '100000', coreFeePerByte: 1 };
+    return forward(
+      'shieldedWithdrawWithWaitResult',
+      [M, args],
+      'shieldedWithdrawWithWaitResult',
+      [M, args],
+      written('shielded_withdrawal'),
+    );
+  })(),
+  (() => {
+    const args = { walletId: W, account: 1, identityId: I, amount: '100000' };
+    return forward(
+      'shieldedIdentityTopUpFromPoolWithWaitResult',
+      [M, args],
+      'shieldedIdentityTopUpFromPoolWithWaitResult',
+      [M, args],
+      written('identity_top_up_from_shielded_pool'),
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      account: 0,
+      identityIndex: 2,
+      keys: [key],
+      denomination: '10000000000',
+      fallbackAddress: '00'.concat('12'.repeat(20)),
+    };
+    // A create whose wait returned nothing, and whose identity proved reads found later.
+    const proved: WalletWriteEvidenceResult = {
+      kind: 'available',
+      steps: [
+        { step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } },
+      ],
+    };
+    return forward(
+      'shieldedIdentityCreateFromPoolWithWaitResult',
+      [M, args],
+      'shieldedIdentityCreateFromPoolWithWaitResult',
+      [M, args],
+      { value: I, evidence: proved },
+    );
+  })(),
 
   // Identity debit recovery
   forward('shieldedIdentityDebitRecoveryRecords', [M, W], 'shieldedIdentityDebitRecoveryRecords', [M, W], [record]),
@@ -134,6 +196,16 @@ export const cases: ForwardCase[] = [
     return forward('shieldedFundFromAssetLock', [M, args], 'shieldedFundFromAssetLock', [M, args], undefined);
   })(),
   (() => {
+    const args = { walletId: W, fundingAccount: 0, amountDuffs: '100000', recipient: ADDR, operationId: 'fund-1' };
+    return forward(
+      'shieldedFundFromAssetLockWithWaitResult',
+      [M, args],
+      'shieldedFundFromAssetLockWithWaitResult',
+      [M, args],
+      written('shield_from_asset_lock'),
+    );
+  })(),
+  (() => {
     const args = { walletId: W, txid: TXID, vout: 0, recipient: ADDR };
     return forward(
       'shieldedResumeFundFromAssetLock',
@@ -143,10 +215,42 @@ export const cases: ForwardCase[] = [
       undefined,
     );
   })(),
+  (() => {
+    const args = { walletId: W, txid: TXID, vout: 0, recipient: ADDR };
+    return forward(
+      'shieldedResumeFundFromAssetLockWithWaitResult',
+      [M, args],
+      'shieldedResumeFundFromAssetLockWithWaitResult',
+      [M, args],
+      lockProvedLater,
+    );
+  })(),
   forward('shieldedAssetLocks', [M, W], 'shieldedAssetLocks', [M, W], [lock]),
   (() => {
     const args = { walletId: W, account: 0, targetTotalNotes: '250', fundingAccount: 0, operationId: 'seed-1' };
     return forward('seedShieldedPoolNotes', [M, args], 'seedShieldedPoolNotes', [M, args], undefined);
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, targetTotalNotes: '250', fundingAccount: 0, operationId: 'seed-1' };
+    return forward(
+      'seedShieldedPoolNotesWithWaitResult',
+      [M, args],
+      'seedShieldedPoolNotesWithWaitResult',
+      [M, args],
+      seeded,
+    );
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, targetTotalNotes: '0', fundingAccount: 0 };
+    // A run that found the pool at its target sent nothing: the one write where no steps mean that.
+    return forward(
+      'seedShieldedPoolNotesWithWaitResult',
+      [M, args],
+      'seedShieldedPoolNotesWithWaitResult',
+      [M, args],
+      { kind: 'available', steps: [] },
+      'at its target',
+    );
   })(),
 
   // Wallet drains
@@ -161,6 +265,38 @@ export const cases: ForwardCase[] = [
       minimumRecipientCredits: '244774000',
     };
     return forward('shieldedFundFromWalletDrain', [M, args], 'shieldedFundFromWalletDrain', [M, args], outcome);
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      operationId: OPERATION,
+      fundingAccount: 0,
+      recipient: ADDR,
+      minimumLockDuffs: '249774',
+      minimumRecipientCredits: '244774000',
+    };
+    return forward(
+      'shieldedFundFromWalletDrainWithWaitResult',
+      [M, args],
+      'shieldedFundFromWalletDrainWithWaitResult',
+      [M, args],
+      { outcome, evidence: null },
+      'a failed drain',
+    );
+  })(),
+  (() => {
+    const args = { walletId: W, operationId: OPERATION, fundingAccount: 0, recipient: ADDR };
+    return forward(
+      'shieldedFundFromWalletDrainWithWaitResult',
+      [M, args],
+      'shieldedFundFromWalletDrainWithWaitResult',
+      [M, args],
+      {
+        outcome: { state: 'completed', outpoint: { txid: TXID, vout: 0 }, error: null },
+        evidence: written('shield_from_asset_lock'),
+      },
+      'a completed drain',
+    );
   })(),
   forward(
     'shieldedWalletDrainStatus',
@@ -228,8 +364,28 @@ export const cases: ForwardCase[] = [
     return forward('shieldedTokenTransfer', [M, args], 'shieldedTokenTransfer', [M, args], undefined);
   })(),
   (() => {
+    const args = { walletId: W, account: 0, contractId: C, tokenPosition: 0, recipient: ADDR, amount: '10' };
+    return forward(
+      'shieldedTokenTransferWithWaitResult',
+      [M, args],
+      'shieldedTokenTransferWithWaitResult',
+      [M, args],
+      written('token_shielded_transfer_with_shielded_fee'),
+    );
+  })(),
+  (() => {
     const args = { walletId: W, account: 0, contractId: C, tokenPosition: 0, recipientIdentityId: I, amount: '10' };
     return forward('shieldedTokenUnshield', [M, args], 'shieldedTokenUnshield', [M, args], undefined);
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, contractId: C, tokenPosition: 0, recipientIdentityId: I, amount: '10' };
+    return forward(
+      'shieldedTokenUnshieldWithWaitResult',
+      [M, args],
+      'shieldedTokenUnshieldWithWaitResult',
+      [M, args],
+      written('token_unshield_with_shielded_fee'),
+    );
   })(),
   forward(
     'shieldedTokenPurchaseAvailability',
@@ -248,6 +404,23 @@ export const cases: ForwardCase[] = [
       totalAgreedPrice: '500000',
     };
     return forward('shieldedTokenPurchaseFromPool', [M, args], 'shieldedTokenPurchaseFromPool', [M, args], undefined);
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      account: 0,
+      contractId: C,
+      tokenPosition: 0,
+      tokenCount: '5',
+      totalAgreedPrice: '500000',
+    };
+    return forward(
+      'shieldedTokenPurchaseFromPoolWithWaitResult',
+      [M, args],
+      'shieldedTokenPurchaseFromPoolWithWaitResult',
+      [M, args],
+      written('token_purchase_from_shielded_pool'),
+    );
   })(),
   (() => {
     const args = {
@@ -274,6 +447,24 @@ export const cases: ForwardCase[] = [
       identityId: I,
       contractId: C,
       tokenPosition: 0,
+      recipient: ADDR,
+      amount: '10',
+    };
+    return forward(
+      'shieldedTokenTransferFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenTransferFromIdentityWithWaitResult',
+      [M, args],
+      written('token_shielded_transfer'),
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      account: 0,
+      identityId: I,
+      contractId: C,
+      tokenPosition: 0,
       recipientIdentityId: I,
       amount: '10',
     };
@@ -283,6 +474,24 @@ export const cases: ForwardCase[] = [
       'shieldedTokenUnshieldFromIdentity',
       [M, args],
       undefined,
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      account: 0,
+      identityId: I,
+      contractId: C,
+      tokenPosition: 0,
+      recipientIdentityId: I,
+      amount: '10',
+    };
+    return forward(
+      'shieldedTokenUnshieldFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenUnshieldFromIdentityWithWaitResult',
+      [M, args],
+      written('token_unshield'),
     );
   })(),
   (() => {
@@ -296,8 +505,28 @@ export const cases: ForwardCase[] = [
     );
   })(),
   (() => {
+    const args = { walletId: W, account: 0, identityId: I, contractId: C, tokenPosition: 0, amount: '10' };
+    return forward(
+      'shieldedTokenBurnFromPoolFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenBurnFromPoolFromIdentityWithWaitResult',
+      [M, args],
+      written('token_burn_from_pool'),
+    );
+  })(),
+  (() => {
     const args = { walletId: W, shieldedAccount: 0, identityId: I, contractId: C, tokenPosition: 0, amount: '10' };
     return forward('shieldedTokenShieldFromIdentity', [M, args], 'shieldedTokenShieldFromIdentity', [M, args], '90');
+  })(),
+  (() => {
+    const args = { walletId: W, shieldedAccount: 0, identityId: I, contractId: C, tokenPosition: 0, amount: '10' };
+    return forward(
+      'shieldedTokenShieldFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenShieldFromIdentityWithWaitResult',
+      [M, args],
+      { value: '90', evidence: written('token_shield') },
+    );
   })(),
   (() => {
     const args = {
@@ -324,6 +553,24 @@ export const cases: ForwardCase[] = [
       identityId: I,
       contractId: C,
       tokenPosition: 0,
+      tokenCount: '5',
+      totalAgreedPrice: '500000',
+    };
+    return forward(
+      'shieldedTokenPurchaseToPoolFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenPurchaseToPoolFromIdentityWithWaitResult',
+      [M, args],
+      written('token_direct_purchase_to_pool'),
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      shieldedAccount: 0,
+      identityId: I,
+      contractId: C,
+      tokenPosition: 0,
       amount: '10',
       publicNote: 'airdrop',
     };
@@ -333,6 +580,24 @@ export const cases: ForwardCase[] = [
       'shieldedTokenMintToPoolFromIdentity',
       [M, args],
       undefined,
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      shieldedAccount: 0,
+      identityId: I,
+      contractId: C,
+      tokenPosition: 0,
+      amount: '10',
+      publicNote: 'airdrop',
+    };
+    return forward(
+      'shieldedTokenMintToPoolFromIdentityWithWaitResult',
+      [M, args],
+      'shieldedTokenMintToPoolFromIdentityWithWaitResult',
+      [M, args],
+      written('token_mint_to_pool'),
     );
   })(),
 ];

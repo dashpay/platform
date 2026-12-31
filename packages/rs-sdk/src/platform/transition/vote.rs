@@ -1,5 +1,6 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition, TypedWaitResult};
+use super::broadcast::{wait_after_broadcast, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
+use super::sign_and_send::boxed;
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
@@ -12,6 +13,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::StateTransition;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
 use dpp::voting::votes::Vote;
@@ -73,30 +75,18 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(), Error> {
-        let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
-
-        let new_masternode_voting_nonce = sdk
-            .get_identity_nonce(voting_identity_id, true, settings)
-            .await?;
-
-        let settings = settings.unwrap_or_default();
-
-        let masternode_vote_transition = MasternodeVoteTransition::try_from_vote_with_signer(
-            self.clone(),
-            signer,
-            voter_pro_tx_hash,
-            voting_public_key,
-            new_masternode_voting_nonce,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
-        masternode_vote_transition
-            .broadcast(sdk, Some(settings))
-            .await?;
-
-        Ok(())
+        sdk.sign_and_broadcast(settings, || {
+            sign_vote(
+                self,
+                voter_pro_tx_hash,
+                voting_public_key,
+                sdk,
+                signer,
+                settings,
+            )
+        })
+        .await
+        .map(|_| ())
     }
 
     async fn put_to_platform_and_wait_for_response(
@@ -154,12 +144,6 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Vote>, Error> {
-        let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
-
-        let new_masternode_voting_nonce = sdk
-            .get_identity_nonce(voting_identity_id, true, settings)
-            .await?;
-
         let settings = settings.unwrap_or_default();
 
         // Only a resource vote is read back by its poll below; a vote on an emergency switch
@@ -169,72 +153,129 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
             Vote::YesNoVote(_) | Vote::EmergencySwitchVote(_) => None,
         };
 
-        let masternode_vote_transition = MasternodeVoteTransition::try_from_vote_with_signer(
-            self.clone(),
-            signer,
-            voter_pro_tx_hash,
-            voting_public_key,
-            new_masternode_voting_nonce,
-            sdk.version(),
-            None,
+        let submit = |transition: Box<StateTransition>| async move {
+            let waited = boxed(|| {
+                submit_vote(
+                    self,
+                    voter_pro_tx_hash,
+                    resource_vote_poll_id,
+                    &transition,
+                    sdk,
+                    settings,
+                )
+            })
+            .await;
+            (transition, waited)
+        };
+        sdk.sign_and_send(
+            Some(settings),
+            || {
+                sign_vote(
+                    self,
+                    voter_pro_tx_hash,
+                    voting_public_key,
+                    sdk,
+                    signer,
+                    Some(settings),
+                )
+            },
+            submit,
         )
-        .await?;
-        ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&masternode_vote_transition, sdk, Some(settings)).await?;
-        let duplicate = broadcast
-            .as_ref()
-            .err()
-            .is_some_and(Error::is_already_exists);
-        wait_after_broadcast(broadcast, async move {
-            if duplicate {
-                if let (Vote::ResourceVote(resource_vote), Some(vote_poll_id)) =
-                    (self, resource_vote_poll_id)
-                {
-                    // Read as `Vote::fetch` reads it, keeping the metadata for the result
-                    let (vote, metadata) = Vote::fetch_with_metadata(
-                        sdk,
-                        VoteQuery::new(voter_pro_tx_hash, vote_poll_id),
-                        Some(RequestSettings::default()),
-                    )
-                    .await?;
-                    let vote = vote.ok_or(Error::Generic(
-                        "vote was proved to not exist but was said to exist".to_string(),
-                    ))?;
-                    // "Already exists" is only the broadcasting node's word, and a node can
-                    // give it for a changed vote that is not recorded. The proof shows the
-                    // vote the voter holds on this poll, so it confirms the submission only
-                    // when it is the submitted vote: the same equality the regular
-                    // confirmation checks.
-                    if &vote == self {
-                        // Read from its poll, not waited for: the read's proof shows the vote
-                        // the voter holds at its block, a snapshot, and there is no receipt
-                        // or state before a block
-                        return Ok(TypedWaitResult::from_read(vote, metadata));
-                    }
-                    let proved_choice = match &vote {
-                        Vote::ResourceVote(proved) => proved.resource_vote_choice().to_string(),
-                        Vote::YesNoVote(proved) => proved.vote_choice().to_string(),
-                        Vote::EmergencySwitchVote(proved) => {
-                            format!("flipped: {}", proved.flipped())
-                        }
-                    };
-                    return Err(Error::InvalidProvedResponse(format!(
-                        "vote was said to exist, but the vote proved on its poll is \
-                         {proved_choice}, not the submitted {}: the submitted vote is not \
-                         recorded",
-                        resource_vote.resource_vote_choice()
-                    )));
-                }
-            }
-            // VoteQuery only reads resource votes; yes/no votes and votes on emergency
-            // switches retain their own proof wait.
-            submission
-                .wait_for_execution_with_wait_result(sdk, Some(settings))
-                .await
-        })
         .await
     }
+}
+
+/// Sign `vote` with the next nonce of its voter identity.
+async fn sign_vote<S: Signer<IdentityPublicKey>>(
+    vote: &Vote,
+    voter_pro_tx_hash: Identifier,
+    voting_public_key: &IdentityPublicKey,
+    sdk: &Sdk,
+    signer: &S,
+    settings: Option<PutSettings>,
+) -> Result<StateTransition, Error> {
+    let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
+    let new_masternode_voting_nonce = sdk
+        .get_identity_nonce(voting_identity_id, true, settings)
+        .await?;
+    let masternode_vote_transition = MasternodeVoteTransition::try_from_vote_with_signer(
+        vote.clone(),
+        signer,
+        voter_pro_tx_hash,
+        voting_public_key,
+        new_masternode_voting_nonce,
+        sdk.version(),
+        None,
+    )
+    .await?;
+    ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
+    Ok(masternode_vote_transition)
+}
+
+/// Send the signed `transition` of `vote` and wait for its result, or read the vote back from
+/// `resource_vote_poll_id` when the broadcast says it is already known.
+async fn submit_vote(
+    vote_sent: &Vote,
+    voter_pro_tx_hash: Identifier,
+    resource_vote_poll_id: Option<Identifier>,
+    transition: &StateTransition,
+    sdk: &Sdk,
+    settings: PutSettings,
+) -> Result<TypedWaitResult<Vote>, Error> {
+    let (submission, broadcast) =
+        TransitionSubmission::submit(transition, sdk, Some(settings)).await?;
+    let duplicate = broadcast
+        .as_ref()
+        .err()
+        .is_some_and(Error::is_already_exists);
+    wait_after_broadcast(broadcast, async move {
+        if duplicate {
+            if let (Vote::ResourceVote(resource_vote), Some(vote_poll_id)) =
+                (vote_sent, resource_vote_poll_id)
+            {
+                // Read as `Vote::fetch` reads it, keeping the metadata for the result
+                let (vote, metadata) = Vote::fetch_with_metadata(
+                    sdk,
+                    VoteQuery::new(voter_pro_tx_hash, vote_poll_id),
+                    Some(RequestSettings::default()),
+                )
+                .await?;
+                let vote = vote.ok_or(Error::Generic(
+                    "vote was proved to not exist but was said to exist".to_string(),
+                ))?;
+                // "Already exists" is only the broadcasting node's word, and a node can
+                // give it for a changed vote that is not recorded. The proof shows the
+                // vote the voter holds on this poll, so it confirms the submission only
+                // when it is the submitted vote: the same equality the regular
+                // confirmation checks.
+                if &vote == vote_sent {
+                    // Read from its poll, not waited for: the read's proof shows the vote
+                    // the voter holds at its block, a snapshot, and there is no receipt
+                    // or state before a block
+                    return Ok(TypedWaitResult::from_read(vote, metadata));
+                }
+                let proved_choice = match &vote {
+                    Vote::ResourceVote(proved) => proved.resource_vote_choice().to_string(),
+                    Vote::YesNoVote(proved) => proved.vote_choice().to_string(),
+                    Vote::EmergencySwitchVote(proved) => {
+                        format!("flipped: {}", proved.flipped())
+                    }
+                };
+                return Err(Error::InvalidProvedResponse(format!(
+                    "vote was said to exist, but the vote proved on its poll is \
+                     {proved_choice}, not the submitted {}: the submitted vote is not \
+                     recorded",
+                    resource_vote.resource_vote_choice()
+                )));
+            }
+        }
+        // VoteQuery only reads resource votes; yes/no votes and votes on emergency
+        // switches retain their own proof wait.
+        submission
+            .wait_for_execution_with_wait_result(sdk, Some(settings))
+            .await
+    })
+    .await
 }
 
 /// The voter identity id for `(voter_pro_tx_hash, voting key)`.

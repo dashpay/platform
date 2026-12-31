@@ -13,12 +13,12 @@
 //!
 //! ## The execution's two results
 //!
-//! `platform_wallet_manager_shielded_fund_from_wallet_drain_v2` returns an error
-//! AND writes an outcome, and the two are complementary: an error does not
-//! erase the asset lock's outpoint or allow a second drain. A thrown
-//! exception could carry only one of them, so the execution and the status
-//! read return both in one packed array (see [`pack_outcome`]) and throw only
-//! for an argument that could not be read.
+//! `platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result`
+//! returns an error AND writes an outcome, and the two are complementary: an
+//! error does not erase the asset lock's outpoint or allow a second drain. A
+//! thrown exception could carry only one of them, so the execution and the
+//! status read return both in one packed array (see [`pack_outcome`]) and
+//! throw only for an argument that could not be read.
 //!
 //! The whole module compiles only under the `shielded` cargo feature.
 
@@ -29,7 +29,8 @@ use crate::support::{
     guard, held_asset_lock_of, net_from_ord, paid_byte_array, take_pwffi_error,
     throw_sdk_exception, PWFFI_CODE_OFFSET,
 };
-use jni::objects::{JByteArray, JClass};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jlongArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::{
@@ -37,7 +38,7 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_wallet_drain::{
-    platform_wallet_manager_shielded_fund_from_wallet_drain_v2,
+    platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result,
     platform_wallet_manager_shielded_wallet_drain_preview,
     platform_wallet_manager_shielded_wallet_drain_status,
     platform_wallet_wallet_drain_attempt_finished, platform_wallet_wallet_drain_lock_listing,
@@ -245,7 +246,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Drain the permitted transparent accounts at `accountIndex` into one
 /// Orchard recipient under `operationId` (16 bytes, persisted by the caller
 /// before this call): bridges
-/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2`.
+/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result`.
 ///
 /// Returns the outcome and the error beside it in one packed array (see
 /// [`pack_outcome`]); the two are complementary, so a failed drain is NOT
@@ -253,11 +254,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Rust wallet code runs. Blocks for the asset-lock proof wait and the
 /// Halo 2 proof.
 ///
-/// V5 takes both the minimum Core lock and the minimum recipient payout, and
-/// packs the outcome with the Platform refusal flag. A mismatched library
-/// fails at link time before any funds move.
+/// `waitResultOut` is null, or a `String?[1]` that receives the drain's
+/// evidence JSON when the drain succeeded. A failed drain has no evidence:
+/// the C call writes none, and the slot stays empty beside the outcome's
+/// error.
+///
+/// V6 takes the minimum Core lock, the minimum recipient payout and the
+/// evidence slot, and packs the outcome with the Platform refusal flag. A
+/// mismatched library fails at link time before any funds move.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV5(
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV6(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -268,8 +275,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
     minimum_lock_duffs: jlong,
     minimum_recipient_credits: jlong,
     core_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         if account_index < 0 {
             throw_sdk_exception(env, 1, "accountIndex must be non-negative");
             return ptr::null_mut();
@@ -292,8 +303,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
             return ptr::null_mut();
         };
         let mut outcome = WalletDrainOutcomeFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
+            platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 operation.as_ptr(),
@@ -303,12 +315,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
                 minimum_recipient_credits,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut outcome,
+                evidence.slot(wanted),
             )
         };
         let packed = pack_outcome(&outcome, &take_outcome_error(result));
         // The drain may already have funded its lock: an outcome the JVM
         // cannot hold is a handback failure, never a bare allocation error.
-        paid_byte_array(env, &packed)
+        let array = paid_byte_array(env, &packed);
+        // The C call writes the evidence only for a drain that succeeded, and nothing is put
+        // when the outcome could not be handed back (an exception is pending).
+        evidence.deliver(env, &wait_result_out);
+        array
     })
 }
 
@@ -316,7 +333,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
 /// `platform_wallet_manager_shielded_wallet_drain_status`. Never touches the
 /// network. Throws when the read fails, which is never evidence that nothing
 /// was sent; otherwise returns the outcome packed as
-/// [`Java_..._fundFromWalletDrainV5`] does, with no error. `V3` names that
+/// [`Java_..._fundFromWalletDrainV6`] does, with no error. `V3` names that
 /// outcome layout.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_statusV3(

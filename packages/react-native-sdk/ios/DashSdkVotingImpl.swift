@@ -1061,7 +1061,8 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
-            let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return DashSdkMarshal.hex(try await signer.storedMasternodeVotingAddress(identityId: input.voter.identityId))
         }
     }
@@ -1253,6 +1254,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     ) async throws -> T {
         let sdk = entry.sdk
         let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+        defer { withExtendedLifetime(signer) {} }
         return try await signer.withStoredMasternodeVotingKey(
             identityId: voter.identityId, proTxHash: voter.proTxHash, sdk: sdk
         ) { votingAddress in

@@ -45,8 +45,24 @@ use platform_wallet::KeyExchangeSendOutcome;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 #[cfg(feature = "shielded")]
 use crate::shielded_send::{
-    catch_spend_panic, map_spend_result, poke_sync_on_unconfirmed, resolve_wallet_and_coordinator,
+    map_spend_result, poke_sync_on_unconfirmed, resolve_wallet_and_coordinator, spend_panic,
 };
+#[cfg(feature = "shielded")]
+use crate::wait_result::{guarded_write, keep};
+#[cfg(feature = "shielded")]
+use platform_wallet::Written;
+#[cfg(feature = "shielded")]
+use rs_sdk_ffi::wait_result::WaitEvidence;
+#[cfg(feature = "shielded")]
+use std::os::raw::c_char;
+#[cfg(feature = "shielded")]
+use std::ptr;
+
+/// What a panic in [`platform_wallet_manager_send_key_exchange`], in either of its forms, and a
+/// refusal of its spend are reported under: the name the export had before its forms shared one
+/// guard.
+#[cfg(feature = "shielded")]
+pub(crate) const KEY_EXCHANGE_OPERATION: &str = "key exchange";
 
 /// Post-panic guidance for the key exchange exports that pay for nothing.
 const KEY_EXCHANGE_READ_PANIC_GUIDANCE: &str =
@@ -518,25 +534,75 @@ pub unsafe extern "C" fn platform_wallet_manager_send_key_exchange(
     recipient_identity_id: *const u8,
     out_sent: *mut KeyExchangeSentFFI,
 ) -> PlatformWalletFFIResult {
-    // A panic in the proving task must not reach this `extern "C"` frame; the
-    // notes may already be spent when it strikes, so the ambiguous
-    // spend-unconfirmed contract applies (see `catch_spend_panic`).
-    catch_spend_panic("key exchange", || unsafe {
-        send_key_exchange_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            secret_store,
-            account,
-            initiator_identity_id,
-            recipient_identity_id,
-            out_sent,
-        )
-    })
+    guarded_write(
+        KEY_EXCHANGE_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_key_exchange_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                secret_store,
+                account,
+                initiator_identity_id,
+                recipient_identity_id,
+                out_sent,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_send_key_exchange`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// A key exchange is one state transition, the private document create that appends it, paid
+/// from the shielded pool: the evidence is what the wait for that payment established, under
+/// `key_exchange`. A send that succeeds always paid and waited, so its steps are never empty.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_key_exchange_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+    account: u32,
+    initiator_identity_id: *const u8,
+    recipient_identity_id: *const u8,
+    out_sent: *mut KeyExchangeSentFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        KEY_EXCHANGE_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_key_exchange_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                secret_store,
+                account,
+                initiator_identity_id,
+                recipient_identity_id,
+                out_sent,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of [`platform_wallet_manager_send_key_exchange`], as an ordinary Rust
-/// function so a panic unwinds into [`catch_spend_panic`].
+/// function so a panic unwinds into the guard both forms share ([`guarded_write`]).
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -551,6 +617,7 @@ unsafe fn send_key_exchange_inner(
     initiator_identity_id: *const u8,
     recipient_identity_id: *const u8,
     out_sent: *mut KeyExchangeSentFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -607,13 +674,26 @@ unsafe fn send_key_exchange_inner(
         result
     });
     match result {
-        Ok(outcome) => {
-            unsafe { *out_sent = KeyExchangeSentFFI::from(&outcome) };
-            PlatformWalletFFIResult::ok()
-        }
+        Ok(sent) => unsafe { kept_key_exchange(evidence, sent, out_sent) },
         Err(error) => seed_mismatch_result(error)
-            .unwrap_or_else(|error| map_spend_result(Err(error), "key exchange")),
+            .unwrap_or_else(|error| map_spend_result(Err(error), KEY_EXCHANGE_OPERATION)),
     }
+}
+
+/// The success exit both forms of a key exchange send share: the evidence of the payment's wait
+/// is kept first, where it is wanted, and then what the send came to is written to `out_sent`.
+///
+/// # Safety
+/// `out_sent` must be valid and writable.
+#[cfg(feature = "shielded")]
+pub(crate) unsafe fn kept_key_exchange(
+    evidence: &mut WaitEvidence,
+    sent: Written<KeyExchangeSendOutcome>,
+    out_sent: *mut KeyExchangeSentFFI,
+) -> PlatformWalletFFIResult {
+    let outcome = keep(evidence, sent);
+    unsafe { *out_sent = KeyExchangeSentFFI::from(&outcome) };
+    PlatformWalletFFIResult::ok()
 }
 
 #[cfg(test)]

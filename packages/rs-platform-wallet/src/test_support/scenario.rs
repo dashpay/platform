@@ -104,9 +104,15 @@ impl<P: PlatformWalletPersistence + 'static> WalletScenario<P> {
         (manager, wallet)
     }
 
-    /// [`Self::build`], for a test that does not use the manager.
+    /// [`Self::build`], for a test that does not use the manager. The first pass of its resume loop
+    /// is over, and no other runs beside the test.
     pub(crate) async fn wallet(self) -> Arc<PlatformWallet> {
-        self.build().await.1
+        let (manager, wallet) = self.build().await;
+        manager
+            .pending_operations_resume()
+            .stop_loop_for_test()
+            .await;
+        wallet
     }
 }
 

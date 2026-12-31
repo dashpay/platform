@@ -2,6 +2,19 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
+import org.dashfoundation.dashsdk.batch.AbsentWait
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.EntryState
+import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
+import org.dashfoundation.dashsdk.batch.StateEntry
+import org.dashfoundation.dashsdk.batch.StateKey
+import org.dashfoundation.dashsdk.batch.StepEvidence
+import org.dashfoundation.dashsdk.batch.StepWait
+import org.dashfoundation.dashsdk.batch.WaitEvidence
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidence
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.WriteStep
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.ContractBounds
@@ -21,6 +34,7 @@ import org.dashfoundation.dashsdk.wallet.WalletDrainOutpoint
 import org.dashfoundation.dashsdk.wallet.WalletDrainPreview
 import org.dashfoundation.dashsdk.wallet.WalletDrainRecoveryAction
 import org.dashfoundation.dashsdk.wallet.WalletDrainStatusRead
+import org.dashfoundation.dashsdk.wallet.WalletDrainWithEvidence
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -301,6 +315,73 @@ class ShieldedMarshalTest {
 
         val done = ShieldedMarshal.drainOutcome(WalletDrainOutcome(WalletDrainOutcome.State.Completed, null))
         assertEquals(mapOf("state" to "completed", "outpoint" to null, "error" to null), done)
+    }
+
+    /**
+     * The drain's `...WithWaitResult` shape: the plain outcome unchanged beside its evidence,
+     * `null` for a drain whose outcome carries an error, and `unreadable` (never a failed drain)
+     * for evidence the module cannot convert.
+     */
+    @Test
+    fun shouldWriteTheDrainOutcomeBesideItsEvidence() {
+        val error = DashSdkError.PlatformWallet.WalletOperation("drain not finished")
+        val failed = WalletDrainOutcome(WalletDrainOutcome.State.Pending, WalletDrainOutpoint(ByteArray(32) { 1 }, 2), error)
+        assertEquals(
+            mapOf("outcome" to ShieldedMarshal.drainOutcome(failed), "evidence" to null),
+            ShieldedMarshal.drainWithEvidence(WalletDrainWithEvidence(failed, null)),
+        )
+
+        val done = WalletDrainOutcome(WalletDrainOutcome.State.Completed, WalletDrainOutpoint(ByteArray(32) { 3 }, 0))
+        val proved = WalletWriteEvidenceResult.Available(
+            WalletWriteEvidence(listOf(StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.ProvedByLaterRead)))),
+        )
+        assertEquals(
+            mapOf(
+                "outcome" to ShieldedMarshal.drainOutcome(done),
+                "evidence" to mapOf(
+                    "kind" to "available",
+                    "steps" to listOf(
+                        mapOf(
+                            "step" to "shield_from_asset_lock",
+                            "wait" to mapOf("kind" to "absent", "reason" to mapOf("type" to "provedByLaterRead")),
+                        ),
+                    ),
+                ),
+            ),
+            ShieldedMarshal.drainWithEvidence(WalletDrainWithEvidence(done, proved)),
+        )
+        assertEquals(
+            mapOf("kind" to "notWritten"),
+            ShieldedMarshal.drainWithEvidence(WalletDrainWithEvidence(done, WalletWriteEvidenceResult.NotWritten))["evidence"],
+        )
+
+        // A token id that is not base58 cannot convert: the evidence is unreadable, the outcome stands.
+        val broken = WalletWriteEvidenceResult.Available(
+            WalletWriteEvidence(
+                listOf(
+                    StepEvidence(
+                        WriteStep.ShieldFromAssetLock,
+                        StepWait.Waited(
+                            WaitEvidence(
+                                guarantee = ProofGuarantee.AffectedState,
+                                executionProved = true,
+                                ownerBalance = null,
+                                metadata = BatchResponseMetadata(9u, 7u, 3u, 1_800_000_000_009uL, 16u, "dash-test-1"),
+                                receipt = null,
+                                stateBeforeBlock = StateBeforeBlockVerification.VerifiedEntries(
+                                    listOf(StateEntry(StateKey.TokenPoolState("0OIl0OIl"), EntryState.Absent)),
+                                    null,
+                                    BatchResponseMetadata(8u, 7u, 3u, 1_800_000_000_008uL, 16u, "dash-test-1"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val written = ShieldedMarshal.drainWithEvidence(WalletDrainWithEvidence(done, broken))
+        assertEquals(ShieldedMarshal.drainOutcome(done), written["outcome"])
+        assertEquals("unreadable", (written["evidence"] as Map<*, *>)["kind"])
     }
 
     @Test

@@ -23,6 +23,7 @@
 import NativeDashSdkShielded from './NativeDashSdkShielded';
 import { call } from './internal/call';
 import { registerEmitter } from './internal/events';
+import type { WalletWriteEvidenceResult, WalletWriteResult } from './tokens';
 import type {
   Credits,
   DashSdkErrorInfo,
@@ -284,6 +285,22 @@ export interface WalletDrainOutcome {
   state: WalletDrainState;
   outpoint: WalletDrainOutpoint | null;
   error: DashSdkErrorInfo | null;
+}
+
+/**
+ * What {@link shieldedFundFromWalletDrainWithWaitResult} resolves with: the
+ * plain call's outcome exactly as {@link shieldedFundFromWalletDrain}
+ * resolves with it, beside the evidence of the drain's wait. A drain reports
+ * a failure in its outcome instead of rejecting, and the wallet hands out
+ * evidence only for a drain that succeeded, so `evidence` is `null` whenever
+ * `outcome.error` is set, and otherwise holds what the call wrote, or why it
+ * handed out none. This is the one wallet write whose `...WithWaitResult`
+ * form does not resolve with a {@link WalletWriteResult}: that type means the
+ * write succeeded, and a drain's outcome does not.
+ */
+export interface WalletDrainWithEvidence {
+  outcome: WalletDrainOutcome;
+  evidence: WalletWriteEvidenceResult | null;
 }
 
 /** One status read of a drain operation, as the drain rules take it. */
@@ -561,6 +578,34 @@ export function shieldedUnshield(managerId: ManagerId, args: ShieldedUnshieldArg
 }
 
 /**
+ * {@link shieldedUnshield}, resolving with the evidence of the unshield's
+ * wait (one step, `unshield`, always `waited`), or why the call handed out
+ * none. Resolving at all means the unshield was sent. A rejection with
+ * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may still execute: do
+ * not send it again; its notes stay reserved until a shielded sync settles
+ * them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedUnshieldWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.shieldedUnshieldWithWaitResult`.
+ */
+export function shieldedUnshieldWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedUnshieldArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedUnshieldWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Spends notes of the wallet's shielded `account` to withdraw to a Core
  * address. Reads the stored mnemonic. `maybeSent` as for
  * {@link shieldedUnshield}.
@@ -569,6 +614,34 @@ export function shieldedUnshield(managerId: ManagerId, args: ShieldedUnshieldArg
  */
 export function shieldedWithdraw(managerId: ManagerId, args: ShieldedWithdrawArgs): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedWithdraw(managerId, args));
+}
+
+/**
+ * {@link shieldedWithdraw}, resolving with the evidence of the withdrawal's
+ * wait (one step, `shielded_withdrawal`, always `waited`), or why the call
+ * handed out none. Resolving at all means the withdrawal was sent. A
+ * rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
+ * still execute: do not send it again; its notes stay reserved until a
+ * shielded sync settles them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedWithdrawWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.shieldedWithdrawWithWaitResult`.
+ */
+export function shieldedWithdrawWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedWithdrawArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedWithdrawWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -587,6 +660,34 @@ export function shieldedIdentityTopUpFromPool(
 }
 
 /**
+ * {@link shieldedIdentityTopUpFromPool}, resolving with the evidence of the
+ * top-up's wait (one step, `identity_top_up_from_shielded_pool`, always
+ * `waited`), or why the call handed out none. Resolving at all means the
+ * top-up was sent. A rejection with `delivery: 'maybeSent'`
+ * (`shieldedSpendUnconfirmed`) may still execute: do not send it again; its
+ * notes stay reserved until a shielded sync settles them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedIdentityTopUpFromPoolWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.shieldedIdentityTopUpFromPoolWithWaitResult`.
+ */
+export function shieldedIdentityTopUpFromPoolWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedIdentityTopUpFromPoolArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedIdentityTopUpFromPoolWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Creates an identity funded by one shielded note of `denomination`
  * (type 20) and returns its id. The keys' private halves must already be
  * stored by the SDK (`provisionNewIdentity` does that); the
@@ -600,6 +701,51 @@ export function shieldedIdentityCreateFromPool(
   args: ShieldedIdentityCreateFromPoolArgs,
 ): Promise<IdentityId> {
   return call(() => NativeDashSdkShielded.shieldedIdentityCreateFromPool(managerId, args));
+}
+
+/**
+ * {@link shieldedIdentityCreateFromPool}, returning the new identity's id
+ * with the evidence of the create's wait: one step,
+ * `identity_create_from_shielded_pool`. It is `waited`, or `absent` with
+ * `provedByLaterRead` when the wait returned no result and proved reads then
+ * found an identity at the id the create derives holding every submitted key.
+ * That read does not show which transition created the identity: the id
+ * commits to the spent notes, so another device with the same seed spending
+ * the same notes for the same keys makes the same identity. Whether that case
+ * gets a reason of its own is an open decision
+ * ({@link https://github.com/dashpay/platform/issues/8218 | #8218}); read the
+ * reason as it comes.
+ *
+ * A rejection with `delivery: 'maybeSent'` is one of two things, told apart
+ * by its wallet `code`, and neither is to be sent again. A create whose
+ * inputs are consumed (code 91) can never execute: proved reads showed every
+ * note it spends already spent and the identity absent, so do not show an
+ * identity as pending for it. It stays `maybeSent` because the notes may
+ * have been used; they stay reserved until a shielded sync sees them spent.
+ * Any other one is an unconfirmed create, which may still execute: show the
+ * identity as pending; its note stays reserved until a shielded sync settles
+ * it. Rust reports an unconfirmed create as wallet code 17; code 18, which
+ * the other shielded spends use, reaches this call only for a panic in the
+ * native call on Android.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedIdentityCreateFromPoolWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedIdentityCreateFromPoolWithWaitResult`.
+ */
+export function shieldedIdentityCreateFromPoolWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedIdentityCreateFromPoolArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkShielded.shieldedIdentityCreateFromPoolWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -665,6 +811,48 @@ export function shieldedFundFromAssetLock(managerId: ManagerId, args: ShieldedFu
 }
 
 /**
+ * {@link shieldedFundFromAssetLock}, resolving with the evidence of the
+ * shield's wait (one step, `shield_from_asset_lock`), or why the call handed
+ * out none. Resolving at all means the funding succeeded. It emits the same
+ * `shieldedAssetLockBuilt` event.
+ *
+ * The step holds what the wait established: the state the shield affects (the
+ * lock, consumed), which alone does not prove that this shield executed. A
+ * verified receipt of its success, when the node sent one, does: the step's
+ * `executionProved` says which. When the shield was submitted again with a
+ * ChainLock proof, the step holds the wait of that submission.
+ *
+ * The write holds an asset lock. A rejection with `delivery: 'lockHeld'`
+ * names it in `heldAssetLock`: finish it with
+ * {@link shieldedResumeFundFromAssetLock} (or its `...WithWaitResult` form),
+ * never by funding again. A rejected resume is resumed again only when it is
+ * `lockHeld` too. On Android a panic in the native call comes back as
+ * `transactionBroadcastUnconfirmed` (wallet code 20): `maybeSent`, not
+ * retryable, with no lock named; reconcile the stored locks
+ * ({@link shieldedAssetLocks}) before sending a replacement.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedFundFromAssetLockWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedFundFromAssetLockWithWaitResult`.
+ */
+export function shieldedFundFromAssetLockWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedFundFromAssetLockArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedFundFromAssetLockWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Finishes a shield funding from an asset lock the wallet already tracks,
  * from whatever stage it reached. A lock that recorded its recipient pays
  * only that one. Reads the stored mnemonic.
@@ -676,6 +864,61 @@ export function shieldedResumeFundFromAssetLock(
   args: ShieldedResumeFundFromAssetLockArgs,
 ): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedResumeFundFromAssetLock(managerId, args));
+}
+
+/**
+ * {@link shieldedResumeFundFromAssetLock}, resolving with the evidence of the
+ * shield's wait (one step, `shield_from_asset_lock`), or why the call handed
+ * out none. Resolving at all means the funding succeeded.
+ *
+ * The step holds what the wait established: the state the shield affects (the
+ * lock, consumed), which alone does not prove that this shield executed. A
+ * verified receipt of its success, when the node sent one, does: the step's
+ * `executionProved` says which. When the shield was submitted again with a
+ * ChainLock proof, the step holds the wait of that submission.
+ *
+ * A drain's lock can be done with no wait of this call, and the step then
+ * carries the reason and no wait. Read the reason as it comes:
+ *
+ * - `earlierResultAdopted`: before anything was priced, proved or sent,
+ *   Platform proved the lock consumed by an earlier attempt. This call sent
+ *   nothing.
+ * - `provedByLaterRead`: this call submitted the shield, a node refused it as
+ *   spending a lock that is already consumed, and a proved read made
+ *   afterwards showed the lock consumed. That read proves the lock is
+ *   consumed. It does not say which submission consumed it, this call's or an
+ *   earlier attempt's. Whether this case gets a reason of its own is an open
+ *   decision
+ *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *
+ * The write holds an asset lock. A rejection with `delivery: 'lockHeld'`
+ * names it in `heldAssetLock`: finish it with
+ * {@link shieldedResumeFundFromAssetLock} (or its `...WithWaitResult` form),
+ * never by funding again. A rejected resume is resumed again only when it is
+ * `lockHeld` too. On Android a panic in the native call comes back as
+ * `transactionBroadcastUnconfirmed` (wallet code 20): `maybeSent`, not
+ * retryable, with no lock named; reconcile the stored locks
+ * ({@link shieldedAssetLocks}) before sending a replacement.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedResumeFundFromAssetLockWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedResumeFundFromAssetLockWithWaitResult`.
+ */
+export function shieldedResumeFundFromAssetLockWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedResumeFundFromAssetLockArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedResumeFundFromAssetLockWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -697,11 +940,66 @@ export function shieldedAssetLocks(managerId: ManagerId, walletId: WalletId): Pr
  * zero-value fillers. Batches run one after another and each waits for its
  * proven execution, so this can take a long time. `shieldedSeedProgress`
  * events report each batch. Reads the stored mnemonic.
+ *
+ * A failed run is classified as a whole and never names a lock. It rejects
+ * with `delivery: 'notSent'` only when it failed before anything was sent (on
+ * mainnet, which Rust refuses, or when the first batch was refused before its
+ * lock was built, for example). Any other failure is `maybeSent`, with no
+ * `heldAssetLock`, even when the failing batch holds a lock: batches before
+ * it may have executed, and it may have too. Do not start another run on that
+ * signal alone. Reconcile first: list the stored locks
+ * ({@link shieldedAssetLocks}) and finish a batch's lock that is still held
+ * with {@link shieldedResumeFundFromAssetLock} rather than funding it again.
+ * A new run reads the pool's note count before it sends anything and seeds
+ * only what is still missing (the failed run's last `shieldedSeedProgress`
+ * event shows the count it saw). On Android a panic in the native call comes
+ * back as `transactionBroadcastUnconfirmed` (wallet code 20): `maybeSent`,
+ * not retryable, with no lock named.
+ *
  * iOS: `seedShieldedPoolNotes(walletId:account:targetTotalNotes:fundingAccountIndex:progress:)`.
  * Android: `seedShieldedPoolNotes(walletId, targetTotalNotes, account, fundingAccountIndex, onProgress)`.
  */
 export function seedShieldedPoolNotes(managerId: ManagerId, args: SeedShieldedPoolNotesArgs): Promise<void> {
   return call(() => NativeDashSdkShielded.seedShieldedPoolNotes(managerId, args));
+}
+
+/**
+ * {@link seedShieldedPoolNotes}, resolving with the evidence of its waits, or
+ * why the call handed out none. Resolving at all means the run succeeded. It
+ * emits the same `shieldedSeedProgress` events.
+ *
+ * A run sends one shield per batch, so its evidence has one step per batch,
+ * in the order the batches were sent, and every one of them is
+ * `shield_from_asset_lock`, each as the funding's step is: this is the one
+ * write whose steps share a name. Read the whole list; a lookup by step name
+ * finds the first batch only. A run that found the pool at its target sends
+ * nothing, and its evidence has no steps: the one write where no steps means
+ * nothing was sent. A run that fails rejects and hands out no evidence, also
+ * when earlier batches succeeded; the notes of those batches stay in the
+ * pool.
+ *
+ * It fails exactly as the plain form does: see {@link seedShieldedPoolNotes}
+ * for what a failed run reports and what to reconcile before another one.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.seedShieldedPoolNotesWithWaitResult`.
+ * Android: `PlatformWalletManager.seedShieldedPoolNotesWithWaitResult`.
+ */
+export function seedShieldedPoolNotesWithWaitResult(
+  managerId: ManagerId,
+  args: SeedShieldedPoolNotesArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.seedShieldedPoolNotesWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -729,15 +1027,26 @@ export function shieldedWalletDrainPreview(
 /**
  * Drains the wallet's permitted Core accounts at `fundingAccount` into one
  * shielded recipient. Store `operationId` durably first; Rust picks the
- * inputs and the amount and ties the asset lock to the id before sending.
- * Ask {@link walletDrainStartOffered} before a new drain. Reads the stored
+ * inputs and the amount and ties the asset lock to the id before sending. Ask
+ * {@link walletDrainStartOffered} before a new drain. Reads the stored
  * mnemonic.
  *
- * A failed drain resolves: the outcome carries the state, the asset lock if
- * one exists and the error together (`error` then holds the SDK error's
- * fields). Do what the drain rules ({@link walletDrainAttemptFinished},
- * {@link walletDrainRecoveryAction}) say for it. Only an argument the module
- * cannot read rejects, before any SDK call.
+ * A failure the SDK reports resolves: the outcome carries the state, the
+ * asset lock if one exists and the error together (`error` then holds the SDK
+ * error's fields). Do what the drain rules
+ * ({@link walletDrainAttemptFinished}, {@link walletDrainRecoveryAction}) say
+ * for it.
+ *
+ * A rejection comes only from the bridge, before the native drain is entered:
+ * an argument the module cannot read, a `managerId` that names no open
+ * manager (closed or removed), or, on Android, the module torn down before
+ * the call started. That call started nothing. An earlier attempt with the
+ * same operation id may still have run, so keep the id: read its status
+ * ({@link shieldedWalletDrainStatus}) and do what the drain rules say before
+ * starting another drain. Once the native drain is entered the promise
+ * resolves with what the SDK returned, also when React Native tears the
+ * module down meanwhile, as long as React Native can still deliver it.
+ *
  * iOS: `shieldedFundFromWalletDrain(walletId:operationId:fundingAccountIndex:recipientRaw43:minimumLockDuffs:minimumRecipientCredits:)`.
  * Android: `shieldedFundFromWalletDrain(walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits)`.
  */
@@ -747,6 +1056,67 @@ export function shieldedFundFromWalletDrain(
 ): Promise<WalletDrainOutcome> {
   return call(
     () => NativeDashSdkShielded.shieldedFundFromWalletDrain(managerId, args) as Promise<WalletDrainOutcome>,
+  );
+}
+
+/**
+ * {@link shieldedFundFromWalletDrain}, resolving with the plain call's
+ * outcome, unchanged, beside the evidence of the drain's wait (see
+ * {@link WalletDrainWithEvidence}). Like the plain form it resolves for a
+ * failure the SDK reports, and rejects only in the bridge, before the native
+ * drain is entered (see {@link shieldedFundFromWalletDrain}): such a call
+ * started nothing, though an earlier attempt with the same operation id may
+ * have run. `evidence` is `null` whenever the outcome has an error: read the
+ * outcome's `state` for whether anything was sent, and do what the drain
+ * rules ({@link walletDrainAttemptFinished},
+ * {@link walletDrainRecoveryAction}) say for it, as for the plain call.
+ *
+ * The drain is one shield, so its evidence has one step,
+ * `shield_from_asset_lock`. It holds what the wait established: the state the
+ * shield affects (the lock, consumed), which alone does not prove that this
+ * shield executed. A verified receipt of its success, when the node sent one,
+ * does: the step's `executionProved` says which.
+ *
+ * A drain can complete with no wait of this call, and the step then carries
+ * the reason and no wait. Read the reason as it comes:
+ *
+ * - `earlierResultAdopted`: before anything was priced, proved or sent,
+ *   Platform proved the drain's lock consumed by an earlier attempt. This
+ *   call sent nothing.
+ * - `provedByLaterRead`: this call submitted the shield, a node refused it as
+ *   spending a lock that is already consumed, and a proved read made
+ *   afterwards showed the lock consumed. That read proves the lock is
+ *   consumed. It does not say which submission consumed it, this call's or an
+ *   earlier attempt's. Whether this case gets a reason of its own is an open
+ *   decision
+ *   ({@link https://github.com/dashpay/platform/issues/8218 | #8218}).
+ *
+ * The drain holds an asset lock: an outcome that is not completed goes on
+ * only as the drain rules say for its operation id, never as a new drain. On
+ * Android a panic in the native call comes back as an outcome whose error is
+ * `transactionBroadcastUnconfirmed` (wallet code 20, `maybeSent`, not
+ * retryable), with no evidence. When the Android SDK runs out of memory
+ * holding the result, it resolves with the pending outcome the plain form
+ * falls back to, carrying the prepared handback error and no evidence; read
+ * the operation's status by its stored id
+ * ({@link shieldedWalletDrainStatus}).
+ *
+ * It sends and fails exactly as the plain form does; only what it resolves
+ * with differs. A broken or missing evidence never changes the outcome (see
+ * {@link WalletWriteEvidenceResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedFundFromWalletDrainWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedFundFromWalletDrainWithWaitResult`.
+ */
+export function shieldedFundFromWalletDrainWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedFundFromWalletDrainArgs,
+): Promise<WalletDrainWithEvidence> {
+  return call(
+    () => NativeDashSdkShielded.shieldedFundFromWalletDrainWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletDrainWithEvidence>,
   );
 }
 
@@ -891,6 +1261,45 @@ export function shieldedTokenTransfer(managerId: ManagerId, args: ShieldedTokenT
 }
 
 /**
+ * {@link shieldedTokenTransfer}, resolving with the evidence of the
+ * transfer's wait (one step, `token_shielded_transfer_with_shielded_fee`, the
+ * wait as it came), or why the call handed out none.
+ *
+ * Resolving means the transfer was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the transfer affects,
+ * which alone does not prove that this transfer executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the transfer pending until a
+ * shielded sync settles it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the transfer may have executed: do not send it again.
+ * Its token notes and the credit notes of its fee stay reserved until a
+ * shielded sync settles it. On Android a panic in the native call comes back
+ * as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenTransferWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenTransferWithWaitResult`.
+ */
+export function shieldedTokenTransferWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenTransferArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenTransferWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Moves tokens out of the token's shielded pool into an identity's token
  * balance (type 27). Reads the stored mnemonic. `maybeSent` as for
  * {@link shieldedUnshield}.
@@ -899,6 +1308,45 @@ export function shieldedTokenTransfer(managerId: ManagerId, args: ShieldedTokenT
  */
 export function shieldedTokenUnshield(managerId: ManagerId, args: ShieldedTokenUnshieldArgs): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedTokenUnshield(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenUnshield}, resolving with the evidence of the
+ * unshield's wait (one step, `token_unshield_with_shielded_fee`, the wait as
+ * it came), or why the call handed out none.
+ *
+ * Resolving means the unshield was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the unshield affects,
+ * which alone does not prove that this unshield executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the unshield pending until a
+ * shielded sync settles it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the unshield may have executed: do not send it again.
+ * Its token notes and the credit notes of its fee stay reserved until a
+ * shielded sync settles it. On Android a panic in the native call comes back
+ * as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenUnshieldWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenUnshieldWithWaitResult`.
+ */
+export function shieldedTokenUnshieldWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenUnshieldArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenUnshieldWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -937,6 +1385,44 @@ export function shieldedTokenPurchaseFromPool(
 }
 
 /**
+ * {@link shieldedTokenPurchaseFromPool}, resolving with the evidence of the
+ * purchase's wait (one step, `token_purchase_from_shielded_pool`, the wait as
+ * it came), or why the call handed out none.
+ *
+ * Resolving means the purchase was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the purchase affects,
+ * which alone does not prove that this purchase executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the purchase pending until a
+ * shielded sync settles it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the purchase may have executed: do not send it again.
+ * Its credit notes stay reserved until a shielded sync settles it. On Android
+ * a panic in the native call comes back as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenPurchaseFromPoolWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenPurchaseFromPoolWithWaitResult`.
+ */
+export function shieldedTokenPurchaseFromPoolWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenPurchaseFromPoolArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenPurchaseFromPoolWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * {@link shieldedTokenTransfer} with the fee paid by `identityId` in credits
  * instead of from the credit pool; the identity signs. Reads the stored
  * mnemonic for the note spend.
@@ -948,6 +1434,44 @@ export function shieldedTokenTransferFromIdentity(
   args: ShieldedTokenTransferFromIdentityArgs,
 ): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedTokenTransferFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenTransferFromIdentity}, resolving with the evidence of
+ * the transfer's wait (one step, `token_shielded_transfer`, the wait as it
+ * came), or why the call handed out none.
+ *
+ * Resolving means the transfer was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the transfer affects,
+ * which alone does not prove that this transfer executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the transfer pending until a
+ * shielded sync settles it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the transfer may have executed: do not send it again.
+ * Its token notes stay reserved until a shielded sync settles it. On Android
+ * a panic in the native call comes back as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenTransferFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenTransferFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenTransferFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenTransferFromIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenTransferFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -964,6 +1488,44 @@ export function shieldedTokenUnshieldFromIdentity(
 }
 
 /**
+ * {@link shieldedTokenUnshieldFromIdentity}, resolving with the evidence of
+ * the unshield's wait (one step, `token_unshield`, the wait as it came), or
+ * why the call handed out none.
+ *
+ * Resolving means the unshield was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the unshield affects,
+ * which alone does not prove that this unshield executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the unshield pending until a
+ * shielded sync settles it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the unshield may have executed: do not send it again.
+ * Its token notes stay reserved until a shielded sync settles it. On Android
+ * a panic in the native call comes back as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenUnshieldFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenUnshieldFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenUnshieldFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenUnshieldFromIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenUnshieldFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Burns tokens from the wallet's notes in the token's shielded pool;
  * `identityId` signs and pays the fee in credits.
  * iOS: `shieldedTokenBurnFromPoolFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
@@ -977,11 +1539,51 @@ export function shieldedTokenBurnFromPoolFromIdentity(
 }
 
 /**
+ * {@link shieldedTokenBurnFromPoolFromIdentity}, resolving with the evidence
+ * of the burn's wait (one step, `token_burn_from_pool`, the wait as it came),
+ * or why the call handed out none.
+ *
+ * Resolving means the burn was submitted and its wait came back, not that it
+ * executed. The proof in that wait shows the state the burn affects, which
+ * alone does not prove that this burn executed; a verified receipt of its
+ * success, when the node sent one, does, and the step's `executionProved`
+ * says which. The wallet keeps the burn pending until a shielded sync settles
+ * it either way.
+ *
+ * A rejection with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`,
+ * wallet code 18) means the burn may have executed: do not send it again. Its
+ * token notes stay reserved until a shielded sync settles it. On Android a
+ * panic in the native call comes back as that error too.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenBurnFromPoolFromIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Moves `amount` of an identity's token balance into the token's shielded
  * pool, as one note to `shieldedAccount`'s default address, and
  * returns the identity's token balance the result proof shows. The identity
- * signs and pays the fee. On a `maybeSent` rejection wait for a shielded
- * sync before calling again.
+ * signs and pays the fee. A `maybeSent` rejection may have executed: do not
+ * call again to retry it (see
+ * {@link shieldedTokenShieldFromIdentityWithWaitResult} for what a later
+ * deposit does).
  * iOS: `shieldedTokenShieldFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
  * Android: `shieldedTokenShieldFromIdentity(walletId, identityId, contractId, tokenPosition, amount, shieldedAccount)`.
  */
@@ -990,6 +1592,70 @@ export function shieldedTokenShieldFromIdentity(
   args: ShieldedTokenShieldFromIdentityArgs,
 ): Promise<UInt64String> {
   return call(() => NativeDashSdkShielded.shieldedTokenShieldFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenShieldFromIdentity}, returning the identity's token
+ * balance the plain form returns with the evidence of the shield's wait (one
+ * step, `token_shield`, the wait as it came).
+ *
+ * Resolving means the shield was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the shield affects,
+ * which alone does not prove that this shield executed; a verified receipt of
+ * its success, when the node sent one, does, and the step's `executionProved`
+ * says which. The wallet keeps the shield pending until a shielded sync
+ * settles it either way.
+ *
+ * The shield spends no notes: the identity pays. A rejection with `delivery:
+ * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
+ * executed: do not repeat it blindly. The wallet keeps a record of it under
+ * the identity contract nonce it was signed with, and judges that record when
+ * the next deposit of this token from this identity (a shield, a purchase
+ * into the pool or a mint into the pool) is prepared, from what shielded
+ * syncs have scanned of the token's pool and a fresh proof of the nonce. What
+ * that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenShieldFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenShieldFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenShieldFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenShieldFromIdentityArgs,
+): Promise<WalletWriteResult<UInt64String>> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenShieldFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<UInt64String>>,
+  );
 }
 
 /**
@@ -1007,6 +1673,70 @@ export function shieldedTokenPurchaseToPoolFromIdentity(
 }
 
 /**
+ * {@link shieldedTokenPurchaseToPoolFromIdentity}, resolving with the
+ * evidence of the purchase's wait (one step, `token_direct_purchase_to_pool`,
+ * the wait as it came), or why the call handed out none.
+ *
+ * Resolving means the purchase was submitted and its wait came back, not that
+ * it executed. The proof in that wait shows the state the purchase affects,
+ * which alone does not prove that this purchase executed; a verified receipt
+ * of its success, when the node sent one, does, and the step's
+ * `executionProved` says which. The wallet keeps the purchase pending until a
+ * shielded sync settles it either way.
+ *
+ * The purchase spends no notes: the identity pays. A rejection with
+ * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means
+ * it may have executed: do not repeat it blindly. The wallet keeps a record
+ * of it under the identity contract nonce it was signed with, and judges that
+ * record when the next deposit of this token from this identity (a shield, a
+ * purchase into the pool or a mint into the pool) is prepared, from what
+ * shielded syncs have scanned of the token's pool and a fresh proof of the
+ * nonce. What that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenPurchaseToPoolFromIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Mints new tokens straight into the token's shielded pool, as a note to
  * `shieldedAccount`'s default address; `identityId` must be allowed to mint
  * into the pool by itself, signs and pays the fee.
@@ -1018,4 +1748,68 @@ export function shieldedTokenMintToPoolFromIdentity(
   args: ShieldedTokenMintToPoolFromIdentityArgs,
 ): Promise<void> {
   return call(() => NativeDashSdkShielded.shieldedTokenMintToPoolFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenMintToPoolFromIdentity}, resolving with the evidence of
+ * the mint's wait (one step, `token_mint_to_pool`, the wait as it came), or
+ * why the call handed out none.
+ *
+ * Resolving means the mint was submitted and its wait came back, not that it
+ * executed. The proof in that wait shows the state the mint affects, which
+ * alone does not prove that this mint executed; a verified receipt of its
+ * success, when the node sent one, does, and the step's `executionProved`
+ * says which. The wallet keeps the mint pending until a shielded sync settles
+ * it either way.
+ *
+ * The mint spends no notes: the identity pays. A rejection with `delivery:
+ * 'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) means it may have
+ * executed: do not repeat it blindly. The wallet keeps a record of it under
+ * the identity contract nonce it was signed with, and judges that record when
+ * the next deposit of this token from this identity (a shield, a purchase
+ * into the pool or a mint into the pool) is prepared, from what shielded
+ * syncs have scanned of the token's pool and a fresh proof of the nonce. What
+ * that next deposit does depends on the record:
+ *
+ * - While the earlier deposit is unresolved, its nonce is proved unused and
+ *   no scan is outstanding: the next deposit goes out on the same nonce, and
+ *   at most one of the two executes.
+ * - While it is unresolved and that cannot be shown: the next deposit is
+ *   refused before anything is sent, with `shieldedIdentityDebitPending`
+ *   (wallet code 55, `delivery: 'notSent'`).
+ * - Once it is settled (its note found in the scanned pool, or its nonce
+ *   proved used at a height the scan covers without its note): the wallet
+ *   forgets the record, and the next deposit is a new payment on a fresh
+ *   nonce that executes on its own, in addition to the first if that one
+ *   landed.
+ *
+ * So after a `maybeSent` deposit, a later deposit that goes through does not
+ * tell whether the first one executed. Only the settled state does, and no
+ * SDK exposes the record yet. Show the first as possibly executed, and do not
+ * make a second deposit to retry it: decide whether to pay again neither from
+ * a balance read nor from a second call going through, as a second deposit
+ * made after the first settled pays again.
+ * (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+ * identity, not these deposits.) On Android a panic in the native call comes
+ * back as `shieldedSpendUnconfirmed` (code 18), never as code 55.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see
+ * {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTokenMintToPoolFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedTokenMintToPoolFromIdentityWithWaitResult`.
+ */
+export function shieldedTokenMintToPoolFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTokenMintToPoolFromIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenMintToPoolFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }

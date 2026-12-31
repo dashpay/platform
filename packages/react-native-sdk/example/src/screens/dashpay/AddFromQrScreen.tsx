@@ -9,8 +9,7 @@
  * sent from the code on a tap, and the wallet says whether it carries the code's
  * proof. One of the older kinds goes out with `sendContactRequestFromQr`.
  *
- * A code has a key in it, so it is never logged, and kept only while the app runs, for
- * **Ask the wallet again**.
+ * A code has a key in it, so it is never logged, and kept by this form alone.
  */
 import React, { useRef, useState } from 'react';
 import {
@@ -52,6 +51,10 @@ import {
 import { idInText } from './contactRequestRuns';
 import { useShieldedAddressChoice } from './useShieldedAddressChoice';
 
+/** What the older send says where it is not known whose code it is. */
+const READ_CODE_FIRST_MESSAGE =
+  'Nothing was sent. Press Read the code above first: it finds whose code this is.';
+
 /** What reading a code gave. */
 type CodeRead =
   | { kind: 'reading' }
@@ -73,6 +76,13 @@ export function AddFromQrScreen() {
     visit.current = { scope, number: visit.current.number + 1 };
   }
   const [read, setRead] = useScoped<CodeRead>(String(visit.current.number));
+
+  const pairWith = (ownerId: string) => ({
+    managerId,
+    walletId,
+    identityId,
+    contactId: idAsHex(ownerId),
+  });
 
   const readCode = async () => {
     const text = uri.trim();
@@ -147,12 +157,7 @@ export function AddFromQrScreen() {
           note={`Identity ${
             hexToBase58(read.ownerId) ?? read.ownerId
           }. A contact code belongs to the identity that showed it.`}
-          pair={{
-            managerId,
-            walletId,
-            identityId,
-            contactId: idAsHex(read.ownerId),
-          }}
+          pair={pairWith(read.ownerId)}
           code={read.code}
         />
       ) : (
@@ -170,17 +175,24 @@ export function AddFromQrScreen() {
       />
       <Action
         call="sendContactRequestFromQr"
-        note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
+        note={`Uses managerId, walletId and identityId (senderIdentityId). Sends an older request to the owner of the code, once Read the code above found whose it is. This request is public: anybody can see on chain which two identities it connects. ${OLDER_REQUEST_INTENT_NOTE} It is listed under Contacts and requests once the DashPay sync stores it.`}
         noteOf={olderSendNote}
         run={() =>
-          sendContactRequestFromQr(
-            managerId,
-            walletId,
-            identityId,
-            uri,
-            olderIntent,
-            address.arg,
-          )
+          read?.kind === 'read'
+            ? contactRequests.track(
+                { kind: 'older', pair: pairWith(read.ownerId) },
+                () =>
+                  sendContactRequestFromQr(
+                    managerId,
+                    walletId,
+                    identityId,
+                    uri,
+                    olderIntent,
+                    address.arg,
+                  ),
+              )
+            : // What runs to its owner, or waits, is not known before.
+              Promise.reject(new Error(READ_CODE_FIRST_MESSAGE))
         }
       >
         <TextField
@@ -213,9 +225,6 @@ export function AddFromQrScreen() {
               },
               kind: 'first',
               contactName: idInText(recipientId),
-              account: requiredNumberArg(account),
-              code: uri,
-              isRetry: false,
             },
             () =>
               sendKeyExchangeContactRequestFromCode(

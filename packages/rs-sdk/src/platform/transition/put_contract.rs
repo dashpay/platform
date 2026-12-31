@@ -14,9 +14,10 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, PartialIdentity, SecurityLevel};
 use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use super::broadcast::TypedWaitResult;
 use super::fee_shares::fee_shares_requirement;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
@@ -101,13 +102,17 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition =
-            prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
-                .await?;
-        transition.broadcast(sdk, settings).await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_contract_state_transition(
+                self,
+                sdk,
+                identity_public_key.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn put_to_platform_and_wait_for_response(
@@ -152,13 +157,20 @@ impl<S: Signer<IdentityPublicKey>> PutContractWithWaitResult<S> for DataContract
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<DataContract>, Error> {
-        let state_transition =
-            prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
-                .await?;
-
-        state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
-            .await
+        sdk.sign_and_wait(
+            StateTransitionProofGuarantee::AffectedState,
+            settings,
+            || {
+                prepare_contract_state_transition(
+                    self,
+                    sdk,
+                    identity_public_key.clone(),
+                    signer,
+                    settings,
+                )
+            },
+        )
+        .await
     }
 }
 

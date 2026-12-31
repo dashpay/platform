@@ -188,13 +188,25 @@ test('every call of the package has a button on exactly one screen, and addListe
   expect(nativeCalls()).toStrictEqual({});
 }, 120_000);
 
-/** The calls that read, before they are made, whether the user has to agree to pay. */
+/** The calls that need a read before they are made: whether the user has to agree to pay, or whose code it is. */
 const READS_FIRST: Readonly<Record<string, readonly string[]>> = {
   acceptContactRequest: ['privateContact'],
+  // The code is read first, by its own button, which also checks how its owner is reached.
+  sendContactRequestFromQr: [
+    'contactCodeUsername',
+    'resolveName',
+    'syncKeyExchangeContactRequests',
+    'contactRequestRoute',
+  ],
 };
 
 /** Presses the button of `call`, and agrees where it asks before it pays. */
 async function make(call: string): Promise<void> {
+  if (call === 'sendContactRequestFromQr') {
+    nativeModule.contactCodeUsername.mockResolvedValue('bob');
+    nativeModule.resolveName.mockResolvedValue('22'.repeat(32));
+    await press('dashpay.qr.read');
+  }
   await press(`${call}-button`);
   if (shownTestIds().has(`${call}-question.accept`)) {
     await press(`${call}-question.accept`);
@@ -246,7 +258,9 @@ test.each(CALLS)(
       }),
     );
     if (READS_FIRST[call] !== undefined) {
-      nativeModule.privateContact.mockResolvedValue({ receivedPrivately: true });
+      nativeModule.privateContact.mockResolvedValue({
+        receivedPrivately: true,
+      });
     }
     await openCallScreen(call);
 

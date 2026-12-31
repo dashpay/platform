@@ -2090,27 +2090,49 @@ export interface WaitEvidence {
  *
  * - `earlierResultAdopted`: an earlier call sent the step's transition. This
  *   call found its result with a proved read and took it over: it sent
- *   nothing and waited for nothing. Two writes give it today: a resumed
+ *   nothing and waited for nothing. These writes give it today: a resumed
  *   registration (`resumeIdentityWithAssetLock` and
  *   `reclaimInvitationAsNewIdentity`, when an earlier attempt with the same
- *   lock registered the identity), and a DPNS registration for its
+ *   lock registered the identity), a DPNS registration for its
  *   `dpns_preorder` step (`registerDpnsNameWithWaitResult`, when it revealed
- *   a pending preorder an earlier registration left). A resumed top-up never
- *   does: the wallet refuses a lock that was already used.
+ *   a pending preorder an earlier registration left), and a wallet drain or
+ *   a resume of a drain's lock for its `shield_from_asset_lock` step
+ *   (`shieldedFundFromWalletDrainWithWaitResult`,
+ *   `shieldedResumeFundFromAssetLockWithWaitResult`, when Platform proved the
+ *   drain's lock consumed by an earlier attempt before anything was priced,
+ *   proved or sent). A resumed top-up never does: the wallet refuses a lock
+ *   that was already used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
- *   was not waited on). Proved reads made afterwards showed that the
- *   transition executed. Of the identity credit writes, a credit transfer
- *   between identities and a withdrawal give it today.
+ *   was not waited on), and proved reads made afterwards found the effect.
+ *   For a credit transfer between identities and a withdrawal, the two
+ *   identity credit writes that give it today, the reads showed that the
+ *   transition executed. For an identity create from the shielded pool
+ *   (`shieldedIdentityCreateFromPoolWithWaitResult`) the reads found an
+ *   identity at the id the create derives holding every submitted key. That
+ *   read does not show which transition created the identity: another device
+ *   with the same seed spending the same notes for the same keys makes the
+ *   same identity. For a wallet drain or a resume of a drain's lock
+ *   (`shieldedFundFromWalletDrainWithWaitResult`,
+ *   `shieldedResumeFundFromAssetLockWithWaitResult`) a node refused this
+ *   call's submission as spending a lock that is already consumed, and a
+ *   proved read then showed the lock consumed. That read proves the lock is
+ *   consumed; it does not say which submission consumed it, this call's or
+ *   an earlier attempt's. Whether either case gets a reason of its own is
+ *   open (https://github.com/dashpay/platform/issues/8218); read the reason
+ *   as it comes.
  * - `other`: a reason this version of the SDK does not know, passed on as it
  *   came (see {@link BatchOtherValue}).
  *
  * Every other identity credit write, and every document, token, data
  * contract, contract fee claim, identity key, DPNS, proposal, moderation,
- * masternode and fee share write, gives `waited` steps only today, with the
- * one exception named above: the `dpns_preorder` step of a DPNS registration
- * that revealed an earlier preorder. A later version of the wallet may give
- * any step a reason, so a host handles `absent` for every step.
+ * masternode, fee share, shielded, token pool, asset-lock shielded and
+ * Platform address funding write, gives `waited` steps only today, with the
+ * exceptions named above: the `dpns_preorder` step of a DPNS registration
+ * that revealed an earlier preorder, the identity create from the shielded
+ * pool, and a wallet drain or a resume of a drain's lock. A later version
+ * of the wallet may give any step a reason, so a host handles `absent` for
+ * every step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
@@ -2160,13 +2182,31 @@ export interface WalletWriteStepEvidence {
    * - masternodes: `masternode_vote`, `identity_credit_withdrawal` (both
    *   withdrawals);
    * - fee shares: `fee_share_transfer`, `fee_share_offer`,
-   *   `fee_share_offer_withdrawal`, `fee_share_purchase`.
+   *   `fee_share_offer_withdrawal`, `fee_share_purchase`;
+   * - shielded: `shielded_transfer` (a tip too), `unshield`,
+   *   `shielded_withdrawal`, `identity_top_up_from_shielded_pool`,
+   *   `identity_create_from_shielded_pool`, `shield_from_identity`;
+   * - asset-lock shielded writes: `shield_from_asset_lock` (a funding from an
+   *   asset lock, its resume and a wallet drain, one step each; a seed pool
+   *   run, one step per batch);
+   * - token pools: `token_shielded_transfer_with_shielded_fee`,
+   *   `token_unshield_with_shielded_fee` and
+   *   `token_purchase_from_shielded_pool` (paid from the credit pool),
+   *   `token_shielded_transfer`, `token_unshield`, `token_burn_from_pool`,
+   *   `token_shield`, `token_direct_purchase_to_pool` and `token_mint_to_pool`
+   *   (signed by an identity);
+   * - Platform addresses: `address_funding_from_asset_lock` (a funding and its
+   *   resume).
    *
    * Find a step by this name, never by its position in `steps`: a write may
    * send more than one transition, and how many can differ between calls (a
    * DPNS registration sends the expiring-preorder delete only when it had
-   * one to delete). The wallet names more steps than these, for writes this
-   * package has no such form of yet.
+   * one to delete). The step names within one write usually differ. A seed
+   * pool run (`seedShieldedPoolNotesWithWaitResult`) is the exception: every
+   * batch is a `shield_from_asset_lock` step, in the order the batches were
+   * sent, so read its whole list; a lookup by name finds the first batch
+   * only. The wallet names more steps than these, for writes this package has
+   * no such form of yet.
    */
   step: string;
   wait: WalletWriteStepWait;
@@ -2183,8 +2223,12 @@ export interface WalletWriteStepEvidence {
  *   gave every reason; nothing was read from the network again to fill it
  *   in. An empty `steps` is evidence, not missing evidence: this call holds
  *   no result of a wait. It never says that nothing was sent; the write's
- *   value decides whether to make it again. Today only an erase that
- *   submitted nothing (`eraseDocumentWithWaitResult`) gives it.
+ *   value decides whether to make it again. Today two writes give it: an
+ *   erase that submitted nothing (`eraseDocumentWithWaitResult`), and a seed
+ *   pool run that found the pool at its target
+ *   (`seedShieldedPoolNotesWithWaitResult`). The seed run is the one write
+ *   where empty steps do mean that nothing was sent: every batch it sends
+ *   has a step.
  * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
  *   for every successful write, so this is a bug on the Rust side.
  * - `unreadable`: the call succeeded and wrote evidence this version of the
@@ -2207,13 +2251,16 @@ export type WalletWriteEvidenceResult =
  * value. One whose plain form returns nothing returns the
  * {@link WalletWriteEvidenceResult} alone.
  *
- * A returned result means the write succeeded: `value` is what the plain
- * form returns, whatever `evidence` says. A rejection is the plain form's,
- * and by itself does not mean that nothing was sent: read its `delivery`
- * (`maybeSent`: never make the write again), `heldAssetLock` (resume from
- * that lock, listed by `trackedAssetLocks`, instead of paying again) and
- * `retryable` (see `DashSdkError`) first. Both SDKs keep a credit transfer
- * or withdrawal whose outcome is not known as a pending operation
+ * A returned result means the write succeeded: `value` is what the plain form
+ * returns, whatever `evidence` says. For a token pool write that means
+ * submitted with its wait back, not executed: the wallet keeps it pending
+ * until a shielded sync settles it, and its step's `executionProved` says
+ * whether a verified receipt showed it executed. A rejection is the plain
+ * form's, and by itself does not mean that nothing was sent: read its
+ * `delivery` (`maybeSent`: never make the write again), `heldAssetLock`
+ * (resume from that lock, listed by `trackedAssetLocks`, instead of paying
+ * again) and `retryable` (see `DashSdkError`) first. Both SDKs keep a credit
+ * transfer or withdrawal whose outcome is not known as a pending operation
  * (`PlatformWalletManager.pendingOperations`), which this package does not
  * bridge yet. On Android a panic in the native code of one of these writes,
  * plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the

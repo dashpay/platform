@@ -54,7 +54,8 @@ so far:
   against the Kotlin SDK and its JVM tests pass.
 - **The evidence of the wallet writes' waits** (the `...WithWaitResult`
   forms of the identity credit, token, document, contract, identity key,
-  name, proposal, moderation, masternode and fee share writes; see
+  name, proposal, moderation, masternode, fee share, shielded, token pool,
+  asset-lock shielded and Platform address funding writes; see
   [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
   either platform. The TypeScript layer and the example's screens have Jest
   tests, and the iOS module builds in the example's Debug build for the iOS
@@ -961,11 +962,21 @@ again to fill it in.
   the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
   These are the identity credit, token, document, contract, identity key,
   name, proposal, moderation and fee share writes, the masternode vote the
-  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`)
-  and the masternode withdrawals. Those whose plain form returns nothing
-  (the credit transfer and withdrawal, the two identity key updates, and the
-  token writes that resolve `void`) resolve with the
-  `WalletWriteEvidenceResult` alone.
+  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`),
+  the masternode withdrawals, the shielded spends and shields, the token
+  pool writes, the asset-lock shielded writes (the funding, its resume and
+  the seed pool run) and the Platform address funding to typed destinations.
+  Those whose plain form returns nothing (the credit transfer and
+  withdrawal, the two identity key updates, the token writes that resolve
+  `void`, the shielded spends and the tip, the token pool writes but the
+  shield from an identity, and the asset-lock shielded writes) resolve with
+  the `WalletWriteEvidenceResult` alone.
+- The wallet drain (`shieldedFundFromWalletDrainWithWaitResult`) resolves
+  with a `WalletDrainWithEvidence`: `outcome`, exactly what the plain form
+  resolves with, and `evidence`, `null` whenever the outcome has an error
+  and otherwise a `WalletWriteEvidenceResult`. A drain reports a failure the
+  SDK sees in its outcome instead of rejecting, and a `WalletWriteResult`
+  means the write succeeded, so the drain does not use that type.
 
 ```typescript
 const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
@@ -1048,13 +1059,35 @@ if (evidence.kind === 'available') {
 | `changeContractDocumentFieldsWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentFieldsChange>` | `contract_user_moderation` | never |
 | `proposeSettledContractDocumentDeletionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
 | `approveContractTeamActionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+| `sendShieldedTipWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldedTransferWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldFromIdentityWithWaitResult` (`core.ts`) | `WalletWriteResult<Credits>` | `shield_from_identity` | never |
+| `shieldedUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `unshield` | never |
+| `shieldedWithdrawWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shielded_withdrawal` | never |
+| `shieldedIdentityTopUpFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `identity_top_up_from_shielded_pool` | never |
+| `shieldedIdentityCreateFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteResult<IdentityId>` | `identity_create_from_shielded_pool` | `provedByLaterRead` when its wait returned nothing and proved reads found an identity at its id holding every submitted key (see below) |
+| `shieldedFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | never |
+| `shieldedResumeFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | for a drain's lock: `earlierResultAdopted` or `provedByLaterRead` (see below) |
+| `seedShieldedPoolNotesWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock`, one per batch, in the order they were sent; none when the pool was at its target | never |
+| `shieldedFundFromWalletDrainWithWaitResult` (`shielded.ts`) | `WalletDrainWithEvidence` | `shield_from_asset_lock` | `earlierResultAdopted` or `provedByLaterRead` (see below) |
+| `shieldedTokenTransferWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_shielded_transfer_with_shielded_fee` | never |
+| `shieldedTokenUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_unshield_with_shielded_fee` | never |
+| `shieldedTokenPurchaseFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_purchase_from_shielded_pool` | never |
+| `shieldedTokenTransferFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_shielded_transfer` | never |
+| `shieldedTokenUnshieldFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_unshield` | never |
+| `shieldedTokenBurnFromPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_burn_from_pool` | never |
+| `shieldedTokenShieldFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteResult<UInt64String>` | `token_shield` | never |
+| `shieldedTokenPurchaseToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase_to_pool` | never |
+| `shieldedTokenMintToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_mint_to_pool` | never |
+| `fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
+| `resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
 
 The last column is what the wallet (Rust, beneath both SDKs) gives today; a
 later version may give a step another reason, so handle `absent` for any
-step. Every write but a DPNS registration is one step. A DPNS registration
-sends up to three transitions, and its evidence lists them in the order they
-were sent; how many depends on the call, so find a step by its name, never
-by its position:
+step. Every write but a DPNS registration and a seed pool run is one step. A
+DPNS registration sends up to three transitions, and its evidence lists them
+in the order they were sent; how many depends on the call, so find a step by
+its name, never by its position:
 
 ```typescript
 const { value: fullName, evidence } = await registerDpnsNameWithWaitResult(manager, walletId, identityId, 'alice');
@@ -1065,13 +1098,141 @@ if (evidence.kind === 'available') {
 }
 ```
 
-The erase is the one write whose evidence can have no steps: when it submits
-nothing, its value (`DocumentEraseOutcome`, `notSubmitted`) says why, and the
-evidence is `{ kind: 'available', steps: [] }`, never `notWritten` or
-`unreadable`. A resumed top-up never takes over an earlier result: when its lock was
+A seed pool run is the one write whose steps share a name: it sends one
+shield per batch, and its evidence has one `shield_from_asset_lock` step per
+batch, in the order the batches were sent. Read the whole list; a lookup by
+name finds the first batch only. A run that fails rejects and hands out no
+evidence, also when earlier batches succeeded.
+
+Two writes can give evidence with no steps. When the erase submits nothing,
+its value (`DocumentEraseOutcome`, `notSubmitted`) says why, and the evidence
+is `{ kind: 'available', steps: [] }`, never `notWritten` or `unreadable`. A
+seed pool run that found the pool at its target gives the same, and there it
+does mean that nothing was sent: every batch a run sends has a step. A resumed top-up never takes over an earlier result: when its lock was
 already used, the wallet refuses the resume before sending anything
 (`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
 `maybeSent`, as an earlier attempt may have paid: do not top up again.
+
+An identity create from the shielded pool gives its step `absent` with
+`provedByLaterRead` when its wait returned nothing and proved reads then
+found an identity at the id the create derives holding every submitted key.
+That read does not show which transition created the identity: the id
+commits to the spent notes, so another device with the same seed spending the
+same notes for the same keys makes the same identity. Whether that case gets
+a reason of its own is an open decision
+([#8218](https://github.com/dashpay/platform/issues/8218)); read the reason as
+it comes.
+
+A wallet drain, or a resume of a drain's lock, can complete with no wait of
+this call, and its `shield_from_asset_lock` step is then `absent`.
+`earlierResultAdopted`: before anything was priced, proved or sent, Platform
+proved the drain's lock consumed by an earlier attempt; this call sent
+nothing. `provedByLaterRead`: this call submitted the shield, a node refused
+it as spending a lock that is already consumed, and a proved read made
+afterwards showed the lock consumed. That read proves the lock is consumed;
+it does not say which submission consumed it, this call's or an earlier
+attempt's. Whether this case gets a reason of its own is the same open
+decision ([#8218](https://github.com/dashpay/platform/issues/8218)); read the
+reason as it comes.
+
+A token pool write carries the wait of its one transition as it came. A
+resolved promise means the write was submitted and its wait came back, not
+that it executed: the proof in that wait shows the state the transition
+affects, which alone does not prove that this transition executed, and a
+verified receipt of its success, when the node sent one, does. The step's
+`executionProved` says which. The wallet keeps the write pending until a
+shielded sync settles it either way. The asset-lock shielded writes' step
+holds what the wait established in the same way: the lock, consumed, with
+`executionProved` saying whether a receipt showed the shield executed.
+
+What a rejection asks of you differs by write:
+
+- **A spend from the shielded pool** (the transfer, the tip, the unshield,
+  the withdrawal, the top-up and the identity create from the pool) that
+  rejects with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
+  still execute: never send it again. Its notes stay reserved until a
+  shielded sync settles them.
+- **An identity create from the pool whose inputs are consumed** (wallet code
+  91) is also `maybeSent` and also never sent again, but it can no longer
+  execute: proved reads showed every note it spends already spent and the
+  identity absent. Do not show an identity as pending for it.
+- **A shield from an identity** spends no notes. One that may have been sent
+  leaves the identity's debit to reconcile, which a sync may not do: read
+  `shieldedIdentityDebitRecoveryRecords` before shielding again.
+- **A token pool write paid from the credit pool** (the transfer, the
+  unshield and the purchase from the pool) that rejects with `delivery:
+  'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) may have
+  executed: never send it again. The credit notes of its fee stay reserved
+  until a shielded sync settles it, and the transfer's and the unshield's
+  token notes too.
+- **A token pool write an identity pays for that spends token notes** (the
+  transfer, the unshield and the burn from an identity) that rejects with
+  `maybeSent` may have executed: never send it again. Its token notes stay
+  reserved until a shielded sync settles it.
+- **A token pool deposit an identity signs** (the shield of an identity's
+  tokens, the purchase into the pool and the mint into the pool) spends no
+  notes. One that rejects with `maybeSent` (`shieldedSpendUnconfirmed`,
+  wallet code 18) may have executed: do not repeat it blindly. The wallet
+  keeps a record of it under the identity contract nonce it was signed with,
+  and judges that record when the next deposit of that token from that
+  identity is prepared, from what shielded syncs have scanned of the token's
+  pool and a fresh proof of the nonce. That next deposit:
+  - goes out on the same nonce, so that at most one of the two executes,
+    while the earlier deposit is unresolved, its nonce is proved unused and
+    no scan is outstanding;
+  - is refused before anything is sent, with `shieldedIdentityDebitPending`
+    (wallet code 55, `notSent`), while it is unresolved and that cannot be
+    shown;
+  - is a new payment on a fresh nonce that executes on its own, in addition
+    to the first if that one landed, once the earlier deposit is settled (its
+    note found in the scanned pool, or its nonce proved used while its note
+    never arrived).
+
+  So after a `maybeSent` deposit, a later deposit that goes through does not
+  tell whether the first one executed. Only the settled state does, and no
+  SDK exposes the record yet: show the first as possibly executed, and do not
+  make a second deposit to retry it. Decide whether to pay again neither from
+  a balance read nor from a second call going through
+  (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+  identity, not these deposits). On Android a panic in the native call comes
+  back as code 18, never as code 55.
+- **A funding of the pool from an asset lock, or its resume,** holds a lock.
+  One that rejects with `delivery: 'lockHeld'` names it in `heldAssetLock`:
+  resume that outpoint (`shieldedResumeFundFromAssetLock`, or its
+  `...WithWaitResult` form), never fund again. A rejected resume is resumed
+  again only when it is `lockHeld` too. On Android a panic in the native
+  call comes back as `transactionBroadcastUnconfirmed` (wallet code 20,
+  `maybeSent`, not retryable) with no lock named: reconcile the stored locks
+  (`shieldedAssetLocks`) before sending a replacement.
+- **A seed pool run** is classified as a whole and never names a lock, even
+  when the batch that failed holds one. It rejects with `notSent` only when
+  it failed before anything was sent; any other failure is `maybeSent` with
+  no `heldAssetLock`, and the batches before the failing one, or that one,
+  may have executed. Before another run, list the stored locks
+  (`shieldedAssetLocks`) and finish a batch's lock that is still held with
+  `shieldedResumeFundFromAssetLock` rather than funding it again. A new run
+  reads the pool's note count first and seeds only what is still missing.
+- **A wallet drain** does not reject for a failure the SDK reports: it
+  resolves with an outcome, and one that is not completed goes on only as
+  the drain rules say for its operation id, never as a new drain. It rejects
+  only in the bridge, before the native drain is entered: for an argument
+  the module cannot read, a manager id that names no open manager (closed or
+  removed), or on Android a module torn down before the call started. That
+  call started nothing, but an earlier attempt with the same operation id
+  may have run: keep the id, read its status (`shieldedWalletDrainStatus`)
+  and do what the drain rules say before starting another drain.
+- **A Platform address funding from an asset lock** that rejects with
+  `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
+  outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
+  `...WithWaitResult` form) rather than funding again. A rejected resume is
+  resumed again only when it is `lockHeld` too: the wallet refuses a lock it
+  does not track (wallet code 23) and a lock that cannot be used again
+  (wallet code 24, `maybeSent`, which does not say whether the funding went
+  through).
+
+A shielded write proves its spend before sending it, which takes tens of
+seconds; the `...WithWaitResult` forms wait for exactly what the plain forms
+wait for, no more.
 
 How to read a wallet write's result:
 
@@ -1084,18 +1245,23 @@ How to read a wallet write's result:
   way.
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
-  was sent.
+  was sent, except from a seed pool run, which sends nothing when the pool
+  is at its target.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
   call holds no result of a wait for it: `earlierResultAdopted` (a resumed
   registration found, with a proved read, the identity an earlier attempt
-  with the same lock had registered, and took it in, or a DPNS registration
-  revealed a preorder an earlier call had sent: either way this call sent
-  nothing for that step and waited for nothing) or `provedByLaterRead` (a
-  transfer or withdrawal whose
-  wait returned no verified result, which proved reads then showed had
-  executed). A step name or a reason this version
+  with the same lock had registered, and took it in, a DPNS registration
+  revealed a preorder an earlier call had sent, or a drain found its lock
+  consumed by an earlier attempt: either way this call sent nothing for that
+  step and waited for nothing) or `provedByLaterRead` (a transfer or
+  withdrawal whose wait returned no verified result, which proved reads then
+  showed had executed, an identity create from the shielded pool whose
+  identity proved reads then found, which does not show which transition
+  created it, or a drain refused as spending a consumed lock, whose lock a
+  proved read then showed consumed, which does not show which submission
+  consumed it). A step name or a reason this version
   does not know passes on as written: the name as it is, the reason as a
   `BatchOtherValue`.
 - A `WaitEvidence` with no receipt or no balance has the field set to
@@ -1115,8 +1281,11 @@ How to read a wallet write's result:
   result, as long as React Native can still deliver it: the Kotlin SDK
   hands a completed write back to a cancelled caller, and the module does
   not suspend before settling. It is never turned into a rejection. The
-  plain forms of the DPNS registration, the four name marketplace writes
-  and the masternode vote do the same.
+  plain forms of the DPNS registration, the four name marketplace writes,
+  the masternode vote, the shielded spends and shields, the token pool
+  writes, the asset-lock funding of the pool, its resume, the seed pool run,
+  the wallet drain and the Platform address fundings to typed destinations
+  do the same.
 
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
 provisional: an open decision (D-100) may change what a host returns there.
@@ -1126,11 +1295,21 @@ Not every wallet write has the form yet:
 - `claimInvitation`: neither SDK returns the evidence of a claim.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
   does not yet, so this package offers it on neither platform.
-- The Platform address writes: both SDKs have the forms; this package does
-  not bridge them yet.
+- The shield from Platform addresses (`shieldFromPlatformAddress`): the
+  package calls it without a fee limit, and the Kotlin SDK's form for that
+  call waits on decision D-86, so this package offers it on neither
+  platform.
+- The Platform address transfers and withdrawals, and the fundings to fixed
+  recipients (`fundPlatformAddressesFromAssetLock`,
+  `resumeFundPlatformAddressesFromAssetLock`): the Swift SDK has the forms;
+  the Kotlin SDK has no form of them yet (its `withdrawWithP2pqkh` overloads
+  the package calls wait on D-86), so this package offers them on neither
+  platform.
 
 The Swift SDK's app transition submit has the form too; this package has no
-call for app transitions.
+call for app transitions. The Swift SDK's CoinJoin drain into the pool
+(`shieldedFundFromCoinJoinDrain`) has it as well; this package has no call
+for it, and the Kotlin SDK's form waits on D-86.
 
 ## Errors
 

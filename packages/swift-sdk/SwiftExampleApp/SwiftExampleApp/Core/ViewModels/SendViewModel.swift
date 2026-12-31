@@ -197,16 +197,6 @@ class SendViewModel: ObservableObject {
         paymentFailure = nil
         return false
     }
-    /// The send was accepted but its effect is not confirmed yet (the
-    /// identity shield: the wallet only verified the identity's balance at
-    /// a block). Shown in its own "Submitted" alert, never as a success.
-    @Published var submittedMessage: String?
-
-    /// Whether the last send was an identity shield call after which the
-    /// wallet may have saved a debit record (it saves one before it
-    /// broadcasts). The screen then tells every open recovery list for the
-    /// wallet to re-read the Rust records.
-    private(set) var identityDebitMayHaveBeenSaved = false
 
     /// Per-output minimum credit amount (`min_output_amount`) the chain
     /// enforces for address-funds transitions, resolved on the Rust side from
@@ -965,8 +955,6 @@ class SendViewModel: ObservableObject {
         error = nil
         successMessage = nil
         paymentFailure = nil
-        submittedMessage = nil
-        identityDebitMayHaveBeenSaved = false
         defer { isSending = false }
 
         do {
@@ -1279,20 +1267,17 @@ class SendViewModel: ObservableObject {
                 }
                 // Signs with the identity's TRANSFER key.
                 let identitySigner = KeychainSigner(modelContainer: modelContext.container, network: network)
-                do {
-                    try await walletManager.shieldedShieldFromIdentity(
-                        walletId: wallet.walletId,
-                        shieldedAccount: 0,
-                        identityId: identityId,
-                        amount: amountCredits,
-                        identitySigner: identitySigner
-                    )
-                    identityDebitMayHaveBeenSaved = Self.identityShieldMayHaveSavedDebit(after: nil)
-                } catch {
-                    identityDebitMayHaveBeenSaved = Self.identityShieldMayHaveSavedDebit(after: error)
-                    throw error
-                }
-                applyIdentityShieldSubmitted()
+                try await walletManager.shieldedShieldFromIdentity(
+                    walletId: wallet.walletId,
+                    shieldedAccount: 0,
+                    identityId: identityId,
+                    amount: amountCredits,
+                    identitySigner: identitySigner
+                )
+                // Rust returns once the shield is proved to have executed. Its
+                // note and the row's status come from the shielded sync.
+                successMessage = "Shield from identity complete. The shielded balance and the "
+                    + "Shielded Activity row catch up on the next shielded sync."
             }
 
         } catch {
@@ -1310,35 +1295,6 @@ class SendViewModel: ObservableObject {
         return PlatformRefusalText.sentNothing(error)
     }
 
-    /// Whether the wallet may have saved an identity debit record after a
-    /// `shieldedShieldFromIdentity` call that threw `error` (`nil`: it
-    /// returned normally, so a record was saved). Only the refusals the
-    /// wallet makes before saving anything say no; every other outcome may
-    /// follow a saved record, so the recovery lists must re-read.
-    nonisolated static func identityShieldMayHaveSavedDebit(after error: Error?) -> Bool {
-        guard let error else { return true }
-        guard let walletError = error as? PlatformWalletError else { return true }
-        switch walletError {
-        case .shieldedIdentityDebitPending, .insufficientIdentityCredits,
-             .identityBalanceUnavailable, .protocolVersionNotActive,
-             .sdkPinnedBelowProtocolVersion, .invalidParameter:
-            return false
-        default:
-            return true
-        }
-    }
-
-    /// Outcome of a normal return from `shieldedShieldFromIdentity`. That
-    /// return is not proof the debit executed: the wallet verified the
-    /// identity's balance at a block, and the activity row stays pending
-    /// until the scan sees the note. So it is "submitted", not a success.
-    func applyIdentityShieldSubmitted() {
-        error = nil
-        successMessage = nil
-        paymentFailure = nil
-        submittedMessage = Self.identityShieldSubmittedMessage
-    }
-
     /// Route a failed send to the right outcome.
     ///
     /// Every flow (Core, Platform, shielded, the identity shield) presents
@@ -1352,7 +1308,6 @@ class SendViewModel: ObservableObject {
     /// without a class included, is a payment failure.
     func applySendFailure(_ failure: Error, flow: SendFlow) {
         successMessage = nil
-        submittedMessage = nil
         guard let classified = PaymentFailure.ofPayment(failure) else {
             error = failure.localizedDescription
             return
@@ -1368,8 +1323,10 @@ class SendViewModel: ObservableObject {
     }
 
     /// Wallet refusals of an identity shield that happen before anything is
-    /// saved, built or sent, with wording for this flow. `nil` for any other
-    /// error, whose own description is shown.
+    /// saved, built or sent, with wording for this flow. That nothing was
+    /// sent is said by the failure they are the detail of
+    /// (`PaymentFailure.message`). `nil` for any other error, whose own
+    /// description is shown.
     nonisolated static func identityShieldRefusalMessage(_ error: PlatformWalletError) -> String? {
         switch error {
         case .shieldedIdentityDebitPending:
@@ -1377,16 +1334,15 @@ class SendViewModel: ObservableObject {
         case .insufficientIdentityCredits(_, let required, let available, _):
             return "The identity's balance on Platform is too low for this shield: "
                 + "it needs \(formatCredits(required)) including the fee and has "
-                + "\(formatCredits(available)). Nothing was sent."
+                + "\(formatCredits(available))."
         case .identityBalanceUnavailable:
             return "The identity's balance could not be read from Platform, so "
-                + "the shield was not attempted. Nothing was sent."
+                + "the shield was not attempted."
         case .protocolVersionNotActive:
-            return "This network has not activated shielding from an identity yet. "
-                + "Nothing was sent."
+            return "This network has not activated shielding from an identity yet."
         case .sdkPinnedBelowProtocolVersion:
             return "This app's SDK is pinned below the protocol version that "
-                + "shields from an identity. Nothing was sent."
+                + "shields from an identity."
         default:
             return nil
         }
@@ -1450,10 +1406,6 @@ class SendViewModel: ObservableObject {
     }
 
     // MARK: - Identity shield messages
-
-    nonisolated static let identityShieldSubmittedMessage =
-        "Shield from identity submitted. Its Shielded Activity row stays "
-        + "pending until the shielded sync sees the new note."
 
     /// Wallet-scoped on purpose: an unreadable record blocks shields from
     /// every identity in the wallet, and the error then names the requested

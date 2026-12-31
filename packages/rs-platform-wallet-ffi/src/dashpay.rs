@@ -51,7 +51,7 @@ use platform_wallet::{
     contact_code_kind, contact_code_username, AcceptedContactRequest, ContactCodeKind,
     ContactRequest, ContactRequestIntent, ContactRequestOutcome, KeyExchangeCryptoProvider,
     KeyExchangeDecapsulation, KeyExchangeWrappingKey, MissingShieldedAddress, PlatformWalletError,
-    PrivateDocumentKeyPaths, ShieldedAddressChoice,
+    PrivateDocumentKeyPaths, ShieldedAddressChoice, Written,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
@@ -69,7 +69,10 @@ use crate::runtime::{
     block_on_worker, ensure_not_on_runtime, keeping_other_tasks_running, runtime,
 };
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
 
 // ---------------------------------------------------------------------------
 // Managed identity lookup
@@ -403,6 +406,19 @@ pub(crate) fn shielded_address_choice(leave_out_shielded_address: bool) -> Shiel
     }
 }
 
+/// What a panic in [`platform_wallet_send_contact_request_with_signer`], in either of its forms,
+/// is reported under ([`guarded_write`]).
+pub(crate) const SEND_CONTACT_REQUEST_OPERATION: &str =
+    "platform_wallet_send_contact_request_with_signer";
+/// What a panic in [`platform_wallet_send_contact_request_from_qr`], in either of its forms, is
+/// reported under ([`guarded_write`]).
+pub(crate) const SEND_CONTACT_REQUEST_FROM_CODE_OPERATION: &str =
+    "platform_wallet_send_contact_request_from_qr";
+/// What a panic in [`platform_wallet_accept_contact_request_with_signer`], in either of its
+/// forms, is reported under ([`guarded_write`]).
+pub(crate) const ACCEPT_CONTACT_REQUEST_OPERATION: &str =
+    "platform_wallet_accept_contact_request_with_signer";
+
 /// Hands `outcome` to the host: the request as a handle, which outcome it is, and why the request
 /// that was sent carries no shielded address.
 ///
@@ -432,6 +448,50 @@ pub(crate) unsafe fn hand_out_contact_request(
         *out_outcome = number;
         *out_missing_address = missing.into();
     }
+}
+
+/// The end both forms of a public contact request send share, once the wallet answered. A send
+/// that succeeded keeps the evidence of its wait first, where it is wanted, and then hands out the
+/// request ([`hand_out_contact_request`]). One that failed hands out nothing: the out pointers stay
+/// as the export reset them, and no evidence is kept.
+///
+/// # Safety
+/// The out pointers must be valid and writable.
+pub(crate) unsafe fn kept_contact_request(
+    evidence: &mut WaitEvidence,
+    sent: Result<Written<ContactRequestOutcome>, PlatformWalletError>,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+) -> PlatformWalletFFIResult {
+    let outcome = keep(evidence, unwrap_result_or_return!(sent));
+    unsafe {
+        hand_out_contact_request(
+            outcome,
+            out_request_handle,
+            out_outcome,
+            out_missing_address,
+        )
+    };
+    PlatformWalletFFIResult::ok()
+}
+
+/// The end every form of an accept with a reply of DashPay's older types shares, once the wallet
+/// answered. An accept that succeeded keeps the evidence of its reply's wait first, where it is
+/// wanted, and then hands out the contact ([`hand_out_accepted_contact`]). One that failed hands
+/// out nothing and keeps no evidence: the error is the caller's to report.
+///
+/// # Safety
+/// The out pointers must be valid and writable.
+pub(crate) unsafe fn kept_accepted_contact(
+    evidence: &mut WaitEvidence,
+    accepted: Written<AcceptedContactRequest>,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+) -> PlatformWalletFFIResult {
+    let accepted = keep(evidence, accepted);
+    unsafe { hand_out_accepted_contact(accepted, out_established_handle, out_missing_address) };
+    PlatformWalletFFIResult::ok()
 }
 
 /// Hands an accept with a reply of DashPay's older types to the host: the contact as a handle, and
@@ -515,6 +575,114 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
     out_outcome: *mut u8,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_CONTACT_REQUEST_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_contact_request(
+                wallet_handle,
+                sender_identity_id,
+                recipient_identity_id,
+                intent,
+                leave_out_shielded_address,
+                account_label,
+                auto_accept_proof,
+                auto_accept_proof_len,
+                signer_handle,
+                core_signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_send_contact_request_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The request is one state transition, `dashpay_contact_request`. With
+/// `CONTACT_REQUEST_OUTCOME_SENT` the evidence is what the wait for it established. With
+/// `CONTACT_REQUEST_OUTCOME_ALREADY_SENT` this call sent nothing: the step carries
+/// `earlier_result_adopted` where a proved read of this call returned the very request the call
+/// hands out (the same sender, recipient, account reference and kind), and the evidence is
+/// `{"steps": []}` where the wallet only tracked that request as sent already.
+/// Empty steps say that this call holds no result of a wait, and no more: never that nothing
+/// was sent, and not that any call waited for the request.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
+    intent: u8,
+    leave_out_shielded_address: bool,
+    account_label: *const c_char,
+    auto_accept_proof: *const u8,
+    auto_accept_proof_len: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_CONTACT_REQUEST_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_contact_request(
+                wallet_handle,
+                sender_identity_id,
+                recipient_identity_id,
+                intent,
+                leave_out_shielded_address,
+                account_label,
+                auto_accept_proof,
+                auto_accept_proof_len,
+                signer_handle,
+                core_signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What both forms of [`platform_wallet_send_contact_request_with_signer`] do: the send, with the
+/// evidence of its wait kept in `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_send_contact_request_with_signer`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn send_contact_request(
+    wallet_handle: Handle,
+    sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
+    intent: u8,
+    leave_out_shielded_address: bool,
+    account_label: *const c_char,
+    auto_accept_proof: *const u8,
+    auto_accept_proof_len: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
     check_ptr!(out_outcome);
@@ -569,17 +737,16 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
                 .await
         })
     });
-    let result = unwrap_option_or_return!(option);
-    let outcome = unwrap_result_or_return!(result);
+    let sent = unwrap_option_or_return!(option);
     unsafe {
-        hand_out_contact_request(
-            outcome,
+        kept_contact_request(
+            evidence,
+            sent,
             out_request_handle,
             out_outcome,
             out_missing_address,
         )
-    };
-    PlatformWalletFFIResult::ok()
+    }
 }
 
 /// Copy an optional auto-accept proof from `(ptr, len)`; `(null, 0)` omits it.
@@ -644,6 +811,95 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
     out_outcome: *mut u8,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_CONTACT_REQUEST_FROM_CODE_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_contact_request_from_code(
+                wallet_handle,
+                sender_identity_id,
+                uri,
+                intent,
+                leave_out_shielded_address,
+                signer_handle,
+                core_signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_send_contact_request_from_qr`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The evidence is as for [`platform_wallet_send_contact_request_with_signer_with_wait_result`].
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr_with_wait_result(
+    wallet_handle: Handle,
+    sender_identity_id: *const u8,
+    uri: *const c_char,
+    intent: u8,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_CONTACT_REQUEST_FROM_CODE_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_contact_request_from_code(
+                wallet_handle,
+                sender_identity_id,
+                uri,
+                intent,
+                leave_out_shielded_address,
+                signer_handle,
+                core_signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What both forms of [`platform_wallet_send_contact_request_from_qr`] do: the send, with the
+/// evidence of its wait kept in `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_send_contact_request_from_qr`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn send_contact_request_from_code(
+    wallet_handle: Handle,
+    sender_identity_id: *const u8,
+    uri: *const c_char,
+    intent: u8,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
     check_ptr!(out_outcome);
@@ -687,17 +943,16 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_from_qr(
                 .await
         })
     });
-    let result = unwrap_option_or_return!(option);
-    let outcome = unwrap_result_or_return!(result);
+    let sent = unwrap_option_or_return!(option);
     unsafe {
-        hand_out_contact_request(
-            outcome,
+        kept_contact_request(
+            evidence,
+            sent,
             out_request_handle,
             out_outcome,
             out_missing_address,
         )
-    };
-    PlatformWalletFFIResult::ok()
+    }
 }
 
 /// Write to `out_username` the username a scanned contact code names
@@ -800,6 +1055,87 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        ACCEPT_CONTACT_REQUEST_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            accept_contact_request(
+                wallet_handle,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                core_signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_accept_contact_request_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// An accept sends one state transition at most, its reply, `dashpay_contact_request`: the
+/// evidence is what the wait for it established, or `earlier_result_adopted` on that step where
+/// this call found the reply on Platform with a proved read. An accept that sent no reply,
+/// because the wallet tracked one already, hands out `{"steps": []}`: this call holds no result
+/// of a wait. That does not say that no reply was sent, nor that any call waited for it.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    request_handle: Handle,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        ACCEPT_CONTACT_REQUEST_OPERATION,
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            accept_contact_request(
+                wallet_handle,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                core_signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// What both forms of [`platform_wallet_accept_contact_request_with_signer`] do: the accept, with
+/// the evidence of its reply's wait kept in `evidence`.
+///
+/// # Safety
+/// As for [`platform_wallet_accept_contact_request_with_signer`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn accept_contact_request(
+    wallet_handle: Handle,
+    request_handle: Handle,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_established_handle);
     check_ptr!(out_missing_address);
     unsafe { *out_missing_address = MissingShieldedAddressFFI::default() };
@@ -840,8 +1176,14 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
     });
     let result = unwrap_option_or_return!(option);
     let accepted = unwrap_result_or_return!(result);
-    unsafe { hand_out_accepted_contact(accepted, out_established_handle, out_missing_address) };
-    PlatformWalletFFIResult::ok()
+    unsafe {
+        kept_accepted_contact(
+            evidence,
+            accepted,
+            out_established_handle,
+            out_missing_address,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------

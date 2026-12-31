@@ -12,6 +12,7 @@ import {
   FUNDING_REMAINDER,
   fundPlatformAddressesFromAssetLock,
   fundPlatformAddressesFromAssetLockToDestinations,
+  fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { FundPlatformAddressesArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -117,6 +118,18 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
           onChangeText={setDestination}
         />
       </Action>
+
+      <Action
+        call="fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult"
+        note="The same funding with the fields above, returning the updated balances with the evidence of its wait (one step, address_funding_from_asset_lock). It builds and pays for a new asset lock: press one of the two. A lockHeld rejection names the lock to resume from."
+        run={() =>
+          fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+            managerId,
+            walletId,
+            withoutOmitted({ ...common(), destinations: [{ destination, credits: FUNDING_REMAINDER }] }),
+          )
+        }
+      />
     </>
   );
 }

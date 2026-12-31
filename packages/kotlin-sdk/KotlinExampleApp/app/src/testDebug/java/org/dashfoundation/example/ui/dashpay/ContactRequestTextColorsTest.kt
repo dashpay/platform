@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
+import org.dashfoundation.example.ui.dashpay.KeyExchangeRotationState.Kind
 import org.dashfoundation.example.ui.theme.ExampleTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,16 +63,12 @@ class ContactRequestTextColorsTest {
     private fun assertNeutral(tag: String) =
         assertFalse("$tag is ${colorOf(tag)}", colorOf(tag) in listOf(colors.error, colors.tertiary, colors.primary))
 
-    private fun showRotation(end: ContactRequestEnd?, notice: RotationNotice) = show {
+    private fun showRotation(kind: Kind, text: String, isError: Boolean = false) = show {
         KeyExchangeRotationContent(
             contactName = "bob",
             hasPrivateAddress = true,
             lastSentAt = 1_766_730_000_000,
-            canSend = true,
-            isRotating = false,
-            running = null,
-            end = end,
-            notice = notice,
+            state = KeyExchangeRotationState(offersRotation = true, kind, text, isError),
             isSyncing = false,
             onSync = {},
             isConfirming = false,
@@ -87,13 +84,15 @@ class ContactRequestTextColorsTest {
             ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
             ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
         )) {
-            showRotation(end = null, notice = RotationNotice(text, offersSync = true))
+            showRotation(Kind.MESSAGE, text, isError = true)
             assertError("dashpay.detail.rotate.message")
             assertNeutral("dashpay.detail.rotate.lastSent")
         }
-        showRotation(ContactRequestEnd.Sent, RotationNotice(null, offersSync = false))
+        showRotation(Kind.SENT, ROTATION_SENT_MESSAGE)
         assertNeutral("dashpay.detail.rotate.sent")
-        showRotation(ContactRequestEnd.AlreadySent, RotationNotice(null, offersSync = true))
+        showRotation(Kind.RUNNING, "Sending your private request to bob.")
+        assertNeutral("dashpay.detail.rotate.running")
+        showRotation(Kind.ALREADY_SENT, ROTATION_ALREADY_SENT_MESSAGE)
         assertNeutral("dashpay.detail.rotate.alreadySent")
     }
 
@@ -112,27 +111,34 @@ class ContactRequestTextColorsTest {
         assertError("dashpay.requests.privateRefreshNotice")
     }
 
-    /** What the wallet answers there is always that nothing was sent, or that it may have been. */
+    /** What a request waits for, or that nothing was sent, is an error. That one runs is not. */
     @Test
     fun `should show on a Requests row what the wallet answered as an error`() {
         show {
             IncomingRequestRow(
                 item = RequestRowItem(ByteArray(32), "bob", avatarUrl = null, createdAtMillis = 0),
                 isFromCode = false,
-                isInFlight = true,
-                runningMessage = "Sending your private reply to bob.",
-                errorMessage = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                state = IncomingRequestState(
+                    offersAnswer = false,
+                    isBusy = false,
+                    running = "Sending your private reply to bob.",
+                    message = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                    isError = true,
+                    sync = ContactRequestSync.SYNC_PRIVATE,
+                ),
+                isSyncing = false,
                 noShieldedAddress = false,
                 onNoShieldedAddressChange = {},
+                onSync = {},
                 onAccept = {},
                 onIgnore = {},
-                retryAnswer = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
-                onRetryHeld = {},
             )
         }
-        assertError("dashpay.request.retryAnswer")
         assertError("dashpay.request.message")
         assertNeutral("dashpay.request.running")
+        compose.onNodeWithTag("dashpay.request.syncPrivate").assertExists()
+        compose.onNodeWithTag("dashpay.request.accept").assertDoesNotExist()
+        compose.onNodeWithTag("dashpay.request.busy").assertDoesNotExist()
     }
 
     /** The same line is red on a Requests row and on the contact's page. */
@@ -140,20 +146,22 @@ class ContactRequestTextColorsTest {
     fun `should show in Add Contact that a request is still settling as an error`() {
         show {
             RecipientNotes(
-                landed = null,
-                onDismiss = {},
-                hold = RecipientHold(
-                    ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
-                    isForARequest = true,
-                    control = null,
+                AddContactNotes(
+                    wait = ContactRequestWait(
+                        ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                        ContactRequestSync.SYNC_PRIVATE,
+                    ),
+                    answer = AddContactNotes.hasOurRequest,
+                    error = "Nothing was sent.",
                 ),
-                isSettling = false,
-                onSettle = {},
-                readError = null,
+                isSyncing = false,
+                onSync = {},
                 route = null,
                 onRetryRoute = {},
             )
         }
+        assertNeutral("dashpay.addContact.arrived")
+        assertError("dashpay.addContact.error")
         assertError("dashpay.addContact.pending")
     }
 
@@ -171,5 +179,15 @@ class ContactRequestTextColorsTest {
         assertNeutral("dashpay.privateRequest.notice")
         showLine(isRunning = false, isDelivered = false)
         assertError("dashpay.privateRequest.notice")
+
+        // What became of one that may have been sent is no failure of a tap.
+        val ended = ContactRequestCoordinator.Ended(
+            ContactRequestCoordinator.Request(ContactRequestCoordinator.Kind.FIRST, "bob"),
+            ContactRequestEnd.Settled("It did not arrive."),
+            number = 1,
+        )
+        val state = ContactRequestCoordinator.State(ended = mapOf(Key("aa", "01") to ended))
+        show { ContactRequestNotices(state.notices(setOf("aa")), onDismiss = {}) }
+        assertNeutral("dashpay.privateRequest.notice")
     }
 }

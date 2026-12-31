@@ -1,7 +1,8 @@
 /**
  * The `...WithWaitResult` forms of the wallet's identity credit, token,
- * document, contract, identity key, DPNS, proposal, moderation, masternode and
- * fee share writes. Each returns what native resolves with, unchanged, for
+ * document, contract, identity key, DPNS, proposal, moderation, masternode,
+ * fee share, shielded and Platform address funding writes. Each returns what
+ * native resolves with, unchanged, for
  * every evidence the native
  * modules give: the cases of `android/src/test/resources/wallet-write-evidence.json`,
  * the shapes `BatchMarshalWalletWriteTest` holds the Android module to and
@@ -90,6 +91,22 @@ const dpnsDomain = {
  * Every case of the fixture, written as the public type: this compiles only
  * because each shape the native modules give is a `WalletWriteEvidenceResult`.
  */
+/** One batch of a seed pool run in block `height`: its receipt when `withReceipt`, no state before the block. */
+const seedBatch = (height: number, withReceipt: boolean): api.WalletWriteStepEvidence => ({
+  step: 'shield_from_asset_lock',
+  wait: {
+    kind: 'waited',
+    evidence: {
+      guarantee: { type: 'affectedState' },
+      executionProved: withReceipt,
+      ownerBalance: null,
+      metadata: metadata(height),
+      receipt: withReceipt ? { blockHeight: String(height), code: 0, gasUsed: '2100' } : null,
+      stateBeforeBlock: { type: 'notInResponse' },
+    },
+  },
+});
+
 const typed: Record<string, WalletWriteEvidenceResult> = {
   waited: {
     kind: 'available',
@@ -210,6 +227,71 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     kind: 'available',
     steps: [{ step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }, dpnsDomain],
   },
+  // A spend from the shielded pool: the spent note's nullifier and the credited address at the block before.
+  shieldedUnshielded: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'unshield',
+        wait: {
+          kind: 'waited',
+          evidence: withEntries(null, [
+            { key: { type: 'creditPoolNullifier', nullifier: '2a'.repeat(32) }, state: { type: 'absent' } },
+            {
+              key: { type: 'addressBalance', address: '00'.concat('3c'.repeat(20)) },
+              state: { type: 'value', value: { type: 'addressFunds', nonce: 3, balance: '50000' } },
+            },
+          ]),
+        },
+      },
+    ],
+  },
+  // A create from the pool whose wait returned nothing, and whose identity proved reads found later.
+  identityCreatedFromPoolProvedLater: {
+    kind: 'available',
+    steps: [{ step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  },
+  // A seed pool run of three batches: three steps of one name, in the order they were sent.
+  seedBatches: {
+    kind: 'available',
+    steps: [seedBatch(50, true), seedBatch(51, true), seedBatch(52, false)],
+  },
+  // A token pool write whose wait came back with the affected state only: no receipt, not proved executed.
+  tokenPoolTransferWithoutReceipt: {
+    kind: 'available',
+    steps: [
+      {
+        step: 'token_shielded_transfer_with_shielded_fee',
+        wait: {
+          kind: 'waited',
+          evidence: {
+            guarantee: { type: 'affectedState' },
+            executionProved: false,
+            ownerBalance: null,
+            metadata: metadata(47),
+            receipt: null,
+            stateBeforeBlock: {
+              type: 'verifiedEntries',
+              entries: [
+                {
+                  key: { type: 'tokenPoolNullifier', tokenId: '0a'.repeat(32), nullifier: '2b'.repeat(32) },
+                  state: { type: 'absent' },
+                },
+                { key: { type: 'creditPoolNullifier', nullifier: '2c'.repeat(32) }, state: { type: 'absent' } },
+              ],
+              ownerBalance: null,
+              metadata: metadata(46),
+            },
+          },
+        },
+      },
+    ],
+  },
+  // A drain refused as spending a consumed lock, whose lock a proved read then showed consumed.
+  drainLockProvedLater: {
+    kind: 'available',
+    steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+  },
   // An erase that submitted nothing: valid evidence with no step.
   noSteps: { kind: 'available', steps: [] },
   // Any reason (`*`): each platform words it; both give `unreadable` and keep the value.
@@ -243,6 +325,8 @@ const moderation = { text: 'spam' };
 const moderated = {
   moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: 'dd'.repeat(32), reason: moderation,
 };
+const SHIELDED = 'ab'.repeat(43);
+const fundDestinations = [{ destination: '02'.concat('dd'.repeat(32)), credits: 'remainder' as const }];
 const marketplaceName = {
   documentId: 'dd'.repeat(32),
   ownerId: I,
@@ -692,6 +776,165 @@ const forms: Form[] = [
     }),
     value: { contractId: P, actionId: P, status: 'closed' },
   },
+  {
+    module: 'DashSdk',
+    method: 'sendShieldedTipWithWaitResult',
+    call: () => api.sendShieldedTipWithWaitResult(M, {
+      walletId: W,
+      source: { kind: 'identity', identityId: I },
+      username: 'alice',
+      expectedRecipient: { identityId: C, address: SHIELDED },
+      amount: '150000000000',
+    }),
+  },
+  {
+    module: 'DashSdk',
+    method: 'shieldedTransferWithWaitResult',
+    call: () => api.shieldedTransferWithWaitResult(M, { walletId: W, account: 0, recipient: SHIELDED, amount: '1000' }),
+  },
+  {
+    module: 'DashSdk',
+    method: 'shieldFromIdentityWithWaitResult',
+    call: () => api.shieldFromIdentityWithWaitResult(M, { walletId: W, shieldedAccount: 0, identityId: I, amount: '7000' }),
+    value: '99000',
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedUnshieldWithWaitResult',
+    call: () => api.shieldedUnshieldWithWaitResult(M, {
+      walletId: W, account: 0, toPlatformAddress: 'tdash1qq', amount: '100000',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedWithdrawWithWaitResult',
+    call: () => api.shieldedWithdrawWithWaitResult(M, { walletId: W, account: 0, toCoreAddress: 'yXy', amount: '100000' }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedIdentityTopUpFromPoolWithWaitResult',
+    call: () => api.shieldedIdentityTopUpFromPoolWithWaitResult(M, {
+      walletId: W, account: 0, identityId: I, amount: '100000',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedIdentityCreateFromPoolWithWaitResult',
+    call: () => api.shieldedIdentityCreateFromPoolWithWaitResult(M, {
+      walletId: W,
+      account: 0,
+      identityIndex: 2,
+      keys: [{ keyId: 0, keyType: 0, purpose: 0, securityLevel: 0, publicKey: key.publicKey, readOnly: false }],
+      denomination: '10000000000',
+      fallbackAddress: '00'.concat('12'.repeat(20)),
+    }),
+    value: I,
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedFundFromAssetLockWithWaitResult',
+    call: () => api.shieldedFundFromAssetLockWithWaitResult(M, {
+      walletId: W, fundingAccount: 0, amountDuffs: '100000', recipient: SHIELDED, operationId: 'op-1',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedResumeFundFromAssetLockWithWaitResult',
+    call: () => api.shieldedResumeFundFromAssetLockWithWaitResult(M, {
+      walletId: W, txid: TXID, vout: 0, recipient: SHIELDED,
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'seedShieldedPoolNotesWithWaitResult',
+    call: () => api.seedShieldedPoolNotesWithWaitResult(M, {
+      walletId: W, account: 0, targetTotalNotes: '250', fundingAccount: 0,
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenTransferWithWaitResult',
+    call: () => api.shieldedTokenTransferWithWaitResult(M, { walletId: W, account: 0, contractId: C, tokenPosition: 0, recipient: SHIELDED, amount: '5' }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenUnshieldWithWaitResult',
+    call: () => api.shieldedTokenUnshieldWithWaitResult(M, {
+      walletId: W, account: 0, contractId: C, tokenPosition: 0, recipientIdentityId: I, amount: '5',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenPurchaseFromPoolWithWaitResult',
+    call: () => api.shieldedTokenPurchaseFromPoolWithWaitResult(M, {
+      walletId: W, account: 0, contractId: C, tokenPosition: 0, tokenCount: '5', totalAgreedPrice: '50',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenTransferFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenTransferFromIdentityWithWaitResult(M, {
+      walletId: W, account: 0, contractId: C, tokenPosition: 0, identityId: I, recipient: SHIELDED, amount: '5',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenUnshieldFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenUnshieldFromIdentityWithWaitResult(M, {
+      walletId: W, account: 0, contractId: C, tokenPosition: 0, identityId: I, recipientIdentityId: I, amount: '5',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenBurnFromPoolFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenBurnFromPoolFromIdentityWithWaitResult(M, {
+      walletId: W, account: 0, contractId: C, tokenPosition: 0, identityId: I, amount: '5',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenShieldFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenShieldFromIdentityWithWaitResult(M, {
+      walletId: W, shieldedAccount: 0, identityId: I, contractId: C, tokenPosition: 0, amount: '5',
+    }),
+    value: '95',
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenPurchaseToPoolFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(M, {
+      walletId: W,
+      shieldedAccount: 0,
+      identityId: I,
+      contractId: C,
+      tokenPosition: 0,
+      tokenCount: '5',
+      totalAgreedPrice: '50',
+    }),
+  },
+  {
+    module: 'DashSdkShielded',
+    method: 'shieldedTokenMintToPoolFromIdentityWithWaitResult',
+    call: () => api.shieldedTokenMintToPoolFromIdentityWithWaitResult(M, {
+      walletId: W, shieldedAccount: 0, identityId: I, contractId: C, tokenPosition: 0, amount: '5', publicNote: 'n',
+    }),
+  },
+  {
+    module: 'DashSdkAddresses',
+    method: 'fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    call: () => api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
+      amountDuffs: '100000', fundingAccountIndex: 0, platformAccountIndex: 0, destinations: fundDestinations,
+    }),
+    value: [],
+  },
+  {
+    module: 'DashSdkAddresses',
+    method: 'resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult',
+    call: () => api.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(M, W, {
+      outPointTxid: TXID, outPointVout: 0, platformAccountIndex: 0, destinations: fundDestinations,
+    }),
+    value: [],
+  },
 ];
 
 /** `true` only when `A` and `B` are the same type. */
@@ -773,6 +1016,33 @@ type Declared = [
     WalletWriteResult<api.ContractTeamActionSignature>
   >,
   ResolvesWith<typeof api.approveContractTeamActionWithWaitResult, WalletWriteResult<api.ContractTeamActionSignature>>,
+  ResolvesWith<typeof api.sendShieldedTipWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTransferWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldFromIdentityWithWaitResult, WalletWriteResult<api.Credits>>,
+  ResolvesWith<typeof api.shieldedUnshieldWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedWithdrawWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedIdentityTopUpFromPoolWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedIdentityCreateFromPoolWithWaitResult, WalletWriteResult<api.IdentityId>>,
+  ResolvesWith<typeof api.shieldedFundFromAssetLockWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedResumeFundFromAssetLockWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.seedShieldedPoolNotesWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenTransferWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenUnshieldWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenPurchaseFromPoolWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenTransferFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenUnshieldFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenBurnFromPoolFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenShieldFromIdentityWithWaitResult, WalletWriteResult<api.UInt64String>>,
+  ResolvesWith<typeof api.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<typeof api.shieldedTokenMintToPoolFromIdentityWithWaitResult, WalletWriteEvidenceResult>,
+  ResolvesWith<
+    typeof api.fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
+    WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
+  >,
+  ResolvesWith<
+    typeof api.resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
+    WalletWriteResult<api.PlatformAddressUpdatedBalance[]>
+  >,
 ];
 
 describe('evidence of a wallet write', () => {
@@ -790,6 +1060,8 @@ describe('evidence of a wallet write', () => {
       true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true,
       true, true, true, true, true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true,
+      true, true, true, true, true, true, true, true, true, true, true, true,
     ];
 
     expect(checks).toHaveLength(forms.length);
@@ -828,5 +1100,88 @@ describe('evidence of a wallet write', () => {
       expect(api.isDashSdkError(error)).toBe(true);
       expect((error as api.DashSdkError).delivery).toBe('maybeSent');
     });
+  });
+});
+
+/**
+ * The drain's form resolves with the plain call's outcome beside its evidence,
+ * not with a `WalletWriteResult`: a drain reports a failure in its outcome, and
+ * the evidence is `null` for one.
+ */
+describe('shieldedFundFromWalletDrainWithWaitResult', () => {
+  const drainArgs = { walletId: W, operationId: '6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f', fundingAccount: 0, recipient: SHIELDED };
+  const completed: api.WalletDrainOutcome = { state: 'completed', outpoint: { txid: TXID, vout: 0 }, error: null };
+
+  it('should declare that it resolves with the outcome beside the evidence', () => {
+    // Compiles only when the form resolves with `WalletDrainWithEvidence`.
+    const declared: ResolvesWith<
+      typeof api.shieldedFundFromWalletDrainWithWaitResult,
+      api.WalletDrainWithEvidence
+    > = true;
+
+    expect(declared).toBe(true);
+  });
+
+  it.each(fixture.cases)('should resolve with the outcome and the $name evidence as native gave them', async ({ js }) => {
+    const resolved = { outcome: completed, evidence: js };
+    nativeModuleOf('DashSdkShielded').shieldedFundFromWalletDrainWithWaitResult.mockResolvedValueOnce(resolved);
+
+    const result = await api.shieldedFundFromWalletDrainWithWaitResult(M, drainArgs);
+
+    expect(result).toStrictEqual(resolved);
+  });
+
+  it('should resolve a failed drain with its outcome and no evidence', async () => {
+    const failed = {
+      outcome: {
+        state: 'pending',
+        outpoint: { txid: TXID, vout: 0 },
+        error: {
+          domain: 'wallet',
+          code: 20,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'maybeSent',
+          retryable: false,
+          message: 'the broadcast was not confirmed',
+        },
+      },
+      evidence: null,
+    };
+    nativeModuleOf('DashSdkShielded').shieldedFundFromWalletDrainWithWaitResult.mockResolvedValueOnce(failed);
+
+    const result = await api.shieldedFundFromWalletDrainWithWaitResult(M, drainArgs);
+
+    expect(result).toStrictEqual(failed);
+    expect(result.evidence).toBeNull();
+    expect(result.outcome.state).toBe('pending');
+  });
+
+  // A rejection comes only from the bridge, before the native drain is entered: such a call
+  // started nothing, and the rejection keeps the bridge's fields as the plain form's does.
+  it.each([
+    ['an argument native cannot read', 'args.operationId is not a UUID'],
+    ['a manager that is no longer open', 'managerId names no open manager'],
+  ])('should reject only as the plain form does, for %s', async (_, message) => {
+    nativeModuleOf('DashSdkShielded').shieldedFundFromWalletDrainWithWaitResult.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message,
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message,
+      },
+    });
+
+    const error = await api.shieldedFundFromWalletDrainWithWaitResult(M, drainArgs)
+      .then(() => null, (reason: unknown) => reason);
+
+    expect(api.isDashSdkError(error)).toBe(true);
+    expect((error as api.DashSdkError).domain).toBe('bridge');
+    expect((error as api.DashSdkError).message).toBe(message);
   });
 });

@@ -267,6 +267,94 @@ describe('fund from Core', () => {
       operationId,
     );
   });
+
+  test('should show the progress of the funding with its evidence and the evidence it resolved with', async () => {
+    const call = deferred<unknown>();
+    nativeModule.shieldedFundFromAssetLockWithWaitResult.mockReturnValue(call.promise);
+    await open('shieldedFund');
+    await type('shieldedFundFromAssetLock-amountDuffs-input', '100000');
+    await type('shieldedFundFromAssetLock-recipient-input', RECIPIENT);
+    await type('shieldedFundFromAssetLock-operationId-input', 'fund-2');
+
+    await press('shieldedFundFromAssetLockWithWaitResult-button');
+    // The same arguments as the plain funding, from the fields they share.
+    expect(nativeCalls().shieldedFundFromAssetLock).toBeUndefined();
+    expect(nativeCalls().shieldedFundFromAssetLockWithWaitResult).toStrictEqual([
+      [
+        'm',
+        {
+          walletId: WALLET,
+          fundingAccount: 0,
+          amountDuffs: '100000',
+          recipient: RECIPIENT,
+          operationId: 'fund-2',
+        },
+      ],
+    ]);
+    await settle(() =>
+      emitNativeEvent(
+        {
+          type: 'shieldedAssetLockBuilt',
+          managerId: 'm',
+          walletId: WALLET,
+          operationId: 'fund-2',
+          txid: DISPLAY_TXID,
+          vout: 0,
+          outPoint: `${DISPLAY_TXID}:0`,
+        },
+        'DashSdkShielded',
+      ),
+    );
+    expect(text('shieldedFundFromAssetLock-progress')).toContain(`asset lock ${DISPLAY_TXID}:0 built`);
+
+    const evidence = {
+      kind: 'available',
+      steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } }],
+    };
+    await settle(() => call.resolve(evidence));
+    expect(text('shieldedFundFromAssetLock-progress')).toBe(
+      'progress: submitted: the note arrives with a later shielded sync',
+    );
+    expect(output('shieldedFundFromAssetLockWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: evidence });
+  });
+
+  test("should hold the drain's id before the drain with its evidence and keep the outcome it resolved with", async () => {
+    const written = {
+      outcome: {
+        state: 'pending',
+        outpoint: { txid: DISPLAY_TXID, vout: 1 },
+        error: {
+          domain: 'wallet',
+          code: 20,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'maybeSent',
+          retryable: false,
+          message: 'unconfirmed',
+        },
+      },
+      evidence: null,
+    };
+    nativeModule.shieldedFundFromWalletDrainWithWaitResult.mockImplementation(() => {
+      // The id is held before the call is made.
+      expect(drainStore.all()).toHaveLength(1);
+      return Promise.resolve(written);
+    });
+    await open('shieldedFund');
+    const operationId = inputValue('shieldedFundFromWalletDrain-operationId-input');
+    await type('shieldedFundFromWalletDrain-recipient-input', RECIPIENT);
+
+    await press('shieldedFundFromWalletDrainWithWaitResult-button');
+    expect(nativeCalls().shieldedFundFromWalletDrain).toBeUndefined();
+    expect(nativeCalls().shieldedFundFromWalletDrainWithWaitResult).toStrictEqual([
+      ['m', { walletId: WALLET, operationId, fundingAccount: 0, recipient: RECIPIENT }],
+    ]);
+    // A failed drain resolves: its outcome is kept as the plain form's is, and it has no evidence.
+    expect(output('shieldedFundFromWalletDrainWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+    expect(drainStore.all()).toMatchObject([
+      { operationId, lastRead: 'pending', outpoint: { txid: DISPLAY_TXID, vout: 1 } },
+    ]);
+  });
 });
 
 describe('pending fundings', () => {
@@ -468,6 +556,36 @@ describe('lists and fill-ins', () => {
     expect(inputValue('session-identityId-input')).toBe('cd'.repeat(32));
   });
 
+  test("should set the session's identity to one created from the pool with its evidence, the identity proved by a later read", async () => {
+    const written = {
+      value: 'cd'.repeat(32),
+      evidence: {
+        kind: 'available',
+        steps: [
+          {
+            step: 'identity_create_from_shielded_pool',
+            wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } },
+          },
+        ],
+      },
+    };
+    nativeModule.shieldedIdentityCreateFromPoolWithWaitResult.mockResolvedValue(written);
+    await open('shieldedIdentityPool');
+    await type(
+      'shieldedIdentityCreateFromPool-keys-input',
+      '[{"keyId":0,"keyType":0,"purpose":0,"securityLevel":0,"publicKey":"02","readOnly":false}]',
+    );
+    await press('shieldedIdentityCreateFromPoolWithWaitResult-button');
+
+    // The same arguments as the plain create, from the fields they share.
+    expect(nativeCalls().shieldedIdentityCreateFromPool).toBeUndefined();
+    expect(nativeCalls().shieldedIdentityCreateFromPoolWithWaitResult[0][1]).toMatchObject({
+      keys: [{ keyId: 0, publicKey: '02', readOnly: false }],
+    });
+    expect(output('shieldedIdentityCreateFromPoolWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+    expect(inputValue('session-identityId-input')).toBe('cd'.repeat(32));
+  });
+
   test('should show the seeding progress of its own call', async () => {
     const call = deferred<null>();
     nativeModule.seedShieldedPoolNotes.mockReturnValue(call.promise);
@@ -497,6 +615,57 @@ describe('lists and fill-ins', () => {
       'progress: batch 1 of about 16: 12 of 250 notes',
     );
     await settle(() => call.resolve(null));
+  });
+
+  test('should show the seeding progress of the run with its evidence and every batch it resolved with', async () => {
+    const call = deferred<unknown>();
+    nativeModule.seedShieldedPoolNotesWithWaitResult.mockReturnValue(call.promise);
+    await open('shieldedSeed');
+    await type('seedShieldedPoolNotes-targetTotalNotes-input', '0');
+    await press('seedShieldedPoolNotesWithWaitResult-button');
+    expect(nativeCalls().seedShieldedPoolNotes).toBeUndefined();
+    const [, args] = nativeCalls().seedShieldedPoolNotesWithWaitResult[0] as [
+      string,
+      { operationId: string; targetTotalNotes: string },
+    ];
+    // A target of zero goes to native as typed: the package does not refuse it.
+    expect(args.targetTotalNotes).toBe('0');
+    expect(args.operationId).toMatch(/^seed:/);
+    await settle(() =>
+      emitNativeEvent(
+        {
+          type: 'shieldedSeedProgress',
+          managerId: 'm',
+          walletId: WALLET,
+          operationId: args.operationId,
+          batchIndex: '1',
+          batchesTotalEstimate: '2',
+          poolNotesNow: '30',
+          target: '40',
+        },
+        'DashSdkShielded',
+      ),
+    );
+    expect(text('seedShieldedPoolNotes-progress')).toBe('progress: batch 2 of about 2: 30 of 40 notes');
+
+    // Two batches: two steps of one name, in the order they were sent.
+    const batch = (height: string) => ({
+      step: 'shield_from_asset_lock',
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: null,
+          metadata: { height, coreChainLockedHeight: 7, epoch: 3, timeMs: '1800000000050', protocolVersion: 16, chainId: 'd' },
+          receipt: { blockHeight: height, code: 0, gasUsed: '2100' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    });
+    const evidence = { kind: 'available', steps: [batch('50'), batch('51')] };
+    await settle(() => call.resolve(evidence));
+    expect(output('seedShieldedPoolNotesWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: evidence });
   });
 });
 

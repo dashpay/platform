@@ -207,7 +207,7 @@ class WalletDrainFfiTest {
 
     @Test
     fun shouldReturnAPendingOutcomeWithItsErrorWhenTheDrainCannotReachAWallet() {
-        val packed = WalletDrainNative.fundFromWalletDrainV5(
+        val packed = WalletDrainNative.fundFromWalletDrainV6(
             managerHandle = 0L,
             walletId = ByteArray(32) { 1 },
             operationId = ByteArray(16) { 2 },
@@ -218,6 +218,7 @@ class WalletDrainFfiTest {
             minimumLockDuffs = 0L,
             minimumRecipientCredits = 0L,
             coreSignerHandle = 1L,
+            waitResultOut = null,
         )
         val outcome = WalletDrainOutcome.decode(packed)
 
@@ -226,7 +227,13 @@ class WalletDrainFfiTest {
         assertNotNull(outcome.error)
 
         assertThrows(DashSDKException::class.java) {
-            WalletDrainNative.fundFromWalletDrainV5(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 0L, 0L, 1L)
+            WalletDrainNative.fundFromWalletDrainV6(0L, ByteArray(32), ByteArray(15), 0, ByteArray(43), 0L, 0L, 1L, null)
+        }
+        // An evidence slot that is not one element is an argument that could not be read.
+        assertThrows(DashSDKException::class.java) {
+            WalletDrainNative.fundFromWalletDrainV6(
+                0L, ByteArray(32) { 1 }, ByteArray(16) { 2 }, 0, ByteArray(43) { 3 }, 0L, 0L, 1L, arrayOfNulls(2),
+            )
         }
     }
 }

@@ -84,6 +84,22 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         }
     }
 
+    func testShouldNameTheIdentityOfAShieldInItsNotice() throws {
+        let identityId = Data(repeating: 5, count: 32)
+        let shield = PendingOperationKind.shieldFromIdentity(identityId: identityId)
+
+        let label = PendingOperationsView.kindLabel(shield)
+        XCTAssertEqual(label, "Shield from identity ← \(identityId.toBase58String().prefix(8))…")
+        let executed = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.landed(height: 77), kind: shield)))
+        XCTAssertTrue(executed.hasPrefix(label), executed)
+        XCTAssertTrue(executed.contains("do not send it again"), executed)
+        let never = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.cannotLand, kind: shield)))
+        XCTAssertTrue(never.hasPrefix(label), never)
+        XCTAssertTrue(never.contains("can be sent again"), never)
+    }
+
     /// One text for every kind: it names what any operation may hold.
     func testShouldWarnThatStoppingIsNotACancelWhateverTheOperationHolds() {
         let warning = PendingOperationsView.abandonWarning

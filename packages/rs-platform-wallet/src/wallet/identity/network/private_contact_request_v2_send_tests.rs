@@ -14,6 +14,7 @@ use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::PersistenceErrorKind;
 use crate::wallet::identity::network::contact_request_route::refuse_older_request_behind_key_exchange;
+use crate::wallet::identity::network::contact_requests::SentRequestsRead;
 use crate::wallet::identity::network::contacts::has_receiving_account;
 use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_request_v2_send::{
@@ -28,12 +29,16 @@ use crate::wallet::identity::network::private_contact_requests_v2::{
 };
 use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
-use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
+use crate::wallet::platform_wallet::{
+    adopted_if_read, ContactRequestSources, ContactRequestToSend,
+};
 use crate::wallet::shielded::store::ContactRequestPair;
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{
     shielded_identity_account_index, NetworkShieldedCoordinator, ShieldedStore,
 };
+use crate::write_evidence::test_waits::{full_wait_in, metadata};
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
     ContactRequest, EstablishedContact, KeyExchangeReadDisposition, KeyExchangeRequestIntent,
@@ -174,10 +179,10 @@ async fn bind_identity_account(
 }
 
 /// A payment step no send may reach.
-async fn nothing_paid(
+async fn nothing_paid<Settled>(
     _: Vec<PrivateDocumentEntriesTarget>,
     _: PaymentStarted,
-) -> Result<u64, PlatformWalletError> {
+) -> Result<Settled, PlatformWalletError> {
     panic!("nothing is paid for")
 }
 
@@ -439,7 +444,9 @@ impl Sender {
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
         let request = self.to(recipient, intent).await?;
-        self.send_admitted(chain, writes, request, pay).await
+        self.send_admitted(chain, writes, request, pay)
+            .await
+            .map(|sent| sent.value)
     }
 
     async fn send_admitted<Paid>(
@@ -448,10 +455,17 @@ impl Sender {
         writes: &LiveWrites<'_>,
         request: ContactRequestToSend<'_>,
         pay: impl FnOnce(Vec<PrivateDocumentEntriesTarget>, PaymentStarted) -> Paid,
-    ) -> Result<KeyExchangeRequestOutcome, PlatformWalletError>
+    ) -> Result<Written<KeyExchangeRequestOutcome>, PlatformWalletError>
     where
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {
+        // A test's payment says the block it settled at: the wait a real payment hands back is
+        // one of that block, with everything a wait can carry.
+        let pay = |targets, started| async move {
+            pay(targets, started)
+                .await
+                .map(|settled_at_height| full_wait_in((), metadata(settled_at_height)))
+        };
         self.wallet
             .send_contact_request_through(
                 &self.coordinator,
@@ -565,11 +579,12 @@ impl Sender {
             .wallet
             .accept_sending(received, reply, &self.crypto, |reply| async {
                 let outcome = self.send_admitted(chain, &writes, reply, pay).await?;
-                let paid = matches!(outcome, KeyExchangeRequestOutcome::Sent(_));
+                let paid = matches!(outcome.value, KeyExchangeRequestOutcome::Sent(_));
                 replied.store(paid, Ordering::SeqCst);
                 Ok(outcome)
             })
-            .await?;
+            .await?
+            .value;
         Ok((contact, replied.into_inner()))
     }
 
@@ -4559,8 +4574,118 @@ async fn should_pay_beside_another_device_only_where_no_count_or_request_shows_i
             nothing_paid,
         );
         assert!(
-            matches!(found.await, Ok(KeyExchangeRequestOutcome::AlreadySent(_))),
+            matches!(
+                found.await.map(|sent| sent.value),
+                Ok(KeyExchangeRequestOutcome::AlreadySent(_))
+            ),
             "{shown:03b}"
         );
     }
+}
+
+/// A request through a key exchange that this call paid for hands back the wait of its payment,
+/// whole, under its own step. The same request asked for again is answered without a payment,
+/// and its evidence has no step.
+#[tokio::test]
+async fn should_hand_back_the_wait_of_a_paid_request_and_no_step_for_one_sent_before() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let writes = sender.writes_to(&chain, &bob);
+    let step = WriteStep::DashPayKeyExchangeContactRequest;
+
+    let settled_at = AsyncMutex::new(None);
+    let request = sender.to(&bob, First).await.expect("admitted");
+    let paid = sender
+        .send_admitted(&chain, &writes, request, |targets, started| {
+            let settled_at = &settled_at;
+            let chain = &chain;
+            async move {
+                started.mark();
+                let height = chain.append(targets).await;
+                *settled_at.lock().await = Some(height);
+                Ok(height)
+            }
+        })
+        .await
+        .expect("sent");
+    let settled_at = settled_at.into_inner().expect("the payment ran");
+    assert!(matches!(paid.value, KeyExchangeRequestOutcome::Sent(_)));
+    assert_eq!(
+        paid.evidence.wait_of(step),
+        Some(&full_wait_in((), metadata(settled_at)))
+    );
+    assert_eq!(
+        paid.evidence,
+        WriteEvidence::waited(step, full_wait_in((), metadata(settled_at)))
+    );
+
+    let request = sender.to(&bob, First).await.expect("admitted");
+    let again = sender
+        .send_admitted(&chain, &writes, request, nothing_paid)
+        .await
+        .expect("already sent");
+    assert!(matches!(
+        again.value,
+        KeyExchangeRequestOutcome::AlreadySent(_)
+    ));
+    assert_eq!(again.evidence, WriteEvidence::none());
+}
+
+/// An accept that pays for its reply hands back the wait of that payment, whole, under the
+/// reply's own step, and it stays that: the last step of
+/// `PlatformWallet::accept_contact_request_v2`, which names a reply adopted from Platform, leaves
+/// a reply this call paid for alone, even when a read of the call returned that very request.
+///
+/// This is taken up at `accept_sending`, where `accept_contact_request_v2` hands the reply to its
+/// payment. The method itself pays from the shielded pool: an Orchard bundle, random at every
+/// build, which the mock node cannot be told the bytes of. Its two other outcomes, a reply
+/// adopted from this call's read and one the wallet only tracked, are run through the method
+/// (`accept_through_a_key_exchange` in the private contact request tests).
+#[tokio::test]
+async fn should_keep_the_wait_of_a_reply_the_accept_paid_for() {
+    let sender = Sender::new().await;
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let chain = chain_with_request_from(&xavier, &sender.alice).await;
+    sender.sync(&chain).await;
+    let received = sender.received(&xavier).await;
+    let reply = sender
+        .wallet
+        .start_contact_reply(&received)
+        .expect("a reply");
+    let writes = sender.writes_to(&chain, &xavier);
+    let settled_at = AsyncMutex::new(None);
+
+    let accepted = sender
+        .wallet
+        .accept_sending(&received, reply, &sender.crypto, |reply| async {
+            sender
+                .send_admitted(&chain, &writes, reply, |targets, started| {
+                    let settled_at = &settled_at;
+                    let chain = &chain;
+                    async move {
+                        started.mark();
+                        let height = chain.append(targets).await;
+                        *settled_at.lock().await = Some(height);
+                        Ok(height)
+                    }
+                })
+                .await
+        })
+        .await
+        .expect("accepted");
+
+    let settled_at = settled_at.into_inner().expect("the reply was paid for");
+    let step = WriteStep::DashPayKeyExchangeContactRequest;
+    let paid = WriteEvidence::waited(step, full_wait_in((), metadata(settled_at)));
+    assert_eq!(
+        accepted.evidence.wait_of(step),
+        Some(&full_wait_in((), metadata(settled_at)))
+    );
+    assert_eq!(accepted.evidence, paid);
+
+    // A read that returned the reply itself does not turn a paid reply into an adopted one
+    let reply_sent = accepted.value.outgoing_request.clone();
+    let read = SentRequestsRead::default().and(Some(reply_sent));
+    assert_eq!(adopted_if_read(accepted, &read).evidence, paid);
 }

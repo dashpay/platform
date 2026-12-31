@@ -2091,10 +2091,10 @@ class FfiSmokeTest {
             DashpayNative.paymentAddressSupport(0L)
         }
         val noSigner = assertThrows(DashSDKException::class.java) {
-            DashpayNative.createOrUpdateProfileWithAddresses(
+            DashpayNative.createOrUpdateProfileWithAddressesV2(
                 0L, ByteArray(32), "name", null, null, null,
                 1, stored, 2, null, 0, null,
-                false, 0L,
+                false, 0L, null,
             )
         }
         assertNotEquals(0, noSigner.code)

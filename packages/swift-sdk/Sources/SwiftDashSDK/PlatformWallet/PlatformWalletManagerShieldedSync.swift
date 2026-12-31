@@ -1707,22 +1707,28 @@ extension PlatformWalletManager {
     ///
     /// The identity is debited `amount` plus the metered fee plus the
     /// shielded compute fee (`estimateShieldedFee(kind: .shieldFromIdentity)`).
-    /// Returns the identity's proven post-debit balance; the wallet only
-    /// confirms on the identity's own balance proof, and any other result
-    /// throws `.shieldedSpendUnconfirmed` (do not resubmit).
+    /// Returns once the shield is proved to have executed, with the identity's
+    /// proven balance after the debit. That balance can still be the one from
+    /// before the debit when it could not be read or stored yet; the wallet
+    /// stores it later.
     ///
     /// Heavy CPU work (Halo 2 proof + the identity signature) runs on a
     /// detached task so the caller's actor isn't blocked.
     ///
-    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the
-    /// shield may have reached a node and its result is not proved (a
-    /// node's refusal or consensus verdict included): it may already be on
-    /// chain or may still execute, so the caller must
-    /// NOT retry (a retry signs a second transition;
-    /// a sync that does not show it yet does not prove it failed). Like every shield it spends
-    /// no notes. An unresolved debit blocks a fresh shield from that identity
-    /// with `.shieldedIdentityDebitPending`. Inspect durable records with
-    /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; explicit abandonment
+    /// The shield is one of the wallet's pending operations
+    /// (`pendingOperations(walletId:)`), as a credit transfer is
+    /// (`ManagedPlatformWallet.transferCredits`): it settles by itself, also
+    /// after a restart. `PlatformWalletError.shieldedSpendUnconfirmed` means it
+    /// may have reached a node and its result is not proved (a node's refusal
+    /// included): the caller must NOT shield again on its own. Until the
+    /// operation is resolved, a second shield from the same identity, whoever
+    /// it pays, throws `.pendingOperationInProgress` and nothing is signed.
+    /// `.earlierOperationExecuted` means an earlier shield from this identity
+    /// turned out to have executed; calling again shields again.
+    ///
+    /// `.shieldedIdentityDebitPending` means a shield an older build of the app
+    /// sent is not settled. Inspect those with
+    /// `shieldedIdentityDebitRecoveryRecords(walletId:)`; giving one up
     /// requires acknowledging that another payment may be an additional debit.
     ///
     /// Admitted until its balance is returned, as [`shieldedTransfer`] is.
@@ -1745,12 +1751,13 @@ extension PlatformWalletManager {
     /// ``shieldedShieldFromIdentity(walletId:shieldedAccount:identityId:amount:identitySigner:)``
     /// with the evidence of its wait (``WalletWriteEvidence``) beside the
     /// identity's proven balance. Refuses, fails and succeeds exactly as the
-    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
-    /// must not be sent again.
+    /// plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, always holds
-    /// what the wait established: a shield succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result and proved reads then showed that
+    /// the shield executed.
     public func shieldedShieldFromIdentityWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1835,8 +1842,8 @@ extension PlatformWalletManager {
     ///
     /// The identity is debited `amount` plus the metered fee plus the shielded
     /// compute fee (`estimateShieldedFee(kind: .shieldFromIdentity)`).
-    /// Returns the identity's proven post-debit balance; any unconfirmed
-    /// outcome throws `.shieldedSpendUnconfirmed` (do not resubmit).
+    /// Returns the identity's proven balance as `shieldedShieldFromIdentity`
+    /// does, and throws what it throws.
     ///
     /// `memo` follows [`shieldedShieldToRecipient`]'s rules: `nil` / empty
     /// means no memo; a non-empty memo's UTF-8 byte length must be at most 32
@@ -1866,12 +1873,13 @@ extension PlatformWalletManager {
     /// ``shieldedShieldFromIdentityToRecipient(walletId:shieldedAccount:identityId:recipientRaw43:amount:memo:identitySigner:)``
     /// with the evidence of its wait (``WalletWriteEvidence``) beside the
     /// identity's proven balance. Refuses, fails and succeeds exactly as the
-    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
-    /// must not be sent again.
+    /// plain call does, pending operation and `.shieldedSpendUnconfirmed`
+    /// included, after which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, always holds
-    /// what the wait established: a shield succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result and proved reads then showed that
+    /// the shield executed.
     public func shieldedShieldFromIdentityToRecipientWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -2527,7 +2535,10 @@ extension PlatformWalletManager {
     /// shielded sync to look for the purchase.
     ///
     /// Returning means submitted, not confirmed: Platform accepted the
-    /// purchase, but its answer does not show that it executed, so its
+    /// purchase. The proof in its answer shows the state the purchase
+    /// affects, which alone does not show that it executed (a verified
+    /// receipt of its success does, when the node sent one: see the evidence
+    /// of `shieldedTokenPurchaseFromPoolWithWaitResult`). Either way its
     /// activity row stays pending (and its notes reserved) until a shielded
     /// sync confirms it once it lands. Do not retry it.
     ///
@@ -2557,6 +2568,53 @@ extension PlatformWalletManager {
         tokenCount: UInt64,
         totalAgreedPrice: UInt64
     ) async throws {
+        try await shieldedTokenPurchaseFromPool(
+            walletId: walletId, resolver: resolver, account: account, contractId: contractId,
+            tokenPosition: tokenPosition, tokenCount: tokenCount,
+            totalAgreedPrice: totalAgreedPrice, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenPurchaseFromPool(walletId:resolver:account:contractId:tokenPosition:tokenCount:totalAgreedPrice:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the notes it spent stay reserved and it must not be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenPurchaseFromShieldedPool``,
+    /// carries the wait as it came. The proof in that wait shows the state
+    /// the transition affects, which alone does not prove that this
+    /// transition executed. A verified receipt of its success, when the node
+    /// sent one, does: the step's ``WaitEvidence/executionProved`` says
+    /// which. The wallet keeps the write pending until a shielded sync
+    /// confirms it either way, as the plain call's success says.
+    public func shieldedTokenPurchaseFromPoolWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        contractId: Data,
+        tokenPosition: UInt16,
+        tokenCount: UInt64,
+        totalAgreedPrice: UInt64
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenPurchaseFromPool(
+            walletId: walletId, resolver: resolver, account: account, contractId: contractId,
+            tokenPosition: tokenPosition, tokenCount: tokenCount,
+            totalAgreedPrice: totalAgreedPrice, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenPurchaseFromPool<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        contractId: Data,
+        tokenPosition: UInt16,
+        tokenCount: UInt64,
+        totalAgreedPrice: UInt64,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -2581,21 +2639,22 @@ extension PlatformWalletManager {
         // Admitted through the call and the result delivery, as in
         // `shieldedTransfer`.
         let calls = nativeShieldedSpendCalls
-        try await withAdmittedNativeOperation("shieldedTokenPurchaseFromPool") { handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenPurchaseFromPool") {
+            handle -> Evidence in
             // Guaranteed resolver keepalive across the FFI call:
             // same rationale as `shieldedTransfer`.
-            try withExtendedLifetime(resolver) {
+            return try withExtendedLifetime(resolver) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try contractId.withUnsafeBytes { cidRaw in
+                    return try contractId.withUnsafeBytes { cidRaw -> Evidence in
                         guard let cidPtr = cidRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -2603,16 +2662,19 @@ extension PlatformWalletManager {
                                 "contractId baseAddress is nil"
                             )
                         }
-                        try calls.tokenPurchaseFromPool(
-                            handle,
-                            widPtr,
-                            resolverHandle,
-                            account,
-                            cidPtr,
-                            tokenPosition,
-                            tokenCount,
-                            totalAgreedPrice
-                        ).check()
+                        return try waitEvidence.walletCall({ waitResultOut in
+                            calls.tokenPurchaseFromPool(
+                                handle,
+                                widPtr,
+                                resolverHandle,
+                                account,
+                                cidPtr,
+                                tokenPosition,
+                                tokenCount,
+                                totalAgreedPrice,
+                                waitResultOut
+                            )
+                        }, value: {}).evidence
                     }
                 }
             }
@@ -2631,8 +2693,11 @@ extension PlatformWalletManager {
     /// shielded sync when the transfer may be on the network.
     ///
     /// Returning means submitted, not confirmed: Platform accepted the
-    /// transfer, but its answer does not show that it executed, so its
-    /// activity row stays pending (and its notes in both pools reserved,
+    /// transfer. The proof in its answer shows the state the transfer
+    /// affects, which alone does not show that it executed (a verified
+    /// receipt of its success does, when the node sent one: see the evidence
+    /// of `shieldedTokenTransferWithWaitResult`). Either way its activity row
+    /// stays pending (and its notes in both pools reserved,
     /// `ShieldedTokenPoolBalance.reservedBalance`) until a shielded sync
     /// confirms it once it lands. Do not retry it.
     ///
@@ -2654,6 +2719,54 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64
     ) async throws {
+        try await shieldedTokenTransfer(
+            walletId: walletId, resolver: resolver, account: account,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientRaw43: recipientRaw43, amount: amount, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenTransfer(walletId:resolver:account:dataContractId:tokenContractPosition:recipientRaw43:amount:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the notes it spent stay reserved and it must not be sent again.
+    ///
+    /// Its one step,
+    /// ``WalletWriteStep/tokenShieldedTransferWithShieldedFee``, carries the
+    /// wait as it came. The proof in that wait shows the state the
+    /// transition affects, which alone does not prove that this transition
+    /// executed. A verified receipt of its success, when the node sent one,
+    /// does: the step's ``WaitEvidence/executionProved`` says which. The
+    /// wallet keeps the write pending until a shielded sync confirms it
+    /// either way, as the plain call's success says.
+    public func shieldedTokenTransferWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientRaw43: Data,
+        amount: UInt64
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenTransfer(
+            walletId: walletId, resolver: resolver, account: account,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientRaw43: recipientRaw43, amount: amount, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenTransfer<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientRaw43: Data,
+        amount: UInt64,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -2683,23 +2796,24 @@ extension PlatformWalletManager {
         // Admitted from before the FFI call until its result is converted, so
         // `shutdown()` waits for a transfer already past this point instead
         // of destroying the handle under it.
-        try await withAdmittedNativeOperation("shieldedTokenTransfer") { handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenTransfer") {
+            handle -> Evidence in
             // Guaranteed resolver keepalive across the FFI call:
             // same rationale as `shieldedTransfer`. The handle is read here,
             // inside the admitted body, because the raw pointer is not
             // `Sendable` (the resolver is).
-            try withExtendedLifetime(resolver) {
+            return try withExtendedLifetime(resolver) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try dataContractId.withUnsafeBytes { cidRaw in
+                    return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                         guard let cidPtr = cidRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -2707,7 +2821,7 @@ extension PlatformWalletManager {
                                 "dataContractId baseAddress is nil"
                             )
                         }
-                        try recipientRaw43.withUnsafeBytes { recipientRaw in
+                        return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                             guard let recipientPtr = recipientRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -2715,16 +2829,19 @@ extension PlatformWalletManager {
                                     "recipient baseAddress is nil"
                                 )
                             }
-                            try platform_wallet_manager_shielded_token_transfer(
-                                handle,
-                                widPtr,
-                                resolverHandle,
-                                account,
-                                cidPtr,
-                                tokenContractPosition,
-                                recipientPtr,
-                                amount
-                            ).check()
+                            return try waitEvidence.walletCall({ waitResultOut in
+                                platform_wallet_manager_shielded_token_transfer_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    resolverHandle,
+                                    account,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    recipientPtr,
+                                    amount,
+                                    waitResultOut
+                                )
+                            }, value: {}).evidence
                         }
                     }
                 }
@@ -2776,6 +2893,54 @@ extension PlatformWalletManager {
         amount: UInt64,
         identitySigner: KeychainSigner
     ) async throws -> UInt64 {
+        try await shieldedTokenShieldFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, identitySigner: identitySigner, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``shieldedTokenShieldFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// identity's balance of the token. Refuses, fails and succeeds exactly
+    /// as the plain call does, `.shieldedSpendUnconfirmed` included, after
+    /// which it must not be sent again. It spends no notes: the identity
+    /// pays.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenShield``, carries the wait as it
+    /// came. The proof in that wait shows the state the transition affects,
+    /// which alone does not prove that this transition executed. A verified
+    /// receipt of its success, when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. The wallet keeps the
+    /// write pending until a shielded sync confirms it either way, as the
+    /// plain call's success says.
+    public func shieldedTokenShieldFromIdentityWithWaitResult(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> WalletWriteResult<UInt64> {
+        let (value, evidence) = try await shieldedTokenShieldFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, identitySigner: identitySigner, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func shieldedTokenShieldFromIdentity<Evidence>(
+        walletId: Data,
+        shieldedAccount: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: UInt64, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -2799,22 +2964,23 @@ extension PlatformWalletManager {
 
         // Admitted through the call and the delivery of the balance, as in
         // `shieldedTransfer`.
+        typealias Written = (value: UInt64, evidence: Evidence)
         return try await withAdmittedNativeOperation("shieldedTokenShieldFromIdentity") {
-            handle -> UInt64 in
+            handle -> Written in
             // Rust writes the proven token balance here on success and leaves
             // the slot untouched on every error path, which throws.
             var newTokenBalance: UInt64 = 0
             // Guaranteed signer keepalive across the whole FFI call: same
             // rationale as `shieldedShield`, which also explains why the
             // signer handle is read in here.
-            try withExtendedLifetime(identitySigner) {
+            return try withExtendedLifetime(identitySigner) { () -> Written in
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Written in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Written in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -2822,7 +2988,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Written in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -2830,22 +2996,24 @@ extension PlatformWalletManager {
                                     "dataContractId baseAddress is nil"
                                 )
                             }
-                            try platform_wallet_manager_shielded_token_shield_from_identity(
-                                handle,
-                                widPtr,
-                                shieldedAccount,
-                                idPtr,
-                                cidPtr,
-                                tokenContractPosition,
-                                amount,
-                                signerHandle,
-                                &newTokenBalance
-                            ).check()
+                            return try waitEvidence.walletCall({ waitResultOut in
+                                platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    shieldedAccount,
+                                    idPtr,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    amount,
+                                    signerHandle,
+                                    &newTokenBalance,
+                                    waitResultOut
+                                )
+                            }, value: { newTokenBalance })
                         }
                     }
                 }
             }
-            return newTokenBalance
         }
     }
 
@@ -2899,6 +3067,57 @@ extension PlatformWalletManager {
         totalAgreedPrice: UInt64,
         identitySigner: KeychainSigner
     ) async throws {
+        try await shieldedTokenPurchaseToPoolFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            tokenCount: tokenCount, totalAgreedPrice: totalAgreedPrice,
+            identitySigner: identitySigner, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenPurchaseToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:tokenCount:totalAgreedPrice:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
+    /// must not be sent again. It spends no notes: the identity pays.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenDirectPurchaseToPool``, carries
+    /// the wait as it came. The proof in that wait shows the state the
+    /// transition affects, which alone does not prove that this transition
+    /// executed. A verified receipt of its success, when the node sent one,
+    /// does: the step's ``WaitEvidence/executionProved`` says which. The
+    /// wallet keeps the write pending until a shielded sync confirms it
+    /// either way, as the plain call's success says.
+    public func shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        tokenCount: UInt64,
+        totalAgreedPrice: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenPurchaseToPoolFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            tokenCount: tokenCount, totalAgreedPrice: totalAgreedPrice,
+            identitySigner: identitySigner, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenPurchaseToPoolFromIdentity<Evidence>(
+        walletId: Data,
+        shieldedAccount: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        tokenCount: UInt64,
+        totalAgreedPrice: UInt64,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -2920,19 +3139,19 @@ extension PlatformWalletManager {
             )
         }
 
-        try await withAdmittedNativeOperation("shieldedTokenPurchaseToPoolFromIdentity") {
-            handle in
+        return try await withAdmittedNativeOperation("shieldedTokenPurchaseToPoolFromIdentity") {
+            handle -> Evidence in
             // Guaranteed signer keepalive across the whole FFI call: same
             // rationale as `shieldedShield`, which also explains why the
             // signer handle is read in here.
-            try withExtendedLifetime(identitySigner) {
+            return try withExtendedLifetime(identitySigner) { () -> Evidence in
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Evidence in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -2940,7 +3159,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -2948,17 +3167,20 @@ extension PlatformWalletManager {
                                     "dataContractId baseAddress is nil"
                                 )
                             }
-                            try platform_wallet_manager_shielded_token_purchase_to_pool_from_identity(
-                                handle,
-                                widPtr,
-                                shieldedAccount,
-                                idPtr,
-                                cidPtr,
-                                tokenContractPosition,
-                                tokenCount,
-                                totalAgreedPrice,
-                                signerHandle
-                            ).check()
+                            return try waitEvidence.walletCall({ waitResultOut in
+                                platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    shieldedAccount,
+                                    idPtr,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    tokenCount,
+                                    totalAgreedPrice,
+                                    signerHandle,
+                                    waitResultOut
+                                )
+                            }, value: {}).evidence
                         }
                     }
                 }
@@ -3016,6 +3238,57 @@ extension PlatformWalletManager {
         publicNote: String?,
         identitySigner: KeychainSigner
     ) async throws {
+        try await shieldedTokenMintToPoolFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, publicNote: publicNote, identitySigner: identitySigner,
+            waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenMintToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:publicNote:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which it
+    /// must not be sent again. It spends no notes: the identity pays.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenMintToPool``, carries the wait
+    /// as it came. The proof in that wait shows the state the transition
+    /// affects, which alone does not prove that this transition executed. A
+    /// verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. The wallet keeps
+    /// the write pending until a shielded sync confirms it either way, as
+    /// the plain call's success says.
+    public func shieldedTokenMintToPoolFromIdentityWithWaitResult(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        publicNote: String?,
+        identitySigner: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenMintToPoolFromIdentity(
+            walletId: walletId, shieldedAccount: shieldedAccount, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, publicNote: publicNote, identitySigner: identitySigner,
+            waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenMintToPoolFromIdentity<Evidence>(
+        walletId: Data,
+        shieldedAccount: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        publicNote: String?,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -3044,19 +3317,19 @@ extension PlatformWalletManager {
             )
         }
 
-        try await withAdmittedNativeOperation("shieldedTokenMintToPoolFromIdentity") {
-            handle in
+        return try await withAdmittedNativeOperation("shieldedTokenMintToPoolFromIdentity") {
+            handle -> Evidence in
             // Guaranteed signer keepalive across the whole FFI call: same
             // rationale as `shieldedShield`, which also explains why the
             // signer handle is read in here.
-            try withExtendedLifetime(identitySigner) {
+            return try withExtendedLifetime(identitySigner) { () -> Evidence in
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Evidence in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -3064,7 +3337,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -3075,24 +3348,26 @@ extension PlatformWalletManager {
                             // NULL for no note. Rust copies the note before
                             // its worker runs, so the C string only has to
                             // live through the call.
-                            let mint: (UnsafePointer<CChar>?) throws -> Void = { notePtr in
-                                try platform_wallet_manager_shielded_token_mint_to_pool_from_identity(
-                                    handle,
-                                    widPtr,
-                                    shieldedAccount,
-                                    idPtr,
-                                    cidPtr,
-                                    tokenContractPosition,
-                                    amount,
-                                    notePtr,
-                                    signerHandle
-                                ).check()
+                            let mint: (UnsafePointer<CChar>?) throws -> Evidence = { notePtr in
+                                return try waitEvidence.walletCall({ waitResultOut in
+                                    platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result(
+                                        handle,
+                                        widPtr,
+                                        shieldedAccount,
+                                        idPtr,
+                                        cidPtr,
+                                        tokenContractPosition,
+                                        amount,
+                                        notePtr,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }, value: {}).evidence
                             }
                             if let publicNote {
-                                try publicNote.withCString { try mint($0) }
-                            } else {
-                                try mint(nil)
+                                return try publicNote.withCString { try mint($0) }
                             }
+                            return try mint(nil)
                         }
                     }
                 }
@@ -3152,6 +3427,61 @@ extension PlatformWalletManager {
         amount: UInt64,
         identitySigner: KeychainSigner
     ) async throws {
+        try await shieldedTokenTransferFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientRaw43: recipientRaw43, amount: amount, identitySigner: identitySigner,
+            waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenTransferFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientRaw43:amount:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the token notes it spent stay reserved and it must not be sent again
+    /// before the pending amount has settled. Only its fee comes from the
+    /// identity.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenShieldedTransfer``, carries the
+    /// wait as it came. The proof in that wait shows the state the
+    /// transition affects, which alone does not prove that this transition
+    /// executed. A verified receipt of its success, when the node sent one,
+    /// does: the step's ``WaitEvidence/executionProved`` says which. The
+    /// wallet keeps the write pending until a shielded sync confirms it
+    /// either way, as the plain call's success says.
+    public func shieldedTokenTransferFromIdentityWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientRaw43: Data,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenTransferFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientRaw43: recipientRaw43, amount: amount, identitySigner: identitySigner,
+            waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenTransferFromIdentity<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientRaw43: Data,
+        amount: UInt64,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -3183,23 +3513,23 @@ extension PlatformWalletManager {
             )
         }
 
-        try await withAdmittedNativeOperation("shieldedTokenTransferFromIdentity") {
-            handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenTransferFromIdentity") {
+            handle -> Evidence in
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it.
-            try withExtendedLifetime((resolver, identitySigner)) {
+            return try withExtendedLifetime((resolver, identitySigner)) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Evidence in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -3207,7 +3537,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -3215,7 +3545,7 @@ extension PlatformWalletManager {
                                     "dataContractId baseAddress is nil"
                                 )
                             }
-                            try recipientRaw43.withUnsafeBytes { recipientRaw in
+                            return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                                 guard let recipientPtr = recipientRaw.baseAddress?
                                     .assumingMemoryBound(to: UInt8.self)
                                 else {
@@ -3223,18 +3553,21 @@ extension PlatformWalletManager {
                                         "recipient baseAddress is nil"
                                     )
                                 }
-                                try platform_wallet_manager_shielded_token_transfer_from_identity(
-                                    handle,
-                                    widPtr,
-                                    resolverHandle,
-                                    account,
-                                    idPtr,
-                                    cidPtr,
-                                    tokenContractPosition,
-                                    recipientPtr,
-                                    amount,
-                                    signerHandle
-                                ).check()
+                                return try waitEvidence.walletCall({ waitResultOut in
+                                    platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result(
+                                        handle,
+                                        widPtr,
+                                        resolverHandle,
+                                        account,
+                                        idPtr,
+                                        cidPtr,
+                                        tokenContractPosition,
+                                        recipientPtr,
+                                        amount,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }, value: {}).evidence
                             }
                         }
                     }
@@ -3293,6 +3626,61 @@ extension PlatformWalletManager {
         amount: UInt64,
         identitySigner: KeychainSigner
     ) async throws {
+        try await shieldedTokenUnshieldFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientIdentityId: recipientIdentityId, amount: amount,
+            identitySigner: identitySigner, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenUnshieldFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientIdentityId:amount:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the token notes it spent stay reserved and it must not be sent again
+    /// before the pending amount has settled. Only its fee comes from the
+    /// identity.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenUnshield``, carries the wait as
+    /// it came. The proof in that wait shows the state the transition
+    /// affects, which alone does not prove that this transition executed. A
+    /// verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. The wallet keeps
+    /// the write pending until a shielded sync confirms it either way, as
+    /// the plain call's success says.
+    public func shieldedTokenUnshieldFromIdentityWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientIdentityId: Data,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenUnshieldFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientIdentityId: recipientIdentityId, amount: amount,
+            identitySigner: identitySigner, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenUnshieldFromIdentity<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientIdentityId: Data,
+        amount: UInt64,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -3324,23 +3712,23 @@ extension PlatformWalletManager {
             )
         }
 
-        try await withAdmittedNativeOperation("shieldedTokenUnshieldFromIdentity") {
-            handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenUnshieldFromIdentity") {
+            handle -> Evidence in
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it.
-            try withExtendedLifetime((resolver, identitySigner)) {
+            return try withExtendedLifetime((resolver, identitySigner)) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Evidence in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -3348,7 +3736,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -3356,7 +3744,7 @@ extension PlatformWalletManager {
                                     "dataContractId baseAddress is nil"
                                 )
                             }
-                            try recipientIdentityId.withUnsafeBytes { recipientRaw in
+                            return try recipientIdentityId.withUnsafeBytes { recipientRaw -> Evidence in
                                 guard let recipientPtr = recipientRaw.baseAddress?
                                     .assumingMemoryBound(to: UInt8.self)
                                 else {
@@ -3364,18 +3752,21 @@ extension PlatformWalletManager {
                                         "recipientIdentityId baseAddress is nil"
                                     )
                                 }
-                                try platform_wallet_manager_shielded_token_unshield_from_identity(
-                                    handle,
-                                    widPtr,
-                                    resolverHandle,
-                                    account,
-                                    idPtr,
-                                    cidPtr,
-                                    tokenContractPosition,
-                                    recipientPtr,
-                                    amount,
-                                    signerHandle
-                                ).check()
+                                return try waitEvidence.walletCall({ waitResultOut in
+                                    platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result(
+                                        handle,
+                                        widPtr,
+                                        resolverHandle,
+                                        account,
+                                        idPtr,
+                                        cidPtr,
+                                        tokenContractPosition,
+                                        recipientPtr,
+                                        amount,
+                                        signerHandle,
+                                        waitResultOut
+                                    )
+                                }, value: {}).evidence
                             }
                         }
                     }
@@ -3434,6 +3825,57 @@ extension PlatformWalletManager {
         amount: UInt64,
         identitySigner: KeychainSigner
     ) async throws {
+        try await shieldedTokenBurnFromPoolFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, identitySigner: identitySigner, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenBurnFromPoolFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the token notes it spent stay reserved and it must not be sent again
+    /// before the pending amount has settled. Only its fee comes from the
+    /// identity.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenBurnFromPool``, carries the wait
+    /// as it came. The proof in that wait shows the state the transition
+    /// affects, which alone does not prove that this transition executed. A
+    /// verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which. The wallet keeps
+    /// the write pending until a shielded sync confirms it either way, as
+    /// the plain call's success says.
+    public func shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenBurnFromPoolFromIdentity(
+            walletId: walletId, resolver: resolver, account: account, identityId: identityId,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            amount: amount, identitySigner: identitySigner, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenBurnFromPoolFromIdentity<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -3460,23 +3902,23 @@ extension PlatformWalletManager {
             )
         }
 
-        try await withAdmittedNativeOperation("shieldedTokenBurnFromPoolFromIdentity") {
-            handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenBurnFromPoolFromIdentity") {
+            handle -> Evidence in
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it.
-            try withExtendedLifetime((resolver, identitySigner)) {
+            return try withExtendedLifetime((resolver, identitySigner)) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
                 let signerHandle = identitySigner.handle
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try identityId.withUnsafeBytes { idRaw in
+                    return try identityId.withUnsafeBytes { idRaw -> Evidence in
                         guard let idPtr = idRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -3484,7 +3926,7 @@ extension PlatformWalletManager {
                                 "identityId baseAddress is nil"
                             )
                         }
-                        try dataContractId.withUnsafeBytes { cidRaw in
+                        return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                             guard let cidPtr = cidRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -3492,17 +3934,20 @@ extension PlatformWalletManager {
                                     "dataContractId baseAddress is nil"
                                 )
                             }
-                            try platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
-                                handle,
-                                widPtr,
-                                resolverHandle,
-                                account,
-                                idPtr,
-                                cidPtr,
-                                tokenContractPosition,
-                                amount,
-                                signerHandle
-                            ).check()
+                            return try waitEvidence.walletCall({ waitResultOut in
+                                platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    resolverHandle,
+                                    account,
+                                    idPtr,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    amount,
+                                    signerHandle,
+                                    waitResultOut
+                                )
+                            }, value: {}).evidence
                         }
                     }
                 }
@@ -3538,6 +3983,53 @@ extension PlatformWalletManager {
         recipientIdentityId: Data,
         amount: UInt64
     ) async throws {
+        try await shieldedTokenUnshield(
+            walletId: walletId, resolver: resolver, account: account,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientIdentityId: recipientIdentityId, amount: amount, waitEvidence: .discard
+        )
+    }
+
+    /// ``shieldedTokenUnshield(walletId:resolver:account:dataContractId:tokenContractPosition:recipientIdentityId:amount:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the write succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the notes it spent stay reserved and it must not be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/tokenUnshieldWithShieldedFee``,
+    /// carries the wait as it came. The proof in that wait shows the state
+    /// the transition affects, which alone does not prove that this
+    /// transition executed. A verified receipt of its success, when the node
+    /// sent one, does: the step's ``WaitEvidence/executionProved`` says
+    /// which. The wallet keeps the write pending until a shielded sync
+    /// confirms it either way, as the plain call's success says.
+    public func shieldedTokenUnshieldWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientIdentityId: Data,
+        amount: UInt64
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedTokenUnshield(
+            walletId: walletId, resolver: resolver, account: account,
+            dataContractId: dataContractId, tokenContractPosition: tokenContractPosition,
+            recipientIdentityId: recipientIdentityId, amount: amount, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func shieldedTokenUnshield<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        recipientIdentityId: Data,
+        amount: UInt64,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -3567,23 +4059,24 @@ extension PlatformWalletManager {
         // Admitted from before the FFI call until its result is converted, so
         // `shutdown()` waits for an unshield already past this point instead
         // of destroying the handle under it.
-        try await withAdmittedNativeOperation("shieldedTokenUnshield") { handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedTokenUnshield") {
+            handle -> Evidence in
             // Guaranteed resolver keepalive across the FFI call:
             // same rationale as `shieldedTransfer`. The handle is read here,
             // inside the admitted body, because the raw pointer is not
             // `Sendable` (the resolver is).
-            try withExtendedLifetime(resolver) {
+            return try withExtendedLifetime(resolver) { () -> Evidence in
                 guard let resolverHandle = resolver.handle else {
                     throw PlatformWalletError.invalidParameter(
                         "MnemonicResolver has no handle"
                     )
                 }
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try dataContractId.withUnsafeBytes { cidRaw in
+                    return try dataContractId.withUnsafeBytes { cidRaw -> Evidence in
                         guard let cidPtr = cidRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -3591,7 +4084,7 @@ extension PlatformWalletManager {
                                 "dataContractId baseAddress is nil"
                             )
                         }
-                        try recipientIdentityId.withUnsafeBytes { ridRaw in
+                        return try recipientIdentityId.withUnsafeBytes { ridRaw -> Evidence in
                             guard let ridPtr = ridRaw.baseAddress?
                                 .assumingMemoryBound(to: UInt8.self)
                             else {
@@ -3599,16 +4092,19 @@ extension PlatformWalletManager {
                                     "recipientIdentityId baseAddress is nil"
                                 )
                             }
-                            try platform_wallet_manager_shielded_token_unshield(
-                                handle,
-                                widPtr,
-                                resolverHandle,
-                                account,
-                                cidPtr,
-                                tokenContractPosition,
-                                ridPtr,
-                                amount
-                            ).check()
+                            return try waitEvidence.walletCall({ waitResultOut in
+                                platform_wallet_manager_shielded_token_unshield_with_wait_result(
+                                    handle,
+                                    widPtr,
+                                    resolverHandle,
+                                    account,
+                                    cidPtr,
+                                    tokenContractPosition,
+                                    ridPtr,
+                                    amount,
+                                    waitResultOut
+                                )
+                            }, value: {}).evidence
                         }
                     }
                 }

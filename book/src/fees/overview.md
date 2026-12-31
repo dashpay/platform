@@ -180,6 +180,51 @@ All three read the one number, so they cannot drift apart. Through protocol
 version 15 an address withdrawal and a shielded withdrawal did not pay it,
 although they queue the same document and are signed the same way.
 
+### Matching a document's texts against patterns
+
+From protocol version 16 a document write pays for matching its texts against
+the patterns of its document type: the `pattern` of each string property the
+text reaches, and, on a create, the `regexPattern` of each contested index that
+names its property. Matching takes time in proportion to the length of the text
+and to the size of the pattern, so both are charged:
+
+```
+for each text matched against a pattern:
+    (bytes of the text + 1) × (100 + 8 × steps + 8 × classes)
+```
+
+A step is a character, a group, a repetition or an anchor of the pattern. A
+class is whatever admits more than one character (`[a-z]`, `.`, `\d`), a word
+boundary, and each Unicode property a class names. A part under a counted
+repetition counts once for each time it may occur: `[a-z]{0,61}` is 61 classes
+and 61 steps. The counts are read from the pattern's syntax, so every node
+charges the same (`PatternSize` in `rs-dpp`, priced by the `document_validation`
+group of the fee schedule).
+
+| Text | Pattern | Charge (credits) |
+|---|---|---|
+| 63 bytes | `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$` | 70,912 |
+| 1,500 bytes | `^[a-z]*$` | 198,132 |
+| 1,500 bytes | `^[a-z]{0,2000}$` | 48,206,116 |
+
+The count is the most the match can take. Most patterns match far faster, and
+are charged for it all the same, because which ones do cannot be read from their
+syntax. So bound a length with `maxLength`, not with a repetition: the last two
+rows admit the same texts when the property declares `"maxLength": 2000`.
+
+The charge is made before anything is matched, so a document the pattern
+refuses pays it too. A create, a replace, an indexOnly delete and a moderator's
+change of a document's fields are charged. One transition is charged at most
+50,000,000 credits (`max_state_transition_pattern_match_fee`), a batch for all
+its items together: the document that would take it past the limit is refused
+without being matched (`DocumentPatternMatchFeeLimitExceededError`, 10436), and
+the batch with it. The refusal pays no charge for that document, and pays the
+charge of the batch's items before it, which were matched.
+
+The longest name the mainnet DPNS contract admits, 63 characters, is charged
+179,944 credits. No document of a type registered on mainnet or testnet can
+come to a tenth of the limit.
+
 ## Minimum Fees
 
 Every state transition type has a minimum: an amount its payer must be able to

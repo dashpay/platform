@@ -55,6 +55,7 @@ use crate::wallet::identity::crypto::auto_accept::{
     AUTO_ACCEPT_TTL_SECS,
 };
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 /// The longest a code waits for the network to say which keys its identity holds. Then the wallet's
@@ -263,6 +264,8 @@ impl DashPayView<'_> {
     /// resolves to no identity, and a request that has to go through a key exchange, which
     /// [`PlatformWallet::send_private_contact_request_v2_from_code`](crate::PlatformWallet::send_private_contact_request_v2_from_code)
     /// sends and pays for.
+    ///
+    /// The evidence is [`Self::send_contact_request_with_external_signer`]'s.
     pub async fn send_contact_request_from_qr<S, C>(
         &self,
         sender_identity_id: &Identifier,
@@ -271,7 +274,7 @@ impl DashPayView<'_> {
         shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactRequestOutcome>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,

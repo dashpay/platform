@@ -193,6 +193,21 @@ final class WalletWriteEvidenceTests: XCTestCase {
         ("shielded_withdrawal", .shieldedWithdrawal),
         ("identity_create_from_shielded_pool", .identityCreateFromShieldedPool),
         ("identity_top_up_from_shielded_pool", .identityTopUpFromShieldedPool),
+        ("shield_from_asset_lock", .shieldFromAssetLock),
+        ("token_purchase_from_shielded_pool", .tokenPurchaseFromShieldedPool),
+        ("token_shielded_transfer_with_shielded_fee", .tokenShieldedTransferWithShieldedFee),
+        ("token_unshield_with_shielded_fee", .tokenUnshieldWithShieldedFee),
+        ("token_shield", .tokenShield),
+        ("token_direct_purchase_to_pool", .tokenDirectPurchaseToPool),
+        ("token_mint_to_pool", .tokenMintToPool),
+        ("token_shielded_transfer", .tokenShieldedTransfer),
+        ("token_unshield", .tokenUnshield),
+        ("token_burn_from_pool", .tokenBurnFromPool),
+        ("dashpay_contact_request", .dashpayContactRequest),
+        ("dashpay_contact_info_create", .dashpayContactInfoCreate),
+        ("dashpay_contact_info_replace", .dashpayContactInfoReplace),
+        ("dashpay_profile_create", .dashpayProfileCreate),
+        ("dashpay_profile_replace", .dashpayProfileReplace),
     ]
 
     func testShouldReadEveryStepNameRustWritesAsItsOwnCase() throws {

@@ -390,7 +390,7 @@ final class WalletWriteEvidenceShieldedSlotTests: XCTestCase {
             identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, _, slot in
                 log.enter("identityTopUpFromPoolWithPlan", slot)
             },
-            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _ in log.unexpected("tokenPurchaseFromPool") },
+            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _, _ in log.unexpected("tokenPurchaseFromPool") },
             withdraw: { _, _, _, _, _, _, _, slot in log.enter("withdraw", slot) },
             withdrawWithPlan: { _, _, _, _, _, _, _, _, slot in log.enter("withdrawWithPlan", slot) },
             identityCreateFromPool: { _, _, _, _, _, _, _, _, _, _, _, outIdentityId, slot in

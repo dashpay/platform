@@ -181,7 +181,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                 readProfile = { w.dashpay.getProfile(idBytes) },
                 // A failed read is unknown, never a recorded "no pass yet".
                 readLastSync = { runCatching { m.dashPayLastSyncUnixSeconds() }.getOrNull() },
-                runPass = { runCatching { m.dashPaySyncNow() }.getOrNull() },
+                runPass = { runDashPaySync(m) },
             )
         }
     }

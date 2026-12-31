@@ -13,7 +13,8 @@ import kotlinx.serialization.json.JsonObject
  *
  * A write that returns a value and made no write of its own (an erase that submitted nothing, an
  * app transition that is not confirmed) has no steps: this call holds no result of a wait. That
- * never means that nothing was sent; the write's value decides whether to try again.
+ * never means that nothing was sent; the write's value decides whether to try again. A seed of
+ * the shielded pool that found the pool at its target sent nothing, and its evidence has no steps.
  *
  * Each step is there, either with what this call's wait for it established
  * ([StepWait.Waited], the same [WaitEvidence] a typed write of the SDK returns) or with the
@@ -104,25 +105,35 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
 /**
  * Which of a wallet write's state transitions a step is, by the name Rust writes for it
  * (`platform_wallet::WriteStep::name`). A step is named for what its transition does in the
- * write, so two transitions of one kind in the same write have different names. A name this
- * SDK version does not know is [Other], kept as it was written.
+ * write, so two transitions of one kind in the same write usually have different names; a seed of
+ * the shielded pool is the exception, with one `shield_from_asset_lock` step per batch (below). A
+ * name this SDK version does not know is [Other], kept as it was written.
  *
  * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
  * the document writes, the token writes, the data contract writes, the contract fee claim, the
  * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
  * proposal writes, contract moderation, the masternode vote and withdrawals, the fee share
  * writes, the Platform address writes (transfers, withdrawals and fundings from an asset lock),
- * and the shielded spends and shields. A step of a write this SDK has no form for yet, or one a
- * later wallet adds, reads as [Other]. [Other] is an ordinary result, not an error: the step's
- * wait or reason is read in full beside it.
+ * the shielded spends and shields, the writes of a token's shielded pool, the shielded writes
+ * that hold an asset lock, and the DashPay writes that publish a document or claim an invitation.
+ * A step of a write this SDK has no form for yet, or one a later wallet adds, reads as [Other]. [Other] is an ordinary result, not an error: the step's wait or reason
+ * is read in full beside it.
  *
  * Several writes share a step name: the DPNS marketplace and the proposal writes are document
  * writes and name their steps as those do (`document_set_price`, `document_create`, ...), the six
  * moderation writes all name `contract_user_moderation`, a masternode withdrawal names
- * `identity_credit_withdrawal`, and a shielded tip names `shielded_transfer`. A write made of more
- * than one step (a DPNS registration) lists them in the order they were sent; look a step up by
- * name ([WalletWriteEvidence.waitEvidenceFor]), never by position, because a step may be absent or
+ * `identity_credit_withdrawal`, a shielded tip names `shielded_transfer`, and the fundings of the
+ * shielded pool from an asset lock (a funding, its resume, a wallet drain) all name
+ * `shield_from_asset_lock`. A DashPay accept names its reply's step, `dashpay_contact_request`,
+ * and an invitation claim `identity_create`. A write made of more than one step (a DPNS
+ * registration) lists them in the order they were sent; look a step up by name
+ * ([WalletWriteEvidence.waitEvidenceFor]), never by position, because a step may be absent or
  * missing.
+ *
+ * One write repeats a name: a seed of the shielded pool sends one transition per batch, so its
+ * evidence has one `shield_from_asset_lock` step per batch, in the order the batches were sent.
+ * [WalletWriteEvidence.waitEvidenceFor] finds the first batch only; read [WalletWriteEvidence.steps]
+ * for the others.
  */
 sealed interface WriteStep {
     /** The step's name as Rust wrote it. */
@@ -398,6 +409,87 @@ sealed interface WriteStep {
         override val name: String get() = "identity_top_up_from_shielded_pool"
     }
 
+    /**
+     * The shield of an asset lock's credits into the shielded pool: a funding from an asset lock,
+     * its resume, a wallet drain and each batch of a seed of the pool.
+     */
+    data object ShieldFromAssetLock : WriteStep {
+        override val name: String get() = "shield_from_asset_lock"
+    }
+
+    /** The purchase of tokens into their shielded pool, paid from the credit pool. */
+    data object TokenPurchaseFromShieldedPool : WriteStep {
+        override val name: String get() = "token_purchase_from_shielded_pool"
+    }
+
+    /** The transfer of tokens inside their shielded pool, its fee paid from the credit pool. */
+    data object TokenShieldedTransferWithShieldedFee : WriteStep {
+        override val name: String get() = "token_shielded_transfer_with_shielded_fee"
+    }
+
+    /** The unshield of tokens to an identity's balance, its fee paid from the credit pool. */
+    data object TokenUnshieldWithShieldedFee : WriteStep {
+        override val name: String get() = "token_unshield_with_shielded_fee"
+    }
+
+    /** The shield of an identity's tokens into the token's shielded pool. */
+    data object TokenShield : WriteStep {
+        override val name: String get() = "token_shield"
+    }
+
+    /** The purchase of tokens into their shielded pool, paid by an identity. */
+    data object TokenDirectPurchaseToPool : WriteStep {
+        override val name: String get() = "token_direct_purchase_to_pool"
+    }
+
+    /** The mint of tokens into their shielded pool. */
+    data object TokenMintToPool : WriteStep {
+        override val name: String get() = "token_mint_to_pool"
+    }
+
+    /** The transfer of tokens inside their shielded pool, its fee paid by an identity. */
+    data object TokenShieldedTransfer : WriteStep {
+        override val name: String get() = "token_shielded_transfer"
+    }
+
+    /** The unshield of tokens to an identity's balance, its fee paid by an identity. */
+    data object TokenUnshield : WriteStep {
+        override val name: String get() = "token_unshield"
+    }
+
+    /** The burn of tokens from their shielded pool. */
+    data object TokenBurnFromPool : WriteStep {
+        override val name: String get() = "token_burn_from_pool"
+    }
+
+    /**
+     * The create of a DashPay contact request document: a request to an identity, or the reply
+     * that accepts its request.
+     */
+    data object DashPayContactRequest : WriteStep {
+        override val name: String get() = "dashpay_contact_request"
+    }
+
+    /** The create of the document an identity keeps its notes about a DashPay contact in. */
+    data object DashPayContactInfoCreate : WriteStep {
+        override val name: String get() = "dashpay_contact_info_create"
+    }
+
+    /** The replace of the document an identity keeps its notes about a DashPay contact in. */
+    data object DashPayContactInfoReplace : WriteStep {
+        override val name: String get() = "dashpay_contact_info_replace"
+    }
+
+    /** The create of an identity's DashPay profile. */
+    data object DashPayProfileCreate : WriteStep {
+        override val name: String get() = "dashpay_profile_create"
+    }
+
+    /** The replace of an identity's DashPay profile. */
+    data object DashPayProfileReplace : WriteStep {
+        override val name: String get() = "dashpay_profile_replace"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -456,6 +548,21 @@ sealed interface WriteStep {
             ShieldedWithdrawal,
             IdentityCreateFromShieldedPool,
             IdentityTopUpFromShieldedPool,
+            ShieldFromAssetLock,
+            TokenPurchaseFromShieldedPool,
+            TokenShieldedTransferWithShieldedFee,
+            TokenUnshieldWithShieldedFee,
+            TokenShield,
+            TokenDirectPurchaseToPool,
+            TokenMintToPool,
+            TokenShieldedTransfer,
+            TokenUnshield,
+            TokenBurnFromPool,
+            DashPayContactRequest,
+            DashPayContactInfoCreate,
+            DashPayContactInfoReplace,
+            DashPayProfileCreate,
+            DashPayProfileReplace,
         ).associateBy { it.name }
 
         /** The names of the steps this version knows. */
@@ -489,6 +596,18 @@ sealed interface AbsentWait {
     /**
      * This call sent the transition and its wait returned no verified result. Proved reads
      * made afterwards showed that the transition executed.
+     *
+     * Three writes read less than that. For an identity create from the shielded pool
+     * ([WriteStep.IdentityCreateFromShieldedPool]) the reads found an identity with the derived id
+     * holding every submitted key; that read does not show which transition created the
+     * identity. For a wallet drain or the resume of a funding from an asset lock
+     * ([WriteStep.ShieldFromAssetLock]) a node refused the submission as spending a lock that is
+     * already consumed, and the read proves the lock consumed; it does not say which submission
+     * consumed it, this call's or an earlier attempt's. For an invitation claim
+     * ([WriteStep.IdentityCreate]) a refusal followed a submission of this call whose result is not
+     * known, and the read found the identity at the invitation's id with the submitted keys; it
+     * does not show which claim created it. Whether these cases get a reason of their own is open
+     * (https://github.com/dashpay/platform/issues/8218).
      */
     data object ProvedByLaterRead : AbsentWait
 
