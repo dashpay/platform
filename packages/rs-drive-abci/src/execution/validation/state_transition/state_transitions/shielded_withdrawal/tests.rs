@@ -1906,6 +1906,33 @@ mod tests {
                 expected_total,
                 "storage + processing must equal the carved minimum shielded fee"
             );
+            // From protocol version 16 the carved fee holds the charge for the quorum's
+            // threshold signature on the asset unlock transaction, booked as processing.
+            let signing = platform_version
+                .fee_version
+                .processing
+                .perform_network_threshold_signing;
+            assert_eq!(
+                expected_total,
+                dpp::shielded::compute_minimum_shielded_fee(num_actions, platform_version)
+                    .expect("base fee")
+                    + dpp::shielded::SHIELDED_WITHDRAWAL_DOCUMENT_STORAGE_BYTES
+                        * (platform_version
+                            .fee_version
+                            .storage
+                            .storage_disk_usage_credit_per_byte
+                            + platform_version
+                                .fee_version
+                                .storage
+                                .storage_processing_credit_per_byte)
+                    + signing,
+                "the withdrawal fee is the base fee, the document's storage and one signature"
+            );
+            assert!(
+                fee.processing_fee >= signing,
+                "processing fee {} must hold the threshold signing charge {signing}",
+                fee.processing_fee
+            );
 
             let credits_after = platform
                 .drive

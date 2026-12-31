@@ -4946,6 +4946,33 @@ mod tests {
         );
     }
 
+    /// From protocol version 16 a shielded withdrawal also pays for the quorum's threshold
+    /// signature on its asset unlock transaction, the charge an identity withdrawal pays. The
+    /// estimate a wallet shows must hold it, or the withdrawal it builds is refused.
+    #[test]
+    fn estimate_fee_holds_the_threshold_signing_charge_of_a_withdrawal_at_protocol_16() {
+        let version = dpp::version::PlatformVersion::get(16).expect("protocol version 16");
+        let signing = version
+            .fee_version
+            .processing
+            .perform_network_threshold_signing;
+        let flat = dpp::shielded::compute_shielded_withdrawal_fee(2, version)
+            .expect("flat withdrawal fee at protocol 16");
+        assert_eq!(
+            flat,
+            226_480_000 + signing,
+            "flat shielded withdrawal fee (2 actions, protocol 16)"
+        );
+        // The estimate adds the archive fee of the largest public fields: 8,225 bytes at
+        // 6,750 credits a byte in the legacy form.
+        assert_eq!(
+            estimate_at(2, 16),
+            flat + 55_518_750,
+            "shielded withdrawal fee estimate (2 actions, protocol 16)"
+        );
+        assert_eq!(estimate_at(2, 16), 381_998_750);
+    }
+
     /// A submitted token purchase is a success (a shielded sync confirms it once
     /// it lands), and one that may have reached a node keeps the do-not-retry
     /// code.

@@ -181,6 +181,14 @@ Every state transition except a masternode vote also pays an
 signature pays for hashing what it signs. Do not keep fee amounts measured on version 15, and
 leave a user's balance room for the higher cost.
 
+A withdrawal from a platform address or from the shielded pool also pays 100,000,000 credits
+(0.001 Dash) more than on version 15: the charge for the quorum's signature on the withdrawal,
+which a withdrawal from an identity always paid
+([Withdrawals pay for the quorum's signature](../fees/overview.md#withdrawals-pay-for-the-quorums-signature)).
+The fee of a shielded withdrawal comes out of the amount withdrawn, so the same amount pays
+out 0.001 Dash less. The SDK's shielded builders and fee estimates already include it for
+version 16.
+
 ### Documents
 
 - **A cost in another contract's token needs a `CRITICAL` key.** When a document type charges a

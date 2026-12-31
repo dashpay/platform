@@ -19,6 +19,12 @@ pub struct DPPMethodVersions {
     pub max_withdrawal_amount_with_core_fee: OptionalFeatureVersion,
     pub deduct_fee_from_outputs_or_remaining_balance_of_inputs: FeatureVersion,
     pub compute_minimum_shielded_fee: FeatureVersion,
+    /// The flat fee of a `ShieldedWithdrawal` (`dpp::shielded::compute_shielded_withdrawal_fee`).
+    /// 0: the base shielded fee plus the storage of the withdrawal document. 1 (protocol
+    /// version 16): that plus `fee_version.processing.perform_network_threshold_signing`, the
+    /// charge an identity withdrawal and an address withdrawal pay for the quorum's signature
+    /// on their asset unlock transaction.
+    pub compute_shielded_withdrawal_fee: FeatureVersion,
     pub shielded_extra_sighash_data: FeatureVersion,
     /// The Core-anchored withdrawal limit: how much Core's credit pool may still drop given its
     /// balance now and at the window start (`SystemLimits::core_credit_pool_unlock_limit_percent`

@@ -339,6 +339,14 @@ min_fee = identity_create_base_cost + num_keys × identity_key_in_creation_cost
 | 2 | 15,000,000 |
 | 3 | 21,500,000 |
 
+For `AddressCreditWithdrawal` the minimum is a flat 400,000,000 credits
+(`address_credit_withdrawal`). It is a balance check, not the fee. From protocol
+version 16 the fee itself holds the 100,000,000 credits every withdrawal pays
+for the quorum's threshold signature on its asset unlock transaction, beside
+the storage of the withdrawal document and the metered processing: see
+[Withdrawals pay for the quorum's signature](overview.md#withdrawals-pay-for-the-quorums-signature).
+Through protocol version 15 an address withdrawal did not pay it.
+
 ## Key Differences from Identity Fees
 
 | Aspect | Identity Credit Fees | Platform Address Fees |
