@@ -222,7 +222,12 @@ mod tests {
                     r.get(0)
                 })
                 .expect("compile option lookup");
-            assert!(used, "SQLite was built without {option}");
+            assert!(
+                used,
+                "SQLite was built without {option}: `LIBSQLITE3_FLAGS` in the \
+                 workspace `.cargo/config.toml` sets it, so run cargo from inside \
+                 the repository and unset any `LIBSQLITE3_FLAGS` in the environment"
+            );
         }
     }
 
