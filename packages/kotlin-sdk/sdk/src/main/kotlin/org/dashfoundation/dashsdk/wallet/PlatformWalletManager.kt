@@ -2952,19 +2952,30 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
-     * @param walletId the 32-byte wallet id.
-     * @param identityId the 32-byte funding identity id.
-     * @param amount credits to shield (1 DASH = 1e11).
+     * Do NOT retry on either of these errors; the original debit may have executed:
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:
+     *    the transition may already have executed. A panic in the native call
+     *    comes back as this error.
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]:
+     *    an earlier identity debit is still unresolved, so this one was
+     *    never built or broadcast.
+     *
+     * The shield debits the identity and spends no shielded notes. Sync
+     * attempts reconciliation but can leave the debit unresolved. Use
+     * [shieldedIdentityDebitRecoveryRecords] to inspect its recovery state;
+     * a completed sync is not permission to resubmit the payment.
+     *
      * Cancellation: if the native call successfully returns a balance,
      * cancellation during the handoff does not discard it (see
      * [opReturningCompletedResult]). Handle the result before the next
      * suspension point.
      *
+     * @param walletId the 32-byte wallet id.
+     * @param identityId the 32-byte funding identity id.
+     * @param amount credits to shield (1 DASH = 1e11).
      * @return the funding identity's credit balance from the verified snapshot,
      *   or a newer balance already known to the wallet. This balance does not
      *   confirm the debit; the shielded scan confirms the activity separately.
-     *   An unconfirmed outcome throws the shielded-spend-unconfirmed error
-     *   (do not resubmit).
      */
     suspend fun shieldedShieldFromIdentity(
         walletId: ByteArray,
@@ -2987,10 +2998,11 @@ class PlatformWalletManager(
      * A returned result means the write succeeded. A thrown error is the plain form's, and does
      * not by itself mean that nothing was sent: read its payment class
      * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
-     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
-     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
-     * the native call comes back as that error. An evidence with no steps means this call holds no
-     * result of a wait; it never means that nothing was sent.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the identity debit may have
+     * executed and must not be sent again. Sync attempts reconciliation but can leave the debit
+     * unresolved; inspect [shieldedIdentityDebitRecoveryRecords]. A panic in the native call comes
+     * back as that error. An evidence with no steps means this call holds no result of a wait; it
+     * never means that nothing was sent.
      */
     suspend fun shieldedShieldFromIdentityWithWaitResult(
         walletId: ByteArray,

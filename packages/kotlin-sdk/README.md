@@ -284,8 +284,11 @@ to retry. A write whose outcome is not known stays a pending operation
 (`manager.pendingOperations(walletId)`): resolve it before sending another.
 A panic in the native call is such an error too, classed as possibly sent
 (`MAYBE_SENT`), in the plain call and the twin alike. For a shielded write it is
-`ShieldedSpendUnconfirmed`, which must never be sent again: the write's notes
-stay reserved until a shielded sync resolves it.
+`ShieldedSpendUnconfirmed`, which must never be sent again. A spend from the
+pool keeps its notes reserved until a shielded sync resolves it. A shield spends
+no notes: a shield from addresses stays pending until the shielded scan sees
+its note, and a shield from an identity leaves its debit to reconcile, which a
+sync may not do (`shieldedIdentityDebitRecoveryRecords`).
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and
