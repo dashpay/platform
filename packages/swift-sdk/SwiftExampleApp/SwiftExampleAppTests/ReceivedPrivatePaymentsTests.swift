@@ -219,7 +219,7 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
 
     private func planned(balance: UInt64 = 1_000_000_007) throws -> PrivateBalanceMove.Planned {
         PrivateBalanceMove.Planned(
-            account: 0x4000_0002, ownAddress: Data(repeating: 4, count: 43), ownAddressText: "own address",
+            account: 0x4000_0002, ownAddress: Data(repeating: 4, count: 43),
             plan: ShieldedSpendPlan(
                 kind: .transfer, coreFeePerByte: 0, amount: 850_000_000, recipientAmount: 850_000_000,
                 fee: 150_000_000, totalInput: 1_000_000_000, totalDebited: 1_000_000_000, noteCount: 1,
@@ -233,7 +233,7 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         XCTAssertEqual(planned.left, 7)
         var sent: [PrivateBalanceMove.Planned] = []
         let actions = PrivateBalanceMove.Actions(plan: { planned }, send: { sent.append($0) })
-        let move = PrivateBalanceMove(walletId: walletId, transfers: ShieldedTransfers())
+        let move = PrivateBalanceMove()
         await move.confirm(actions)
         XCTAssertEqual(sent, [], "nothing goes before the plan was shown")
         await move.plan(actions)
@@ -245,33 +245,33 @@ final class ReceivedPrivatePaymentsTests: XCTestCase {
         XCTAssertEqual(move.phase, .moved(850_000_000))
     }
 
-    func testShouldHoldTheWalletAfterAMoveThatMayHaveBeenSent() async throws {
+    /// The wallet holds itself after a move that may have been sent. The sheet says what
+    /// became of this move, by the wallet's class of the failure, and decides nothing.
+    func testShouldSayWhetherAMoveThatFailedMayHaveBeenSent() async throws {
         let planned = try planned()
-        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: true)
-        for (error, isHeld) in [
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+        for (error, mayBeSent) in [
             (PlatformWalletError.walletOperation("x", payment: .maybeSent), true), (.walletOperation("x"), true),
             (.walletOperation("x", payment: notSent), false), (.invalidHandle("closing"), false),
+            // The wallet's refusal for an earlier transfer that is not settled
+            (.shieldedTransferUnresolved("x", payment: notSent), false),
         ] {
-            let transfers = ShieldedTransfers()
             let actions = PrivateBalanceMove.Actions(plan: { planned }, send: { _ in throw error })
-            let move = PrivateBalanceMove(walletId: walletId, transfers: transfers)
+            let move = PrivateBalanceMove()
             await move.plan(actions)
             await move.confirm(actions)
-            XCTAssertEqual(move.phase == .held, isHeld)
-            XCTAssertEqual(transfers.permitsTransfer(from: walletId), !isHeld)
-
-            var ran = false
-            let second = PrivateBalanceMove(walletId: walletId, transfers: transfers)
-            let next = PrivateBalanceMove.Actions(plan: { planned }, send: { _ in ran = true })
-            await second.plan(next)
-            await second.confirm(next)
-            XCTAssertEqual(ran, !isHeld, "a second move goes only where the first sent nothing")
-            if isHeld { XCTAssertEqual(second.phase, .failed(PrivateBalanceMove.notStarted)) }
-            let held = transfers.heldTransfer(of: walletId)
-            XCTAssertEqual(
-                held?.title,
-                isHeld ? "\(formatCreditsAsDash(planned.plan.amount)) to this wallet's own shielded balance" : nil)
-            XCTAssertEqual(held?.address, isHeld ? "own address" : nil)
+            switch move.phase {
+            case .unsettled(let message):
+                XCTAssertTrue(mayBeSent, message)
+                XCTAssertFalse(message.lowercased().contains("nothing was sent"), message)
+            case .failed(let message):
+                XCTAssertFalse(mayBeSent, message)
+                XCTAssertTrue(message.lowercased().contains("nothing was sent"), message)
+            default:
+                XCTFail("\(move.phase)")
+            }
+            await move.confirm(actions)
+            XCTAssertNotEqual(move.phase, .moving, "a failed move is not sent again from the same sheet")
         }
     }
 }

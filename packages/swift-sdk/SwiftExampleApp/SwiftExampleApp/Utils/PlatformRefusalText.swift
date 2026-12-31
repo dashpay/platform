@@ -58,6 +58,8 @@ enum PlatformRefusalText {
         case networkVersionUnsupported
         /// Other shielded notes are held by an unsettled payment (FFI 130).
         case shieldedBalanceHeld
+        /// An earlier shielded transfer holds the wallet (FFI 133).
+        case shieldedTransferUnsettled
         /// No spendable shielded notes to pay for a key exchange (FFI 120).
         case keyExchangeNoShieldedFunds
         /// The shielded balance is not scanned yet (FFI 121).
@@ -92,6 +94,8 @@ enum PlatformRefusalText {
                 return .networkVersionUnsupported
             case .shieldedBalanceHeld:
                 return .shieldedBalanceHeld
+            case .shieldedTransferUnresolved:
+                return .shieldedTransferUnsettled
             case .keyExchangeNoShieldedFunds:
                 return .keyExchangeNoShieldedFunds
             case .keyExchangeShieldedBalanceNotKnown:
@@ -265,6 +269,11 @@ enum PlatformRefusalText {
         case .shieldedBalanceHeld:
             return "Your free shielded funds do not cover this payment. Others are held by an earlier "
                 + "payment that is not settled yet. Let the shielded sync settle it, then try again."
+        case .shieldedTransferUnsettled:
+            return "An earlier shielded transfer from this wallet is not settled. Until a shielded sync settles "
+                + "it, or you release it, the wallet sends no other shielded transfer, and no payment into "
+                + "the pool for the recipient of that transfer. Where the wallet cannot read that recipient, "
+                + "it sends none for anyone but itself."
         case .keyExchangeNoShieldedFunds:
             return "This wallet has no shielded funds to pay with. Shield some funds, then try again."
         case .keyExchangeShieldedBalanceNotKnown:

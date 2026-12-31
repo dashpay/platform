@@ -11,21 +11,14 @@ final class PrivateBalanceMove: ObservableObject {
     struct Planned: Equatable {
         let account: UInt32
         let ownAddress: Data
-        /// `ownAddress` as text, by which the user finds the transfer if it is held.
-        let ownAddressText: String
         let plan: ShieldedSpendPlan
         /// What stays: payments that would cost more to move than they hold, or
         /// more than one transfer takes.
         let left: UInt64
 
-        static let recipient = "this wallet's own shielded balance"
-
-        init(
-            account: UInt32, ownAddress: Data, ownAddressText: String?, plan: ShieldedSpendPlan, balance: UInt64
-        ) {
+        init(account: UInt32, ownAddress: Data, plan: ShieldedSpendPlan, balance: UInt64) {
             self.account = account
             self.ownAddress = ownAddress
-            self.ownAddressText = ownAddressText ?? Self.recipient
             self.plan = plan
             left = balance > plan.totalInput ? balance - plan.totalInput : 0
         }
@@ -43,18 +36,12 @@ final class PrivateBalanceMove: ObservableObject {
         case moved(UInt64)
         /// Nothing was sent.
         case failed(String)
-        /// It may have been sent: `ShieldedTransfers` holds the wallet and says so.
-        case held
+        /// It may have been sent, as the text says. The wallet holds itself then, and
+        /// the sheet shows what the wallet reports (`ShieldedTransferHoldRows`).
+        case unsettled(String)
     }
 
     @Published private(set) var phase: Phase = .planning
-    private let walletId: Data
-    private let transfers: ShieldedTransfers
-
-    init(walletId: Data, transfers: ShieldedTransfers? = nil) {
-        self.walletId = walletId
-        self.transfers = transfers ?? .shared
-    }
 
     func plan(_ actions: Actions) async {
         phase = .planning
@@ -70,20 +57,18 @@ final class PrivateBalanceMove: ObservableObject {
         guard case .confirming(let planned) = phase else { return }
         phase = .moving
         do {
-            let record = ShieldedTransferRecord(
-                credits: planned.plan.amount, recipient: Planned.recipient, address: planned.ownAddressText,
-                startedAt: Date())
-            let isSent = try await transfers.run(record, from: walletId) { try await actions.send(planned) }
-            phase = isSent ? .moved(planned.plan.amount) : .failed(Self.notStarted)
+            try await actions.send(planned)
+            phase = .moved(planned.plan.amount)
         } catch {
-            let failure = PaymentFailure.ofPayment(error)
-            phase = failure?.holdsSlot == true
-                ? .held : .failed(failure?.message ?? error.localizedDescription)
+            // Refused before the wallet was asked: nothing was sent
+            let error = ShieldedTransferNotStarted(error) ?? error
+            guard let failure = PaymentFailure.ofPayment(error) else {
+                phase = .failed(error.localizedDescription)
+                return
+            }
+            phase = failure.holdsSlot ? .unsettled(failure.message) : .failed(failure.message)
         }
     }
-
-    static let notStarted = "Another shielded transfer from this wallet is running or on hold, so nothing "
-        + "was sent."
 }
 
 /// What a wallet identity was paid privately, as a tip or by a contact, and the
@@ -93,7 +78,7 @@ struct PrivateBalanceSection: View {
     let walletId: Data
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
-    @ObservedObject private var transfers = ShieldedTransfers.shared
+    @ObservedObject private var holds = ShieldedTransferHolds.shared
     @State private var balance: ShieldedIdentityBalance?
     @State private var received = ReceivedPaymentsRead()
     @State private var reloads = 0
@@ -152,7 +137,9 @@ struct PrivateBalanceSection: View {
                 // modifiers to each row, and the control that opens the sheet
                 // goes while a move runs
                 .readsReceivedPayments(of: identity, reload: reloads, into: $received)
-                .onChange(of: transfers.permitsTransfer(from: walletId)) { _, _ in reloads += 1 }
+                .readsShieldedTransferHold(of: walletId)
+                // A transfer that is settled, or released, changes what can be moved
+                .onChange(of: holds.hold(of: walletId).isOn) { _, _ in reloads += 1 }
                 .sheet(isPresented: $isMoveShown) {
                     MovePrivateBalanceSheet(identity: identity, walletId: walletId)
                 }
@@ -185,8 +172,8 @@ struct PrivateBalanceSection: View {
 
     @ViewBuilder
     private var offer: some View {
-        if !transfers.permitsTransfer(from: walletId) {
-            ShieldedTransferHoldRows(walletId: walletId)
+        if holds.hold(of: walletId).isOn {
+            ShieldedTransferHoldRows(walletId: walletId, network: identity.network)
         } else {
             switch Offer(balance: balance, received: received) {
             case .nothing:
@@ -226,12 +213,11 @@ struct MovePrivateBalanceSheet: View {
     init(identity: PersistentIdentity, walletId: Data) {
         self.identity = identity
         self.walletId = walletId
-        _move = StateObject(wrappedValue: PrivateBalanceMove(walletId: walletId))
+        _move = StateObject(wrappedValue: PrivateBalanceMove())
     }
 
     private var actions: PrivateBalanceMove.Actions {
         let (manager, walletId, identityId) = (walletManager, walletId, identity.identityId)
-        let network = identity.network
         return PrivateBalanceMove.Actions(
             plan: {
                 let readBalance = {
@@ -250,11 +236,7 @@ struct MovePrivateBalanceSheet: View {
                     throw PlatformWalletError.walletOperation(
                         "The balance changed while the move was planned. Close this and open it again.")
                 }
-                return .init(
-                    account: account, ownAddress: ownAddress,
-                    ownAddressText: DashPayProfile.paymentAddressString(
-                        kind: .shielded, bytes: ownAddress, network: network),
-                    plan: plan, balance: credits)
+                return .init(account: account, ownAddress: ownAddress, plan: plan, balance: credits)
             },
             send: { planned in
                 try await manager.shieldedTransfer(
@@ -300,8 +282,14 @@ struct MovePrivateBalanceSheet: View {
                     + "the destination becomes public.")
                     .accessibilityIdentifier("privateBalance.move.about")
             }
-            Button("Move") { Task { await move.confirm(actions) } }
-                .accessibilityIdentifier("privateBalance.move.confirm")
+            Button("Move") {
+                Task {
+                    await move.confirm(actions)
+                    // A move that may have been sent holds the wallet
+                    await ShieldedTransferHolds.shared.read(walletId, from: walletManager)
+                }
+            }
+            .accessibilityIdentifier("privateBalance.move.confirm")
         case .moving:
             HStack(spacing: 10) {
                 ProgressView()
@@ -317,8 +305,11 @@ struct MovePrivateBalanceSheet: View {
             Text(message)
                 .foregroundColor(.red)
                 .accessibilityIdentifier("send.paymentFailure")
-        case .held:
-            ShieldedTransferHoldRows(walletId: walletId)
+        case .unsettled(let message):
+            Text(message)
+                .foregroundColor(FailureMark.unsettled.tint)
+                .accessibilityIdentifier("send.paymentFailure")
+            ShieldedTransferHoldRows(walletId: walletId, network: identity.network)
         }
     }
 
