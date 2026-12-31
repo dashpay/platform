@@ -171,6 +171,9 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 /// call signed),
 /// which does not tell this call's transition from another that leaves the same state.
 ///
+/// Where an earlier attempt had already registered the identity, this call sent nothing, and
+/// the step carries no wait and `earlier_result_adopted`.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -467,6 +470,9 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
 /// code 0, and `effect_proved_by_later_read` where only its effect was read (an identity at the lock's id that holds a key this
 /// call signed),
 /// which does not tell this call's transition from another that leaves the same state.
+///
+/// Where an earlier attempt had already registered the identity, this call sent nothing, and
+/// the step carries no wait and `earlier_result_adopted`.
 ///
 /// # Safety
 /// - As for the plain form.
