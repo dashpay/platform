@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -80,9 +81,17 @@ class RustTestScopeTest(unittest.TestCase):
     def test_should_test_nothing_for_files_no_rust_test_reads(self):
         self.assertEqual(self.affected("packages/js-tool/index.js", "book/src/a.md", "README.md"), (set(), None))
 
+    def test_should_keep_the_affected_crates_when_qa_plans_or_gitleaks_also_change(self):
+        for path in (".gitleaks.toml", "qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.affected(path), (set(), None))
+                self.assertEqual(self.affected(path, "packages/middle/src/lib.rs"), ({"middle", "top"}, None))
+
     def test_should_test_everything_for_a_file_it_cannot_place(self):
         for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
                      ".github/workflows/tests-rs-workspace.yml", ".github/scripts/run-tests-of.sh",
+                     ".gitleaks.toml.bak", "sub/.gitleaks.toml",
+                     "qa-contract/plans/fixture.json", "qa-contract/plans/subdir/README.md",
                      "packages/unknown/a.json", "new/a"):
             with self.subTest(path=path):
                 self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
@@ -126,6 +135,34 @@ class ShieldedTest(unittest.TestCase):
         with contextlib.chdir(self.root):
             return scope.mentions_shielded(self.workspace, "HEAD~1", [path])
 
+    def selected(self, *paths, pr=False):
+        output = self.root / "output"
+        args = ["rust-test-scope.py", "--output", str(output)]
+        if paths:
+            args += ["--base", "base"]
+        if pr:
+            args.append("--shielded-if-mentioned")
+        with mock.patch.object(scope.sys, "argv", args), mock.patch.object(scope, "changed_files", return_value=paths), \
+                mock.patch.object(scope.subprocess, "check_output", return_value="{}"), \
+                mock.patch.object(scope, "Workspace", return_value=self.workspace), mock.patch("builtins.print"):
+            self.assertEqual(scope.main(), 0)
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        return set(values["shielded-crates"].split())
+
+    def test_should_limit_the_shielded_runner_to_affected_crates(self):
+        self.workspace = workspace(self.root, {
+            "drive": [], "drive-abci": [("drive", None)], "dash-sdk": [("drive", "dev")], "dpp": [],
+        })
+        self.assertEqual(self.selected("packages/dash-sdk/src/lib.rs"), {"dash-sdk"})
+        self.assertEqual(self.selected("packages/drive/src/lib.rs"), {"drive", "drive-abci", "dash-sdk"})
+        self.assertEqual(self.selected("packages/drive/src/lib.rs", pr=True), set())
+        self.assertEqual(self.selected("packages/drive-abci/src/shielded.rs", pr=True), {"drive-abci"})
+
+    def test_should_keep_every_shielded_package_on_full_or_unknown_runs(self):
+        all_packages = {"drive", "drive-abci", "dash-sdk", "dpp", "drive-proof-verifier"}
+        self.assertEqual(self.selected(), all_packages)
+        self.assertEqual(self.selected("Cargo.lock", pr=True), all_packages)
+
     def test_should_run_the_phase_for_shielded_code_it_builds(self):
         self.assertTrue(self.mentioned("packages/drive/src/lib.rs", "fn shield_note() {}\n"))
         self.assertTrue(self.mentioned("packages/drive/src/shielded/a.rs", "fn a() {}\n"))
@@ -155,8 +192,8 @@ class WorkflowScopeTest(unittest.TestCase):
 
     def test_should_run_the_shielded_tests_of_crates_that_are_built(self):
         """The runner script passes over a crate it is not told to run, and still succeeds."""
-        (named,) = re.findall(r"^ +RUN_TESTS_OF: (.+)$", self.workflow, re.MULTILINE)
-        self.assertEqual(set(named.split()), scope.SHIELDED_CRATES)
+        self.assertIn("RUN_TESTS_OF: ${{ steps.scope.outputs.shielded-crates }}", self.workflow)
+        self.assertIn("steps.scope.outputs.full == 'true' || steps.scope.outputs.shielded-crates != ''", self.workflow)
         packages = re.findall(r"--package (\S+)", self.workflow.split("      TEST_PACKAGES: >-\n", 1)[1].split("    defaults:", 1)[0])
         self.assertLessEqual(scope.SHIELDED_CRATES, set(packages))
         self.assertLessEqual(set(packages), self.crates)
