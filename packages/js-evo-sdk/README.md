@@ -266,12 +266,15 @@ read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
-reserve at admission. Fund the difference to preserve atomicity. An app can
+reserve at admission. If it reports a failing item, the error has kind
+`Refused` and exposes `required` and `found` alongside `refusal.itemIndex`.
+Fund the difference to preserve atomicity. An app can
 give each new user the reserve once by funding their identity or transferring
 credits. Success charges actual costs and leaves unused credits available.
 For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
-an optional `itemIndex` and an optional receipt. Treat node details and the
-index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
+an optional `itemIndex` and an optional receipt. Local preflight takes the index
+from the DPP error. Treat remote details and indices as hints. Only
+`provedIncludedPaid` indicates a proved paid refusal.
 
 ## The state before the block
 

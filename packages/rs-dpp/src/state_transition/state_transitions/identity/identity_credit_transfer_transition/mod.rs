@@ -224,7 +224,7 @@ mod test {
     fn test_estimated_fee_validation_sufficient() {
         let transition = make_transfer();
         let fee = transition
-            .calculate_min_required_fee(LATEST_PLATFORM_VERSION)
+            .calculate_min_required_fee_with_user_fee_increase(LATEST_PLATFORM_VERSION)
             .expect("fee calculation should work");
         assert!(fee > 0);
         let result = transition

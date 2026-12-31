@@ -484,12 +484,17 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn v0_set_identity_contract_nonce_updates_all_transitions() {
-        let mut batch = make_batch_v0(vec![make_delete_transition(1), make_delete_transition(2)]);
-        use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-        batch.set_identity_contract_nonce(42);
-        for t in &batch.transitions {
-            assert_eq!(t.identity_contract_nonce(), 42);
+    fn should_set_scalar_nonce_on_singletons() {
+        for mut batch in [
+            BatchTransition::V0(make_batch_v0(vec![make_delete_transition(1)])),
+            BatchTransition::V1(make_batch_v1(vec![make_delete_transition(1).into()])),
+            BatchTransition::V1(make_batch_v1(vec![
+                make_token_burn_transition(1, 100).into()
+            ])),
+        ] {
+            assert_eq!(batch.identity_contract_nonce(), Some(1));
+            batch.try_set_identity_contract_nonce(42).unwrap();
+            assert_eq!(batch.identity_contract_nonce(), Some(42));
         }
     }
 
@@ -677,25 +682,24 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn v1_set_identity_contract_nonce_updates_both_types() {
-        let mut batch = make_batch_v1(vec![
-            BatchedTransition::Document(make_delete_transition(1)),
-            BatchedTransition::Token(make_token_burn_transition(2, 100)),
-        ]);
-        batch.set_identity_contract_nonce(99);
-        for t in &batch.transitions {
-            match t {
-                BatchedTransition::Document(doc) => {
-                    use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-                    assert_eq!(doc.identity_contract_nonce(), 99);
-                }
-                BatchedTransition::Token(tok) => {
-                    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
-                    assert_eq!(tok.identity_contract_nonce(), 99);
-                }
-                BatchedTransition::Share(_) => unreachable!("the batch holds no fee share item"),
-            }
-        }
+    #[allow(deprecated)]
+    fn should_preserve_multi_item_batch_on_scalar_nonce_write() {
+        let mut batch = BatchTransition::V1(make_batch_v1(vec![
+            make_delete_transition(1).into(),
+            make_delete_transition(2).into(),
+        ]));
+        let original = batch.clone();
+        assert_eq!(batch.identity_contract_nonce(), None);
+        let error = batch.try_set_identity_contract_nonce(1).unwrap_err();
+        assert!(error.to_string().contains("per-item"));
+        assert!(error.to_string().contains("rebuild document creates"));
+        assert_eq!(batch, original);
+        batch.set_identity_contract_nonce(1);
+        assert_eq!(batch, original);
+        let validation = batch
+            .validate_base_structure(PlatformVersion::latest())
+            .unwrap();
+        assert!(validation.is_valid(), "{:?}", validation.errors);
     }
 
     #[test]
@@ -2330,21 +2334,7 @@ mod batch_transition_tests {
             for error in result.errors {
                 let (code, index) = expected.unwrap();
                 assert_eq!(error.code(), code);
-                let ConsensusError::BasicError(basic) = &error else {
-                    panic!("expected a basic error, got {error:?}")
-                };
-                let actual_index = match (code, basic) {
-                    (10429, BasicError::NonIncreasingBatchNonceError(e)) => Some(e.item_index()),
-                    (10430, BasicError::MultipleBatchShieldedBundlesError(e)) => {
-                        Some(e.item_index())
-                    }
-                    (10431, BasicError::BatchDocumentEraseError(e)) => Some(e.item_index()),
-                    (10432, BasicError::BatchMintMissingRecipientError(e)) => Some(e.item_index()),
-                    (10401, BasicError::DuplicateDocumentTransitionsWithIdsError(_))
-                    | (10412, BasicError::MaxDocumentsTransitionsExceededError(_)) => None,
-                    _ => panic!("unexpected batch error: {error:?}"),
-                };
-                assert_eq!(actual_index, index);
+                assert_eq!(error.batch_item_index(), index);
                 let bytes = error
                     .serialize_to_bytes_with_platform_version(version)
                     .unwrap();

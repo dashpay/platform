@@ -1737,7 +1737,29 @@ impl StateTransition {
         )
     }
 
+    /// The credits the asset lock of this state transition has to hold before the transition is
+    /// processed: its minimum fee, raised from protocol version 16 by the `user_fee_increase` it
+    /// carries. An error for a transition no asset lock funds.
     pub fn required_asset_lock_balance_for_processing_start(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match platform_version
+            .dpp
+            .state_transitions
+            .min_fee_with_user_fee_increase
+        {
+            0 => self.required_asset_lock_balance_for_processing_start_v0(platform_version),
+            1 => self.required_asset_lock_balance_for_processing_start_v1(platform_version),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "required_asset_lock_balance_for_processing_start".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    fn required_asset_lock_balance_for_processing_start_v0(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
@@ -1751,6 +1773,28 @@ impl StateTransition {
             StateTransition::AddressFundingFromAssetLock(st) => {
                 st.calculate_min_required_fee(platform_version)
             }
+            StateTransition::ShieldFromAssetLock(st) => {
+                st.calculate_min_required_fee(platform_version)
+            }
+            st => Err(ProtocolError::CorruptedCodeExecution(format!("{} is not an asset lock transaction, but we are calling required_asset_lock_balance_for_processing_start", st.name()))),
+        }
+    }
+
+    fn required_asset_lock_balance_for_processing_start_v1(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        match self {
+            StateTransition::IdentityCreate(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            StateTransition::IdentityTopUp(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            StateTransition::AddressFundingFromAssetLock(st) => {
+                st.calculate_min_required_fee_with_user_fee_increase(platform_version)
+            }
+            // It carries no fee increase
             StateTransition::ShieldFromAssetLock(st) => {
                 st.calculate_min_required_fee(platform_version)
             }

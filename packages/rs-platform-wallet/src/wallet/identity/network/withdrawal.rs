@@ -19,6 +19,7 @@ use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWith
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::IdentityWithdrawal;
 use crate::WalletResult;
 
@@ -37,6 +38,7 @@ impl IdentityWallet {
     /// It pays the SDK's [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`].
     pub(crate) async fn sign_withdrawal<S>(
         &self,
+        admission: Admission,
         identity_id: &Identifier,
         amount: u64,
         to_address: &DashAddress,
@@ -65,6 +67,7 @@ impl IdentityWallet {
                 signature: Default::default(),
             });
         self.sign_credit_spend(
+            admission,
             CreditSpend::Withdrawal(IdentityWithdrawal {
                 identity_id: *identity_id,
             }),

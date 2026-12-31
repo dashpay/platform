@@ -259,7 +259,34 @@ extension PlatformWalletManager {
         try await sendShieldedTipBody(
             walletId: walletId, source: source, username: username,
             expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
-            amount: amount, memo: memo, resolver: resolver, plan: nil)
+            amount: amount, memo: memo, resolver: resolver, plan: nil, waitEvidence: .discard)
+    }
+
+    /// ``sendShieldedTip(walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the tip succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the tip must never be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldedTransfer``, always holds what
+    /// the wait established: a tip is a shielded transfer and succeeds only
+    /// once its wait returned, so this write gives no absent reason.
+    public func sendShieldedTipWithWaitResult(
+        walletId: Data,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        contactIdentityId: Data? = nil,
+        amount: UInt64,
+        memo: String? = nil,
+        resolver: MnemonicResolver
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await sendShieldedTipBody(
+            walletId: walletId, source: source, username: username,
+            expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
+            amount: amount, memo: memo, resolver: resolver, plan: nil,
+            waitEvidence: .keepWalletWrite)
     }
 
     /// `sendShieldedTip` against `plan`, a `.transfer` plan of the paying
@@ -287,12 +314,42 @@ extension PlatformWalletManager {
         try await sendShieldedTipBody(
             walletId: walletId, source: source, username: username,
             expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
-            amount: amount, memo: memo, resolver: resolver, plan: plan)
+            amount: amount, memo: memo, resolver: resolver, plan: plan, waitEvidence: .discard)
     }
 
-    /// The send behind both `sendShieldedTip` overloads: the export with the
-    /// plan's digest when there is a plan, the tip's own export otherwise.
-    private func sendShieldedTipBody(
+    /// ``sendShieldedTip(walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:plan:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the tip succeeded. Refuses, fails and succeeds exactly as the
+    /// plain call does, `.shieldedSpendUnconfirmed` included, after which
+    /// the tip must never be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldedTransfer``, always holds what
+    /// the wait established: a tip is a shielded transfer and succeeds only
+    /// once its wait returned, so this write gives no absent reason.
+    public func sendShieldedTipWithWaitResult(
+        walletId: Data,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        contactIdentityId: Data? = nil,
+        amount: UInt64,
+        memo: String? = nil,
+        resolver: MnemonicResolver,
+        plan: ShieldedSpendPlan
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await sendShieldedTipBody(
+            walletId: walletId, source: source, username: username,
+            expectedRecipient: expectedRecipient, contactIdentityId: contactIdentityId,
+            amount: amount, memo: memo, resolver: resolver, plan: plan,
+            waitEvidence: .keepWalletWrite)
+    }
+
+    /// The send behind both `sendShieldedTip` overloads and their
+    /// `...WithWaitResult` forms: the export with the plan's digest when there
+    /// is a plan, the tip's own export otherwise, each its `_with_wait_result`
+    /// form.
+    private func sendShieldedTipBody<Evidence>(
         walletId: Data,
         source: ShieldedTipSource,
         username: String,
@@ -301,8 +358,9 @@ extension PlatformWalletManager {
         amount: UInt64,
         memo: String?,
         resolver: MnemonicResolver,
-        plan: ShieldedSpendPlan?
-    ) async throws {
+        plan: ShieldedSpendPlan?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try ensureConfigured()
         guard walletId.count == 32 else {
             throw PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
@@ -330,7 +388,7 @@ extension PlatformWalletManager {
         defer { finishNativeOp() }
         let handle = self.handle
         let calls = nativeShieldedTipCalls
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
             // Guaranteed keepalive of the resolver across the FFI call, whose
             // vtable callback fires during it: same rationale as
             // `shieldedTransfer`.
@@ -341,28 +399,28 @@ extension PlatformWalletManager {
                             try PlatformWalletManager.withBytes(expectedRecipient.address) { expectedAddressPtr in
                                 try PlatformWalletManager.withBytes(contactIdentityId) { contactPtr in
                                     try username.withCString { usernamePtr in
-                                        let send: (UnsafePointer<CChar>?) throws -> Void = { memoPtr in
+                                        let send: (UnsafePointer<CChar>?) throws -> Evidence = { memoPtr in
                                             try withPlanDigest(plan) { digestPtr in
-                                                let result = if let digestPtr {
-                                                    calls.sendTipWithPlan(
+                                                try waitEvidence.walletCall({ waitResultOut in
+                                                    if let digestPtr {
+                                                        return calls.sendTipWithPlan(
+                                                            handle, widPtr, resolverHandle, sourcePtr,
+                                                            sourceAccount, usernamePtr, expectedIdPtr,
+                                                            expectedAddressPtr, contactPtr, amount, memoPtr,
+                                                            digestPtr, waitResultOut)
+                                                    }
+                                                    return calls.sendTip(
                                                         handle, widPtr, resolverHandle, sourcePtr,
                                                         sourceAccount, usernamePtr, expectedIdPtr,
                                                         expectedAddressPtr, contactPtr, amount, memoPtr,
-                                                        digestPtr)
-                                                } else {
-                                                    calls.sendTip(
-                                                        handle, widPtr, resolverHandle, sourcePtr,
-                                                        sourceAccount, usernamePtr, expectedIdPtr,
-                                                        expectedAddressPtr, contactPtr, amount, memoPtr)
-                                                }
-                                                try result.check()
+                                                        waitResultOut)
+                                                }, value: {}).evidence
                                             }
                                         }
                                         if let memo {
-                                            try memo.withCString { try send($0) }
-                                        } else {
-                                            try send(nil)
+                                            return try memo.withCString { try send($0) }
                                         }
+                                        return try send(nil)
                                     }
                                 }
                             }

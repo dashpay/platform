@@ -11,6 +11,8 @@ mod document_patch;
 pub mod errors;
 #[cfg(feature = "extended-document")]
 pub mod extended_document;
+#[cfg(all(feature = "factories", feature = "state-transitions"))]
+mod factory_batch;
 mod fields;
 pub mod generate_document_id;
 mod id_and_revision_from_bytes;

@@ -1929,7 +1929,7 @@ fn read_optional_cstring(
 
 /// Create + broadcast a new data contract owned by `ownerIdentityId`,
 /// signed via the external signer. Thin marshaler over
-/// `platform_wallet_create_data_contract_with_signer` — the whole
+/// `platform_wallet_create_data_contract_with_signer_with_wait_result` — the whole
 /// build/validate/broadcast pipeline lives in platform-wallet.
 ///
 /// `documentsSchemaJson` is required; `tokens`/`groups`/`keywords`/
@@ -2029,7 +2029,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_create
 
 /// Update + broadcast an existing data contract owned by
 /// `ownerIdentityId`, signed via the external signer. Thin marshaler over
-/// `platform_wallet_update_data_contract_with_signer` — the wallet fetches
+/// `platform_wallet_update_data_contract_with_signer_with_wait_result` — the wallet fetches
 /// the live contract, bumps its version, and *merges* the supplied
 /// sections additively (omitted keys keep their on-chain definition), so a
 /// single-section update never wipes the rest. Mirrors the DC-04 update

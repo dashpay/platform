@@ -7,7 +7,7 @@ import org.junit.Test
 
 /**
  * Each step a `...WithWaitResult` form of the key update, DPNS, proposal, moderation, masternode,
- * fee share and Platform address writes can return is a step this SDK knows, never
+ * fee share, Platform address and shielded writes can return is a step this SDK knows, never
  * [WriteStep.Other], and is a name the wallet writes (`platform_wallet::WriteStep::name`). The
  * steps per form are the ones the wallet's write builds (`packages/rs-platform-wallet/src/wallet/`).
  */
@@ -93,6 +93,17 @@ class WalletWriteFormStepsTest {
             "ManagedPlatformWallet.refundUnpayableExternalFundingWithWaitResult" to
                 listOf(WriteStep.AddressFundingFromAssetLock),
             "withdrawWithP2pqkhWithWaitResult" to listOf(WriteStep.AddressCreditWithdrawal),
+            "PlatformWalletManager.shieldedTransferWithWaitResult (both forms)" to listOf(WriteStep.ShieldedTransfer),
+            "PlatformWalletManager.shieldedUnshieldWithWaitResult" to listOf(WriteStep.Unshield),
+            "PlatformWalletManager.shieldedWithdrawWithWaitResult" to listOf(WriteStep.ShieldedWithdrawal),
+            "PlatformWalletManager.shieldedIdentityTopUpFromPoolWithWaitResult" to
+                listOf(WriteStep.IdentityTopUpFromShieldedPool),
+            // A tip is paid as a shielded transfer.
+            "PlatformWalletManager.sendShieldedTipWithWaitResult" to listOf(WriteStep.ShieldedTransfer),
+            "PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult" to listOf(WriteStep.ShieldFromIdentity),
+            "PlatformWalletManager.shieldedIdentityCreateFromPoolWithWaitResult" to
+                listOf(WriteStep.IdentityCreateFromShieldedPool),
+            "shieldedShieldWithP2pqkhWithWaitResult" to listOf(WriteStep.Shield),
         )
     }
 }
