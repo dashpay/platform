@@ -1023,6 +1023,37 @@ async fn should_fail_the_row_of_a_shield_whose_dispatch_could_not_be_recorded() 
     }
 }
 
+/// The block result proves the fee, and the balance is read from a node behind that block, so the
+/// record stays open. The row has the fee already: the look that closes the record may find no
+/// block result.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_row_its_fee_before_the_balance_of_the_identity_is_stored() {
+    let mut fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    fixture.spend.sdk.mock().set_response_height(8);
+
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::in_block(0, 9).charging(123))
+        .await;
+
+    assert_matches!(resolution, Resolution::NotApplied { .. });
+    let on_disk = rows_on_disk(&fixture.host, fixture.wallet());
+    assert_eq!(on_disk.last().and_then(|row| row.fee), Some(123));
+
+    fixture.spend.sdk.mock().set_response_height(9);
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::unreachable())
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert_eq!(fixture.rows().await[0].fee, Some(123));
+}
+
 /// No node was there to take the shield, so it was not sent. The host has its row failed by the time
 /// the record is gone, so a stop at any moment leaves it no pending row that nothing settles.
 #[tokio::test(flavor = "multi_thread")]
@@ -1179,6 +1210,7 @@ async fn should_show_a_shield_the_user_gave_up_on_as_unknown() {
 
 /// The shield executed and the scan saw its note before the user gave up on it: the row stays
 /// confirmed, also the one an account's first scan derives, which has neither a height nor a time.
+/// The host is handed it as it is before the record goes, as the scan's own write may be refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_keep_the_row_of_a_shield_a_scan_confirmed_when_the_user_gives_up() {
     for block_height in [Some(90), None] {
@@ -1200,8 +1232,9 @@ async fn should_keep_the_row_of_a_shield_a_scan_confirmed_when_the_user_gives_up
         fixture.give_up().await.unwrap();
 
         assert!(fixture.wallet().open_operations().is_empty());
+        let on_disk = rows_on_disk(&fixture.host, fixture.wallet());
+        assert_eq!(on_disk.last(), Some(&row));
         assert_eq!(fixture.rows().await, [row]);
-        assert_eq!(fixture.host_statuses(), [ShieldedActivityStatus::Pending]);
     }
 }
 
@@ -1229,6 +1262,51 @@ async fn should_not_give_up_on_a_shield_until_the_host_has_its_unknown_row() {
         fixture.host_statuses().last(),
         Some(&ShieldedActivityStatus::Unknown)
     );
+}
+
+/// No node was there to take the shield, and the host refused its failed row, for now or for good.
+/// The wallet's own row reads failed, which giving up does not change; the record still stays until
+/// the host has that row, or the host would be left with a pending one that nothing remembers.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_give_up_on_a_shield_until_the_host_has_its_failed_row() {
+    for refusal in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        let fixture = Fixture::new().await;
+        let host = Arc::clone(&fixture.host);
+        fixture.wallet().send_with_no_node_there(move |stage| {
+            if stage == Stage::DispatchClaimed {
+                host.refuse_stores(Some(refusal));
+            }
+        });
+        let on_disk = || {
+            let rows = rows_on_disk(&fixture.host, fixture.wallet());
+            rows.last().map(|row| row.status)
+        };
+        fixture
+            .shield(None, &ScriptedReads::unreachable(), timed_out())
+            .await
+            .unwrap_err();
+        assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Failed);
+
+        for _ in 0..2 {
+            assert_matches!(
+                fixture.give_up().await,
+                Err(GiveUpError::NotWritten(_)),
+                "{refusal:?}"
+            );
+            assert_eq!(fixture.wallet().open_operations().len(), 1, "{refusal:?}");
+            assert_eq!(on_disk(), Some(ShieldedActivityStatus::Pending));
+        }
+
+        fixture.host.refuse_stores(None);
+        fixture.give_up().await.unwrap();
+
+        assert!(fixture.wallet().open_operations().is_empty());
+        assert_eq!(
+            on_disk(),
+            Some(ShieldedActivityStatus::Failed),
+            "{refusal:?}"
+        );
+    }
 }
 
 /// A shield an earlier process sent, given up on before the shielded keys are bound: its row is out

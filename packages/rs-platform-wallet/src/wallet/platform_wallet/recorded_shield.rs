@@ -2,6 +2,7 @@
 //! their note is made with, what their nullifiers tell of the outcome, and the activity row that
 //! outcome leaves.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
@@ -26,8 +27,9 @@ pub(super) struct ShieldRows {
     /// The shielded account they are of, as the record names it. A record an earlier build wrote
     /// names none: a row is then looked for in every bound account that sees an output.
     pub(super) account: Option<u32>,
-    /// The Orchard actions each attempt of the shield carries, from its stored bytes. With none,
-    /// nothing tells which rows they are.
+    /// The Orchard actions the shield carries, from the stored bytes of its latest attempt. That is
+    /// its only one: a shield takes no further attempt. With none, nothing tells which rows they
+    /// are.
     pub(super) attempts: Vec<Vec<SerializedAction>>,
 }
 
@@ -102,14 +104,12 @@ impl PlatformWallet {
     /// what the outcome changed of the credits that paid.
     ///
     /// The row of a shield that executed is left to the shielded scan, which confirms it with the
-    /// height and the position of its note; here it gets the fee that `executed`, the shield's
-    /// block result, proves. Any other outcome is one no scan ever tells, so the row gets it here,
-    /// and until it has it the record stays open.
+    /// height and the position of its note. Any other outcome is one no scan ever tells, so the row
+    /// gets it here, and until the host has it the record stays open ([`settle_shield_row`]).
     pub(super) async fn apply_shield_row_outcome(
         &self,
         rows: &ShieldRows,
         outcome: &OperationState,
-        executed: Option<VerifiedTransactionReceipt>,
         applied: DurablyApplied,
     ) -> Result<DurablyApplied, ApplyError> {
         let status = match outcome {
@@ -119,10 +119,7 @@ impl PlatformWallet {
             OperationState::Unattributed { .. } | OperationState::Abandoned => {
                 ShieldedActivityStatus::Unknown
             }
-            OperationState::Landed { .. } => {
-                self.record_shield_fee(rows, executed).await;
-                return Ok(applied);
-            }
+            OperationState::Landed { .. } => return Ok(applied),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched
@@ -143,12 +140,14 @@ impl PlatformWallet {
         Ok(DurablyApplied::nothing_to_store())
     }
 
-    /// Give the activity row of a shield that executed the fee its block result proves.
+    /// Give the activity row of a shield that executed the fee that `executed`, its block result,
+    /// proves. This goes before what the outcome changed of the credits that paid: that can fail,
+    /// and the look that writes it later may find no block result.
     ///
     /// Nothing waits for it: without a block result, with the account of the row out of reach or
     /// its rows cleared, the row has no fee and the record closes all the same. Nor is a fee
     /// written for a record that does not name the account.
-    async fn record_shield_fee(
+    pub(super) async fn record_shield_fee(
         &self,
         rows: &ShieldRows,
         executed: Option<VerifiedTransactionReceipt>,
@@ -215,16 +214,19 @@ impl PlatformWallet {
             Some(account) => ApplyError::ShieldedAccountNotBound { account: *account },
             None => ApplyError::NotStored,
         };
-        let bound = self.shielded().keys.read().await.clone();
-        let (Some(coordinator), Some(mut accounts)) = (self.bound_coordinator(), bound) else {
+        let accounts = {
+            let bound = self.shielded().keys.read().await;
+            match (bound.as_ref(), account) {
+                (Some(bound), Some(named)) => bound
+                    .get(named)
+                    .map(|keys| BTreeMap::from([(*named, keys.clone())])),
+                (Some(bound), None) => Some(bound.clone()),
+                (None, _) => None,
+            }
+        };
+        let (Some(coordinator), Some(accounts)) = (self.bound_coordinator(), accounts) else {
             return Err(out_of_reach());
         };
-        if let Some(named) = account {
-            accounts.retain(|bound, _| bound == named);
-            if accounts.is_empty() {
-                return Err(out_of_reach());
-            }
-        }
         let mut rows = Vec::new();
         for (index, keys) in &accounts {
             let id = SubwalletId::new(self.wallet_id(), *index);

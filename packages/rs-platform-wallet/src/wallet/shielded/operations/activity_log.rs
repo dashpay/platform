@@ -29,7 +29,7 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
 
 /// Hand a changed row to the host's persister. False when it refused it, also when it is stored
 /// later ([`WalletPersister::store_or_owe`]).
-fn store_activity_row(
+pub(super) fn store_activity_row(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,

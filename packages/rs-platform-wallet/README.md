@@ -47,9 +47,11 @@ The contracts are on the types they bind. These rules span more than one type:
   tells what became of it) is written to that row first. While that account is
   not bound the record stays open, "stop retrying" included, and what the
   shield spends stays held, so a host that binds a wallet again binds all the
-  accounts it bound before. A shield that executed never waits for the account:
+  accounts it bound before. The record stays open too while the host refuses the
+  row: every later look hands the row over again, and the first one the host
+  takes closes the record. A shield that executed never waits for the account:
   without it only the fee is missing from the row, which is written from the
-  block result as the record closes. A shield that was never sent has its row
+  block result before the balances are. A shield that was never sent has its row
   failed before its record is withdrawn (`OperationKind::retract`).
 - **A registration from an asset lock settles itself.** Once its lock is proved,
   `PlatformWallet::register_identity_with_funding` records the signed bytes

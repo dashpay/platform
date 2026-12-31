@@ -837,7 +837,9 @@ impl NetworkShieldedCoordinator {
         self.watches_now(id).await
     }
 
-    async fn watches_now(&self, id: SubwalletId) -> bool {
+    /// [`Self::watches`] without waiting for an install that is running. Takes no lock that is held
+    /// while the store's is waited for, so it can be asked under the store's.
+    pub(in crate::wallet::shielded) async fn watches_now(&self, id: SubwalletId) -> bool {
         self.accounts.read().await.contains_key(&id) && self.is_hydrated_locked(id.wallet_id).await
     }
 

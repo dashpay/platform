@@ -1051,6 +1051,38 @@ async fn should_keep_an_executed_shield_open_until_its_balance_is_stored() {
     }
 }
 
+/// The block result proves the fee, and the balances are read from a node behind that block, so the
+/// record stays open. The row has the fee already: the look that closes the record may find no
+/// block result.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_the_row_its_fee_before_the_balances_of_the_addresses_are_stored() {
+    let mut fixture = Fixture::new().await;
+    let record = fixture.sent(None).await;
+    fixture.spend.expect_input_after().await;
+    fixture.spend.sdk.mock().set_response_height(8);
+
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::in_block(0, 9).charging(123))
+        .await;
+
+    assert_matches!(resolution, Resolution::NotApplied { .. });
+    let on_disk = rows_on_disk(&fixture.spend.store, fixture.wallet());
+    assert_eq!(on_disk.last().and_then(|row| row.fee), Some(123));
+
+    fixture.spend.sdk.mock().set_response_height(9);
+    let resolution = fixture
+        .spend
+        .resolve(&record, &ScriptedReads::unreachable())
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::Landed { .. })
+    );
+    assert_eq!(fixture.rows().await[0].fee, Some(123));
+}
+
 /// A shield whose nonces cannot be read, or that is not signed, leaves nothing sent: no record
 /// and no row.
 #[tokio::test(flavor = "multi_thread")]

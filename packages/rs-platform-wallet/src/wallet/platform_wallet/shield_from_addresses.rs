@@ -432,10 +432,11 @@ impl PlatformWallet {
         })
     }
 
-    /// Write the outcome of the shield `record` holds to the wallet's state: the balances of the
-    /// addresses it took from ([`Self::apply_address_spend_outcome`]), then the activity row
-    /// ([`Self::apply_shield_row_outcome`]). `executed` is the block result of a shield that
-    /// executed, where one was read.
+    /// Write the outcome of the shield `record` holds to the wallet's state: the fee that
+    /// `executed` proves, the block result of a shield that executed, where one was read
+    /// ([`Self::record_shield_fee`]); the balances of the addresses it took from
+    /// ([`Self::apply_address_spend_outcome`]); then the activity row
+    /// ([`Self::apply_shield_row_outcome`]).
     pub(crate) async fn apply_shield_from_addresses_outcome(
         &self,
         shield: &AddressShield,
@@ -443,10 +444,10 @@ impl PlatformWallet {
         outcome: &OperationState,
         executed: Option<VerifiedTransactionReceipt>,
     ) -> Result<DurablyApplied, ApplyError> {
-        let applied = self.apply_address_spend_outcome(record, outcome).await?;
         let rows = rows_of(shield, record);
-        self.apply_shield_row_outcome(&rows, outcome, executed, applied)
-            .await
+        self.record_shield_fee(&rows, executed).await;
+        let applied = self.apply_address_spend_outcome(record, outcome).await?;
+        self.apply_shield_row_outcome(&rows, outcome, applied).await
     }
 
     /// Nothing of the shield `record` holds was sent ([`Self::retract_shield_rows`]). No balance

@@ -9,8 +9,8 @@ use crate::wallet::shielded::{
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
         record_activity_status_by_id, record_charged_fee, record_pending_private_document_create,
-        record_pending_token_purchase, settle_affected_state_spend, shielded_actions,
-        PrivateDocumentPurpose,
+        record_pending_token_purchase, settle_affected_state_spend, settle_shield_row,
+        shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
     store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote, TipStage},
@@ -5903,6 +5903,46 @@ async fn should_confirm_an_unknown_row_a_scan_sees_unless_it_has_a_height() {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A bind can drop the account of a shield's row, or not have restored it yet, just as the row is
+/// settled. The row is missing then, and the host still has it: only an account that is bound and
+/// restored tells by a missing row that it was cleared.
+#[tokio::test]
+async fn should_take_a_missing_row_of_a_shield_for_a_cleared_one_only_while_its_account_is_watched()
+{
+    let dir = temp_dir("missing_shield_row");
+    let (coordinator, host, id, _, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let settle = async |entry_id: [u8; 32]| {
+        settle_shield_row(
+            &coordinator,
+            &persister,
+            id,
+            &entry_id,
+            ShieldedActivityStatus::Failed,
+        )
+        .await
+    };
+    let cleared = [0xEE; 32];
+
+    assert!(!settle(cleared).await, "its rows are not restored yet");
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(settle(cleared).await, "bound and restored: it was cleared");
+
+    let other = BTreeMap::from([(
+        1u32,
+        fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys(),
+    )]);
+    coordinator
+        .register_wallet(id.wallet_id, other, persister.clone())
+        .await
+        .unwrap();
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(!settle(row.id).await, "its account was dropped");
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The row of a shield that was not sent is failed before the shield's record is withdrawn. A stop
