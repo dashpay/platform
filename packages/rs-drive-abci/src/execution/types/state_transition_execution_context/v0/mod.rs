@@ -20,6 +20,11 @@ pub struct StateTransitionExecutionContextV0 {
     /// The usage limits of the key that signed the state transition, when it has any. Set by
     /// identity signature validation from protocol version 14.
     pub signing_key_limits: Option<SigningKeyLimits>,
+    /// What the transition has been charged so far for matching the texts of its documents
+    /// against patterns, which one transition is held to a limit for. The context of an item
+    /// of a batch starts at what the items before it were charged. The charge itself is
+    /// among `operations`. Zero before protocol version 16.
+    pub pattern_match_fee: Credits,
     /// The contract bounds of the key that signed the call of a contract, when it has any. Set by
     /// identity signature validation from protocol version 17.
     pub signing_key_bounds: Option<SigningKeyBounds>,

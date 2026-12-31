@@ -3,6 +3,7 @@ use crate::version::fee::data_contract_registration::v2::FEE_DATA_CONTRACT_REGIS
 use crate::version::fee::data_contract_validation::v1::FEE_DATA_CONTRACT_VALIDATION_VERSION1;
 use crate::version::fee::document_reference::v1::FEE_DOCUMENT_REFERENCE_VERSION1;
 use crate::version::fee::document_ttl::v1::FEE_DOCUMENT_TTL_VERSION1;
+use crate::version::fee::document_validation::v1::FEE_DOCUMENT_VALIDATION_VERSION1;
 use crate::version::fee::hashing::v1::FEE_HASHING_VERSION1;
 use crate::version::fee::private_document::v1::FEE_PRIVATE_DOCUMENT_VERSION1;
 use crate::version::fee::processing::v1::FEE_PROCESSING_VERSION1;
@@ -33,8 +34,10 @@ pub const FEE_VERSION2: FeeVersion = FeeVersion {
     // Unread before protocol version 15: no private document entry is admitted there.
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
     archive: FEE_ARCHIVE_VERSION1,
-    // Unread before protocol version 16: expired windows are removed inside writes there.
-    time_range_ttl: FEE_TIME_RANGE_TTL_VERSION1,
     // Unread before protocol version 17: no contract has code there.
     smart_contract: FEE_SMART_CONTRACT_VERSION1,
+    // Unread before protocol version 16: expired windows are removed inside writes there.
+    time_range_ttl: FEE_TIME_RANGE_TTL_VERSION1,
+    // Unread before protocol version 16: nothing is charged for matching a text there.
+    document_validation: FEE_DOCUMENT_VALIDATION_VERSION1,
 };

@@ -36,6 +36,7 @@ mod max_bytes;
 mod nft;
 mod owner_balance_proof;
 mod owner_reference;
+mod pattern_match_fee;
 mod preallocated_agreement_source;
 mod private_type;
 mod property_constraints;

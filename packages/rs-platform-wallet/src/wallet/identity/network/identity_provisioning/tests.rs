@@ -7,12 +7,17 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::Identity;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use simple_signer::signer::SimpleSigner;
 use std::assert_matches;
 
 use super::*;
+use crate::outbox::kind::{AssetLockIdentityCreate, IdentityCreateOrigin, OperationKind};
+use crate::outbox::now;
+use crate::outbox::record::{Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId};
+use crate::outbox::store::InsertOutcome;
 use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{fixtures, test_platform_wallet_manager_on, NoopTestPersister};
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -232,6 +237,134 @@ async fn should_keep_no_slot_for_a_registration_lock_whose_slot_is_not_known() {
     .await;
     assert_eq!(provision(wallet.identity(), false).await, 0);
     assert_eq!(provision(wallet.identity(), false).await, 1);
+}
+
+/// After a restart no hold is left, and the lock's row does not always give the slot of the
+/// registration it pays for: an invitation taken back registers at another slot than its lock's,
+/// and a rebuilt one's slot is not known. The registration's record does.
+#[tokio::test]
+async fn should_keep_the_slot_of_a_registration_whose_outcome_is_not_known() {
+    for (funding_type, recorded, status, origin, registering_at) in [
+        (
+            AssetLockFundingType::IdentityInvitation,
+            0,
+            AssetLockStatus::ChainLocked,
+            IdentityCreateOrigin::InvitationReclaim,
+            1,
+        ),
+        (
+            AssetLockFundingType::IdentityRegistration,
+            UNKNOWN_REGISTRATION_SLOT,
+            AssetLockStatus::RecoveredFromChain,
+            IdentityCreateOrigin::Registration,
+            0,
+        ),
+    ] {
+        let (_manager, wallet) = wallet_on_network_version(latest()).await;
+        track_registration_lock(&wallet, 11, funding_type, recorded, status).await;
+        let operation = send_registration(&wallet, 11, origin, registering_at);
+
+        let identity = wallet.identity();
+        let mut given = Vec::new();
+        for _ in 0..2 {
+            given.push(identity.reserve_next_identity_slot().await.unwrap().keep());
+        }
+        assert!(!given.contains(&registering_at), "{origin:?}: {given:?}");
+
+        // The user gave up on it, and it may still register for as long as its lock can pay.
+        give_up_on(&wallet, operation);
+        let next = identity.reserve_next_identity_slot().await.unwrap();
+        assert_ne!(next.identity_index, registering_at, "{origin:?}");
+        drop(next);
+        {
+            let mut info = wallet.core().write_info().await.unwrap();
+            let lock = info.tracked_asset_locks.get_mut(&tracked_out_point(11));
+            lock.unwrap().status = AssetLockStatus::Consumed;
+        }
+        assert_eq!(
+            identity.reserve_next_identity_slot().await.unwrap().keep(),
+            registering_at,
+            "{origin:?}"
+        );
+    }
+}
+
+/// A rebuilt lock is resumed at a slot the wallet offers, and Platform does not know yet of a
+/// registration that may still land there.
+#[tokio::test]
+async fn should_not_take_a_slot_a_given_up_registration_may_still_register_at() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    track_registration_lock(
+        &wallet,
+        11,
+        AssetLockFundingType::IdentityInvitation,
+        0,
+        AssetLockStatus::ChainLocked,
+    )
+    .await;
+    let reclaim = send_registration(&wallet, 11, IdentityCreateOrigin::InvitationReclaim, 0);
+    give_up_on(&wallet, reclaim);
+    track_registration_lock(
+        &wallet,
+        12,
+        AssetLockFundingType::IdentityRegistration,
+        UNKNOWN_REGISTRATION_SLOT,
+        AssetLockStatus::RecoveredFromChain,
+    )
+    .await;
+
+    let error = take_slot(&wallet, 12, 0).await.unwrap_err();
+
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_eq!(recorded_slot(&wallet, 12).await, UNKNOWN_REGISTRATION_SLOT);
+    // Held, so that the wallet offers another one.
+    assert_eq!(wallet.identity().held_identity_slots(), vec![0]);
+    take_slot(&wallet, 12, 1).await.unwrap();
+    assert_eq!(recorded_slot(&wallet, 12).await, 1);
+}
+
+/// Record a registration paid by the lock of `tx_version` at `identity_index`, as sent, with no
+/// outcome known.
+fn send_registration(
+    wallet: &PlatformWallet,
+    tx_version: u16,
+    origin: IdentityCreateOrigin,
+    identity_index: u32,
+) -> OperationId {
+    let out_point = tracked_out_point(tx_version);
+    let store = wallet.outbox().store();
+    let inserted = store
+        .insert(NewOperation {
+            wallet_id: wallet.wallet_id(),
+            kind: OperationKind::IdentityCreateFromAssetLock(AssetLockIdentityCreate {
+                out_point,
+                identity_index,
+                origin,
+                seed_verified: Default::default(),
+            }),
+            intent_key: IntentKey::new("identity-create"),
+            gates: vec![Gate::AssetLockOutPoint(out_point)],
+            created_at: now(),
+        })
+        .unwrap();
+    let InsertOutcome::Inserted(operation) = inserted else {
+        panic!("{inserted:?}");
+    };
+    let attempt = Attempt {
+        hash: hash_single([1]),
+        bytes: vec![1],
+        witness: None,
+        protocol_version: latest(),
+        dispatch: DispatchState::NotYet,
+    };
+    store.record_attempt(operation, attempt).unwrap();
+    store.claim_dispatch(operation, now()).unwrap();
+    operation
+}
+
+fn give_up_on(wallet: &PlatformWallet, operation: OperationId) {
+    let store = wallet.outbox().store();
+    store.abandon(wallet.wallet_id(), operation, now()).unwrap();
 }
 
 /// The outpoint [`track_registration_lock`] tracks a lock at.

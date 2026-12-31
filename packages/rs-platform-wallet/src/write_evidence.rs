@@ -88,7 +88,15 @@ impl WriteEvidence {
         &self.steps
     }
 
-    /// What this call's wait for `step` established, when it waited for it.
+    /// The write's steps, handed over: for a write made of other writes, which lists their
+    /// steps after one another, in the order they were sent.
+    pub fn into_steps(self) -> Vec<StepEvidence> {
+        self.steps
+    }
+
+    /// What this call's wait for `step` established, when it waited for it. A write that sent
+    /// several transitions of one kind lists a step of that name for each; this is the first,
+    /// and [`Self::steps`] holds them all.
     pub fn wait_of(&self, step: WriteStep) -> Option<&WaitResult> {
         self.steps
             .iter()
@@ -261,6 +269,37 @@ pub enum WriteStep {
     IdentityCreateFromShieldedPool,
     /// The identity top-up paid from the shielded pool.
     IdentityTopUpFromShieldedPool,
+    /// The shield of an asset lock's credits into the shielded pool.
+    ShieldFromAssetLock,
+    /// The purchase of tokens into their shielded pool, paid from the credit pool.
+    TokenPurchaseFromShieldedPool,
+    /// The transfer of tokens inside their shielded pool, its fee paid from the credit pool.
+    TokenShieldedTransferWithShieldedFee,
+    /// The unshield of tokens to an identity's balance, its fee paid from the credit pool.
+    TokenUnshieldWithShieldedFee,
+    /// The shield of an identity's tokens into the token's shielded pool.
+    TokenShield,
+    /// The purchase of tokens into their shielded pool, paid by an identity.
+    TokenDirectPurchaseToPool,
+    /// The mint of tokens into their shielded pool.
+    TokenMintToPool,
+    /// The transfer of tokens inside their shielded pool, its fee paid by an identity.
+    TokenShieldedTransfer,
+    /// The unshield of tokens to an identity's balance, its fee paid by an identity.
+    TokenUnshield,
+    /// The burn of tokens from their shielded pool.
+    TokenBurnFromPool,
+    /// The create of a DashPay contact request document: a request to an identity, or the reply
+    /// that accepts its request.
+    DashPayContactRequest,
+    /// The create of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoCreate,
+    /// The replace of the document an identity keeps its notes about a DashPay contact in.
+    DashPayContactInfoReplace,
+    /// The create of an identity's DashPay profile.
+    DashPayProfileCreate,
+    /// The replace of an identity's DashPay profile.
+    DashPayProfileReplace,
 }
 
 impl WriteStep {
@@ -320,6 +359,23 @@ impl WriteStep {
             Self::ShieldedWithdrawal => "shielded_withdrawal",
             Self::IdentityCreateFromShieldedPool => "identity_create_from_shielded_pool",
             Self::IdentityTopUpFromShieldedPool => "identity_top_up_from_shielded_pool",
+            Self::ShieldFromAssetLock => "shield_from_asset_lock",
+            Self::TokenPurchaseFromShieldedPool => "token_purchase_from_shielded_pool",
+            Self::TokenShieldedTransferWithShieldedFee => {
+                "token_shielded_transfer_with_shielded_fee"
+            }
+            Self::TokenUnshieldWithShieldedFee => "token_unshield_with_shielded_fee",
+            Self::TokenShield => "token_shield",
+            Self::TokenDirectPurchaseToPool => "token_direct_purchase_to_pool",
+            Self::TokenMintToPool => "token_mint_to_pool",
+            Self::TokenShieldedTransfer => "token_shielded_transfer",
+            Self::TokenUnshield => "token_unshield",
+            Self::TokenBurnFromPool => "token_burn_from_pool",
+            Self::DashPayContactRequest => "dashpay_contact_request",
+            Self::DashPayContactInfoCreate => "dashpay_contact_info_create",
+            Self::DashPayContactInfoReplace => "dashpay_contact_info_replace",
+            Self::DashPayProfileCreate => "dashpay_profile_create",
+            Self::DashPayProfileReplace => "dashpay_profile_replace",
         }
     }
 }
@@ -492,6 +548,21 @@ pub(crate) mod test_steps {
             WriteStep::ShieldedWithdrawal,
             WriteStep::IdentityCreateFromShieldedPool,
             WriteStep::IdentityTopUpFromShieldedPool,
+            WriteStep::ShieldFromAssetLock,
+            WriteStep::TokenPurchaseFromShieldedPool,
+            WriteStep::TokenShieldedTransferWithShieldedFee,
+            WriteStep::TokenUnshieldWithShieldedFee,
+            WriteStep::TokenShield,
+            WriteStep::TokenDirectPurchaseToPool,
+            WriteStep::TokenMintToPool,
+            WriteStep::TokenShieldedTransfer,
+            WriteStep::TokenUnshield,
+            WriteStep::TokenBurnFromPool,
+            WriteStep::DashPayContactRequest,
+            WriteStep::DashPayContactInfoCreate,
+            WriteStep::DashPayContactInfoReplace,
+            WriteStep::DashPayProfileCreate,
+            WriteStep::DashPayProfileReplace,
         ];
         for step in &all {
             match step {
@@ -547,7 +618,22 @@ pub(crate) mod test_steps {
                 | WriteStep::Unshield
                 | WriteStep::ShieldedWithdrawal
                 | WriteStep::IdentityCreateFromShieldedPool
-                | WriteStep::IdentityTopUpFromShieldedPool => {}
+                | WriteStep::IdentityTopUpFromShieldedPool
+                | WriteStep::ShieldFromAssetLock
+                | WriteStep::TokenPurchaseFromShieldedPool
+                | WriteStep::TokenShieldedTransferWithShieldedFee
+                | WriteStep::TokenUnshieldWithShieldedFee
+                | WriteStep::TokenShield
+                | WriteStep::TokenDirectPurchaseToPool
+                | WriteStep::TokenMintToPool
+                | WriteStep::TokenShieldedTransfer
+                | WriteStep::TokenUnshield
+                | WriteStep::TokenBurnFromPool
+                | WriteStep::DashPayContactRequest
+                | WriteStep::DashPayContactInfoCreate
+                | WriteStep::DashPayContactInfoReplace
+                | WriteStep::DashPayProfileCreate
+                | WriteStep::DashPayProfileReplace => {}
             }
         }
         all

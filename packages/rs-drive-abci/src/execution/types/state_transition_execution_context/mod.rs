@@ -61,6 +61,11 @@ pub trait StateTransitionExecutionContextMethodsV0 {
     /// Record the usage limits of the key that signed the state transition
     fn set_signing_key_limits(&mut self, signing_key_limits: SigningKeyLimits);
 
+    /// What the transition has been charged so far for matching texts against patterns
+    fn pattern_match_fee(&self) -> Credits;
+    /// Record what the transition has been charged so far for matching texts against patterns
+    fn set_pattern_match_fee(&mut self, pattern_match_fee: Credits);
+
     /// The contract bounds of the key that signed the call of a contract, when it has any
     fn signing_key_bounds(&self) -> Option<&SigningKeyBounds>;
     /// Record the contract bounds of the key that signed the call of a contract
@@ -80,6 +85,16 @@ pub trait StateTransitionExecutionContextMethodsV0 {
 }
 
 impl StateTransitionExecutionContextMethodsV0 for StateTransitionExecutionContext {
+    fn pattern_match_fee(&self) -> Credits {
+        let Self::V0(ctx) = self;
+        ctx.pattern_match_fee
+    }
+
+    fn set_pattern_match_fee(&mut self, pattern_match_fee: Credits) {
+        let Self::V0(ctx) = self;
+        ctx.pattern_match_fee = pattern_match_fee;
+    }
+
     fn set_archive_bytes(&mut self, bytes: ArchiveBytes) {
         let Self::V0(ctx) = self;
         ctx.archive_bytes = bytes;

@@ -1,16 +1,20 @@
-//! How large a pattern is, counted from its syntax tree.
+//! How large a pattern is, counted from its syntax tree: what matching a text against it is
+//! charged by.
 
 use super::regex_syntax_parser;
-use platform_version::version::fee::smart_contract::FeeSmartContractSchemaUnits;
+use platform_version::version::fee::document_validation::FeeDocumentValidationVersion;
 use regex_syntax::ast::{
     self, AssertionKind, Ast, ClassSetItem, Flag, Flags, GroupKind, RepetitionKind, RepetitionRange,
 };
 use std::convert::Infallible;
 
+#[cfg(feature = "validation")]
+mod units;
+
 /// What a pattern is made of. A part under a repetition counts once for each time it may occur,
 /// because the `regex` crate compiles that many copies and may have to go on from each of them at
-/// every byte of a text. So neither compiling the pattern nor matching a text takes more time than
-/// in proportion to this, whichever of its engines the crate picks.
+/// every byte of a text. So matching a text takes no more time than in proportion to this,
+/// whichever of its engines the crate picks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PatternSize {
     /// Characters, groups, repetitions, what is empty and conditions such as `^`.
@@ -19,7 +23,9 @@ pub(crate) struct PatternSize {
     classes: u64,
     /// The properties of Unicode the pattern names. Each stands for hundreds of ranges.
     properties: u64,
-    /// The characters in the ranges of classes where case is ignored. Each is looked up.
+    /// The characters in the ranges of classes where case is ignored. Each is looked up when
+    /// the pattern is compiled, and none when a text is matched, so a match is not charged
+    /// for them.
     folded: u64,
 }
 
@@ -49,55 +55,47 @@ impl PatternSize {
         }
     }
 
-    /// The units one byte of a text costs. A class that names a property of Unicode counts as
-    /// another one: read from the end of a text, it can have to follow very many ways.
-    fn units_for_a_byte(&self, units: &FeeSmartContractSchemaUnits) -> u64 {
-        sum_of_products([
-            (1, units.text_byte),
-            (self.steps, units.step_byte),
-            (
-                self.classes.saturating_add(self.properties),
-                units.class_byte,
-            ),
-        ])
+    /// The credits one byte of a text matched against the pattern is charged. A class that
+    /// names a property of Unicode counts as another one: read from the end of a text, it can
+    /// have to follow very many ways.
+    fn credits_for_a_byte(&self, fees: &FeeDocumentValidationVersion) -> u64 {
+        let classes = self.classes.saturating_add(self.properties);
+        fees.pattern_match_credits_per_text_byte
+            .saturating_add(
+                self.steps
+                    .saturating_mul(fees.pattern_match_credits_per_step_byte),
+            )
+            .saturating_add(classes.saturating_mul(fees.pattern_match_credits_per_class_byte))
     }
 
-    /// The units matching a text costs.
-    pub(crate) fn units_to_match(&self, text: &str, units: &FeeSmartContractSchemaUnits) -> u64 {
-        (text.len() as u64)
+    /// The credits matching a text of `text_bytes` bytes against the pattern is charged: its
+    /// bytes and the end of the text, each at the price of a byte.
+    pub(crate) fn credits_to_match(
+        &self,
+        text_bytes: usize,
+        fees: &FeeDocumentValidationVersion,
+    ) -> u64 {
+        (text_bytes as u64)
             .saturating_add(1)
-            .saturating_mul(self.units_for_a_byte(units))
+            .saturating_mul(self.credits_for_a_byte(fees))
     }
-
-    /// The units compiling the pattern costs.
-    pub(crate) fn units_to_compile(&self, units: &FeeSmartContractSchemaUnits) -> u64 {
-        sum_of_products([
-            (1, units.pattern),
-            (self.units_for_a_byte(units), units.compiled_as_bytes),
-            (self.properties, units.pattern_property),
-            (self.folded, units.folded_character),
-        ])
-    }
-}
-
-fn sum_of_products<const N: usize>(products: [(u64, u32); N]) -> u64 {
-    products.into_iter().fold(0, |sum, (count, price)| {
-        sum.saturating_add(count.saturating_mul(price.into()))
-    })
 }
 
 #[derive(Default)]
 struct Count {
     size: PatternSize,
     ignores_case: bool,
+    /// Whether case was ignored where each group being read began, the innermost last: a
+    /// flag set in a group holds to the end of it.
+    outside: Vec<bool>,
     /// The size of what precedes each repetition being read, the innermost last.
     before: Vec<PatternSize>,
 }
 
 impl Count {
     fn read_flags(&mut self, flags: &Flags) {
-        if flags.flag_state(Flag::CaseInsensitive) == Some(true) {
-            self.ignores_case = true;
+        if let Some(ignores_case) = flags.flag_state(Flag::CaseInsensitive) {
+            self.ignores_case = ignores_case;
         }
     }
 
@@ -126,6 +124,7 @@ impl ast::Visitor for Count {
         match ast {
             Ast::Flags(set_flags) => self.read_flags(&set_flags.flags),
             Ast::Group(group) => {
+                self.outside.push(self.ignores_case);
                 if let GroupKind::NonCapturing(flags) = &group.kind {
                     self.read_flags(flags);
                 }
@@ -146,9 +145,11 @@ impl ast::Visitor for Count {
             Ast::Literal(_) if self.ignores_case => self.class(),
             // A word boundary looks at the characters on both of its sides.
             Ast::Assertion(assertion) if !is_line_or_text_boundary(&assertion.kind) => self.class(),
-            Ast::Literal(_) | Ast::Empty(_) | Ast::Flags(_) | Ast::Assertion(_) | Ast::Group(_) => {
-                self.step()
+            Ast::Group(_) => {
+                self.ignores_case = self.outside.pop().unwrap_or_default();
+                self.step();
             }
+            Ast::Literal(_) | Ast::Empty(_) | Ast::Flags(_) | Ast::Assertion(_) => self.step(),
             Ast::Repetition(repetition) => {
                 self.step();
                 let before = self.before.pop().unwrap_or_default();
@@ -200,6 +201,14 @@ fn most_copies(kind: &RepetitionKind) -> u32 {
 mod tests {
     use super::*;
 
+    fn fees() -> FeeDocumentValidationVersion {
+        FeeDocumentValidationVersion {
+            pattern_match_credits_per_text_byte: 100,
+            pattern_match_credits_per_step_byte: 4,
+            pattern_match_credits_per_class_byte: 8,
+        }
+    }
+
     #[test]
     fn should_count_each_part_as_often_as_it_may_occur() {
         // The pattern, and its steps, classes, properties and folded characters
@@ -216,6 +225,12 @@ mod tests {
             (r"\bé\B", (1, 2, 0, 0)),
             ("(?i)ab", (1, 2, 0, 0)),
             ("(?i:[a-z]{3})", (4, 3, 0, 78)),
+            // A flag holds to the end of its group, or until it is cleared
+            ("(?i:a)b", (2, 1, 0, 0)),
+            ("(?i)ab(?-i)cd", (4, 2, 0, 0)),
+            ("(?i:a(?-i:b)c)d", (4, 2, 0, 0)),
+            ("((?i)a)b", (3, 1, 0, 0)),
+            ("(?i:a|b)[a-z]", (1, 3, 0, 0)),
             ("[a-z]", (0, 1, 0, 0)),
         ];
         for (pattern, (steps, classes, properties, folded)) in cases {
@@ -232,15 +247,23 @@ mod tests {
     }
 
     #[test]
-    fn should_count_no_less_than_the_most_for_a_pattern_too_large_to_count() {
-        let size = PatternSize::of_index_pattern("(?:(?:a{4000000000}){4000000000}){4000000000}");
-        let units = FeeSmartContractSchemaUnits {
-            step_byte: 1,
-            compiled_as_bytes: 1,
-            ..Default::default()
-        };
-        let size = size.expect("the pattern should parse");
-        assert_eq!(size.units_to_match("", &units), u64::MAX);
-        assert_eq!(size.units_to_compile(&units), u64::MAX);
+    fn should_charge_a_text_by_its_bytes_and_the_parts_of_the_pattern() {
+        // The two anchors and 61 repetitions are 63 steps, and there are 63 classes:
+        // 100 + 63 * 4 + 63 * 8 credits a byte
+        let size = PatternSize::of_index_pattern("^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$")
+            .expect("expected the pattern to parse");
+        assert_eq!(size.credits_to_match(0, &fees()), 856);
+        assert_eq!(size.credits_to_match(63, &fees()), 64 * 856);
+
+        // A property of Unicode counts as a class beside the class that names it
+        let size = PatternSize::of_index_pattern(r"\p{L}").expect("expected the pattern to parse");
+        assert_eq!(size.credits_to_match(0, &fees()), 100 + 2 * 8);
+    }
+
+    #[test]
+    fn should_charge_no_less_than_the_most_for_a_pattern_too_large_to_count() {
+        let size = PatternSize::of_index_pattern("(?:(?:a{4000000000}){4000000000}){4000000000}")
+            .expect("expected the pattern to parse");
+        assert_eq!(size.credits_to_match(0, &fees()), u64::MAX);
     }
 }

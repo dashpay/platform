@@ -7,11 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
-use dpp::address_funds::{
-    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressPublicKey, PlatformAddress,
-};
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
-use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::version::ProtocolVersion;
@@ -23,14 +20,13 @@ use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2pqkhAddressHash, P2PQKH_KEY_CLASS,
 };
-use super::registered_signer::RegisteredSigner;
 use super::signer::{HeldP2pqkhAddresses, P2pqkhSeedSigner, WithP2pqkhSigner};
 use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::transfer::amount_selection_is_withdrawal_only;
 use crate::wallet::platform_addresses::{
-    address_lookup_batches, InputSelection, PlatformAddressWallet, TransferPreflight,
-    WithdrawalPlan,
+    address_lookup_batches, BegunTransfer, BegunWithdrawal, InputSelection, PlatformAddressWallet,
+    TransferPreflight, WithdrawalPlan,
 };
 use crate::write_evidence::Written;
 
@@ -38,6 +34,115 @@ use crate::write_evidence::Written;
 /// ([`PlatformAddress::initial_protocol_version`]).
 pub(crate) fn p2pqkh_addresses_since() -> ProtocolVersion {
     PlatformAddress::P2pqkh(P2pqkhAddressHash::default()).initial_protocol_version()
+}
+
+impl BegunTransfer {
+    /// Whether the transfer needs the wallet's seed ([`PlatformAddressWallet::p2pqkh_signer`]): one
+    /// of the named inputs is a `P2pqkh` address of the wallet, or the wallet chooses the inputs,
+    /// the account has such an address, and the network and this SDK have the address type.
+    ///
+    /// Ask it before reading the seed. Nothing is sent by the time it answers. It does not say
+    /// that such an address is funded. The network's protocol version is asked only when such an
+    /// address is in question and nothing shows the version yet. Outputs that this SDK or the
+    /// verified network version rules out are refused here, when the seed is needed.
+    ///
+    /// # Errors
+    /// All of them are refusals before anything was sent:
+    /// - [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet is no longer the one
+    ///   registered under its id.
+    /// - [`dash_sdk::Error::ProtocolVersionNotActive`] when a named input is a `P2pqkh` address
+    ///   and the network does not have the address type yet, or this SDK is pinned below it.
+    /// - [`PlatformWalletError::RefusedBeforeDispatch`] when a named input is a `P2pqkh` address
+    ///   the wallet does not hold, as it has no key for it, when an output is ruled out, and when
+    ///   the network's version could not be asked.
+    pub async fn needs_p2pqkh_seed(&self) -> WalletResult<bool> {
+        self.wallet
+            .transfer_with_outputs_needs_p2pqkh_seed(
+                self.spend.account_index(),
+                &self.inputs,
+                &self.outputs,
+            )
+            .await
+    }
+
+    /// Send the transfer, signing for the wallet's `P2pqkh` addresses with keys derived from its
+    /// BIP39 `seed` and for every other address with `other`. `seed` is `None` when
+    /// [`Self::needs_p2pqkh_seed`] says the transfer needs none: `other` then signs alone.
+    ///
+    /// Nothing is sent once the wallet is removed, or registered again under its id, also when
+    /// that happens while the transfer is prepared or signed. A removal never waits for `other` to
+    /// sign, nor for the result of a transfer that was sent. It can wait while the balances that a
+    /// proved outcome changed are read and stored.
+    ///
+    /// [`PlatformAddressWallet::preflight_transfer_with_held_p2pqkh`] gives the figure a fee limit
+    /// is compared with.
+    ///
+    /// # Errors
+    /// Those of [`PlatformAddressWallet::transfer_within_fee_limit`] and
+    /// [`PlatformAddressWallet::p2pqkh_signer`], and
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was removed before the
+    /// transfer was sent.
+    pub async fn send_with_p2pqkh_seed<S: Signer<PlatformAddress>>(
+        self,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let Some(seed) = seed else {
+            return self.send(None, other).await;
+        };
+        let p2pqkh = self.wallet.p2pqkh_signer(&seed).await?;
+        // The signer holds its own copy, wiped when it is dropped.
+        drop(seed);
+        let signer = WithP2pqkhSigner {
+            p2pqkh: &p2pqkh,
+            other,
+        };
+        self.send(None, &signer).await
+    }
+}
+
+impl BegunWithdrawal {
+    /// Whether the withdrawal needs the wallet's seed: what [`BegunTransfer::needs_p2pqkh_seed`]
+    /// says of a transfer. A withdrawal has no outputs on Platform to refuse.
+    ///
+    /// # Errors
+    /// Those of [`BegunTransfer::needs_p2pqkh_seed`].
+    pub async fn needs_p2pqkh_seed(&self) -> WalletResult<bool> {
+        self.wallet
+            .spend_needs_p2pqkh_seed(self.spend.account_index(), &self.inputs)
+            .await
+    }
+
+    /// Send the withdrawal, signing for the wallet's `P2pqkh` addresses with keys derived from its
+    /// BIP39 `seed` and for every other address with `other`. `seed` is `None` when
+    /// [`Self::needs_p2pqkh_seed`] says the withdrawal needs none.
+    ///
+    /// A wallet removed meanwhile sends nothing, as in [`BegunTransfer::send_with_p2pqkh_seed`].
+    /// [`PlatformAddressWallet::preflight_withdrawal_with_held_p2pqkh`] gives the plan this makes
+    /// when the wallet chooses the inputs.
+    ///
+    /// # Errors
+    /// Those of [`PlatformAddressWallet::withdraw_within_fee_limit`] and
+    /// [`PlatformAddressWallet::p2pqkh_signer`], and
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was removed before the
+    /// withdrawal was sent.
+    pub async fn send_with_p2pqkh_seed<S: Signer<PlatformAddress>>(
+        self,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let Some(seed) = seed else {
+            return self.send(None, other).await;
+        };
+        let p2pqkh = self.wallet.p2pqkh_signer(&seed).await?;
+        // The signer holds its own copy, wiped when it is dropped.
+        drop(seed);
+        let signer = WithP2pqkhSigner {
+            p2pqkh: &p2pqkh,
+            other,
+        };
+        self.send(None, &signer).await
+    }
 }
 
 impl PlatformAddressWallet {
@@ -513,27 +618,10 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Whether a transfer from `account_index` with `inputs` needs the wallet's seed
-    /// ([`Self::p2pqkh_signer`]): one of the named inputs is a `P2pqkh` address of the wallet, or
-    /// the wallet chooses the inputs, the account has such an address, and the network and this
-    /// SDK have the address type.
-    ///
-    /// Ask it before reading the seed. Nothing is sent by the time it answers. It does not say
-    /// that such an address is funded. The network's protocol version is asked only when such an
-    /// address is in question and nothing shows the version yet.
-    ///
-    /// # Errors
-    /// All of them are refusals before anything was sent:
-    /// - [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet is no longer the one
-    ///   registered under its id.
-    /// - [`dash_sdk::Error::ProtocolVersionNotActive`] when a named input is a `P2pqkh` address
-    ///   and the network does not have the address type yet, or this SDK is pinned below it.
-    /// - [`PlatformWalletError::RefusedBeforeDispatch`] when a named input is a `P2pqkh` address
-    ///   the wallet does not hold, as it has no key for it, and when the network's version could
-    ///   not be asked.
-    /// - [`PlatformWalletError::InvalidParameter`] for [`InputSelection::AutoForAmount`], which a
-    ///   transfer does not take.
-    pub async fn transfer_needs_p2pqkh_seed(
+    /// [`BegunTransfer::needs_p2pqkh_seed`] of a transfer from `account_index` with `inputs`,
+    /// without its look at the outputs. [`InputSelection::AutoForAmount`], which a transfer does
+    /// not take, is refused with [`PlatformWalletError::InvalidParameter`].
+    pub(in crate::wallet::platform_addresses) async fn transfer_needs_p2pqkh_seed(
         &self,
         account_index: u32,
         inputs: &InputSelection,
@@ -544,28 +632,13 @@ impl PlatformAddressWallet {
         self.spend_needs_p2pqkh_seed(account_index, inputs).await
     }
 
-    /// Whether a withdrawal to Core from `account_index` with `inputs` needs the wallet's seed:
-    /// what [`Self::transfer_needs_p2pqkh_seed`] says of a transfer. A withdrawal also takes
-    /// [`InputSelection::AutoForAmount`], for which the wallet chooses the inputs as well.
-    ///
-    /// # Errors
-    /// Those of [`Self::transfer_needs_p2pqkh_seed`], the refusal of
-    /// [`InputSelection::AutoForAmount`] aside.
-    pub async fn withdrawal_needs_p2pqkh_seed(
-        &self,
-        account_index: u32,
-        inputs: &InputSelection,
-    ) -> Result<bool, PlatformWalletError> {
-        self.spend_needs_p2pqkh_seed(account_index, inputs).await
-    }
-
     /// Whether funding an identity from `account_index`, the wallet choosing the inputs, needs
-    /// the wallet's seed: what [`Self::transfer_needs_p2pqkh_seed`] says of a transfer with
+    /// the wallet's seed: what [`BegunTransfer::needs_p2pqkh_seed`] says of a transfer with
     /// [`InputSelection::Auto`]. The account has a `P2pqkh` address, and the network and this
     /// SDK have the address type.
     ///
     /// # Errors
-    /// Those [`Self::transfer_needs_p2pqkh_seed`] has for [`InputSelection::Auto`], all of them
+    /// Those [`BegunTransfer::needs_p2pqkh_seed`] has for [`InputSelection::Auto`], all of them
     /// refusals before anything was sent.
     pub async fn identity_funding_needs_p2pqkh_seed(
         &self,
@@ -575,7 +648,9 @@ impl PlatformAddressWallet {
             .await
     }
 
-    async fn spend_needs_p2pqkh_seed(
+    /// Whether a spend from `account_index` with `inputs` may take from a `P2pqkh` address: one of
+    /// them is named, or the wallet chooses the inputs.
+    pub(super) async fn spend_needs_p2pqkh_seed(
         &self,
         account_index: u32,
         inputs: &InputSelection,
@@ -753,85 +828,7 @@ impl PlatformAddressWallet {
         Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
     }
 
-    /// [`Self::transfer`], signing for the wallet's `P2pqkh` addresses with keys derived from
-    /// its BIP39 `seed` and for every other address with `other`. `seed` is `None` when
-    /// [`Self::transfer_needs_p2pqkh_seed`] says the transfer needs none.
-    ///
-    /// Nothing is sent once the wallet is removed, or registered again under its id, also when
-    /// that happens while the transfer is prepared or signed. A removal that comes after the last
-    /// signature waits until the transfer is sent and its new balances are recorded; it never
-    /// waits for `other` to sign.
-    ///
-    /// # Errors
-    /// Those of [`Self::transfer`] and [`Self::p2pqkh_signer`], and
-    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was removed before the
-    /// transfer was sent.
-    pub async fn transfer_with_p2pqkh_seed<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        outputs: BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: AddressFundsFeeStrategy,
-        seed: Option<Zeroizing<[u8; 64]>>,
-        other: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        self.transfer_with_p2pqkh_seed_within_fee_limit(
-            account_index,
-            inputs,
-            outputs,
-            fee_strategy,
-            None,
-            seed,
-            other,
-        )
-        .await
-    }
-
-    /// [`Self::transfer_with_p2pqkh_seed`], held to `max_fee_credits` as
-    /// [`Self::transfer_within_fee_limit`] holds a transfer to it.
-    /// [`Self::preflight_transfer_with_held_p2pqkh`] gives the figure the limit is compared with.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn transfer_with_p2pqkh_seed_within_fee_limit<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        outputs: BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        seed: Option<Zeroizing<[u8; 64]>>,
-        other: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        let Some(seed) = seed else {
-            return self
-                .transfer_while_registered(
-                    account_index,
-                    inputs,
-                    outputs,
-                    fee_strategy,
-                    max_fee_credits,
-                    other,
-                )
-                .await;
-        };
-        let p2pqkh = self.p2pqkh_signer(&seed).await?;
-        // The signer holds its own copy, wiped when it is dropped.
-        drop(seed);
-        let signer = WithP2pqkhSigner {
-            p2pqkh: &p2pqkh,
-            other,
-        };
-        self.transfer_while_registered(
-            account_index,
-            inputs,
-            outputs,
-            fee_strategy,
-            max_fee_credits,
-            &signer,
-        )
-        .await
-    }
-
-    /// What [`Self::transfer_with_p2pqkh_seed`] would spend and keep for its fee with `other`
+    /// What [`BegunTransfer::send_with_p2pqkh_seed`] would spend and keep for its fee with `other`
     /// when the wallet chooses the inputs, and the most it could send:
     /// [`Self::preflight_transfer`] with the account's `P2pqkh` addresses among the candidates.
     /// It needs no seed, since the wallet knows which `P2pqkh` addresses its seed signs for.
@@ -868,155 +865,7 @@ impl PlatformAddressWallet {
             .await
     }
 
-    async fn transfer_while_registered<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        outputs: BTreeMap<PlatformAddress, Credits>,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        signer: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        // Outlives the transfer, so its guard covers the recording of the new balances.
-        let signer = RegisteredSigner::new(signer, self);
-        let sent = self
-            .transfer_within_fee_limit(
-                account_index,
-                inputs,
-                outputs,
-                fee_strategy,
-                max_fee_credits,
-                None,
-                &signer,
-            )
-            .await;
-        self.sent_unless_removed(&signer, sent)
-    }
-
-    fn sent_unless_removed<S>(
-        &self,
-        signer: &RegisteredSigner<'_, S>,
-        sent: Result<Written<PlatformAddressChangeSet>, PlatformWalletError>,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        if signer.removed() {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
-            )));
-        }
-        sent
-    }
-
-    /// [`Self::withdraw`], signing for the wallet's `P2pqkh` addresses with keys derived from
-    /// its BIP39 `seed` and for every other address with `other`. `seed` is `None` when
-    /// [`Self::withdrawal_needs_p2pqkh_seed`] says the withdrawal needs none.
-    ///
-    /// A wallet removed meanwhile sends nothing, as in [`Self::transfer_with_p2pqkh_seed`].
-    /// [`Self::preflight_withdrawal_with_held_p2pqkh`] gives the plan this makes when the wallet
-    /// chooses the inputs.
-    ///
-    /// # Errors
-    /// Those of [`Self::withdraw`] and [`Self::p2pqkh_signer`], and
-    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was removed before the
-    /// withdrawal was sent.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn withdraw_with_p2pqkh_seed<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        output_script: CoreScript,
-        core_fee_per_byte: u32,
-        fee_strategy: AddressFundsFeeStrategy,
-        seed: Option<Zeroizing<[u8; 64]>>,
-        other: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        self.withdraw_with_p2pqkh_seed_within_fee_limit(
-            account_index,
-            inputs,
-            output_script,
-            core_fee_per_byte,
-            fee_strategy,
-            None,
-            seed,
-            other,
-        )
-        .await
-    }
-
-    /// [`Self::withdraw_with_p2pqkh_seed`], held to `max_fee_credits` as
-    /// [`Self::withdraw_within_fee_limit`] holds a withdrawal to it.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn withdraw_with_p2pqkh_seed_within_fee_limit<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        output_script: CoreScript,
-        core_fee_per_byte: u32,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        seed: Option<Zeroizing<[u8; 64]>>,
-        other: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        let Some(seed) = seed else {
-            return self
-                .withdraw_while_registered(
-                    account_index,
-                    inputs,
-                    output_script,
-                    core_fee_per_byte,
-                    fee_strategy,
-                    max_fee_credits,
-                    other,
-                )
-                .await;
-        };
-        let p2pqkh = self.p2pqkh_signer(&seed).await?;
-        // The signer holds its own copy, wiped when it is dropped.
-        drop(seed);
-        let signer = WithP2pqkhSigner {
-            p2pqkh: &p2pqkh,
-            other,
-        };
-        self.withdraw_while_registered(
-            account_index,
-            inputs,
-            output_script,
-            core_fee_per_byte,
-            fee_strategy,
-            max_fee_credits,
-            &signer,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn withdraw_while_registered<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        output_script: CoreScript,
-        core_fee_per_byte: u32,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        signer: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        // Outlives the withdrawal, so its guard covers the recording of the new balances.
-        let signer = RegisteredSigner::new(signer, self);
-        let sent = self
-            .withdraw_within_fee_limit(
-                account_index,
-                inputs,
-                output_script,
-                core_fee_per_byte,
-                fee_strategy,
-                max_fee_credits,
-                None,
-                &signer,
-            )
-            .await;
-        self.sent_unless_removed(&signer, sent)
-    }
-
-    /// The plan [`Self::withdraw_with_p2pqkh_seed`] makes with `other` when the wallet chooses
+    /// The plan [`BegunWithdrawal::send_with_p2pqkh_seed`] makes with `other` when the wallet chooses
     /// the inputs: of everything, or of exactly `amount` credits. It needs no seed, since the
     /// wallet knows which `P2pqkh` addresses its seed signs for. Nothing is signed or sent.
     ///

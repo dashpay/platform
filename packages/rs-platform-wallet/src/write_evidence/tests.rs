@@ -1,5 +1,5 @@
 use super::test_steps::every_write_step;
-use super::test_waits::{full_wait, identity_with_balance, metadata, EXECUTED_AT};
+use super::test_waits::{full_wait, identity_with_balance, metadata, waited_at, EXECUTED_AT};
 use super::*;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
@@ -97,6 +97,33 @@ fn should_keep_the_steps_of_a_write_in_the_order_they_were_sent() {
     );
 }
 
+/// A write made of other writes lists their steps after one another, as the seed pool does
+/// with one step per batch. Steps of one name all stay in the list, in the order they were
+/// sent, and a lookup by name finds the first.
+#[test]
+fn should_list_the_steps_of_several_writes_of_one_kind_in_order() {
+    let step_at = |height| StepEvidence {
+        step: WriteStep::ShieldFromAssetLock,
+        wait: StepWait::Waited(waited_at(metadata(height))),
+    };
+    let mut steps = Vec::new();
+    for height in [50, 51, 52] {
+        let batch =
+            WriteEvidence::waited(WriteStep::ShieldFromAssetLock, waited_at(metadata(height)));
+        steps.extend(batch.into_steps());
+    }
+    let run = WriteEvidence::new(steps);
+
+    assert_eq!(
+        run,
+        WriteEvidence::new(vec![step_at(50), step_at(51), step_at(52)])
+    );
+    assert_eq!(
+        run.wait_of(WriteStep::ShieldFromAssetLock),
+        Some(&waited_at(metadata(50)))
+    );
+}
+
 #[test]
 fn should_carry_the_evidence_over_to_another_value() {
     let written = Written {
@@ -180,6 +207,21 @@ fn should_give_each_write_step_a_name_of_its_own() {
             "shielded_withdrawal",
             "identity_create_from_shielded_pool",
             "identity_top_up_from_shielded_pool",
+            "shield_from_asset_lock",
+            "token_purchase_from_shielded_pool",
+            "token_shielded_transfer_with_shielded_fee",
+            "token_unshield_with_shielded_fee",
+            "token_shield",
+            "token_direct_purchase_to_pool",
+            "token_mint_to_pool",
+            "token_shielded_transfer",
+            "token_unshield",
+            "token_burn_from_pool",
+            "dashpay_contact_request",
+            "dashpay_contact_info_create",
+            "dashpay_contact_info_replace",
+            "dashpay_profile_create",
+            "dashpay_profile_replace",
         ]
     );
 }

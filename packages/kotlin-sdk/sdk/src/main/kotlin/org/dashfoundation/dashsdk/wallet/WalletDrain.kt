@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
@@ -148,7 +149,7 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrainV5]'s (or
+         * Decode [WalletDrainNative.fundFromWalletDrainV6]'s (or
          * [WalletDrainNative.statusV3]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.
@@ -222,6 +223,22 @@ class WalletDrainOutcome(
         }
     }
 }
+
+/**
+ * A wallet drain's [outcome], exactly as `shieldedFundFromWalletDrain` returns it, with the
+ * evidence of its wait (`shieldedFundFromWalletDrainWithWaitResult`). Port of the
+ * `(outcome:, evidence:)` pair Swift's twin returns.
+ *
+ * The drain does not throw: it reports a failure in [WalletDrainOutcome.error], and the wallet
+ * writes evidence only for a drain that succeeded. So [evidence] is null whenever the outcome
+ * carries an error (read the outcome's [WalletDrainOutcome.state] for whether anything was sent,
+ * as for the plain call), and otherwise holds what the call handed back, or why there is none to
+ * read.
+ */
+data class WalletDrainWithEvidence(
+    val outcome: WalletDrainOutcome,
+    val evidence: WalletWriteEvidenceResult?,
+)
 
 /** What one read of [PlatformWalletManager.shieldedWalletDrainStatus] produced. */
 sealed interface WalletDrainStatusRead {

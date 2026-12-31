@@ -628,12 +628,14 @@ async fn should_not_send_a_spend_of_a_wallet_removed_while_the_host_signs() {
             if to_core {
                 let to = CoreScript::new_p2pkh([0x33; 20]);
                 platform
-                    .withdraw_with_p2pqkh_seed(0, inputs, to, 1, fee_strategy, seed, &host)
+                    .begin_withdrawal(0, inputs, to, 1, fee_strategy, None)?
+                    .send_with_p2pqkh_seed(seed, &host)
                     .await
             } else {
                 let to = [(PlatformAddress::P2pqkh([0x33; 32]), paid)].into();
                 platform
-                    .transfer_with_p2pqkh_seed(0, inputs, to, fee_strategy, seed, &host)
+                    .begin_transfer(0, inputs, to, fee_strategy, None)?
+                    .send_with_p2pqkh_seed(seed, &host)
                     .await
             }
         })
@@ -735,7 +737,7 @@ async fn should_say_which_transfers_need_the_seed() {
         for selection in [InputSelection::Auto, InputSelection::AutoForAmount(1)] {
             assert_eq!(
                 platform
-                    .withdrawal_needs_p2pqkh_seed(account_index, &selection)
+                    .spend_needs_p2pqkh_seed(account_index, &selection)
                     .await
                     .unwrap(),
                 needed
@@ -757,7 +759,7 @@ async fn should_not_need_the_seed_on_a_network_below_the_address_type() {
     ] {
         let needed = platform.transfer_needs_p2pqkh_seed(0, &selection).await;
         assert!(!matches!(needed, Ok(true)), "{needed:?}");
-        let needed = platform.withdrawal_needs_p2pqkh_seed(0, &selection).await;
+        let needed = platform.spend_needs_p2pqkh_seed(0, &selection).await;
         assert!(!matches!(needed, Ok(true)), "{needed:?}");
     }
 }

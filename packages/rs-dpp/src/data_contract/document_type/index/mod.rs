@@ -26,6 +26,8 @@ use anyhow::anyhow;
 
 use crate::data_contract::document_type::kept_regex::kept_regex;
 use crate::data_contract::document_type::property_names;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::schema::validation_schema::pattern_size::PatternSize;
 use crate::data_contract::document_type::ContestedIndexResolution::MasternodeVote;
 #[cfg(feature = "validation")]
 use crate::data_contract::errors::DataContractError::RegexError;
@@ -401,6 +403,10 @@ pub enum ContestedPatterns {
 pub struct LazyRegex {
     /// The compiled pattern, or `None` for a pattern that does not compile.
     regex: OnceLock<Option<Regex>>,
+    /// How large the pattern is, read from its syntax the first time it is asked for, or
+    /// `None` for a pattern that does not parse. Reading it compiles nothing.
+    #[cfg(feature = "validation")]
+    size: OnceLock<Option<PatternSize>>,
     regex_str: String,
 }
 
@@ -422,8 +428,19 @@ impl LazyRegex {
     pub fn new(regex_str: String) -> Self {
         LazyRegex {
             regex: OnceLock::new(),
+            #[cfg(feature = "validation")]
+            size: OnceLock::new(),
             regex_str,
         }
+    }
+
+    /// How large the pattern is, which matching a text against it is charged by, or `None`
+    /// for one that does not parse and so matches nothing.
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract) fn size(&self) -> Option<PatternSize> {
+        *self
+            .size
+            .get_or_init(|| PatternSize::of_index_pattern(&self.regex_str))
     }
 
     /// Whether `string` matches the pattern, compiled on first use. A pattern that does not

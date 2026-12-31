@@ -2099,18 +2099,28 @@ export interface WaitEvidence {
  *   does: the wallet refuses a lock that was already used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
- *   was not waited on). Proved reads made afterwards showed that the
- *   transition executed. Of the identity credit writes, a credit transfer
- *   between identities and a withdrawal give it today.
+ *   was not waited on), and proved reads made afterwards found the effect.
+ *   For a credit transfer between identities and a withdrawal, the two
+ *   identity credit writes that give it today, the reads showed that the
+ *   transition executed. For an identity create from the shielded pool
+ *   (`shieldedIdentityCreateFromPoolWithWaitResult`) the reads found an
+ *   identity at the id the create derives holding every submitted key. That
+ *   read does not show which transition created the identity: another device
+ *   with the same seed spending the same notes for the same keys makes the
+ *   same identity. Whether that case gets a reason of its own is open
+ *   (https://github.com/dashpay/platform/issues/8218); read the reason as it
+ *   comes.
  * - `other`: a reason this version of the SDK does not know, passed on as it
  *   came (see {@link BatchOtherValue}).
  *
  * Every other identity credit write, and every document, token, data
  * contract, contract fee claim, identity key, DPNS, proposal, moderation,
- * masternode and fee share write, gives `waited` steps only today, with the
- * one exception named above: the `dpns_preorder` step of a DPNS registration
- * that revealed an earlier preorder. A later version of the wallet may give
- * any step a reason, so a host handles `absent` for every step.
+ * masternode, fee share, shielded and Platform address funding write, gives
+ * `waited` steps only today, with the exceptions named above: the
+ * `dpns_preorder` step of a DPNS registration that revealed an earlier
+ * preorder, and the identity create from the shielded pool. A later version
+ * of the wallet may give any step a reason, so a host handles `absent` for
+ * every step.
  */
 export type WalletWriteAbsentWait =
   | { type: 'earlierResultAdopted' }
@@ -2160,7 +2170,12 @@ export interface WalletWriteStepEvidence {
    * - masternodes: `masternode_vote`, `identity_credit_withdrawal` (both
    *   withdrawals);
    * - fee shares: `fee_share_transfer`, `fee_share_offer`,
-   *   `fee_share_offer_withdrawal`, `fee_share_purchase`.
+   *   `fee_share_offer_withdrawal`, `fee_share_purchase`;
+   * - shielded: `shielded_transfer` (a tip too), `unshield`,
+   *   `shielded_withdrawal`, `identity_top_up_from_shielded_pool`,
+   *   `identity_create_from_shielded_pool`, `shield_from_identity`;
+   * - Platform addresses: `address_funding_from_asset_lock` (a funding and its
+   *   resume).
    *
    * Find a step by this name, never by its position in `steps`: a write may
    * send more than one transition, and how many can differ between calls (a

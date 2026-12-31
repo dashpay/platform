@@ -9,6 +9,7 @@ import {
   I,
   M,
   W,
+  written,
 } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 
@@ -182,9 +183,30 @@ export const cases: ForwardCase[] = [
     unresolved: true,
   }, 'no contact passes null'),
   forward('sendShieldedTip', [M, tipArgs], 'sendShieldedTip', [M, tipArgs], undefined),
+  forward(
+    'sendShieldedTipWithWaitResult',
+    [M, tipArgs],
+    'sendShieldedTipWithWaitResult',
+    [M, tipArgs],
+    written('shielded_transfer'),
+  ),
   forward('shieldedTransfer', [M, transferArgs], 'shieldedTransfer', [M, transferArgs], undefined),
+  forward(
+    'shieldedTransferWithWaitResult',
+    [M, transferArgs],
+    'shieldedTransferWithWaitResult',
+    [M, transferArgs],
+    written('shielded_transfer'),
+  ),
   forward('shieldFromPlatformAddress', [M, shieldPlatformArgs], 'shieldFromPlatformAddress', [M, shieldPlatformArgs], undefined),
   forward('shieldFromIdentity', [M, shieldIdentityArgs], 'shieldFromIdentity', [M, shieldIdentityArgs], '99000'),
+  forward(
+    'shieldFromIdentityWithWaitResult',
+    [M, shieldIdentityArgs],
+    'shieldFromIdentityWithWaitResult',
+    [M, shieldIdentityArgs],
+    { value: '99000', evidence: written('shield_from_identity') },
+  ),
   // Contacts
   forward('startDashPaySync', [M], 'startDashPaySync', [M], undefined),
   forward('stopDashPaySync', [M], 'stopDashPaySync', [M], undefined),

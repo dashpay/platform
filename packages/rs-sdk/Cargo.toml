@@ -21,6 +21,8 @@ rs-dapi-client = { path = "../rs-dapi-client", default-features = false }
 dash-network-seeds = { workspace = true }
 drive = { path = "../rs-drive", default-features = false, features = [
   "verify",
+  # `drive::drive::document::cost`, which prices a document create for a caller
+  "document-create-cost",
 ] }
 
 drive-proof-verifier = { path = "../rs-drive-proof-verifier", default-features = false }

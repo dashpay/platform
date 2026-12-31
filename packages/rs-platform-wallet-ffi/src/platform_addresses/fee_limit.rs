@@ -40,7 +40,8 @@ use std::ptr;
 /// named P2PQKH input the wallet does not hold is refused with
 /// `ErrorInvalidParameter`, as its fee cannot be worked out.
 ///
-/// Everything else, the handles and `out_changeset` included, is as on
+/// Everything else, the handles, `out_changeset` and the refusals for an
+/// earlier operation included, is as on
 /// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 ///
 /// # Safety
@@ -362,7 +363,8 @@ unsafe fn write_transfer_preflight(
 /// withdrawal runs. One that changed since the fee was shown is refused before
 /// anything is signed, with `ErrorAddressFeeAboveLimit` (116), whose message is
 /// `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`, and `payment_delivery`
-/// `NotSent`.
+/// `NotSent`. The refusals for an earlier operation are those of the
+/// withdrawal without a limit.
 ///
 /// # Safety
 /// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].

@@ -20,15 +20,17 @@
 #![cfg(feature = "shielded")]
 
 use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass};
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_send::{
     platform_wallet_manager_shielded_token_purchase_availability,
-    platform_wallet_manager_shielded_token_purchase_from_pool,
+    platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
+use std::ptr;
 
 /// Returned by the availability export when the call failed and an
 /// exception is pending. Not one of the FFI's availability bytes.
@@ -80,21 +82,21 @@ pub(crate) fn read_token_position(env: &mut JNIEnv, position: jint) -> Option<u1
 
 /// Buy `tokenCount` tokens at their direct purchase price from the notes of
 /// `account`: bridges
-/// `platform_wallet_manager_shielded_token_purchase_from_pool`.
+/// `platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result`.
 ///
 /// `tokenCount` and `totalAgreedPrice` are unsigned 64-bit values crossing
 /// as their two's-complement `long`. `resolverHandle` supplies the transient
 /// spend authority as for the other note-spending exports.
 ///
-/// Returning without an exception means SUBMITTED, not confirmed: Platform
-/// accepted the purchase, but its result proof does not show that it
-/// executed, so it stays pending until a shielded sync finds it. Errors are
-/// thrown as the other note-spending exports throw them; the
-/// spend-unconfirmed code means the purchase may have reached a node and
-/// must not be retried.
+/// Returning without an exception means SUBMITTED: Platform accepted the
+/// purchase, and it stays pending, its notes reserved, until a shielded sync
+/// finds it. Errors are thrown as the other note-spending exports throw them;
+/// the spend-unconfirmed code means the purchase may have reached a node and
+/// must not be retried. Returns the write's evidence JSON when
+/// `wantWaitResult` is set and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchaseNative_purchaseFromPool(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchaseNative_purchaseFromPoolV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -105,23 +107,25 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchase
     token_position: jint,
     token_count: jlong,
     total_agreed_price: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_purchase_from_pool(
+            platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -130,9 +134,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPurchase
                 position,
                 token_count as u64,
                 total_agreed_price as u64,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 

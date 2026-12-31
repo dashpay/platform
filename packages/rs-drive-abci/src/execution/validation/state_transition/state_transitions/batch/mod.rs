@@ -16,6 +16,8 @@ pub(in crate::execution) use contract_actions::{
     judge_contract_action, judge_token_transfer_of_contract,
 };
 mod advanced_structure;
+mod pattern_matching;
+pub(in crate::execution) use pattern_matching::charge_pattern_matching;
 mod data_triggers;
 mod identity_contract_nonce;
 mod state;

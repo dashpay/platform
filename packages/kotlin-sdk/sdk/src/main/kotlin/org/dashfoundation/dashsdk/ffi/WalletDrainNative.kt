@@ -31,7 +31,8 @@ internal object WalletDrainNative {
 
     /**
      * Run the drain under the 16-byte [operationId] the caller already
-     * stored (bridges `platform_wallet_manager_shielded_fund_from_wallet_drain_v2`).
+     * stored (bridges
+     * `platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result`).
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
      *
      * Returns the outcome AND the error beside it in one packed array,
@@ -44,13 +45,18 @@ internal object WalletDrainNative {
      * because its error does not erase the outpoint. Throws only for an
      * argument that could not be read, before any wallet code runs.
      *
-     * V5 takes both [minimumLockDuffs] and [minimumRecipientCredits] and
-     * packs the Platform refusal flag. Older libraries export no
-     * `fundFromWalletDrainV5`, so pairing this SDK with one fails at link
-     * time, before any funds move, instead of running the drain with misread
-     * arguments or decoding its outcome wrongly.
+     * [waitResultOut] is null for no evidence, or a one-element array that
+     * receives the drain's evidence text when the drain succeeded
+     * (`rs-unified-sdk-jni/src/wait_result.rs`). A failed drain has none: the
+     * C call writes it only for a drain that returned no error.
+     *
+     * V6 takes [minimumLockDuffs], [minimumRecipientCredits] and
+     * [waitResultOut], and packs the Platform refusal flag. Older libraries
+     * export no `fundFromWalletDrainV6`, so pairing this SDK with one fails at
+     * link time, before any funds move, instead of running the drain with
+     * misread arguments or decoding its outcome wrongly.
      */
-    external fun fundFromWalletDrainV5(
+    external fun fundFromWalletDrainV6(
         managerHandle: Long,
         walletId: ByteArray,
         operationId: ByteArray,
@@ -59,13 +65,14 @@ internal object WalletDrainNative {
         minimumLockDuffs: Long,
         minimumRecipientCredits: Long,
         coreSignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): ByteArray
 
     /**
      * Read one operation by its id (bridges
      * `platform_wallet_manager_shielded_wallet_drain_status`). Throws when
      * the read fails; otherwise returns the outcome packed as
-     * [fundFromWalletDrainV5] does, with no error. `V3` names the outcome
+     * [fundFromWalletDrainV6] does, with no error. `V3` names the outcome
      * layout, as for the drain.
      */
     external fun statusV3(managerHandle: Long, walletId: ByteArray, operationId: ByteArray): ByteArray

@@ -432,6 +432,22 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// The signer must be able to sign for the auto-selected inputs — i.e.
     /// the `KeychainSigner` resolves their derivation paths via SwiftData + the
     /// wallet mnemonic (the `0xFF` branch in `KeychainSigner.swift`).
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`). While its
+    /// outcome is not known, a second transfer from the same account, and any
+    /// spend from an address it takes from, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier transfer from
+    /// this account turned out to have executed; calling again transfers
+    /// again. After an error whose `payment` class is `.maybeSent`, a node's
+    /// own refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
+    ///
+    /// Returns the addresses that changed. It is empty when the transfer was
+    /// proved to have executed by other means than its result, which alone
+    /// brings the balances. The wallet's rows then hold them already, or get
+    /// them later: the pending operation stays open until they do.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
@@ -447,9 +463,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// wait (``WalletWriteEvidence``) beside the updated balances. Refuses,
     /// fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, always holds
-    /// what the wait established: a transfer succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         outputs: [TransferOutput],
@@ -587,7 +605,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// credited. Inputs are chosen and signed as for the fixed-size overload.
     /// Those are P2PKH addresses only;
     /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`
-    /// spends from the wallet's P2PQKH ones too.
+    /// spends from the wallet's P2PQKH ones too. It is a pending operation of
+    /// the wallet as that overload is, with the same errors and the same
+    /// return.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
@@ -604,9 +624,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// its wait (``WalletWriteEvidence``) beside the updated balances.
     /// Refuses, fails and succeeds exactly as the plain call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, always holds
-    /// what the wait established: a transfer succeeds only once its wait
-    /// returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
     public func transferWithWaitResult(
         accountIndex: UInt32,
         destinations: [PlatformAddressDestinationCredit],
@@ -988,9 +1010,25 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// SwiftData + the wallet mnemonic (the `0xFF` branch in
     /// `KeychainSigner.swift`). Pass `KeychainSigner(modelContainer:network:)`.
     ///
+    /// The withdrawal is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`), closed once
+    /// Platform is proved to have executed it; Core pays it out later. While
+    /// its outcome is not known, a second withdrawal from the same account,
+    /// and any spend from an address it takes from, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier withdrawal from
+    /// this account turned out to have executed; calling again withdraws
+    /// again. After an error whose `payment` class is `.maybeSent`, a node's
+    /// own refusal included, do not withdraw again until the operation is
+    /// resolved or the user gives up on it.
+    ///
     /// Returns the per-address `UpdatedBalance`s the Rust changeset
     /// reports (drained inputs read `0`; the fee-source input retains the
-    /// reserved-fee remainder until the chain books the fee).
+    /// reserved-fee remainder until the chain books the fee). It is empty
+    /// when the withdrawal was proved to have executed by other means than
+    /// its result, which alone brings the balances. The wallet's rows then
+    /// hold them already, or get them later: the pending operation stays open
+    /// until they do.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -1009,9 +1047,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -1092,8 +1132,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `preflightWithdrawal(accountIndex:amountCredits:coreFeePerByte:)`,
     /// using the same `coreFeePerByte`, to show the fee and the range first.
     ///
-    /// `coreAddress`, `coreFeePerByte`, `signer` and the returned balances
-    /// are as in `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)`.
+    /// `coreAddress`, `coreFeePerByte`, `signer`, the refusals for an earlier
+    /// operation and the returned balances are as in
+    /// `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)`.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -1113,9 +1154,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,
@@ -1205,8 +1248,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// signing, so a stale caller-side balance fails with a typed error
     /// rather than a wrong-amount withdrawal.
     ///
-    /// Same `coreAddress` parsing/network rules and signer requirements as
-    /// the AUTO overload.
+    /// Same `coreAddress` parsing/network rules, signer requirements and
+    /// refusals for an earlier operation as the AUTO overload.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -1226,9 +1269,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// updated balances. Refuses, fails and succeeds exactly as the plain
     /// call does.
     ///
-    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, always
-    /// holds what the wait established: a withdrawal succeeds only once its
-    /// wait returned, so this write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
     public func withdrawWithWaitResult(
         accountIndex: UInt32,
         coreAddress: String,

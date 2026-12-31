@@ -2,7 +2,6 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
-use crate::data_contract::document_type::schema::validation_schema::pattern_size::PatternSize;
 use crate::data_contract::document_type::schema::validation_schema::{
     native_validator_of, times, Extent,
 };
@@ -119,7 +118,7 @@ fn units_to_find_contest(
                 return None;
             };
             let value = properties.get_optional_at_path(field).ok().flatten()?;
-            let size = PatternSize::of_index_pattern(regex.as_str())?;
+            let size = regex.size()?;
             let to_match = size.units_to_match(value.as_str()?, units);
             Some(size.units_to_compile(units).saturating_add(to_match))
         })

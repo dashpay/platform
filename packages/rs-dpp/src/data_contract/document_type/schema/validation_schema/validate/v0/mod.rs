@@ -61,6 +61,8 @@ use url::Url;
 mod tests;
 // The same check of the platform values a document's properties are, which protocol version
 // 16 runs: it reads this module's helpers and changes none
+#[cfg(feature = "validation")]
+mod match_fee;
 mod value;
 
 /// The array length up to which `uniqueItems` compares elements pairwise with the JSON
@@ -153,6 +155,8 @@ impl DocumentSchemaValidator {
             generation: 0,
             schema,
             patterns,
+            #[cfg(feature = "validation")]
+            nodes_leading_to_a_pattern: Default::default(),
         })
     }
 

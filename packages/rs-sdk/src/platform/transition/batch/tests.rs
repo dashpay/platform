@@ -744,10 +744,10 @@ async fn should_give_no_relay_a_split_batch_with_a_fee_share_item_before_the_net
         StateTransitionForm::Split
     );
     let relay = Admission {
+        item_index: None,
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(100),
-        item_index: None,
     };
 
     let error = intent
@@ -786,10 +786,10 @@ async fn should_send_a_split_batch_without_a_fee_share_item_whatever_the_network
         .await
         .unwrap();
     let relay = Admission {
+        item_index: None,
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(100),
-        item_index: None,
     };
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
     assert_eq!(relay.calls.load(Ordering::SeqCst), 1);

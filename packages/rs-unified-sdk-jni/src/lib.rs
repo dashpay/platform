@@ -51,6 +51,8 @@ mod identity_token_sync;
 mod identity_withdrawals;
 mod key_exchanges;
 mod keywallet;
+#[cfg(test)]
+mod kotlin_abi;
 mod manager_snapshots;
 mod masternode_vote;
 mod masternode_voting_key;

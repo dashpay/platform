@@ -28,8 +28,8 @@ pub(crate) mod provider;
 mod registration_tests;
 #[cfg(test)]
 mod scan_model_tests;
-#[cfg(test)]
-mod spend_evidence_tests;
+mod spend;
+pub(crate) use spend::{AddressSpend, SignedAddressSpend};
 mod sync;
 mod transfer;
 mod wallet;
@@ -69,12 +69,12 @@ pub use provider::{
 };
 #[cfg(feature = "shielded")]
 pub(crate) use transfer::refuse_fee_above_limit;
-pub use transfer::{TransferPlan, TransferPreflight};
+pub use transfer::{BegunTransfer, TransferPlan, TransferPreflight};
 #[cfg(feature = "shielded")]
 pub(crate) use wallet::merge_platform_payment_candidate_addresses;
 pub(crate) use wallet::platform_payment_account_candidate_addresses;
 pub use wallet::PlatformAddressWallet;
-pub use withdrawal::WithdrawalPlan;
+pub use withdrawal::{BegunWithdrawal, WithdrawalPlan};
 
 /// Specifies how input addresses are selected for a transaction.
 pub enum InputSelection {

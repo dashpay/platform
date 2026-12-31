@@ -6,7 +6,8 @@
 use dpp::prelude::Identifier;
 
 use super::kind::{
-    OperationKind, KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
+    OperationKind, KIND_ADDRESS_CREDIT_WITHDRAWAL, KIND_ADDRESS_FUNDS_TRANSFER,
+    KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
     KIND_IDENTITY_CREDIT_WITHDRAWAL, KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
 };
 use super::policy::ResumePolicy;
@@ -52,6 +53,17 @@ pub enum PendingOperationKind {
         /// The identity they go to.
         recipient_id: Identifier,
     },
+    /// A transfer of credits from Platform addresses to other Platform
+    /// addresses.
+    AddressFundsTransfer {
+        /// The Platform payment account the credits are taken from.
+        account_index: u32,
+    },
+    /// A withdrawal of credits from Platform addresses to Core.
+    AddressCreditWithdrawal {
+        /// The Platform payment account the credits are taken from.
+        account_index: u32,
+    },
     /// A kind this build does not know, stored under this tag.
     Unknown {
         /// The stored tag of the kind.
@@ -73,6 +85,8 @@ impl PendingOperationKind {
                 KIND_IDENTITY_CREATE_FROM_ASSET_LOCK
             }
             PendingOperationKind::IdentityCreditTransfer { .. } => KIND_IDENTITY_CREDIT_TRANSFER,
+            PendingOperationKind::AddressFundsTransfer { .. } => KIND_ADDRESS_FUNDS_TRANSFER,
+            PendingOperationKind::AddressCreditWithdrawal { .. } => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             PendingOperationKind::Unknown { tag } => *tag,
         }
     }
@@ -183,6 +197,16 @@ impl PendingOperationInfo {
                 PendingOperationKind::IdentityCreditTransfer {
                     identity_id: transfer.identity_id,
                     recipient_id: transfer.recipient_id,
+                }
+            }
+            Some(OperationKind::AddressFundsTransfer(transfer)) => {
+                PendingOperationKind::AddressFundsTransfer {
+                    account_index: transfer.account_index,
+                }
+            }
+            Some(OperationKind::AddressCreditWithdrawal(withdrawal)) => {
+                PendingOperationKind::AddressCreditWithdrawal {
+                    account_index: withdrawal.account_index,
                 }
             }
             #[cfg(any(test, feature = "test-utils"))]

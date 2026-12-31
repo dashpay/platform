@@ -25,12 +25,17 @@ pub(super) struct PatternCell {
     /// The compiled pattern, `None` when the `regex` crate does not compile it: unset until a
     /// value first reaches the pattern.
     compiled: OnceLock<Option<Regex>>,
+    /// How large the pattern is, counted from the syntax tree it was checked to parse to:
+    /// what matching a text against it is charged by.
     size: PatternSize,
 }
 
 impl PatternCell {
     /// `pattern`, uncompiled, or `None` when it does not parse, so that the `regex` crate
     /// never compiles it ([`validator_regex_syntax`]).
+    // In place, for every generation that builds a validator: the pattern is parsed once, as
+    // before, and its size is counted from the tree that parse gives. Whether it parses, and
+    // so every verdict, is unchanged; only protocol version 16 reads the size.
     pub(super) fn parsed(pattern: &str) -> Option<Self> {
         validator_regex_syntax(pattern).map(|syntax| Self {
             converted: converted_regex(pattern),
@@ -39,6 +44,7 @@ impl PatternCell {
         })
     }
 
+    /// How large the pattern is.
     #[cfg(feature = "validation")]
     pub(super) fn size(&self) -> PatternSize {
         self.size

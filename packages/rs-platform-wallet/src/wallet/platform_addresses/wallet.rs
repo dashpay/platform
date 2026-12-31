@@ -22,7 +22,9 @@ use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::ledger::{Registered, WalletLedger};
 #[cfg(test)]
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::platform_wallet::{
+    BegunAddressSpend, PlatformWallet, WalletId, WeakPlatformWallet,
+};
 
 use crate::wallet::persister::WalletPersister;
 
@@ -30,10 +32,9 @@ use super::p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhDiscoveryControl,
 };
 use super::provider::PlatformPaymentAddressProvider;
+use super::spend::AddressSpend;
 
-use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use dash_sdk::platform::address_sync::AddressProvider;
-use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::query_types::AddressInfos;
 
 pub(crate) fn merge_platform_payment_candidate_addresses(
@@ -86,6 +87,8 @@ pub struct PlatformAddressWallet {
     /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`).
     pub(crate) p2pqkh_discovery: Arc<P2pqkhDiscoveryControl>,
     pub(crate) ledger: Arc<WalletLedger>,
+    /// The wallet this is a part of, whose pending operations a spend is sent as.
+    owner: WeakPlatformWallet,
 }
 
 /// A write of platform address state was not made: the wallet it was for
@@ -94,14 +97,46 @@ pub struct PlatformAddressWallet {
 pub(crate) struct NotRegistered;
 
 impl PlatformAddressWallet {
-    pub(crate) fn for_locks(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
+    /// The Platform addresses of `owner`, whose session this is a part of.
+    pub(crate) fn for_locks(
+        asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
+        owner: WeakPlatformWallet,
+    ) -> Self {
         let core = &asset_locks.core;
         Self::new(
             Arc::clone(&core.sdk),
             Arc::clone(core.ledger()),
             Arc::clone(&asset_locks),
             asset_locks.persister.clone(),
+            owner,
         )
+    }
+
+    /// The same addresses as a part of `owner`.
+    #[cfg(test)]
+    pub(crate) fn owned_by(self, owner: WeakPlatformWallet) -> Self {
+        Self { owner, ..self }
+    }
+
+    /// The wallet this is a part of. It lives as long as a handle to it does, the manager's while
+    /// the wallet is registered: with none left, nothing can be sent for it.
+    pub(super) fn owner(&self) -> WalletResult<PlatformWallet> {
+        self.owner.upgrade().ok_or_else(|| {
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+        })
+    }
+
+    /// Begin `spend` of the wallet this is a part of: the first step of a call that sends one,
+    /// before it awaits anything ([`BegunAddressSpend`]).
+    pub(super) fn begin_spend(&self, spend: AddressSpend) -> WalletResult<BegunAddressSpend> {
+        self.owner()?.begin_address_spend(spend)
+    }
+
+    /// Record the spend `begun` as executed and closed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) async fn execute_begun_for_test(&self, begun: BegunAddressSpend) {
+        let owner = self.owner().expect("the wallet is there");
+        owner.execute_address_spend_for_test(begun).await;
     }
 
     fn new(
@@ -109,6 +144,7 @@ impl PlatformAddressWallet {
         ledger: Arc<WalletLedger>,
         asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
         persister: WalletPersister,
+        owner: WeakPlatformWallet,
     ) -> Self {
         Self {
             sdk,
@@ -122,6 +158,7 @@ impl PlatformAddressWallet {
             p2pqkh_unstored: Arc::new(SyncMutex::new(BTreeSet::new())),
             p2pqkh_discovery: Arc::default(),
             ledger,
+            owner,
         }
     }
 
@@ -138,6 +175,7 @@ impl PlatformAddressWallet {
             Arc::new(WalletLedger::unbound(wallet_manager, wallet_id)),
             asset_locks,
             persister,
+            WeakPlatformWallet::default(),
         )
     }
 
@@ -361,25 +399,6 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Records the balances the wait of an address spend proved, at the block of that wait's
-    /// proof ([`Self::reconcile_address_infos`]), and hands back what changed with what the
-    /// wait established. `step` is the spend's transition.
-    pub(super) async fn settle_address_spend(
-        &self,
-        step: WriteStep,
-        waited: TypedWaitResult<AddressInfos>,
-        context: &'static str,
-    ) -> Written<PlatformAddressChangeSet> {
-        let (address_infos, wait) = split_typed_wait(waited);
-        let changed = self
-            .reconcile_address_infos(&address_infos, wait.metadata.height, context)
-            .await;
-        Written {
-            value: changed,
-            evidence: WriteEvidence::waited(step, wait),
-        }
-    }
-
     /// Apply proof-attested Platform address balances after a transition. Resolve owned addresses
     /// through the persisted index mapping, falling back to live pools for newly derived addresses.
     /// Skip external recipients. A stale registration cannot write to the replacement wallet.
@@ -443,7 +462,8 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::try_reconcile_address_infos`], storing durably when
-    /// `durably` is set.
+    /// `durably` is set. A wallet with no provider to hold the balances has
+    /// nothing written, which is then not taken for a durable write.
     async fn reconcile_storing(
         &self,
         address_infos: &AddressInfos,
@@ -484,7 +504,7 @@ impl PlatformAddressWallet {
                  provider for this wallet; local balances stay stale \
                  until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         };
         if provider.per_wallet_state(&self.wallet_id).is_none() {
             tracing::warn!(
@@ -494,7 +514,7 @@ impl PlatformAddressWallet {
                  provider state for this wallet; local balances stay \
                  stale until the next platform-address sync"
             );
-            return Ok((crate::PlatformAddressChangeSet::default(), true));
+            return Ok((crate::PlatformAddressChangeSet::default(), !durably));
         }
 
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {

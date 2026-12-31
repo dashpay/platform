@@ -25,8 +25,12 @@ use crate::error::{
 use crate::handle::Handle;
 use crate::persistence::{funding_type_from_u8, status_from_u8};
 use crate::runtime::block_on_worker;
-use crate::shielded_send::resolve_wallet_and_coordinator;
+use crate::shielded_send::{kept_typed_result, resolve_wallet_and_coordinator};
 use crate::types::FFINetwork;
+use crate::wait_result::{guarded_write, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::os::raw::c_char;
+use std::ptr;
 
 use std::sync::Arc;
 
@@ -131,13 +135,20 @@ fn catch_wallet_drain_read_panic(
     )
 }
 
+/// What a wallet drain is called in the report of a panic.
+pub(crate) const WALLET_DRAIN_OPERATION: &str = "shielded wallet drain";
+
 /// Read the context AFTER the guarded worker finishes, including when its
 /// panic became a typed error. The context belongs only to this invocation.
+///
+/// This guard sits inside the one both exported forms of the drain run through
+/// (`guarded_write`), and gives the same report under the same name: it is here so that the
+/// outcome is read, and written to `out_outcome`, after a panic was caught as well.
 fn wallet_drain_result(
     snapshot: impl FnOnce() -> AssetLockOperationSnapshot,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> (PlatformWalletFFIResult, WalletDrainOutcomeFFI) {
-    let result = catch_funding_panic("shielded wallet drain", body);
+    let result = catch_funding_panic(WALLET_DRAIN_OPERATION, body);
     (result, snapshot().into())
 }
 
@@ -205,6 +216,106 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
     core_signer_handle: *mut MnemonicResolverHandle,
     out_outcome: *mut WalletDrainOutcomeFFI,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        WALLET_DRAIN_OPERATION,
+        WritePanic::funding(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            shielded_fund_from_wallet_drain_v2_body(
+                handle,
+                wallet_id_bytes,
+                operation_id_bytes,
+                account_index,
+                recipient_raw_43,
+                minimum_lock_duffs,
+                minimum_recipient_credits,
+                core_signer_handle,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The write is one state transition (`shield_from_asset_lock`), and its step carries what its
+/// wait established. A wallet drain can complete with no wait of this call, and the step then
+/// carries the reason and no wait:
+///
+/// - `earlier_result_adopted`: before anything was priced, proved or sent, Platform proved the
+///   drain's lock consumed by an earlier attempt. This call sent nothing.
+/// - `proved_by_later_read`: this call submitted the transition, a node refused it as spending
+///   a lock that is already consumed, and a proved read made afterwards showed the lock
+///   consumed. That read proves the lock is consumed. It does not say which submission
+///   consumed it, this call's or an earlier attempt's.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    operation_id_bytes: *const u8,
+    account_index: u32,
+    recipient_raw_43: *const u8,
+    minimum_lock_duffs: u64,
+    minimum_recipient_credits: u64,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_outcome: *mut WalletDrainOutcomeFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        WALLET_DRAIN_OPERATION,
+        WritePanic::funding(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            shielded_fund_from_wallet_drain_v2_body(
+                handle,
+                wallet_id_bytes,
+                operation_id_bytes,
+                account_index,
+                recipient_raw_43,
+                minimum_lock_duffs,
+                minimum_recipient_credits,
+                core_signer_handle,
+                out_outcome,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_shielded_fund_from_wallet_drain_v2`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// The drain keeps a guard of its own inside this body ([`wallet_drain_result`]): `out_outcome`
+/// is read from the operation's context and written after the worker finished, also when its
+/// panic was caught. Both guards give the same report under the same name.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn shielded_fund_from_wallet_drain_v2_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    operation_id_bytes: *const u8,
+    account_index: u32,
+    recipient_raw_43: *const u8,
+    minimum_lock_duffs: u64,
+    minimum_recipient_credits: u64,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_outcome: *mut WalletDrainOutcomeFFI,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_outcome);
     *out_outcome = WalletDrainOutcomeFFI::default();
     check_ptr!(wallet_id_bytes);
@@ -242,7 +353,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                 Some(wallet.register_wallet_drain_operation(Arc::clone(&worker_operation)));
             let network = wallet.network();
             let core_signer_addr = core_signer_handle as usize;
-            match block_on_worker(async move {
+            let result = block_on_worker(async move {
                 // SAFETY: the caller pins the resolver for the complete FFI call.
                 let signer = unsafe {
                     MnemonicResolverCoreSigner::new(
@@ -275,10 +386,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                         None,
                     )
                     .await
-            }) {
-                Ok(()) => PlatformWalletFFIResult::ok(),
-                Err(error) => error.into(),
-            }
+            });
+            kept_typed_result(evidence, result)
         },
     );
     *out_outcome = outcome;
