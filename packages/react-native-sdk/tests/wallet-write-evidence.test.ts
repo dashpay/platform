@@ -252,7 +252,7 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     ],
   },
   // A create from the pool whose wait returned nothing, and whose identity proved reads found later.
-  identityCreatedFromPoolProvedLater: {
+  identityCreatedFromPoolEffectProvedLater: {
     kind: 'available',
     steps: [
       { step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } },
@@ -295,7 +295,7 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     ],
   },
   // A drain refused as spending a consumed lock, whose lock a proved read then showed consumed.
-  drainLockProvedLater: {
+  drainLockEffectProvedLater: {
     kind: 'available',
     steps: [{ step: 'shield_from_asset_lock', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
   },
@@ -331,7 +331,7 @@ const typed: Record<string, WalletWriteEvidenceResult> = {
     ],
   },
   // A claim whose identity a proved read found after a submission of this call with no known result.
-  invitationClaimProvedLater: {
+  invitationClaimEffectProvedLater: {
     kind: 'available',
     steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'effectProvedByLaterRead' } } }],
   },

@@ -12,7 +12,7 @@
     "dpnsRegistered is a DPNS registration with its three steps in the order they were sent, and",
     "dpnsPreorderAdopted one whose preorder step is absent: it revealed a preorder an earlier call",
     "sent. shieldedUnshielded is a spend from the shielded pool, with the spent note's nullifier and",
-    "the credited address as they were at the block before; identityCreatedFromPoolProvedLater is",
+    "the credited address as they were at the block before; identityCreatedFromPoolEffectProvedLater is",
     "an identity create from the pool whose wait returned nothing and whose identity proved reads",
     "found later (effectProvedByLaterRead: the read does not show which transition created it).",
     "effectProvedByLaterRead is a withdrawal proved by its effect alone, beside provedByLaterRead, one",
@@ -21,12 +21,12 @@
     "without a receipt; the one write whose steps share a name. tokenPoolTransferWithoutReceipt is a",
     "token pool write whose wait came back with the affected state only (executionProved false, no",
     "receipt), with the spent token note and fee note nullifiers absent at the block before.",
-    "drainLockProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
+    "drainLockEffectProvedLater is a wallet drain whose submission was refused as spending a consumed lock",
     "and whose lock a proved read then showed consumed (effectProvedByLaterRead). contactRequestAdopted is a DashPay send whose",
     "request a proved read of the same call found on Platform; contactRequestTracked one the wallet",
     "tracked as sent already, which has no steps and does not say that nothing was sent;",
     "profileCreated a DashPay profile create with its document absent at the block before; and",
-    "invitationClaimProvedLater a claim whose identity a proved read found after a submission of the",
+    "invitationClaimEffectProvedLater a claim whose identity a proved read found after a submission of the",
     "same call whose result is not known. privateContactRequestPaid, keyExchangeRequestPaidWithoutReceipt",
     "and privateDocumentEntryCreated are DashPay writes paid from the shielded pool, each one private",
     "document create whose wait proves the notes it spent (their nullifiers absent at the block",
@@ -733,7 +733,7 @@
       }
     },
     {
-      "name": "identityCreatedFromPoolProvedLater",
+      "name": "identityCreatedFromPoolEffectProvedLater",
       "evidenceJson": "{\"steps\":[{\"step\":\"identity_create_from_shielded_pool\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
@@ -910,7 +910,7 @@
       }
     },
     {
-      "name": "drainLockProvedLater",
+      "name": "drainLockEffectProvedLater",
       "evidenceJson": "{\"steps\":[{\"step\":\"shield_from_asset_lock\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
@@ -1019,7 +1019,7 @@
       }
     },
     {
-      "name": "invitationClaimProvedLater",
+      "name": "invitationClaimEffectProvedLater",
       "evidenceJson": "{\"steps\":[{\"step\":\"identity_create\",\"wait_result\":null,\"absent\":{\"type\":\"effect_proved_by_later_read\",\"tag\":2}}]}",
       "unreadableReason": null,
       "js": {
