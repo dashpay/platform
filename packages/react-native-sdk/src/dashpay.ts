@@ -2037,7 +2037,9 @@ export function reclaimInvitationAsNewIdentity(
  * `effectProvedByLaterRead` where an identity at the lock's id holds a key
  * this call signed, which another registration the same lock paid for would
  * leave as well: that read proves the identity, not which transition created
- * it.
+ * it. A call that signs an open registration again names
+ * `effectProvedByLaterRead` for a proved block too: that block can hold an
+ * attempt an earlier call sent.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

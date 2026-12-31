@@ -1014,7 +1014,7 @@ if (evidence.kind === 'available') {
 | `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
 | `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` | never |
 | `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` only |
-| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | never |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | `provedByLaterRead` only |
 | `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
 | `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
 | `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted`, `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
@@ -1186,8 +1186,9 @@ transition writes, and cannot tell this call's transition from another that
 writes the same state, such as another device with the same seed or an
 earlier attempt. A write gives the one its landing was shown by:
 
-- A credit transfer between identities: `provedByLaterRead` only, as only a
-  proved block that holds the transfer shows it executed.
+- A credit transfer, between identities or to Platform addresses:
+  `provedByLaterRead` only, as only a proved block that holds the transfer
+  shows it executed.
 - A credit withdrawal: `provedByLaterRead` for the block, or
   `effectProvedByLaterRead` where the nonce it signed is used and Platform
   stores a withdrawal document with its amount and script.
@@ -1198,7 +1199,11 @@ earlier attempt. A write gives the one its landing was shown by:
   resume and the reclaim of an invitation as a new identity):
   `provedByLaterRead` for the block, or `effectProvedByLaterRead` where an
   identity at the lock's id holds a key this call signed, which another
-  registration the same lock paid for would leave as well.
+  registration the same lock paid for would leave as well. A resume or a
+  reclaim that signed an open registration again gives
+  `effectProvedByLaterRead` for a proved block too: that block can hold an
+  attempt an earlier call sent. A registration paid by a new lock never
+  adopts an earlier one.
 - The identity create from the shielded pool, the wallet drain and the
   resume of a drain's lock, and the invitation claim:
   `effectProvedByLaterRead` only (below).
@@ -1401,7 +1406,8 @@ How to read a wallet write's result:
   asset lock) or `effectProvedByLaterRead` (this call's wait returned no
   verified result, and proved reads then showed the state its transition
   writes, not which transition wrote it: a withdrawal, a shield from an
-  identity or a registration whose effect was read, an identity create from
+  identity or a registration whose effect was read (or, for a registration
+  signed again, whose block was found), an identity create from
   the shielded pool, a drain refused as spending a consumed lock, or a claim
   whose identity a read found after a submission of this call whose result
   is not known). A step name or a reason this version

@@ -333,7 +333,7 @@ class ShieldedMarshalTest {
 
         val done = WalletDrainOutcome(WalletDrainOutcome.State.Completed, WalletDrainOutpoint(ByteArray(32) { 3 }, 0))
         val proved = WalletWriteEvidenceResult.Available(
-            WalletWriteEvidence(listOf(StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.ProvedByLaterRead)))),
+            WalletWriteEvidence(listOf(StepEvidence(WriteStep.ShieldFromAssetLock, StepWait.Absent(AbsentWait.EffectProvedByLaterRead)))),
         )
         assertEquals(
             mapOf(
@@ -343,7 +343,7 @@ class ShieldedMarshalTest {
                     "steps" to listOf(
                         mapOf(
                             "step" to "shield_from_asset_lock",
-                            "wait" to mapOf("kind" to "absent", "reason" to mapOf("type" to "provedByLaterRead")),
+                            "wait" to mapOf("kind" to "absent", "reason" to mapOf("type" to "effectProvedByLaterRead")),
                         ),
                     ),
                 ),

@@ -2125,10 +2125,11 @@ export interface WaitEvidence {
  *   was not waited on), and a proved read made afterwards pins this call's
  *   own transition: a proved block holds exactly the transition this call
  *   sent, with result code 0. It executed, and no other transition can be
- *   meant. These writes give it today: a credit transfer between identities
- *   (`transferCreditsWithWaitResult`, whose only later-read reason it is), a
- *   credit withdrawal (`withdrawCreditsWithWaitResult`), a shield from an
- *   identity (`shieldFromIdentityWithWaitResult`), and an identity
+ *   meant. These writes give it today: a credit transfer, between identities
+ *   (`transferCreditsWithWaitResult`) or to Platform addresses
+ *   (`transferCreditsToAddressesWithWaitResult`), whose only later-read reason
+ *   it is, a credit withdrawal (`withdrawCreditsWithWaitResult`), a shield
+ *   from an identity (`shieldFromIdentityWithWaitResult`), and an identity
  *   registration paid by an asset lock
  *   (`registerIdentityWithFundingWithWaitResult`,
  *   `resumeIdentityWithAssetLockWithWaitResult`,
@@ -2146,7 +2147,9 @@ export interface WaitEvidence {
  *     records the nullifiers of its bundle as spent;
  *   - an identity registration paid by an asset lock: an identity at the
  *     lock's id holds a key this call signed, which another registration the
- *     same lock paid for would leave as well;
+ *     same lock paid for would leave as well; and, for a resume that signed an
+ *     open registration again, a proved block too, which can hold an attempt
+ *     an earlier call sent;
  *   - an identity create from the shielded pool
  *     (`shieldedIdentityCreateFromPoolWithWaitResult`, whose only later-read
  *     reason it is): an identity at the id the create derives holds every
@@ -2169,7 +2172,7 @@ export interface WaitEvidence {
  * Every other write with a `...WithWaitResult` form gives `waited` steps
  * only today. The exceptions are those named above: the `dpns_preorder` step
  * of a DPNS registration that revealed an earlier preorder, the identity
- * registrations paid by an asset lock, the credit transfer and withdrawal,
+ * registrations paid by an asset lock, the credit transfers and withdrawal,
  * the shield from an identity, the identity create from the shielded pool, a
  * wallet drain or a resume of a drain's lock, the DashPay sends and accepts
  * that took a request over, and the invitation claim. A later version of the
