@@ -9,8 +9,8 @@ import org.junit.Test
  * every wallet write that hands out the evidence of its waits (identity
  * credits, tokens, documents, data contracts, the contract fee claim, identity
  * key updates, DPNS registration, marketplace and give-up, proposals, contract
- * moderation, masternode votes and withdrawals, fee shares and the Platform address
- * writes) and its
+ * moderation, masternode votes and withdrawals, fee shares, the Platform address
+ * writes and the shielded spends and shields) and its
  * `...WithWaitResult` twin, every send and accept of a contact request of
  * DashPay's older types, and `Dashpay.sendPayment`, runs its blocking
  * JNI call through
@@ -135,6 +135,20 @@ class TypedPaymentCompletedResultLintTest {
                 "sendPrivateContactRequest",
                 "acceptPrivateContactRequest",
                 "acceptContactRequestReplyingInKind",
+                "shieldedTransfer",
+                "shieldedTransferWithWaitResult",
+                "shieldedUnshield",
+                "shieldedUnshieldWithWaitResult",
+                "shieldedIdentityTopUpFromPool",
+                "shieldedIdentityTopUpFromPoolWithWaitResult",
+                "shieldedWithdraw",
+                "shieldedWithdrawWithWaitResult",
+                "sendShieldedTip",
+                "sendShieldedTipWithWaitResult",
+                "shieldedShieldFromIdentity",
+                "shieldedShieldFromIdentityWithWaitResult",
+                "shieldedIdentityCreateFromPool",
+                "shieldedIdentityCreateFromPoolWithWaitResult",
             ),
             "credits/IdentityCredits.kt" to listOf(
                 "transfer",
@@ -286,6 +300,10 @@ class TypedPaymentCompletedResultLintTest {
             "wallet/PlatformWalletManagerMasternodes.kt" to listOf(
                 "masternodeWithdraw",
                 "masternodeWithdrawWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerShieldFromP2pqkh.kt" to listOf(
+                "shieldedShieldWithP2pqkh",
+                "shieldedShieldWithP2pqkhWithWaitResult",
             ),
             "wallet/ManagedPlatformWalletP2pqkh.kt" to listOf(
                 "transferWithP2pqkh",
