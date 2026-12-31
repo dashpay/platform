@@ -69,6 +69,7 @@ use super::update::{
 use super::IdentityWallet;
 use crate::broadcast_outcome::wait_refusal_cause;
 use crate::error::PlatformWalletError;
+use crate::outbox::record::LandedBy;
 use crate::wallet::asset_lock::orchestration::refuse_deprecated_addresses;
 use crate::write_evidence::{
     split_wait, AbsentWait, WaitResult, WriteEvidence, WriteStep, Written,
@@ -282,7 +283,8 @@ impl IdentityWallet {
     /// block that holds the bytes. Only [`AppTransitionOutcome::Confirmed`] has evidence
     /// ([`WriteStep::AppTransition`]): what this call's wait established when it returned a
     /// verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none and the
-    /// block alone confirmed the transition. Every other outcome has no step: nothing was
+    /// block alone confirmed the transition: a proved block holds exactly the submitted bytes
+    /// with result code 0, so the read pins this transition and no other. Every other outcome has no step: nothing was
     /// sent, or the transition is not known to have executed, as where another write fails.
     pub async fn submit_app_transition(
         &self,
@@ -885,8 +887,11 @@ where
     let outcome = outcome_of_proved_code(proved_code().await, reported.as_ref());
     let evidence = match (&outcome, waited) {
         (AppTransitionOutcome::Confirmed, Some(wait)) => WriteEvidence::waited(step, wait),
+        // Confirmed without a wait result only by `proved_code`: a proved block holds these
+        // exact bytes with result code 0, which is what `LandedBy::Hash` records. No read of
+        // state stands in for it here.
         (AppTransitionOutcome::Confirmed, None) => {
-            WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+            WriteEvidence::absent(step, AbsentWait::of_sent_and_landed(LandedBy::Hash))
         }
         (
             AppTransitionOutcome::Pending

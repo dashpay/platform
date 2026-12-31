@@ -662,9 +662,9 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
 /// one because the voucher is spent, and a proved read found, at the invitation's id, an
 /// identity carrying exactly the keys submitted), nothing was waited for, and the step carries
 /// the reason instead: `earlier_result_adopted` where this call's one submission was refused
-/// outright, and `proved_by_later_read` where the refusal came after a submission of this call
-/// whose result is not known. Either read shows that such an identity exists, and not which
-/// state transition created it.
+/// outright, and `effect_proved_by_later_read` where the refusal came after a submission of
+/// this call whose result is not known. Either read shows that such an identity exists, and
+/// not which state transition created it.
 ///
 /// # Safety
 /// - As for the plain form.

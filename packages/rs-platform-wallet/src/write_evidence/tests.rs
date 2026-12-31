@@ -4,6 +4,8 @@ use super::*;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// The evidence [`full_wait`] leaves, whatever its value was.
 fn expected_wait() -> WaitResult {
@@ -243,10 +245,13 @@ fn every_absent_wait() -> Vec<AbsentWait> {
     let all = vec![
         AbsentWait::EarlierResultAdopted,
         AbsentWait::ProvedByLaterRead,
+        AbsentWait::EffectProvedByLaterRead,
     ];
     for reason in &all {
         match reason {
-            AbsentWait::EarlierResultAdopted | AbsentWait::ProvedByLaterRead => {}
+            AbsentWait::EarlierResultAdopted
+            | AbsentWait::ProvedByLaterRead
+            | AbsentWait::EffectProvedByLaterRead => {}
         }
     }
     all
@@ -269,6 +274,168 @@ fn should_give_each_absent_wait_a_name_and_a_tag_of_its_own() {
             .iter()
             .map(|reason| (reason.name(), reason.tag()))
             .collect::<Vec<_>>(),
-        [("earlier_result_adopted", 0), ("proved_by_later_read", 1)]
+        [
+            ("earlier_result_adopted", 0),
+            ("proved_by_later_read", 1),
+            ("effect_proved_by_later_read", 2),
+        ]
+    );
+}
+
+/// The reason of a step this call sent, and that proved reads show landed, follows what
+/// showed it, as a pending operation records it: only a proved block that holds the
+/// transition itself gives the strong reason. Its effect recognised in proved state gives the
+/// weaker one, which does not tell this call's transition from another that writes the same
+/// state.
+#[test]
+fn should_give_the_strong_reason_only_to_a_transition_a_proved_block_holds() {
+    for by in [LandedBy::Hash, LandedBy::Handler] {
+        let reason = AbsentWait::of_sent_and_landed(by);
+        // The match stops compiling when a way of landing is added, until it has a reason.
+        let expected = match by {
+            LandedBy::Hash => AbsentWait::ProvedByLaterRead,
+            LandedBy::Handler => AbsentWait::EffectProvedByLaterRead,
+        };
+        assert_eq!(reason, expected, "{by:?}");
+    }
+    assert_ne!(
+        AbsentWait::of_sent_and_landed(LandedBy::Hash),
+        AbsentWait::of_sent_and_landed(LandedBy::Handler)
+    );
+}
+
+/// Every `.rs` file under `directory` that is not a test file.
+fn wallet_sources(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("the crate's sources are readable") {
+        let path = entry.expect("a directory entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if name != "tests" {
+                wallet_sources(&path, found);
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+            found.push(path);
+        }
+    }
+}
+
+/// How often the code of `source` names `reason`, outside its comments.
+fn named_in_code(source: &str, reason: &str) -> usize {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.matches(reason).count())
+        .sum()
+}
+
+/// Every place the wallet's code names one of the two reasons of a step this call sent, with
+/// what the proved read behind it shows. The strong reason is named nowhere but in the reason's
+/// own file, where it is built from a landing a proved block showed
+/// ([`AbsentWait::of_sent_and_landed`]): no write can claim it by naming it. The weaker one is
+/// named by the writes whose read shows the effect and no more.
+///
+/// A use that is added, moved or removed fails here until this table says what its read
+/// proves. Classify by how success was proved, not by which write it is, and in doubt take the
+/// weaker reason.
+const USES_OF_THE_SENT_AND_PROVED_REASONS: &[(&str, &str, usize, &str)] = &[
+    (
+        "write_evidence.rs",
+        "AbsentWait::ProvedByLaterRead",
+        0,
+        "the reason's own file names it as `Self::`, in its name, its tag and the one mapping",
+    ),
+    (
+        "wallet/identity/network/invitation.rs",
+        "AbsentWait::EffectProvedByLaterRead",
+        1,
+        "a claim refused after a submission of this call whose result is not known: a proved \
+         read finds an identity with the submitted keys at the invitation's id, and an earlier \
+         call's claim would leave the same identity",
+    ),
+    (
+        "wallet/shielded/operations.rs",
+        "AbsentWait::EffectProvedByLaterRead",
+        1,
+        "an identity create paid from the shielded pool whose wait returned nothing: proved \
+         reads find an identity with the submitted keys at the id the spent notes derive, and \
+         another device spending the same notes for the same keys would leave the same one",
+    ),
+    (
+        "wallet/shielded/fund_from_asset_lock.rs",
+        "AbsentWait::EffectProvedByLaterRead",
+        1,
+        "a wallet drain refused as spending a consumed lock: a proved read shows the lock \
+         consumed, by this submission or by an earlier attempt's",
+    ),
+];
+
+/// The uses of the two reasons in the wallet's code are the ones the table names, no more and
+/// no fewer, and the strong one is built in one place only.
+#[test]
+fn should_name_the_sent_and_proved_reasons_only_where_the_table_says() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    wallet_sources(&root, &mut sources);
+    assert!(sources.len() > 100, "the wallet's sources were found");
+
+    let mut found = Vec::new();
+    for path in sources {
+        let source = fs::read_to_string(&path).expect("a source file is readable");
+        let file = path
+            .strip_prefix(&root)
+            .expect("a file under the sources")
+            .to_string_lossy()
+            .replace('\\', "/");
+        for reason in [
+            "AbsentWait::ProvedByLaterRead",
+            "AbsentWait::EffectProvedByLaterRead",
+        ] {
+            let uses = named_in_code(&source, reason);
+            if uses > 0 {
+                found.push((file.clone(), reason, uses));
+            }
+        }
+    }
+    found.sort();
+    let mut expected: Vec<(String, &str, usize)> = USES_OF_THE_SENT_AND_PROVED_REASONS
+        .iter()
+        .filter(|(_, _, uses, _)| *uses > 0)
+        .map(|(file, reason, uses, _)| (file.to_string(), *reason, *uses))
+        .collect();
+    expected.sort();
+    assert_eq!(found, expected);
+
+    // The strong reason is built from a landing and nowhere else: the reason's own file
+    // names it three times, for its name, its tag and the one mapping.
+    let own = fs::read_to_string(root.join("write_evidence.rs")).expect("the reason's file");
+    assert_eq!(named_in_code(&own, "Self::ProvedByLaterRead"), 3);
+    assert_eq!(named_in_code(&own, "Self::EffectProvedByLaterRead"), 3);
+    // And the mapping is given a landing by the code that holds one: a pending operation's
+    // record, twice, and the app transition, whose proved block is the same proof.
+    let mut mapped = Vec::new();
+    let mut sources = Vec::new();
+    wallet_sources(&root, &mut sources);
+    for path in sources {
+        let source = fs::read_to_string(&path).expect("a source file is readable");
+        let uses = named_in_code(&source, "AbsentWait::of_sent_and_landed(");
+        if uses > 0 {
+            let file = path.strip_prefix(&root).expect("a file under the sources");
+            mapped.push((file.to_string_lossy().replace('\\', "/"), uses));
+        }
+    }
+    mapped.sort();
+    assert_eq!(
+        mapped,
+        [
+            ("wallet/identity/network/app_transition.rs".to_string(), 1),
+            ("wallet/identity/network/credit_spend.rs".to_string(), 1),
+            (
+                "wallet/platform_wallet/identity_registration.rs".to_string(),
+                1
+            ),
+        ]
     );
 }

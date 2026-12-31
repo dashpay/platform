@@ -10,6 +10,7 @@
 //! time to fill it in, and a step that succeeded without a wait of this call says so. A call
 //! that returns a value and no result of a write has no step ([`WriteEvidence::none`]).
 
+use crate::outbox::record::LandedBy;
 use dash_sdk::platform::transition::broadcast::{StateTransitionWaitResult, TypedWaitResult};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 
@@ -127,18 +128,46 @@ pub enum StepWait {
 }
 
 /// Why a successful step of a write carries no evidence of a wait.
+///
+/// The two reasons of a step this call sent differ in what the proved read behind them shows,
+/// and a write picks between them by that, not by which write it is
+/// ([`Self::of_sent_and_landed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentWait {
     /// An earlier call sent the step's transition. This call found its result with a proved
     /// read and took it over: it sent nothing and waited for nothing.
     EarlierResultAdopted,
     /// This call sent the transition, and its wait returned no verified result (it failed, or
-    /// the node that refused the transition was not waited on). Proved reads made afterwards
-    /// showed that the transition executed.
+    /// the node that refused the transition was not waited on). A proved read made afterwards
+    /// pins this call's own transition: a proved block holds exactly the bytes this call
+    /// sent, with result code 0. It executed, and no other transition can be meant.
     ProvedByLaterRead,
+    /// This call sent the transition, and its wait returned no verified result. Proved reads
+    /// made afterwards show the state the transition writes (an identity with the submitted
+    /// keys, a consumed asset lock, a stored document, a balance), and cannot tell this
+    /// call's transition from another that writes the same state: another device with the
+    /// same seed, or an earlier attempt. The effect is proved; which transition caused it is
+    /// not.
+    EffectProvedByLaterRead,
 }
 
 impl AbsentWait {
+    /// The reason of a step this call sent, whose wait returned no verified result, and which
+    /// proved reads made afterwards show landed. `by` is what showed it, as the wallet records
+    /// it for a pending operation: a proved block that holds the transition itself gives
+    /// [`Self::ProvedByLaterRead`], its effect recognised in proved state gives
+    /// [`Self::EffectProvedByLaterRead`].
+    ///
+    /// This is the one place the strong reason is built, so that it cannot be claimed
+    /// without the thing that proves it. A write whose read shows only the effect names the
+    /// weaker reason itself.
+    pub const fn of_sent_and_landed(by: LandedBy) -> Self {
+        match by {
+            LandedBy::Hash => Self::ProvedByLaterRead,
+            LandedBy::Handler => Self::EffectProvedByLaterRead,
+        }
+    }
+
     /// The reason's name where it is written out: stable, in snake case. With [`Self::tag`]
     /// it is the reason's whole written identity, and both are given here, by the reason's
     /// owner.
@@ -146,6 +175,7 @@ impl AbsentWait {
         match self {
             Self::EarlierResultAdopted => "earlier_result_adopted",
             Self::ProvedByLaterRead => "proved_by_later_read",
+            Self::EffectProvedByLaterRead => "effect_proved_by_later_read",
         }
     }
 
@@ -155,6 +185,7 @@ impl AbsentWait {
         match self {
             Self::EarlierResultAdopted => 0,
             Self::ProvedByLaterRead => 1,
+            Self::EffectProvedByLaterRead => 2,
         }
     }
 }

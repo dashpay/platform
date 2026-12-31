@@ -136,9 +136,9 @@ impl PlatformWallet {
             )
             .await?;
         match sent {
-            SentSpend::Executed(answer) => Ok(Written {
+            SentSpend::Executed { answer, by } => Ok(Written {
                 value: shown,
-                evidence: answer.into_evidence(spend.step()),
+                evidence: answer.into_evidence(spend.step(), by),
             }),
             // The node answered the wait, and no proved read shows the transition yet (a node
             // behind the block, or one that keeps no result to look it up by).

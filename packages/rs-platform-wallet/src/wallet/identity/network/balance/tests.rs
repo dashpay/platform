@@ -1006,10 +1006,11 @@ async fn should_hand_back_the_wait_of_a_dashpay_write_under_its_own_step() {
 
     // A claim the SDK adopted from a read was not waited for: its step says why, and holds no
     // wait. Refused outright it was an earlier call's; refused after a submission of this call
-    // whose result is not known, the read is what showed it.
+    // whose result is not known, the read showed the identity and not which claim created
+    // it, which is the weaker reason.
     for (own_submission_may_have_landed, reason) in [
         (false, AbsentWait::EarlierResultAdopted),
-        (true, AbsentWait::ProvedByLaterRead),
+        (true, AbsentWait::EffectProvedByLaterRead),
     ] {
         let adopted = iw
             .record_claimed_identity(

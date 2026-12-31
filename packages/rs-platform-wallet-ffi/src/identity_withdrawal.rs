@@ -157,6 +157,13 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the write's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the write's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read (the nonce it signed is used and Platform stores a withdrawal
+/// document with its amount and script),
+/// which does not tell this call's transition from another that leaves the same state.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.

@@ -6,7 +6,7 @@ use std::future::Future;
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::admission::{Admission, Arrival};
-use crate::outbox::record::{IntentKey, OperationId, OperationState};
+use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::store::OutboxStoreError;
 use crate::wallet::identity::network::SpendAnswer;
@@ -17,8 +17,14 @@ mod overlap_tests;
 
 /// Where a spend that was handed to the network stands, when nothing proves that it failed.
 pub(super) enum SentSpend {
-    /// It executed. What the network answered comes with it.
-    Executed(SpendAnswer),
+    /// It executed. What the network answered comes with it, and what showed that it
+    /// executed: a proved block that holds the transition, or its effect in proved state.
+    Executed {
+        /// What the network answered.
+        answer: SpendAnswer,
+        /// What showed that it executed, as its record keeps it.
+        by: LandedBy,
+    },
     /// Its outcome is not proved yet: its record stays open.
     Open {
         /// What the network answered.
@@ -157,12 +163,12 @@ impl PlatformWallet {
             // Proved executed. One whose balance is not stored yet is executed all the same:
             // its record stays open and stores the balance later.
             Ok(
-                Resolution::Closed(OperationState::Landed { .. })
+                Resolution::Closed(OperationState::Landed { by, .. })
                 | Resolution::NotApplied {
-                    outcome: OperationState::Landed { .. },
+                    outcome: OperationState::Landed { by, .. },
                     ..
                 },
-            ) => return Ok(SentSpend::Executed(answer)),
+            ) => return Ok(SentSpend::Executed { answer, by }),
             // Proved included with an error. As above, one whose balance is not stored yet
             // failed all the same.
             Ok(

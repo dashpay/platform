@@ -2228,10 +2228,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
-/// result and proved reads then found an identity at the id the create derives, holding every
-/// submitted key. Those reads show that such an identity exists, not which transition created
-/// it.
+/// The create's one step carries `effect_proved_by_later_read` and no wait when its wait
+/// returned no result and proved reads then found an identity at the id the create derives,
+/// holding every submitted key. Those reads show that such an identity exists, not which
+/// transition created it.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -2376,10 +2376,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
-/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
-/// result and proved reads then found an identity at the id the create derives, holding every
-/// submitted key. Those reads show that such an identity exists, not which transition created
-/// it.
+/// The create's one step carries `effect_proved_by_later_read` and no wait when its wait
+/// returned no result and proved reads then found an identity at the id the create derives,
+/// holding every submitted key. Those reads show that such an identity exists, not which
+/// transition created it.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -3526,6 +3526,13 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity(
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the write's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the write's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read (the nonce it signed is used and the pool records the nullifiers
+/// of its bundle as spent),
+/// which does not tell this call's transition from another that leaves the same state.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -3710,6 +3717,13 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_from_identity_t
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// Where the write's wait returned no verified result and proved reads then showed that it
+/// executed, its step carries no wait and one of two reasons, by what those reads showed:
+/// `proved_by_later_read` where a proved block holds the write's own transition with result
+/// code 0, and `effect_proved_by_later_read` where only its effect was read (the nonce it signed is used and the pool records the nullifiers
+/// of its bundle as spent),
+/// which does not tell this call's transition from another that leaves the same state.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -6102,10 +6116,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_resume_fund_from_asset
 ///
 /// - `earlier_result_adopted`: before anything was priced, proved or sent, Platform proved the
 ///   drain's lock consumed by an earlier attempt. This call sent nothing.
-/// - `proved_by_later_read`: this call submitted the transition, a node refused it as spending
-///   a lock that is already consumed, and a proved read made afterwards showed the lock
-///   consumed. That read proves the lock is consumed. It does not say which submission
-///   consumed it, this call's or an earlier attempt's.
+/// - `effect_proved_by_later_read`: this call submitted the transition, a node refused it as
+///   spending a lock that is already consumed, and a proved read made afterwards showed the
+///   lock consumed. That read proves the effect, the lock consumed. It does not say which
+///   submission consumed it, this call's or an earlier attempt's.
 ///
 /// # Safety
 /// - As for the plain form.

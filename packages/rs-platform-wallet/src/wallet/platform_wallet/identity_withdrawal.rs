@@ -58,9 +58,14 @@ impl PlatformWallet {
     /// A withdrawal succeeds once it is proved executed, by the receipt of its result wait or by
     /// proved reads; the proof of that wait decides nothing. The evidence
     /// ([`WriteStep::IdentityCreditWithdrawal`](crate::WriteStep::IdentityCreditWithdrawal)) is
-    /// what that wait established when it returned a verified result, and
-    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) when it
-    /// returned none.
+    /// what that wait established when it returned a verified result. When it returned none,
+    /// the step names what the proved reads showed:
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) where a proved
+    /// block holds the withdrawal's own transition with result code 0, and
+    /// [`AbsentWait::EffectProvedByLaterRead`](crate::AbsentWait::EffectProvedByLaterRead)
+    /// where only its effect was read: the nonce it signed is used and Platform stores a
+    /// withdrawal document with its amount and script, which another transition signed with
+    /// the same nonce and the same terms would leave as well.
     ///
     /// [`IdentityWallet::unadmitted_nonce`]: crate::IdentityWallet::unadmitted_nonce
     pub async fn withdraw_identity_credits<S>(
