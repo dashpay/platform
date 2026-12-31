@@ -307,8 +307,33 @@ describe('fund from Core', () => {
     );
     expect(text('shieldedFundFromAssetLock-progress')).toContain(`asset lock ${DISPLAY_TXID}:0 built`);
 
-    // A funding gives no later-read reason; evidence that was not written still resolves.
-    const evidence = { kind: 'notWritten' };
+    // The normal result: one waited shield_from_asset_lock step.
+    const evidence = {
+      kind: 'available',
+      steps: [
+        {
+          step: 'shield_from_asset_lock',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: null,
+              metadata: {
+                height: '50',
+                coreChainLockedHeight: 7,
+                epoch: 3,
+                timeMs: '1800000000050',
+                protocolVersion: 16,
+                chainId: 'd',
+              },
+              receipt: { blockHeight: '50', code: 0, gasUsed: '2100' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
+    };
     await settle(() => call.resolve(evidence));
     expect(text('shieldedFundFromAssetLock-progress')).toBe(
       'progress: submitted: the note arrives with a later shielded sync',
