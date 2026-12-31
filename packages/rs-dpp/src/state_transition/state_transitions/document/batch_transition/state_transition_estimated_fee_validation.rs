@@ -6,6 +6,7 @@ use crate::decision_proposal::{
     is_multiple_choice_proposal, multiple_choice_proposal_processing_fee,
 };
 use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
+use crate::fee::min_fee_with_user_fee_increase::fee_with_user_fee_increase;
 use crate::fee::Credits;
 use crate::identity::KeyType;
 use crate::shielded::archive_fee::legacy_bytes;
@@ -281,21 +282,14 @@ impl BatchTransition {
     ///
     /// Settlement raises the processing fee that way and then judges the balance against the
     /// raised figure, so a floor that ignored the increase would admit a signer settlement
-    /// cannot charge. Raised exactly as `FeeResult::apply_user_fee_increase` raises it, and only
-    /// over the fee: a document purchase and a contested collateral are amounts a signer owes,
-    /// not fees, and settlement does not raise them either.
+    /// cannot charge. Raised only over the fee: a document purchase and a contested collateral
+    /// are amounts a signer owes, not fees, and settlement does not raise them either.
     ///
-    /// Only the generation the unreleased protocol version 14 selects asks for this. The
-    /// generation every released version selects reaches
-    /// `validate_estimated_principal_and_fees` directly and keeps the threshold and the
-    /// `required_balance` it has always reported.
+    /// Generations 1 and 2 of the batch pre-check ask for this, so from protocol version 14.
+    /// Generation 0 reaches `validate_estimated_principal_and_fees` directly.
     fn fees_raised_by_the_chosen_increase(&self, base_fees: Credits) -> Credits {
-        base_fees.saturating_add(
-            ((base_fees as u128)
-                .saturating_mul(self.user_fee_increase() as u128)
-                .saturating_div(100))
-            .min(Credits::MAX as u128) as Credits,
-        )
+        // Edited in place: the same saturating arithmetic, now shared with the other pre-checks
+        fee_with_user_fee_increase(base_fees, self.user_fee_increase())
     }
 
     /// The balance has to cover the principal of the batch (document purchases and the
