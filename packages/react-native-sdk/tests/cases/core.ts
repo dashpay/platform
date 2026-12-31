@@ -230,6 +230,16 @@ export const cases: ForwardCase[] = [
     [M, W, privateContactArgs],
     { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
   ),
+  forward(
+    'sendPrivateContactRequestWithWaitResult',
+    [M, W, privateContactArgs],
+    'sendPrivateContactRequestWithWaitResult',
+    [M, W, privateContactArgs],
+    {
+      value: { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+      evidence: written('dashpay_private_contact_request'),
+    },
+  ),
   forward('syncContactRequests', [M, W], 'syncContactRequests', [M, W], undefined),
   forward('syncPrivateContactRequests', [M, W, 5], 'syncPrivateContactRequests', [M, W, 5], {
     requestCount: 2,

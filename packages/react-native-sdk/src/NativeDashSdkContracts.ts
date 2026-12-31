@@ -808,6 +808,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativePrivateDocumentEntryCreated>;
+  createPrivateDocumentEntryWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // GroveDB
   groveDbPathElements(managerId: string, path: Array<string>, keys: Array<string>): Promise<string | null>;

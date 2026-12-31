@@ -430,6 +430,11 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl sendPrivateContactRequest:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)sendPrivateContactRequestWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendPrivateContactRequestWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)syncContactRequests:(NSString *)managerId
                    walletId:(NSString *)walletId
                     resolve:(RCTPromiseResolveBlock)resolve

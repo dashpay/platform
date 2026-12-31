@@ -87,4 +87,18 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     value: { missingShieldedAddress: null },
     evidence: written('dashpay_contact_request'),
   },
+  // The DashPay writes paid from the shielded pool.
+  acceptPrivateContactRequestWithWaitResult: {
+    value: { missingShieldedAddress: null },
+    evidence: written('dashpay_private_contact_request'),
+  },
+  sendKeyExchangeContactRequestWithWaitResult: {
+    value: 'sent',
+    evidence: written('dashpay_key_exchange_contact_request'),
+  },
+  sendKeyExchangeContactRequestFromCodeWithWaitResult: {
+    value: { outcome: 'sent', hasContactCodeProof: null },
+    evidence: written('dashpay_key_exchange_contact_request'),
+  },
+  acceptContactRequestThroughKeyExchangeWithWaitResult: written('dashpay_key_exchange_contact_request'),
 };

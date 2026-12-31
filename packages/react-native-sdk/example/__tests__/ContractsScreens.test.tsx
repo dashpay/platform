@@ -198,6 +198,46 @@ describe('contract screens', () => {
     expect(shownTestIds().has('document-type-properties-row-1')).toBe(true);
   });
 
+  test('should create a private entry with its evidence from the same fields', async () => {
+    const written = {
+      value: { commitment: 'ab'.repeat(32), senderKeyId: 2 },
+      evidence: { kind: 'notWritten' },
+    };
+    nativeModule.createPrivateDocumentEntryWithWaitResult.mockResolvedValueOnce(
+      written,
+    );
+    await open('contracts-private-create');
+    await type('contracts-private-create-contractId-input', 'cc'.repeat(32));
+    await type('contracts-private-create-documentType-input', 'note');
+    await type('privateDocumentRecipientKeys-recipient-input', 'dd'.repeat(32));
+    await type('createPrivateDocumentEntry-recipientKey-input', '4');
+    await press('createPrivateDocumentEntryWithWaitResult-button');
+
+    expect(nativeCalls()).toStrictEqual({
+      createPrivateDocumentEntryWithWaitResult: [
+        [
+          'm',
+          'w',
+          {
+            contractId: 'cc'.repeat(32),
+            documentTypeName: 'note',
+            senderIdentityId: 'i',
+            recipientIdentityId: 'dd'.repeat(32),
+            recipientKeyId: 4,
+            auth: 'anonymous',
+            propertiesJson: '{}',
+          },
+        ],
+      ],
+    });
+    // A write whose evidence is missing still succeeded: its value is shown as it came.
+    expect(output('createPrivateDocumentEntryWithWaitResult')).toStrictEqual({
+      call: 1,
+      ok: true,
+      value: written,
+    });
+  });
+
   test('should fetch a contract id typed as hex by its base58 form', async () => {
     await open('contracts-load');
     await type(

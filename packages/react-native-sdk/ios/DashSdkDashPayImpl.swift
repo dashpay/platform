@@ -444,6 +444,23 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
+        sendKeyExchangeRequest(managerId, walletId, args, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(sendKeyExchangeContactRequestWithWaitResult:walletId:args:resolve:reject:)
+    public func sendKeyExchangeContactRequestWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendKeyExchangeRequest(managerId, walletId, args, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `sendKeyExchangeContactRequest`, or its `...WithWaitResult` form.
+    private func sendKeyExchangeRequest(
+        _ managerId: Any?, _ walletId: Any?, _ args: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
+    ) {
         guard let input = DashSdkPayments.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let given = try DashSdkArguments.object(args, "args")
@@ -460,7 +477,19 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             let entry = try DashSdkCalls.entry(input.manager)
             // The SDK's own store, as for the read (`syncKeyExchangeContactRequests`).
             willPay()
-            let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+            if !wantWaitResult {
+                let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    secretStore: KeyExchangeSecretStore(),
+                    account: input.account,
+                    senderIdentityId: input.sender,
+                    recipientIdentityId: input.recipient,
+                    intent: input.intent,
+                    accountLabel: input.label)
+                return DashSdkDashPayMarshal.keyExchangeRequestOutcome(outcome)
+            }
+            let written = try await entry.manager.sendKeyExchangeContactRequestWithWaitResult(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),
@@ -469,7 +498,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 recipientIdentityId: input.recipient,
                 intent: input.intent,
                 accountLabel: input.label)
-            return DashSdkDashPayMarshal.keyExchangeRequestOutcome(outcome)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkDashPayMarshal.keyExchangeRequestOutcome(written.value), evidence: written.evidence)
         }
     }
 
@@ -479,6 +509,23 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
     public func sendKeyExchangeContactRequestFromCode(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendKeyExchangeRequestFromCode(managerId, walletId, args, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(sendKeyExchangeContactRequestFromCodeWithWaitResult:walletId:args:resolve:reject:)
+    public func sendKeyExchangeContactRequestFromCodeWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        sendKeyExchangeRequestFromCode(managerId, walletId, args, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `sendKeyExchangeContactRequestFromCode`, or its `...WithWaitResult` form.
+    private func sendKeyExchangeRequestFromCode(
+        _ managerId: Any?, _ walletId: Any?, _ args: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkPayments.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
@@ -493,7 +540,18 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         DashSdkPayments.run(resolve, reject) { willPay in
             let entry = try DashSdkCalls.entry(input.manager)
             willPay()
-            let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+            if !wantWaitResult {
+                let outcome = try await entry.manager.sendKeyExchangeContactRequest(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    secretStore: KeyExchangeSecretStore(),
+                    account: input.account,
+                    senderIdentityId: input.sender,
+                    recipientIdentityId: input.recipient,
+                    contactCode: input.code)
+                return DashSdkDashPayMarshal.keyExchangeRequestFromCode(outcome)
+            }
+            let written = try await entry.manager.sendKeyExchangeContactRequestWithWaitResult(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),
@@ -501,7 +559,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
                 contactCode: input.code)
-            return DashSdkDashPayMarshal.keyExchangeRequestFromCode(outcome)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkDashPayMarshal.keyExchangeRequestFromCode(written.value), evidence: written.evidence)
         }
     }
 
@@ -509,6 +568,25 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
     public func acceptContactRequestThroughKeyExchange(
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        acceptThroughKeyExchange(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with the evidence alone (`WalletWriteEvidenceResult`): the plain form resolves with nothing.
+    @objc(acceptContactRequestThroughKeyExchangeWithWaitResult:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
+    public func acceptContactRequestThroughKeyExchangeWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        acceptThroughKeyExchange(
+            managerId, walletId, ourIdentityId, senderIdentityId, account, wantWaitResult: true, resolve, reject)
+    }
+
+    /// `acceptContactRequestThroughKeyExchange`, or its `...WithWaitResult` form.
+    private func acceptThroughKeyExchange(
+        _ managerId: Any?, _ walletId: Any?, _ ourIdentityId: Any?, _ senderIdentityId: Any?, _ account: Any?,
+        wantWaitResult: Bool, _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkPayments.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
@@ -528,13 +606,22 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
             willPay()
-            _ = try await entry.manager.acceptContactRequestThroughKeyExchange(
+            if !wantWaitResult {
+                _ = try await entry.manager.acceptContactRequestThroughKeyExchange(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    secretStore: KeyExchangeSecretStore(),
+                    account: input.account,
+                    request: request)
+                return nil
+            }
+            let written = try await entry.manager.acceptContactRequestThroughKeyExchangeWithWaitResult(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 secretStore: KeyExchangeSecretStore(),
                 account: input.account,
                 request: request)
-            return nil
+            return DashSdkBatchMarshal.walletWriteEvidence(written.evidence)
         }
     }
 
@@ -590,6 +677,27 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         shieldedAddress: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
+        acceptPrivate(managerId, walletId, ourIdentityId, senderIdentityId, account, shieldedAddress,
+                      wantWaitResult: false, resolve, reject)
+    }
+
+    /// Resolves with `{ value, evidence }`: `value` is the result the plain form resolves with.
+    @objc(acceptPrivateContactRequestWithWaitResult:walletId:ourIdentityId:senderIdentityId:account:shieldedAddress:resolve:reject:)
+    public func acceptPrivateContactRequestWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        shieldedAddress: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        acceptPrivate(managerId, walletId, ourIdentityId, senderIdentityId, account, shieldedAddress,
+                      wantWaitResult: true, resolve, reject)
+    }
+
+    /// `acceptPrivateContactRequest`, or its `...WithWaitResult` form.
+    private func acceptPrivate(
+        _ managerId: Any?, _ walletId: Any?, _ ourIdentityId: Any?, _ senderIdentityId: Any?, _ account: Any?,
+        _ shieldedAddress: Any?, wantWaitResult: Bool,
+        _ resolve: @escaping DashSdkResolve, _ reject: @escaping DashSdkReject
+    ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
@@ -611,14 +719,25 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             }
             let signer = Self.signer(entry)
             defer { withExtendedLifetime(signer) {} }
-            let accepted = try await entry.manager.acceptPrivateContactRequest(
+            if !wantWaitResult {
+                let accepted = try await entry.manager.acceptPrivateContactRequest(
+                    walletId: input.wallet,
+                    resolver: MnemonicResolver(),
+                    account: input.account,
+                    request: request,
+                    shieldedAddress: input.choice,
+                    signer: signer)
+                return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
+            }
+            let written = try await entry.manager.acceptPrivateContactRequestWithWaitResult(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
                 shieldedAddress: input.choice,
                 signer: signer)
-            return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkDashPayMarshal.acceptedContactRequest(written.value), evidence: written.evidence)
         }
     }
 

@@ -787,6 +787,13 @@ export const cases: ForwardCase[] = [
     [M, W, { contractId: C, documentTypeName: 'note', senderIdentityId: I, recipientIdentityId: W, recipientKeyId: 4, auth: 'anonymous', propertiesJson: '{}' }],
     { commitment: 'ab'.repeat(32), senderKeyId: 2 },
   ),
+  forward(
+    'createPrivateDocumentEntryWithWaitResult',
+    [M, W, { account: 1, contractId: C, documentTypeName: 'note', senderIdentityId: I, recipientIdentityId: W, recipientKeyId: 4, auth: 'deniableMac', propertiesJson: '{}' }],
+    'createPrivateDocumentEntryWithWaitResult',
+    [M, W, { account: 1, contractId: C, documentTypeName: 'note', senderIdentityId: I, recipientIdentityId: W, recipientKeyId: 4, auth: 'deniableMac', propertiesJson: '{}' }],
+    { value: { commitment: 'ab'.repeat(32), senderKeyId: 2 }, evidence: written('private_document_create') },
+  ),
 
   // GroveDB
   forward('groveDbPathElements', [M, ['60'], ['20', '40']], 'groveDbPathElements', [M, ['60'], ['20', '40']], '[]'),
