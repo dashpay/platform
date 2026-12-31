@@ -185,11 +185,13 @@ pub struct IdentityEntryFFI {
     /// Number of rows pointed at by [`Self::contact_profiles`]. `0`
     /// when the identity has no cached contact-profile entries.
     pub contact_profiles_count: usize,
-    /// `true` when the identity's own profile is gone from Platform: the
-    /// consumer must DELETE the profile row it stored for this identity,
-    /// payment addresses included, or the next load hands the removed
-    /// profile back ([`IdentityRestoreEntryFFI::dashpay_profile`]). Never
-    /// `true` together with [`Self::dashpay_profile_present`].
+    /// `true` when the wallet keeps no own profile for the identity any
+    /// more: the consumer must DELETE the profile row it stored for this
+    /// identity, payment addresses included, or a later load hands the old
+    /// profile back ([`IdentityRestoreEntryFFI::dashpay_profile`]). This is
+    /// about the stored row only. It does not say that Platform holds no
+    /// profile document: one with no field the wallet keeps reads the same.
+    /// Never `true` together with [`Self::dashpay_profile_present`].
     ///
     /// [`IdentityRestoreEntryFFI::dashpay_profile`]: crate::wallet_restore_types::IdentityRestoreEntryFFI::dashpay_profile
     pub dashpay_profile_removed: bool,

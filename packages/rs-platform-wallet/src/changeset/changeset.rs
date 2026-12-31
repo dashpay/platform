@@ -1850,8 +1850,8 @@ pub struct PlatformWalletChangeSet {
     pub dpns_name_states: Option<DpnsNameStateChangeSet>,
     /// Platform token balance / watch changes.
     pub token_balances: Option<TokenBalanceChangeSet>,
-    /// DashPay profile overlays keyed by identity ID: the profile an identity of the wallet has
-    /// now, `None` when it has none any more. Emitted with every change of the profile
+    /// DashPay profile overlays keyed by identity ID: the profile the wallet keeps for the
+    /// identity now, `None` when it keeps none any more. Emitted with every change of the profile
     /// (`ManagedIdentity::set_dashpay_profile`). It is what tells a removed profile from one that
     /// was never read: [`IdentityEntry::dashpay_profile`] is `None` for both.
     pub dashpay_profiles: Option<BTreeMap<Identifier, Option<DashPayProfile>>>,

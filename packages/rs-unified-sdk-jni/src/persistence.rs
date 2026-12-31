@@ -2731,8 +2731,8 @@ unsafe fn persist_identity_upsert(
         return Ok(code);
     }
 
-    // The identity's own profile is gone from Platform: its stored row must
-    // go too, or the next load hands the removed profile back.
+    // The wallet keeps no own profile for the identity any more: its stored
+    // row must go too, or a later load hands the old profile back.
     if e.dashpay_profile_removed {
         let code = env
             .call_method(

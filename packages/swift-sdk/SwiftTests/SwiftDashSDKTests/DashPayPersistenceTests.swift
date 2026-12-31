@@ -287,7 +287,7 @@ final class DashPayContactPersistenceTests: XCTestCase {
     // MARK: The identity's own profile
 
     /// One identity round through the C callback, the way Rust sends it.
-    private func persistOwner(_ configure: (inout IdentityEntryFFI) -> Void) throws {
+    private func persistOwner(success: Bool = true, _ configure: (inout IdentityEntryFFI) -> Void) throws {
         let callbacks = handler.makeCallbacks()
         defer { Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(callbacks.context!).release() }
         let identitiesFn = try XCTUnwrap(callbacks.on_persist_identities_fn)
@@ -303,7 +303,7 @@ final class DashPayContactPersistenceTests: XCTestCase {
             }
         }
         XCTAssertEqual(rc, 0)
-        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: rc == 0))
+        XCTAssertEqual(handler.endChangeset(walletId: walletId, success: success), success)
     }
 
     /// Load the wallet list and hand its one identity to `body`, before the free callback.
@@ -398,8 +398,30 @@ final class DashPayContactPersistenceTests: XCTestCase {
         XCTAssertEqual(try reader.fetchCount(FetchDescriptor<PersistentDashpayPaymentAddresses>()), 0)
 
         // Published again after the removal.
-        try persistOwner { $0.dashpay_profile_present = true }
+        try persistOwner {
+            $0.dashpay_profile_present = true
+            $0.dashpay_profile_shielded_address_present = true
+        }
         try withRestoredOwner { XCTAssertNotNil($0.dashpay_profile) }
+    }
+
+    /// A round that fails after it staged a removal leaves the profile and its
+    /// addresses stored, and the next round applies.
+    func testShouldKeepTheOwnProfileWhenTheRoundThatRemovesItFails() throws {
+        try insertRestorableWallet()
+        try persistOwner {
+            $0.dashpay_profile_present = true
+            $0.dashpay_profile_core_payment_address_present = true
+        }
+
+        try persistOwner(success: false) { $0.dashpay_profile_removed = true }
+        try withRestoredOwner { identity in
+            let own = try XCTUnwrap(identity.dashpay_profile).pointee
+            XCTAssertTrue(own.core_payment_address_present)
+        }
+
+        try persistOwner { $0.dashpay_profile_removed = true }
+        try withRestoredOwner { XCTAssertNil($0.dashpay_profile) }
     }
 
     /// Stored bytes that do not fit the restore buffer are handed back as no

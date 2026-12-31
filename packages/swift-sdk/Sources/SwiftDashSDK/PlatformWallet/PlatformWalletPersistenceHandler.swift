@@ -486,6 +486,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// `serialQueue` like all other mutable handler state.
     private var deferredIdentityRowDeletes: [Data] = []
 
+    /// Identities whose own profile a round removed, to delete the profile row
+    /// of once the round has committed: SwiftData fatals when a failed round
+    /// rolls that delete back (see `deferredIdentityRowDeletes`). The round
+    /// empties the row, which is what makes the removal durable with it: an
+    /// empty row is handed back to Rust as no profile. Never survives a round.
+    private var deferredProfileRowDeletes: [Data] = []
+
     public convenience init(modelContainer: ModelContainer, network: Network? = nil) {
         self.init(
             modelContainer: modelContainer,
@@ -4142,6 +4149,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.assetLockRowBeforeRound = [:]
                 self.assetLockUpsertsInRound = [:]
                 self.inChangeset = false
+                self.drainDeferredProfileRowDeletes(walletId: walletId, committed: committed)
                 self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
                 self.drainDeferredBackfills()
             }
@@ -4284,6 +4292,36 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// Delete the profile rows the round emptied, when it committed. A failure
+    /// leaves the empty row, which reads as no profile. Must be called on
+    /// `serialQueue` with `inChangeset` already cleared.
+    private func drainDeferredProfileRowDeletes(walletId: Data, committed: Bool) {
+        let pending = deferredProfileRowDeletes
+        deferredProfileRowDeletes.removeAll()
+        guard committed, !pending.isEmpty else { return }
+        do {
+            for identityId in pending {
+                let descriptor = FetchDescriptor<PersistentIdentity>(
+                    predicate: #Predicate { $0.identityId == identityId })
+                // Not one that was written again later in the round.
+                if let profile = try backgroundContext.fetch(descriptor).first?.dashpayProfile,
+                   profile.hasNoFields, profile.publishesNoAddress {
+                    backgroundContext.delete(profile)
+                }
+            }
+            try backgroundContext.save()
+        } catch {
+            SDKLogger.event(
+                "persistence_profile_row_delete_failed",
+                category: .persistence,
+                severity: .error,
+                fields: ["wallet_reference": .reference(walletId)],
+                error: error
+            )
+            backgroundContext.rollback()
+        }
+    }
+
     // MARK: - Identity scalar persistence
 
     /// Upsert / remove rows from `PersistentIdentity` in response to
@@ -4397,13 +4435,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // Gated on `entry.dashpayProfile != nil` — a `nil`
             // snapshot mirrors the FFI's
             // `dashpay_profile_present == false`: "no update", which
-            // leaves any existing row intact. A profile that is gone
-            // from Platform arrives as `dashpayProfileRemoved`, and its
-            // row goes, or the next load would hand it back to Rust.
+            // leaves any existing row intact. One the wallet keeps no
+            // more arrives as `dashpayProfileRemoved`, and its row
+            // goes, or a later load would hand it back to Rust.
             if let profile = entry.dashpayProfile {
                 try upsertDashpayProfile(identityRow: row, profile: profile)
             } else if entry.dashpayProfileRemoved {
-                try deleteDashpayProfile(identityRow: row)
+                try removeDashpayProfile(identityRow: row)
             }
 
             // Upsert the cached contact-profile rows for this identity.
@@ -4693,15 +4731,23 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             platform: profile.platformPaymentAddress, shielded: profile.shieldedAddress, fetcher: modelFetcher)
     }
 
-    /// Delete the identity's own profile row and its payment addresses. A no-op
-    /// when none is stored. Runs on `serialQueue`, like the upsert.
-    private func deleteDashpayProfile(identityRow: PersistentIdentity) throws {
+    /// Empty the identity's own profile row, delete its payment addresses, and
+    /// park the row's own delete for after the round's save (see
+    /// `deferredProfileRowDeletes`). A no-op when none is stored. Runs on
+    /// `serialQueue`, like the upsert.
+    private func removeDashpayProfile(identityRow: PersistentIdentity) throws {
         try PersistentDashpayPaymentAddresses.replace(in: backgroundContext,
             networkRaw: identityRow.networkRaw, ownerIdentityId: identityRow.identityId,
             profileIdentityId: identityRow.identityId, core: nil, platform: nil, shielded: nil, fetcher: modelFetcher)
-        if let existing = identityRow.dashpayProfile {
-            backgroundContext.delete(existing)
-        }
+        guard let existing = identityRow.dashpayProfile else { return }
+        existing.displayName = nil
+        existing.bio = nil
+        existing.publicMessage = nil
+        existing.avatarUrl = nil
+        existing.avatarHash = nil
+        existing.avatarFingerprint = nil
+        existing.lastUpdated = Date()
+        deferredProfileRowDeletes.append(identityRow.identityId)
     }
 
     /// Upsert one `PersistentDashpayContactProfile` row per cached
@@ -6425,8 +6471,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// `isPresent == false` tombstone deletes, and a contact simply
         /// missing from the array is left intact (no update).
         let contactProfiles: [ContactProfileSnapshot]
-        /// `IdentityEntryFFI.dashpay_profile_removed`: the identity's own
-        /// profile is gone from Platform, so its stored row is deleted.
+        /// `IdentityEntryFFI.dashpay_profile_removed`: the wallet keeps no own
+        /// profile for the identity any more, so its stored row is deleted.
         var dashpayProfileRemoved = false
     }
 
@@ -10366,8 +10412,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
             // The profile the identity publishes itself, so that the wallet
             // knows it before the first DashPay sync. One row, owned like the
-            // contact profiles above. None stored leaves it unknown.
-            if let profile = identity.dashpayProfile {
+            // contact profiles above. None stored, or a row a removal emptied,
+            // leaves it unknown.
+            if let profile = identity.dashpayProfile,
+               !profile.hasNoFields || addressRows.contains(where: { $0.profileIdentityId == identity.identityId }) {
                 let ownBuf = UnsafeMutablePointer<ContactProfileRestoreEntryFFI>.allocate(capacity: 1)
                 ownBuf.initialize(to: profileRestoreRow(
                     profileIdentityId: identity.identityId,

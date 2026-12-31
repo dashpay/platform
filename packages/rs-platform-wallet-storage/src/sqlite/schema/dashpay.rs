@@ -29,9 +29,11 @@
 //! # Precondition
 //!
 //! Every `identity_id` MUST already exist in `identities` and belong to the
-//! store's `wallet_id`. The FK enforces existence; the wallet match is checked
-//! here and propagates [`WalletStorageError::WalletIdMismatch`] on a
-//! mis-attributed caller.
+//! store's `wallet_id`. The FK enforces existence. A payment of an identity
+//! another wallet's row holds is refused with
+//! [`WalletStorageError::WalletIdMismatch`]; a profile of one is left out, as
+//! the identity upsert of the same round is: two wallets of one database may
+//! know the same identity, and the profile comes with every change of it.
 
 use std::collections::BTreeMap;
 
@@ -66,11 +68,8 @@ pub fn apply(
     profiles: Option<&BTreeMap<Identifier, Option<DashPayProfile>>>,
     payments: Option<&BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,
 ) -> Result<(), WalletStorageError> {
-    let touched: std::collections::BTreeSet<Identifier> = profiles
-        .iter()
-        .flat_map(|m| m.keys().copied())
-        .chain(payments.iter().flat_map(|m| m.keys().copied()))
-        .collect();
+    let touched: std::collections::BTreeSet<Identifier> =
+        payments.iter().flat_map(|m| m.keys().copied()).collect();
     super::assert_identities_belong_to_wallet(tx, wallet_id, &touched)?;
     if let Some(profiles) = profiles {
         if !profiles.is_empty() {
@@ -83,6 +82,14 @@ pub fn apply(
                     profile_blob = excluded.profile_blob, profile_format = 1",
             )?;
             for (identity_id, profile) in profiles {
+                match super::assert_identities_belong_to_wallet(
+                    tx,
+                    wallet_id,
+                    &[*identity_id].into(),
+                ) {
+                    Err(WalletStorageError::WalletIdMismatch { .. }) => continue,
+                    checked => checked?,
+                }
                 match profile {
                     None => {
                         delete_stmt.execute(params![identity_id.as_slice()])?;

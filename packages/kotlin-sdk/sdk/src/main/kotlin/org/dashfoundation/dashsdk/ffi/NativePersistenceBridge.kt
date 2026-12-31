@@ -1057,12 +1057,13 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
-     * The identity's own DashPay profile is gone from Platform
+     * The wallet keeps no own DashPay profile for the identity any more
      * (`IdentityEntryFFI.dashpay_profile_removed`). Descriptor `([B[B)I`.
      * Follows the identity's upsert in the same round. The stored profile row
-     * must be DELETED, payment addresses included, or the next load hands the
-     * removed profile back to the wallet. An upsert that carries no profile
-     * is not a removal.
+     * must be DELETED, payment addresses included, or a later load hands the
+     * old profile back to the wallet. An upsert that carries no profile is
+     * not a removal, and a removal does not say that Platform holds no profile
+     * document: one with no field the wallet keeps reads the same.
      */
     open fun onPersistDashpayProfileRemoval(walletId: ByteArray, identityId: ByteArray): Int = 0
 

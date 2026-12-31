@@ -283,7 +283,8 @@ async function coreAddressOf(name: string) {
 - `getOwnProfile` and `getContactProfile` read a cache. `loadWallets` brings back the last
   known profiles, and the DashPay sync refreshes them. Until a sync has read a profile,
   `null` does not say that there is none: ask with `fetchProfile` before offering to create
-  one.
+  one. A `createProfile` for an identity that already has a profile document fails; use
+  `updateProfile` then.
 - A payment goes to the identity, and the name is its label: resolve the name again before
   each payment and compare (see [A name can move](usernames-and-profiles.md#a-name-can-move)).
   The shielded tip calls compare for the wallet. For a Core payment the wallet compares, and

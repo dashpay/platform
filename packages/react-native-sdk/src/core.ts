@@ -321,7 +321,8 @@ export function searchNames(
  * is cached. A local read. {@link loadWallets} brings back the last known
  * profile, and the DashPay sync fills and refreshes the cache; it does not run
  * by itself: see {@link startDashPaySync}. Until a sync has read it, `null` does
- * not say that the identity has no profile: {@link fetchProfile} asks Platform.
+ * not say that the identity has no profile: {@link fetchProfile} asks Platform,
+ * and says what its own `null` means.
  * iOS: `ManagedPlatformWallet.getDashPayProfile(identityId:)`, which rejects for
  * an identity the wallet does not hold. Android: `dashpay.getProfile(identityId)`,
  * which resolves `null` for it.
