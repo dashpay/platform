@@ -34,6 +34,7 @@ use key_wallet::signer::ExtendedPubKeySigner;
 use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_unreadable};
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
 use crate::outbox::record::{
     IntentKey, OperationState, OperationSummary, PAID_FAILURE_CODE_NOT_KNOWN,
@@ -41,7 +42,7 @@ use crate::outbox::record::{
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::Reservation;
 use crate::wallet::asset_lock::fee_increase::unused_fee_increase;
-use crate::wallet::asset_lock::unfinished::{OutpointRead, RegisteredIdentity};
+use crate::wallet::asset_lock::unfinished::{NewLockPayment, OutpointRead, RegisteredIdentity};
 use crate::wallet::asset_lock::AssetLockFunding;
 use crate::wallet::identity::network::{
     refuse_keys_the_network_refuses_now, refuse_keys_without_a_master, unconfirmed,
@@ -85,6 +86,15 @@ impl PlatformWallet {
     /// other registration from an asset lock is refused. Until the lock is proved there is no
     /// record: a call that ends before leaves the tracked lock, to be resumed.
     ///
+    /// One call at a time is between its first look at the earlier registrations and its own
+    /// record, whether it pays with a new lock, resumes one or takes an invitation back: of two,
+    /// neither would see what the other is about to register, and both would pay. Another call is
+    /// refused at once rather than kept waiting, as the first may wait for a ChainLock without a
+    /// bound: with [`PlatformWalletError::UnfinishedAssetLocks`] when it would pay with a new lock
+    /// beside the one the first pays with, and with [`PlatformWalletError::InvalidParameter`]
+    /// otherwise. Nothing is built, relayed or signed for it. This orders the calls of one
+    /// manager; two managers over one store do not see each other's.
+    ///
     /// In this order:
     ///
     /// 1. Key 0 must be a MASTER authentication key: it signs the identity create.
@@ -114,7 +124,9 @@ impl PlatformWallet {
     ///    ([`PlatformWalletError::IdentityKeysNotDerivedAtSlot`]), so a resume is refused without
     ///    `key_seed`. A new lock, and an invitation taken back, are refused at a slot where a
     ///    registration sent from another lock may still register
-    ///    ([`PlatformWalletError::InvalidParameter`]): both would register the same keys.
+    ///    ([`PlatformWalletError::InvalidParameter`]): both would register the same keys. So is an
+    ///    invitation taken back at a slot that has an identity, or that a registration lock is for:
+    ///    that lock has no other slot to register at.
     /// 4. The keys are checked at the protocol version the network proves now and at the SDK's. A
     ///    new lock, and a resumed one that has no proof yet and would be relayed, must hold what
     ///    registering these keys is estimated to take
@@ -123,8 +135,7 @@ impl PlatformWallet {
     ///    its slot ([`PlatformWalletError::UnfinishedAssetLocks`]): the earlier registration may
     ///    still execute, and then both pay. Platform is asked about those locks first, and
     ///    `key_seed` is read for each it proves used, to take the identity it registered into the
-    ///    wallet. The locks are looked at once more where the new one is built, so of two
-    ///    registrations started at once one is refused.
+    ///    wallet. The locks are looked at once more where the new one is built.
     /// 6. For a new lock `key_seed` is read when a key needs the wallet's seed to be known as its
     ///    own (`ML_DSA_65` among them), and only then. A seed that cannot be read, or is another
     ///    wallet's, stops nothing: such a key is stored without a derivation breadcrumb, and signs
@@ -260,8 +271,10 @@ impl PlatformWallet {
             if !self.core().is_current_generation().await {
                 return Err(self.removed());
             }
+            // Held until the registration is recorded, over every wait before that.
+            let admission = self.admit_registration(&funding, key_seed).await?;
             if let Some(registered) = self
-                .settle_earlier_registrations(source, funding.resumed_lock())
+                .settle_earlier_registrations(source, &admission, funding.resumed_lock())
                 .await?
             {
                 return Ok(adopted(registered));
@@ -287,6 +300,7 @@ impl PlatformWallet {
             let out_point = funded.out_point;
             let submission = Box::pin(self.submit_registration(
                 source,
+                admission,
                 funded,
                 identity_index,
                 keys,
@@ -310,6 +324,42 @@ impl PlatformWallet {
         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()))
     }
 
+    /// Admit a registration paid as `funding` says, or refuse it while another one of this wallet
+    /// has not recorded its own yet, whatever its lock and its slot
+    /// ([`Self::register_identity_with_funding`]).
+    async fn admit_registration(
+        &self,
+        funding: &AssetLockFunding,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> WalletResult<Admission> {
+        let admitted = self
+            .outbox()
+            .try_admit(self.wallet_id(), identity_create_intent_key());
+        if matches!(admitted, Ok(None)) && funding.resumed_lock().is_none() {
+            // Names the lock the other call pays with, once it has built one.
+            Box::pin(
+                self.identity()
+                    .refuse_beside_an_unfinished_lock(NewLockPayment::Registration, key_seed),
+            )
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        }
+        let refusal = match admitted {
+            Ok(Some(admission)) => return Ok(admission),
+            Ok(None) => PlatformWalletError::InvalidParameter(
+                "another registration of this wallet is being prepared and is not sent yet; \
+                 nothing was sent for this one. Try again once that one was sent or has ended"
+                    .to_string(),
+            ),
+            Err(error) => store_error(error),
+        };
+        Err(match funding.resumed_lock() {
+            // Paid for before this call, so while it can be resumed it is named.
+            Some(out_point) => self.asset_locks().resume_error(refusal, &out_point).await,
+            None => refusal.before_dispatch(),
+        })
+    }
+
     /// Settle the registrations this wallet sent before, and return the identity when one that the
     /// lock at `resumed` paid for executed.
     ///
@@ -318,10 +368,11 @@ impl PlatformWallet {
     async fn settle_earlier_registrations(
         &self,
         source: &impl OutcomeSource,
+        admission: &Admission,
         resumed: Option<OutPoint>,
     ) -> WalletResult<Option<RegisteredAtSlot>> {
         let Some(out_point) = resumed else {
-            self.settle_other_registrations(source, &[])
+            self.settle_other_registrations(source, admission, &[])
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
             return Ok(None);
@@ -343,7 +394,8 @@ impl PlatformWallet {
                     .await
                     .map(Some);
             }
-            self.settle_other_registrations(source, &[Gate::AssetLockOutPoint(out_point)])
+            let gates = [Gate::AssetLockOutPoint(out_point)];
+            self.settle_other_registrations(source, admission, &gates)
                 .await?;
             Ok(None)
         }
@@ -356,8 +408,8 @@ impl PlatformWallet {
     }
 
     /// Settle every open registration of this wallet and every open operation that holds one of
-    /// `gates` ([`Self::settle_earlier_operations_from`]), and refuse the call while one stays
-    /// open, before anything is built or paid for it.
+    /// `gates` ([`Self::settle_operations_before`]), and refuse the call while one stays open,
+    /// before anything is built or paid for it.
     ///
     /// One this build cannot read is not among those that can be settled, and still holds the
     /// wallet's one place for a registration. The store does not tell the intent it holds, so one
@@ -365,6 +417,7 @@ impl PlatformWallet {
     async fn settle_other_registrations(
         &self,
         source: &impl OutcomeSource,
+        admission: &Admission,
         gates: &[Gate],
     ) -> WalletResult<()> {
         let is_unreadable_registration = |operation: &OperationSummary| {
@@ -384,7 +437,7 @@ impl PlatformWallet {
                 operation: unreadable.id.to_string(),
             });
         }
-        self.settle_earlier_operations_from(source, Some(&identity_create_intent_key()), gates)
+        self.settle_operations_before(source, admission, gates)
             .await
     }
 
@@ -394,6 +447,7 @@ impl PlatformWallet {
     async fn submit_registration<S, AS>(
         &self,
         source: &impl OutcomeSource,
+        admission: Admission,
         funded: FundedRegistration,
         identity_index: u32,
         keys: BTreeMap<KeyID, IdentityPublicKey>,
@@ -428,7 +482,7 @@ impl PlatformWallet {
             origin,
             seed_verified,
         };
-        let reservation = self.reserve_registration(create.clone()).await?;
+        let reservation = self.reserve_registration(admission, create.clone()).await?;
         self.outbox().reached(Stage::Reserved);
         // Nothing reached the network yet: a failure to sign, the user declining included, is a
         // refusal before dispatch, and the reservation withdraws the record as it drops.
@@ -689,7 +743,8 @@ impl PlatformWallet {
         }
     }
 
-    /// Record the registration `create` as a pending operation, which holds its lock.
+    /// Record the registration `create` as a pending operation, which holds its lock. The next
+    /// registration is admitted from then on, and finds this one's record.
     ///
     /// The lifecycle gate is held across the liveness check and the insert, and released before
     /// the signers are asked: a removal purges the wallet's records under its teardown gate, and a
@@ -697,6 +752,7 @@ impl PlatformWallet {
     /// the same id.
     async fn reserve_registration(
         &self,
+        admission: Admission,
         create: AssetLockIdentityCreate,
     ) -> WalletResult<Reservation> {
         let _lifecycle = self.core().generation_payment_guard().await;
@@ -704,10 +760,9 @@ impl PlatformWallet {
             return Err(self.removed());
         }
         let gates = vec![Gate::AssetLockOutPoint(create.out_point)];
-        Ok(self.outbox().reserve(
-            self.wallet_id(),
+        Ok(self.outbox().reserve_admitted(
+            admission,
             OperationKind::IdentityCreateFromAssetLock(create),
-            identity_create_intent_key(),
             gates,
         )?)
     }

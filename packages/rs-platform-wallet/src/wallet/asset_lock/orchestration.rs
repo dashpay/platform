@@ -616,9 +616,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// registration of another slot
     /// ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]) are refused before the
     /// registration reads the wallet's seed or asks the network anything. An invitation lock
-    /// reclaimed with `consume_invitation_voucher` registers at any slot, and a registration lock
-    /// whose slot is not known ([`registration_slot`]) at any slot that no other identity and no
-    /// other registration lock of this wallet has. The resolver checks the row it claims again.
+    /// reclaimed with `consume_invitation_voucher`, and a registration lock whose slot is not known
+    /// ([`registration_slot`]), register at any slot that no other identity and no other
+    /// registration lock of this wallet has. The resolver checks the row it claims again.
     ///
     /// Returns what the lock was made for, which says who else can spend it.
     pub(crate) async fn refuse_a_lock_another_registration_holds(
@@ -647,6 +647,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFundingType::IdentityRegistration,
             consume_invitation_voucher,
         ) {
+            refuse_a_used_slot(&info, &self.core.wallet_id, tracked, identity_index)?;
             return Ok(IdentityCreateOrigin::InvitationReclaim);
         }
         validate_existing_asset_lock_role(

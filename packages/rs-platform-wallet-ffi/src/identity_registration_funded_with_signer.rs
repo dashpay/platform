@@ -45,9 +45,14 @@
 //! - `ErrorPendingOperationStore` (103): the operation could not be
 //!   recorded, or the earlier ones could not be read, so nothing was sent
 //!   to Platform.
-//! - `ErrorInvalidParameter`: a registration sent from another lock may
-//!   still register at `identity_index`. A slot the wallet provisioned is
-//!   never refused for that.
+//! - `ErrorInvalidParameter`: another registration of the wallet, a resume
+//!   and an invitation taken back included, is being prepared and has no
+//!   record yet, so nothing was built or signed for this one. It ends with
+//!   that call, which may wait for a ChainLock without a bound; call again
+//!   then. Also returned at an `identity_index` where a registration sent
+//!   from another lock may still register, and, for an invitation taken
+//!   back, at one with an identity or an unfinished registration: never at a
+//!   slot the wallet provisioned.
 //! - `ErrorUnknown` (99), classed as not sent and not retryable, with a
 //!   message that says to check: an earlier registration was closed by this
 //!   call with nothing to show whether it executed. The refusal is made
@@ -366,7 +371,7 @@ unsafe fn register_identity_from(
 ///   registration index, with `ErrorAssetLockRegistrationSlotMismatch` (114):
 ///   not sent, not retryable, the lock stays tracked; resume it with its
 ///   recorded slot. An invitation lock reclaimed with
-///   `consume_invitation_voucher` registers at any slot. Such a resume
+///   `consume_invitation_voucher` registers at any free slot. Such a resume
 ///   returned `ErrorAssetLockFundingMismatch` (25) before.
 /// - keys that are not all the keys the wallet derives from its seed at
 ///   `identity_index` for their key ids and types, with

@@ -37,7 +37,12 @@ The contracts are on the types they bind. These rules span more than one type:
   before it sends them. Until proved reads show the outcome, after a restart
   too, the record stays open, and the wallet sends no other registration from an
   asset lock (`PendingOperationInProgress`). The identity is then taken in with
-  no call from the host; resuming the lock returns it.
+  no call from the host; resuming the lock returns it. Before the record, one
+  call at a time: from its look at the earlier registrations to its own record,
+  a new registration, a resume or an invitation taken back holds the wallet's
+  one turn (`Outbox::try_admit`). Another one is refused rather than queued, as
+  the wait for a ChainLock has no bound. Two managers over one store do not see
+  each other's turn.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
   holds the lowest slot no stored identity, unconsumed registration lock,
   registration whose outcome is not known or other hold takes and Platform has

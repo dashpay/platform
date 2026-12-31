@@ -454,7 +454,8 @@ impl IdentityWallet {
         other.map_or(Ok(()), |other| {
             Err(PlatformWalletError::InvalidParameter(format!(
                 "an earlier registration, paid by asset lock {}, may still register at identity \
-                 slot {identity_index}: resume that lock, or use another slot",
+                 slot {identity_index}: resume that lock, or start again so that the wallet picks \
+                 a free slot",
                 other.out_point
             )))
         })

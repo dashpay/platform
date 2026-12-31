@@ -3,6 +3,7 @@
 //! ([`super::super::identity_asset_lock`]).
 
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
@@ -25,6 +26,7 @@ use dpp::util::hash::hash_double;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::TransactionType;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use tokio::time::timeout;
 
 use super::*;
 use crate::error::PaymentDelivery;
@@ -45,7 +47,7 @@ use crate::test_support::{fund_test_platform_wallet, WalletSigner, TEST_PLATFORM
 use crate::wallet::asset_lock::funded_lock_tests::{
     assert_holds, relaying_to, resume, test_wallet_seed, track_lock_of, CountingSpvChannel,
 };
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::unfinished::identity_id_of;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::network::{new_identity_keys, WaitedResult};
@@ -249,6 +251,19 @@ impl Fixture {
         (fixture, manager)
     }
 
+    /// A wallet whose one lock is an invitation's, so that no slot is taken.
+    async fn with_an_invitation() -> Self {
+        let mut fixture = Self::new().await;
+        {
+            let mut info = fixture.wallet.core().write_info().await.unwrap();
+            info.tracked_asset_locks.remove(&fixture.out_point);
+        }
+        fixture.out_point = fixture
+            .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+            .await;
+        fixture
+    }
+
     /// Give the wallet coins besides the ones its lock spent.
     async fn fund(&self) {
         fund_test_platform_wallet(
@@ -322,6 +337,39 @@ impl Fixture {
                 None,
             )
             .await
+    }
+
+    /// Register at `slot` from a new lock.
+    async fn register_from_a_new_lock_at(
+        &self,
+        slot: u32,
+    ) -> WalletResult<Written<RegisteredAtSlot>> {
+        self.wallet
+            .register_identity_with_funding_from(
+                &ScriptedReads::left_to_the_handler(),
+                a_new_lock(),
+                slot,
+                keys_at(slot),
+                &MismatchedStoredKeys::holding_every_key(),
+                &self.core_signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+    }
+
+    /// Platform does not know the Core height of the lock's proof yet, so a registration from the
+    /// lock waits before it is recorded.
+    async fn keep_platform_behind_the_proof(&self) {
+        self.platform
+            .proves_lock(self.out_point, StoredAssetLockInfo::NotPresent)
+            .await;
+        self.platform.knows_core_up_to(PROOF_HEIGHT - 1);
+    }
+
+    async fn tracked_locks(&self) -> usize {
+        let info = self.wallet.core().read_info().await.unwrap();
+        info.tracked_asset_locks.len()
     }
 
     /// Register and return the record of a registration that was sent, with no proof of its
@@ -442,6 +490,12 @@ fn record_a_reclaim_as_sent(wallet: &PlatformWallet) -> OperationId {
 
 /// Changes the stored row of an operation.
 type Spoil = fn(&MemoryRows, [u8; 16]);
+
+/// The refusal of a registration while another one of the wallet has no record yet.
+fn assert_being_prepared(error: &PlatformWalletError) {
+    assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+        if reason.contains("is being prepared"), "{error:?}");
+}
 
 /// What leaves an open row this build cannot read, which still says which operation it is.
 const SPOILED: [(&str, Spoil); 4] = [
@@ -1003,10 +1057,7 @@ async fn should_not_wait_for_a_platform_nothing_proves_to_be_behind() {
 /// not this wallet's.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_report_the_invitees_identity_as_the_one_registered() {
-    let mut fixture = Fixture::new().await;
-    fixture.out_point = fixture
-        .track_another_lock(AssetLockFundingType::IdentityInvitation, SLOT)
-        .await;
+    let fixture = Fixture::with_an_invitation().await;
     let signer = fixture.signing_while_platform_registers(new_keys(&[0x33; 64], SLOT));
 
     let error = fixture
@@ -1142,13 +1193,7 @@ async fn should_give_back_the_slot_of_every_repeated_reclaim() {
 /// that provisions its slots is never given this one.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_register_nothing_else_where_a_reclaim_given_up_on_may_still_register() {
-    let mut fixture = Fixture::new().await;
-    let registration_lock = fixture.out_point;
-    let invitation = async |fixture: &Fixture| {
-        fixture
-            .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
-            .await
-    };
+    let mut fixture = Fixture::with_an_invitation().await;
     let give_up = |fixture: &Fixture| {
         let open = fixture.wallet.pending_operation();
         fixture
@@ -1157,14 +1202,15 @@ async fn should_register_nothing_else_where_a_reclaim_given_up_on_may_still_regi
             .abandon(fixture.wallet.wallet_id(), open.id)
             .unwrap();
     };
-    let first = invitation(&fixture).await;
-    fixture.out_point = first;
+    let first = fixture.out_point;
     let sent = fixture.reclaim_at(SLOT).await.unwrap_err();
     assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
     give_up(&fixture);
 
     // Another invitation taken back.
-    fixture.out_point = invitation(&fixture).await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
     let refused = fixture.reclaim_at(SLOT).await.unwrap_err();
     assert_holds(&refused, fixture.out_point);
     assert_matches!(
@@ -1173,27 +1219,11 @@ async fn should_register_nothing_else_where_a_reclaim_given_up_on_may_still_regi
     );
 
     // A new lock.
-    let locks = async || {
-        let info = fixture.wallet.core().read_info().await.unwrap();
-        info.tracked_asset_locks.len()
-    };
-    let before = locks().await;
-    let refused = fixture
-        .wallet
-        .register_identity_with_funding(
-            a_new_lock(),
-            SLOT,
-            keys_at(SLOT),
-            &MismatchedStoredKeys::holding_every_key(),
-            &fixture.core_signer,
-            test_wallet_seed(),
-            None,
-        )
-        .await
-        .unwrap_err();
+    let locks = fixture.tracked_locks().await;
+    let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(refused, PlatformWalletError::InvalidParameter(_));
-    assert_eq!(locks().await, before);
+    assert_eq!(fixture.tracked_locks().await, locks);
     assert_eq!(fixture.recorded().len(), 1);
 
     // The same invitation again, the other one at a free slot, and a registration lock, which
@@ -1206,17 +1236,127 @@ async fn should_register_nothing_else_where_a_reclaim_given_up_on_may_still_regi
     let elsewhere = fixture.reclaim_at(SLOT + 1).await.unwrap_err();
     assert_eq!(elsewhere.payment_delivery(), PaymentDelivery::MaybeSent);
     give_up(&fixture);
-    fixture.out_point = registration_lock;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityRegistration, SLOT)
+        .await;
+    fixture.sent().await;
+}
+
+/// The keys of the slot are registered already, or are the only ones that the other lock can
+/// register.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_take_no_invitation_back_at_a_slot_of_an_identity_or_of_a_registration_lock() {
+    let mut fixture = Fixture::new().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    {
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        let held = fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new());
+        info.identity_manager
+            .add_identity_unstored(held, SLOT + 1, fixture.wallet.wallet_id())
+            .unwrap();
+    }
+
+    for used in [SLOT, SLOT + 1] {
+        let refused = fixture.reclaim_at(used).await.unwrap_err();
+
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::InvalidParameter(_),
+            "{used}"
+        );
+        assert_ne!(refused.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(fixture.recorded().is_empty());
+    }
+
+    let sent = fixture.reclaim_at(SLOT + 2).await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+/// Both read the lock before either has a record, and both would be signed for.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_a_second_resume_of_a_lock_until_the_first_is_recorded() {
+    let fixture = Fixture::new().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let mut first = pin!(fixture.register(&signer));
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, first.as_mut())
+        .await
+        .expect_err("waits for Platform");
+
+    let second_signer = MismatchedStoredKeys::holding_every_key();
+    let refused = fixture.register(&second_signer).await.unwrap_err();
+
+    assert_being_prepared(&refused);
+    assert_holds(&refused, fixture.out_point);
+    assert!(second_signer.asked().is_empty());
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+    let sent = first.await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.recorded().len(), 1);
+
+    let refused = fixture.register(&second_signer).await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert!(second_signer.asked().is_empty());
+}
+
+/// Whichever registered second would be refused by Platform, and its lock would be charged for it,
+/// or left at a slot that is taken.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_no_lock_while_an_invitation_is_being_taken_back() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let mut reclaim = pin!(fixture.reclaim_at(SLOT));
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, reclaim.as_mut())
+        .await
+        .expect_err("waits for Platform");
+
+    for slot in [SLOT, SLOT + 1] {
+        let refused = fixture.register_from_a_new_lock_at(slot).await.unwrap_err();
+
+        assert_being_prepared(&refused);
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(fixture.tracked_locks().await, 1);
+    }
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+    let sent = reclaim.await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_let_the_next_registration_in_once_the_one_before_it_ended_with_no_record() {
+    let fixture = Fixture::new().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    // One that fails.
+    let failed = fixture.register(&signer).await.unwrap_err();
+    assert_matches!(
+        failed.dispatched_source(),
+        PlatformWalletError::AssetLockProofWait(_)
+    );
+
+    // One that is cancelled.
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, fixture.register(&signer))
+        .await
+        .expect_err("waits for Platform");
+    assert!(fixture.recorded().is_empty());
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
     fixture.sent().await;
 }
 
 /// Both would spend the one voucher, and whichever Platform saw first would decide where it went.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_refuse_a_top_up_from_an_invitation_whose_reclaim_may_still_register() {
-    let mut fixture = Fixture::new().await;
-    fixture.out_point = fixture
-        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
-        .await;
+    let fixture = Fixture::with_an_invitation().await;
     let topped_up = fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new());
     {
         let mut info = fixture.wallet.core().write_info().await.unwrap();
@@ -1471,17 +1611,25 @@ impl Watched {
     }
 
     async fn chain_lock_what_is_sent(&self) -> OutPoint {
+        let sent = self.what_is_sent().await;
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, sent.transaction);
+        sent.out_point
+    }
+
+    /// The lock that waits for its proof, once one does.
+    async fn what_is_sent(&self) -> TrackedAssetLock {
         loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            let mut info = self.wallet.core().write_info().await.unwrap();
+            let info = self.wallet.core().read_info().await.unwrap();
             let sent = info
                 .tracked_asset_locks
                 .values()
                 .find(|lock| lock.status == AssetLockStatus::Broadcast)
                 .cloned();
-            let Some(sent) = sent else { continue };
-            chain_lock(&mut info, sent.transaction);
-            return sent.out_point;
+            if let Some(sent) = sent {
+                return sent;
+            }
         }
     }
 }
@@ -1528,6 +1676,77 @@ async fn should_store_the_lock_first_and_record_the_registration_only_once_the_l
     assert_eq!(left, expected);
     let record = watched.fixture.wallet.pending_operation();
     assert_eq!(record.gates, [Gate::AssetLockOutPoint(out_point)]);
+}
+
+/// A lock may wait for its ChainLock for hours. What another registration did meanwhile, the one
+/// that waits would only find once its own lock is paid for: at its slot, the lock would be charged
+/// or left with no slot to register at.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_every_other_registration_while_a_new_lock_waits_for_its_proof() {
+    let mut watched = Watched::new().await;
+    watched.fixture.out_point = watched
+        .fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    watched.fixture.fund().await;
+    let (watched, fixture) = (&watched, &watched.fixture);
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    let meanwhile = async {
+        let paid = watched.what_is_sent().await.out_point;
+        let locks = fixture.tracked_locks().await;
+        for slot in [SLOT, SLOT + 1] {
+            let reclaim = fixture.reclaim_at(slot).await.unwrap_err();
+            assert_being_prepared(&reclaim);
+            assert_holds(&reclaim, fixture.out_point);
+        }
+        let resume = fixture
+            .wallet
+            .register_identity_with_funding(
+                resume(paid),
+                SLOT,
+                keys_at(SLOT),
+                &MismatchedStoredKeys::holding_every_key(),
+                &fixture.core_signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_being_prepared(&resume);
+        assert_holds(&resume, paid);
+
+        // The user is told of the lock that waits, and cannot pay beside it anyway.
+        let beside = fixture
+            .register_from_a_new_lock_at(SLOT + 1)
+            .await
+            .unwrap_err();
+        assert_matches!(&beside, PlatformWalletError::UnfinishedAssetLocks { out_points, .. }
+            if *out_points == [paid], "{beside:?}");
+        fixture
+            .wallet
+            .identity()
+            .acknowledge_unfinished_lock(&paid)
+            .await
+            .unwrap();
+        let acknowledged = fixture
+            .register_from_a_new_lock_at(SLOT + 1)
+            .await
+            .unwrap_err();
+        assert_being_prepared(&acknowledged);
+        assert_eq!(acknowledged.payment_delivery(), PaymentDelivery::NotSent);
+
+        assert_eq!(fixture.tracked_locks().await, locks);
+        assert!(fixture.recorded().is_empty());
+        watched.chain_lock_what_is_sent().await
+    };
+    let (paid, (sent, _)) = tokio::join!(meanwhile, watched.register(a_new_lock(), &signer));
+
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(
+        fixture.wallet.pending_operation().gates,
+        [Gate::AssetLockOutPoint(paid)]
+    );
 }
 
 /// Such a registration still holds the wallet's one place for one, so a lock paid for beside it
