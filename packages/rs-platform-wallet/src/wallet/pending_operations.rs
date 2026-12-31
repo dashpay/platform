@@ -23,8 +23,8 @@ use dpp::version::PlatformVersion;
 use tokio::sync::RwLockReadGuard;
 
 use super::identity::network::{
-    bind_to_submitted_nonces, proved_top_up, result_unless_refused, unconfirmed, SpendAnswer,
-    WaitedResult,
+    bind_to_submitted_nonces, proved_identity_and_addresses, result_unless_refused, unconfirmed,
+    SpendAnswer, WaitedResult,
 };
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
@@ -633,15 +633,19 @@ impl PlatformWallet {
     ) -> Result<Attribution, PlatformWalletError> {
         match evidence {
             Evidence::WaitProof { result, metadata } => {
-                let bound = proved_top_up(top_up.identity_id, &top_up.submitted, result)
-                    .map_err(PlatformWalletError::from)
-                    .and_then(|(address_infos, balance)| {
-                        bind_to_submitted_nonces(
-                            &top_up.submitted,
-                            top_up.balance_before,
-                            (address_infos, balance, metadata.clone()),
-                        )
-                    });
+                let bound = proved_identity_and_addresses(
+                    top_up.identity_id,
+                    top_up.submitted.keys(),
+                    result,
+                )
+                .map_err(PlatformWalletError::from)
+                .and_then(|(address_infos, balance)| {
+                    bind_to_submitted_nonces(
+                        &top_up.submitted,
+                        top_up.balance_before,
+                        (address_infos, balance, metadata.clone()),
+                    )
+                });
                 Ok(match bound {
                     Ok(_) => Attribution::Landed {
                         height: metadata.height,

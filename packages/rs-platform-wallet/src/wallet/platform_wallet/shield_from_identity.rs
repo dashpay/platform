@@ -2,7 +2,6 @@
 //! as a pending operation: the two calls a host makes, what tells the shield's own outcome, and
 //! the write of that outcome.
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::prelude::IdentityNonce;
 use dpp::shielded::builder::OrchardProver;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
@@ -330,7 +329,7 @@ impl PlatformWallet {
             .await
             .map_err(|error| error.of_shielded_send(SHIELD_FROM_IDENTITY))?;
         let value = self
-            .balance_after_shield(&identity_id, balance_before, proved)
+            .balance_after_spend(&identity_id, balance_before, proved)
             .await;
         drop(funding);
         Ok(Written { value, evidence })
@@ -348,34 +347,6 @@ impl PlatformWallet {
             .identity(identity_id)
             .map(|managed| managed.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
-    }
-
-    /// The balance to report of an identity once its shield is proved to have executed: the
-    /// newest one the wallet holds, `proved` by the result wait among them. For a wallet removed
-    /// since, the one from `before`.
-    async fn balance_after_shield(
-        &self,
-        identity_id: &Identifier,
-        before: Credits,
-        proved: Option<(Credits, ResponseMetadata)>,
-    ) -> Credits {
-        let lifecycle = self.core().generation_payment_guard().await;
-        if let Some((balance, metadata)) = proved {
-            if !self.core().is_current_generation().await {
-                return balance;
-            }
-            let (newest, _) = self
-                .identity()
-                .record_proved_balance(identity_id, balance, metadata, &lifecycle)
-                .await;
-            return newest;
-        }
-        let held = self.ledger().read().await.ok().and_then(|info| {
-            info.identity_manager
-                .identity(identity_id)
-                .map(|managed| managed.identity.balance())
-        });
-        held.unwrap_or(before)
     }
 
     /// Whether `evidence` shows that the shield `record` holds executed.

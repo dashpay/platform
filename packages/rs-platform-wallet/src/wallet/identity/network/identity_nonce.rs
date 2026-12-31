@@ -3,9 +3,8 @@
 //! Platform executes one transition per identity nonce. The SDK hands the nonces out, and keeps
 //! what it handed out in memory only: after a restart it can hand out the number an open
 //! operation was signed with. [`IdentityWallet::next_identity_nonce`] passes such a number over.
-//! A transition that takes its nonce from the SDK directly (an identity update, a transfer to
-//! Platform addresses) does not: Platform then refuses whichever of the two comes second, without
-//! a fee.
+//! A transition that takes its nonce from the SDK directly (an identity update) does not: Platform
+//! then refuses whichever of the two comes second, without a fee.
 //! In the other direction, the nonce of an operation no node admitted is offered to the
 //! identity's next transition ([`IdentityWallet::offer_nonce_to_next_transition`]), because
 //! nothing else ends that operation's hold.
@@ -14,6 +13,8 @@ use std::time::Duration;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::prelude::{Identifier, IdentityNonce};
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
@@ -232,6 +233,11 @@ pub(crate) fn signed_identity_nonce(
             transfer.identity_id,
             signed_credit_transfer(record).map(|signed| (signed.identity_id(), signed.nonce())),
         ),
+        OperationKind::IdentityCreditTransferToAddresses(transfer) => (
+            transfer.identity_id,
+            signed_credit_transfer_to_addresses(record)
+                .map(|signed| (signed.identity_id(), signed.nonce())),
+        ),
         #[cfg(feature = "shielded")]
         OperationKind::ShieldFromIdentity(shield) => (
             shield.identity_id,
@@ -275,6 +281,17 @@ pub(crate) fn signed_credit_transfer(
 ) -> Option<IdentityCreditTransferTransition> {
     match latest_transition(record).ok()? {
         (_, StateTransition::IdentityCreditTransfer(transfer), _) => Some(transfer),
+        _ => None,
+    }
+}
+
+/// The credit transfer to Platform addresses the record's latest attempt was signed as, from its
+/// stored bytes.
+pub(crate) fn signed_credit_transfer_to_addresses(
+    record: &PendingOperation,
+) -> Option<IdentityCreditTransferToAddressesTransition> {
+    match latest_transition(record).ok()? {
+        (_, StateTransition::IdentityCreditTransferToAddresses(transfer), _) => Some(transfer),
         _ => None,
     }
 }

@@ -471,5 +471,44 @@ docker() {{
                 self.assertTrue(any(ROOT.glob(pattern)), pattern)
 
 
+class RustScopeStepTest(unittest.TestCase):
+    """The `rs-scope` step of tests.yml: which Rust job a pull request's changes take."""
+
+    KOTLIN = "packages/kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletManagerNative.kt"
+    WALLET = "packages/rs-platform-wallet/src/lib.rs"
+
+    def scope(self, *changed):
+        step = WORKFLOW.split("        id: rs-scope\n", 1)[1].split("\n      - name:", 1)[0]
+        run = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        for expression, value in (
+            ("${{ github.event_name }}", "pull_request"),
+            ("${{ github.event.pull_request.head.repo.full_name }}", "dashpay/platform"),
+            ("${{ github.repository }}", "dashpay/platform"),
+            ("${{ github.event.pull_request.head.repo.owner.login }}", "dashpay"),
+        ):
+            run = run.replace(expression, value)
+        self.assertNotIn("${{", run)
+        git = 'git() { printf "%s\\n" "$CHANGED_FILES"; }\n'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            subprocess.run(["bash", "-eo", "pipefail", "-c", git + run], check=True, capture_output=True, text=True,
+                           env={**os.environ, "TIER": "pr", "GITHUB_OUTPUT": str(output),
+                                "CHANGED_FILES": "\n".join(changed)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["scope"]
+
+    def test_should_take_the_workspace_job_for_a_kotlin_sdk_change(self):
+        """There rust-test-scope.py tests the JNI crate, which reads the Kotlin sources."""
+        self.assertEqual(self.scope(self.KOTLIN), "full")
+        self.assertEqual(self.scope(self.WALLET, self.KOTLIN), "full")
+        self.assertEqual(self.scope(self.WALLET), "wallet")
+        self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+
+    def test_should_start_the_rust_job_for_a_kotlin_sdk_source_alone(self):
+        block = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("  - packages/kotlin-sdk/sdk/src/**", block.splitlines())
+        # The jobs a Kotlin source starts: the Kotlin build, and now the Rust one.
+        self.assertTrue(tier.KOTLIN_PATHS.match(self.KOTLIN))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,9 +19,9 @@
 //! `[visibility] external fun name(param: Type, ...)[: Type]`, preceded by nothing but
 //! `@Suppress` and `@Deprecated` annotations, with every type an unqualified name, `Name?`, or
 //! `Name<Type, ...>`. Refused: a qualified type, an unsigned type (they are not used at the
-//! native boundary), a type the SDK declares as a `typealias` or a value class (its descriptor is
-//! another type's), any other annotation or modifier, a default value, and any other block it
-//! could sit in. Comments are read as spaces, inside a declaration too; the return type is read
+//! native boundary), a type the SDK declares as a `typealias` or a value class or imports under
+//! another name (`import kotlin.Long as Handle`), as its descriptor is another type's, any other
+//! annotation or modifier, a default value, and any other block it could sit in. Comments are read as spaces, inside a declaration too; the return type is read
 //! after the closing parenthesis, on that line or a later one.
 //!
 //! Nullability changes the JVM descriptor of a primitive and of `Unit` (`J` for `Long`,
@@ -31,6 +31,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Every declaration held to this crate's export of its name and types, both ways.
+mod jni_bindings;
 
 /// The released entry points: `Class.name(Type, Type): Return`, sorted, `#` lines comments.
 const RELEASED: &str = include_str!("kotlin_abi.txt");
@@ -42,7 +45,7 @@ const KOTLIN_FFI_DIR: &str = concat!(
 );
 
 /// All of the SDK's Kotlin sources, read for the names it declares as a `typealias` or a value
-/// class.
+/// class, or imports under another name.
 const KOTLIN_MAIN_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin"
@@ -99,80 +102,130 @@ const TYPE_FORM: &str = "write it as an unqualified name (`Long`, not `kotlin.Lo
 
 /// `source` with every comment, and the contents of every string and character literal, replaced
 /// by spaces, newlines kept, so offsets match. A comment marker, a parenthesis or the word
-/// `external` inside a literal then means nothing. `None` when a comment or literal never ends.
+/// `external` inside a literal then means nothing. The expression of a string template
+/// (`"${...}"`) is part of its literal, strings inside it too, and a raw string ends at the last
+/// three quotes of a run (`""""a""""` holds `"a"`). `None` when a comment or literal never ends.
 fn mask_comments(source: &str) -> Option<String> {
-    fn blank(code: &mut [u8], at: usize) {
-        if code[at] != b'\n' {
-            code[at] = b' ';
-        }
-    }
     let bytes = source.as_bytes();
     let mut code = bytes.to_vec();
-    let mut i = 0;
+    mask_kotlin(bytes, &mut code, 0, false)?;
+    String::from_utf8(code).ok()
+}
+
+/// Blank `code[from..to]`, newlines kept.
+fn blank(code: &mut [u8], from: usize, to: usize) {
+    let to = to.min(code.len());
+    for byte in &mut code[from..to] {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+}
+
+/// Mask the Kotlin code of `bytes` from `i` into `code`: to the end, or, for the expression of a
+/// template (`nested`), through the `}` that closes it, blanking all of it. The index after what
+/// was masked, or `None` when something never ends.
+fn mask_kotlin(bytes: &[u8], code: &mut [u8], mut i: usize, nested: bool) -> Option<usize> {
+    let mut depth = 0usize;
     while i < bytes.len() {
-        if bytes[i..].starts_with(b"//") {
+        let start = i;
+        let rest = &bytes[i..];
+        if rest.starts_with(b"//") {
             while i < bytes.len() && bytes[i] != b'\n' {
-                blank(&mut code, i);
                 i += 1;
             }
-        } else if bytes[i..].starts_with(b"/*") {
+            blank(code, start, i);
+        } else if rest.starts_with(b"/*") {
             // Kotlin's block comments nest.
-            let mut depth = 0usize;
+            let mut comments = 0usize;
             loop {
                 if i >= bytes.len() {
                     return None;
                 }
                 if bytes[i..].starts_with(b"/*") {
-                    depth += 1;
-                    blank(&mut code, i);
-                    blank(&mut code, i + 1);
+                    comments += 1;
                     i += 2;
                 } else if bytes[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    blank(&mut code, i);
-                    blank(&mut code, i + 1);
+                    comments -= 1;
                     i += 2;
-                    if depth == 0 {
+                    if comments == 0 {
                         break;
                     }
                 } else {
-                    blank(&mut code, i);
                     i += 1;
                 }
             }
-        } else if bytes[i..].starts_with(b"\"\"\"") {
-            let end = i + 3 + source[i + 3..].find("\"\"\"")?;
-            for at in i + 3..end {
-                blank(&mut code, at);
-            }
-            i = end + 3;
-        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
+            blank(code, start, i);
+        } else if rest.starts_with(b"\"\"\"") {
+            i = mask_string(bytes, code, i, true)?;
+        } else if rest[0] == b'"' {
+            i = mask_string(bytes, code, i, false)?;
+        } else if rest[0] == b'\'' {
             i += 1;
             loop {
                 match *bytes.get(i)? {
-                    b'\\' => {
-                        blank(&mut code, i);
-                        if i + 1 < bytes.len() {
-                            blank(&mut code, i + 1);
-                        }
-                        i += 2;
-                    }
-                    c if c == quote => {
-                        i += 1;
-                        break;
-                    }
-                    _ => {
-                        blank(&mut code, i);
-                        i += 1;
-                    }
+                    b'\\' => i += 2,
+                    b'\'' => break,
+                    _ => i += 1,
                 }
             }
+            blank(code, start + 1, i);
+            i += 1;
+        } else if rest[0] == b'`' {
+            // A name in backticks, as a test's, may hold a quote or the word `external`.
+            i += 1 + bytes[i + 1..].iter().position(|byte| *byte == b'`')?;
+            blank(code, start + 1, i);
+            i += 1;
+        } else if nested && rest[0] == b'{' {
+            depth += 1;
+            i += 1;
+        } else if nested && rest[0] == b'}' {
+            i += 1;
+            if depth == 0 {
+                blank(code, start, i);
+                return Some(i);
+            }
+            depth -= 1;
         } else {
             i += 1;
         }
+        if nested {
+            blank(code, start, i);
+        }
     }
-    String::from_utf8(code).ok()
+    (!nested).then_some(i)
+}
+
+/// Mask the string literal at `bytes[i]`, raw (`"""`) or not, keeping its quotes and blanking
+/// what is between them, templates included. The index after its closing quotes.
+fn mask_string(bytes: &[u8], code: &mut [u8], i: usize, raw: bool) -> Option<usize> {
+    let open = if raw { 3 } else { 1 };
+    let mut j = i + open;
+    loop {
+        let rest = bytes.get(j..)?;
+        if rest.is_empty() {
+            return None;
+        }
+        if raw && rest.starts_with(b"\"\"\"") {
+            let mut end = j + 3;
+            while bytes.get(end) == Some(&b'"') {
+                end += 1;
+            }
+            blank(code, i + open, end - 3);
+            return Some(end);
+        }
+        if !raw && rest[0] == b'"' {
+            blank(code, i + open, j);
+            return Some(j + 1);
+        }
+        if rest.starts_with(b"${") {
+            j = mask_kotlin(bytes, code, j + 2, true)?;
+        } else if !raw && rest[0] == b'\\' {
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
 }
 
 /// A Kotlin identifier character as this reader accepts it in names.
@@ -208,7 +261,8 @@ fn descriptor_type(kotlin: &str) -> Result<String, String> {
 
 /// A Kotlin type as its JVM descriptor sees it, or why this reader refuses it: a primitive or
 /// `Unit` keeps its nullability, every other type loses it (inside its type arguments too, which
-/// are boxed either way). A name in `aliases` (a `typealias` or a value class of the SDK) is
+/// are boxed either way). A name in `aliases` (a `typealias`, a value class or an import alias of
+/// the SDK) is
 /// refused, as its descriptor is another type's.
 fn descriptor_type_in(kotlin: &str, aliases: &BTreeSet<String>) -> Result<String, String> {
     let kotlin = kotlin.trim();
@@ -249,7 +303,8 @@ fn descriptor_type_in(kotlin: &str, aliases: &BTreeSet<String>) -> Result<String
     }
     if aliases.contains(name) {
         return Err(format!(
-            "`{kotlin}` names a `typealias` or a value class of the SDK, whose descriptor is              another type's: write the type it stands for"
+            "`{kotlin}` names a `typealias`, a value class or an import alias of the SDK, whose \
+             descriptor is another type's: write the type it stands for"
         ));
     }
     match arguments {
@@ -545,12 +600,23 @@ fn parse(source: &str, aliases: &BTreeSet<String>) -> Declarations {
     declarations
 }
 
-/// The names `source` declares as a `typealias` or a value (or inline) class, outside comments.
+/// The names `source` declares as a `typealias` or a value (or inline) class, or imports under
+/// another name (`import kotlin.Long as Handle`), outside comments. An import alias holds only in
+/// its own file, but any of them is refused everywhere: it is rare, and a type the reader takes
+/// at its word would otherwise cross as another type.
 fn aliases_in(source: &str) -> Vec<String> {
     let Some(code) = mask_comments(source) else {
         return Vec::new();
     };
-    let mut names = Vec::new();
+    let mut names: Vec<String> = code
+        .lines()
+        .filter_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                ["import", _, "as", alias] => Some(alias.trim_end_matches(';').to_string()),
+                _ => None,
+            },
+        )
+        .collect();
     for keyword in ["typealias ", "value class ", "inline class "] {
         let mut from = 0;
         while let Some(found) = code[from..].find(keyword) {
@@ -866,17 +932,24 @@ fn should_read_comments_in_an_argument_list_and_refuse_the_rest() {
 /// type it stands for, which can change under the same name.
 #[test]
 fn should_refuse_a_type_the_sdk_aliases() {
-    let aliases: BTreeSet<String> =
-        aliases_in("typealias Handle = Long\n@JvmInline value class Credits(val raw: Long)\n")
-            .into_iter()
-            .collect();
+    let aliases: BTreeSet<String> = aliases_in(
+        "import kotlin.Long as Pointer\nimport kotlin.String\n\ntypealias Handle = Long\n@JvmInline value class Credits(val raw: Long)\n// import kotlin.Int as Hidden\n",
+    )
+    .into_iter()
+    .collect();
     assert_eq!(
         aliases,
-        BTreeSet::from(["Handle".to_string(), "Credits".to_string()])
+        BTreeSet::from([
+            "Pointer".to_string(),
+            "Handle".to_string(),
+            "Credits".to_string()
+        ])
     );
     for declaration in [
         "object Native {\n    external fun read(a: Handle)\n}\n",
         "object Native {\n    external fun read(): Credits?\n}\n",
+        "object Native {\n    external fun read(a: Array<Pointer>): Long\n}\n",
+        "object Native {\n    external fun read(): Pointer\n}\n",
     ] {
         let declarations = parse(declaration, &aliases);
         assert!(declarations.entries.is_empty(), "{declaration}");
@@ -928,5 +1001,35 @@ fn should_refuse_a_declaration_outside_a_plain_top_level_object() {
         let declarations = parse(source, &BTreeSet::new());
         assert!(declarations.entries.is_empty(), "{source}");
         assert_eq!(declarations.refused.len(), 1, "{source}");
+    }
+}
+
+/// A string template's expression is part of its literal, a string inside it too; a raw string
+/// ends at the last three quotes of a run; a name in backticks may hold a quote.
+#[test]
+fn should_mask_templates_quote_runs_and_names_in_backticks() {
+    let source = "object Native {\n    val a = \"x${\"}\".repeat(2)}z\"\n    val b = \"\"\"\"q\"\"\"\"\n    val c = \"\"\"${listOf(\"\"\"}\"\"\")}\"\"\"\n    fun `don't (stop)`() = 'x'\n    external fun read(): Long\n}\n";
+    let code = mask_comments(source).expect("every literal ends");
+    assert_eq!(code.len(), source.len());
+    assert_eq!(
+        code.lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>(),
+        vec![
+            "object Native {",
+            "val a = \" \"",
+            "val b = \"\"\" \"\"\"",
+            "val c = \"\"\" \"\"\"",
+            "fun ` `() = ' '",
+            "external fun read(): Long",
+            "}",
+        ]
+    );
+    assert_eq!(
+        read(&source["object Native {\n".len()..source.len() - "}\n".len()]),
+        BTreeMap::from([("Native.read".to_string(), "(): Long".to_string())])
+    );
+    for open in ["val a = \"${\"x\"", "val a = \"\"\"x\"\"", "fun `open() {}"] {
+        assert_eq!(mask_comments(open), None, "{open}");
     }
 }

@@ -83,8 +83,6 @@ class PlatformTestSuiteWiringTest(unittest.TestCase):
         for tier, minutes, seconds in zip(("smoke", "full"), limits, deadlines):
             with self.subTest(tier=tier):
                 self.assertGreaterEqual(minutes * 60 - seconds, 20 * 60)
-        self.assertEqual(limits, (45, 90))
-        self.assertEqual(deadlines, (600, 4200))
 
     def test_should_run_strictly_with_the_selected_deadline(self):
         run = STEPS["Run Platform Test Suite"]

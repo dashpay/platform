@@ -8,8 +8,8 @@ use dpp::prelude::Identifier;
 use super::kind::{
     OperationKind, KIND_ADDRESS_CREDIT_WITHDRAWAL, KIND_ADDRESS_FUNDS_TRANSFER,
     KIND_IDENTITY_CREATE_FROM_ASSET_LOCK, KIND_IDENTITY_CREDIT_TRANSFER,
-    KIND_IDENTITY_CREDIT_WITHDRAWAL, KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
-    KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
+    KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES, KIND_IDENTITY_CREDIT_WITHDRAWAL,
+    KIND_IDENTITY_TOP_UP_FROM_ADDRESSES, KIND_SHIELD_FROM_ADDRESSES, KIND_SHIELD_FROM_IDENTITY,
 };
 use super::policy::ResumePolicy;
 use super::record::{OperationState, OperationSummary};
@@ -54,6 +54,11 @@ pub enum PendingOperationKind {
         /// The identity they go to.
         recipient_id: Identifier,
     },
+    /// A transfer of an identity's credits to Platform addresses.
+    IdentityCreditTransferToAddresses {
+        /// The identity the credits are taken from.
+        identity_id: Identifier,
+    },
     /// A transfer of credits from Platform addresses to other Platform
     /// addresses.
     AddressFundsTransfer {
@@ -96,6 +101,9 @@ impl PendingOperationKind {
                 KIND_IDENTITY_CREATE_FROM_ASSET_LOCK
             }
             PendingOperationKind::IdentityCreditTransfer { .. } => KIND_IDENTITY_CREDIT_TRANSFER,
+            PendingOperationKind::IdentityCreditTransferToAddresses { .. } => {
+                KIND_IDENTITY_CREDIT_TRANSFER_TO_ADDRESSES
+            }
             PendingOperationKind::AddressFundsTransfer { .. } => KIND_ADDRESS_FUNDS_TRANSFER,
             PendingOperationKind::AddressCreditWithdrawal { .. } => KIND_ADDRESS_CREDIT_WITHDRAWAL,
             PendingOperationKind::ShieldFromIdentity { .. } => KIND_SHIELD_FROM_IDENTITY,
@@ -210,6 +218,11 @@ impl PendingOperationInfo {
                 PendingOperationKind::IdentityCreditTransfer {
                     identity_id: transfer.identity_id,
                     recipient_id: transfer.recipient_id,
+                }
+            }
+            Some(OperationKind::IdentityCreditTransferToAddresses(transfer)) => {
+                PendingOperationKind::IdentityCreditTransferToAddresses {
+                    identity_id: transfer.identity_id,
                 }
             }
             Some(OperationKind::AddressFundsTransfer(transfer)) => {
