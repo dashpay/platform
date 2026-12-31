@@ -205,18 +205,6 @@ final class ContactCodeTests: XCTestCase {
             ContactCodeTexts.nameMoved,
             "Nothing was sent. The username of this code belongs to somebody else now. Scan the code again to see "
                 + "whom a request would go to.")
-
-        let activity = ContactRequestActivity()
-        XCTAssertTrue(activity.begin(pair, .sending(scanned)))
-        try? await activity.tracking(pair) { () -> Void in
-            throw PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
-        }
-        activity.end(pair)
-        XCTAssertTrue(activity.begin(pair, .sending(scanned)))
-        try? await activity.tracking(pair) { () -> Void in throw moved }
-        activity.keepRefusal(outcome, error: moved, of: pair, holds: PrivateRepliesPendingSnapshot(), isRetry: true)
-        activity.end(pair)
-        XCTAssertEqual(activity.heldSubmission(of: pair), scanned)
     }
 
     /// Every first request through a key exchange goes out by one function, which
@@ -237,7 +225,6 @@ final class ContactCodeTests: XCTestCase {
             }
         }
         XCTAssertEqual(admitted, ["sendKeyExchangeContactRequestFromCode", "sendKeyExchangeContactRequest"])
-        XCTAssertNil(ContactRequestActivity.shared.heldSubmission(of: pair), "nothing was paid for")
         await manager.shutdown()
     }
 
@@ -248,32 +235,5 @@ final class ContactCodeTests: XCTestCase {
         return PlatformWalletNativeTeardownCalls(
             spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok, dashPaySyncStop: ok, dpnsSyncStop: ok,
             destroy: ok)
-    }
-
-    /// What "Ask the wallet again" repeats holds the code. It is in memory alone:
-    /// after the app was ended nothing is offered to send, and the wallet's hold
-    /// stands until the request is read back.
-    func testShouldRepeatAScannedRequestWithItsCodeAndOfferNoneAfterARestart() async {
-        let unconfirmed = PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
-        var held = PrivateRepliesPendingSnapshot()
-        held.record(
-            ContactRequestHolds(privatelyHeld: [pair.contactId], keyExchangeHeld: [pair.contactId]),
-            for: [pair.contactId])
-
-        let activity = ContactRequestActivity()
-        XCTAssertTrue(activity.begin(pair, .sending(scanned)))
-        try? await activity.tracking(pair) { () -> Void in throw unconfirmed }
-        activity.keepRefusal(.mayHaveGoneThrough, error: unconfirmed, of: pair, holds: held)
-        activity.end(pair)
-        XCTAssertEqual(activity.heldSubmission(of: pair)?.contactCode, "dash:?du=alice&dapk=x")
-        XCTAssertEqual(
-            activity.offers(pair, holds: held, sentThroughKeyExchange: false),
-            ContactRequestOffers(submit: false, retry: true))
-
-        let restarted = ContactRequestActivity()
-        XCTAssertEqual(restarted.offers(pair, holds: held, sentThroughKeyExchange: false), ContactRequestOffers())
-        XCTAssertEqual(
-            restarted.refusalOfFirstRequest(to: pair, on: .keyExchange, holds: held, sentThroughKeyExchange: false),
-            ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage, "another scan of the code")
     }
 }

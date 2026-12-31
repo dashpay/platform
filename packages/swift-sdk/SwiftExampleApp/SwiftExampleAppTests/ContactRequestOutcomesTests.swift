@@ -117,104 +117,14 @@ final class ContactRequestOutcomesTests: XCTestCase {
         XCTAssertEqual(outcome, .privateRequestPending)
     }
 
-    func testShouldShowAWalletPendingReplyOverAnEarlierError() {
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(pending: true, error: "Accept failed: boom"),
-            ContactRequestSubmissionOutcome.privateRequestPendingMessage
-        )
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(pending: false, error: "Accept failed: boom"),
-            "Accept failed: boom"
-        )
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(
-                pending: false, unavailable: true, error: "Accept failed: boom"),
-            PrivateRepliesPendingSnapshot.unavailableMessage
-        )
-        XCTAssertNil(ContactRequestSubmissionOutcome.rowMessage(pending: false, error: nil))
-    }
-
-    /// A read that found a private request pending, followed by a failed
-    /// read: the contact stays pending and nothing is offered for any
-    /// contact, until a read succeeds again.
-    func testShouldKeepThePendingSnapshotAndOfferNothingAfterAFailedRead() {
-        let pendingContact = Data(repeating: 1, count: 32)
-        let otherContact = Data(repeating: 2, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([pendingContact]), for: [pendingContact, otherContact])
-        XCTAssertTrue(snapshot.isPending(pendingContact))
-        XCTAssertFalse(snapshot.allowsSubmission(to: pendingContact))
-        XCTAssertTrue(snapshot.allowsSubmission(to: otherContact))
-
-        snapshot.record(nil, for: [pendingContact, otherContact])
-        XCTAssertTrue(snapshot.isUnavailable)
-        XCTAssertTrue(snapshot.isPending(pendingContact), "the last snapshot stays")
-        XCTAssertFalse(snapshot.allowsSubmission(to: pendingContact))
-        XCTAssertFalse(snapshot.allowsSubmission(to: otherContact))
-
-        snapshot.record(privatelyHeld([]), for: [pendingContact, otherContact])
-        XCTAssertFalse(snapshot.isUnavailable)
-        XCTAssertTrue(snapshot.allowsSubmission(to: pendingContact))
-    }
-
-    /// A send refused as pending (code 71) marks the contact pending at once;
-    /// the next read of the pair, which reads what the refusal read, decides:
-    /// held keeps it pending, free re-enables it. The readiness alone never
-    /// re-enables it.
-    func testShouldReEnableARefusedPairOnlyWhenThePerContactReadSaysFree() {
-        let contact = Data(repeating: 1, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        snapshot.recordRefusal(of: contact)
-        XCTAssertTrue(snapshot.isPending(contact))
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(
-                pending: snapshot.isPending(contact), error: nil),
-            ContactRequestSubmissionOutcome.privateRequestPendingMessage)
-
-        // A readiness that says the store was read and nothing is held for
-        // the wallet does not free one pair.
-        snapshot.recordReadiness(PrivateContactReadiness(
-            privatePaymentsRestored: true, privateStoreRead: true, unresolvedPrivatePayment: false))
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-
-        // The pair's read says held: still pending.
-        snapshot.record(privatelyHeld([contact]), for: [contact])
-        XCTAssertTrue(snapshot.isPending(contact))
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-
-        // A payment that will never land frees the pair once the wallet
-        // proves so; the next read says free and the controls come back.
-        snapshot.record(privatelyHeld([]), for: [contact])
-        XCTAssertFalse(snapshot.isPending(contact))
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
-    }
-
-    /// A read that does not cover a refused contact leaves its refusal.
-    func testShouldKeepARefusalAReadDidNotCover() {
-        let refused = Data(repeating: 1, count: 32)
-        let other = Data(repeating: 2, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.recordRefusal(of: refused)
-        snapshot.record(privatelyHeld([]), for: [other])
-        XCTAssertTrue(snapshot.isPending(refused))
-        XCTAssertTrue(snapshot.allowsSubmission(to: other))
-    }
-
     /// Code 74: the private store read every contact request runs first did
     /// not finish. Nothing was sent and nothing is pending: its own outcome,
     /// with a retry message, and no pending row.
     func testShouldOfferARetryForAnUnfinishedPrivateStoreRead() {
-        let contact = Data(repeating: 1, count: 32)
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.of(
-                PlatformWalletError.privateContactStoreNotRead("not read to its end")),
-            .privateStoreNotRead)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        XCTAssertFalse(snapshot.isPending(contact), "the view records no refusal for 74")
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
+        let outcome = ContactRequestSubmissionOutcome.of(
+            PlatformWalletError.privateContactStoreNotRead("not read to its end"))
+        XCTAssertEqual(outcome, .privateStoreNotRead)
+        XCTAssertEqual(outcome.mark, .failed)
         XCTAssertNotEqual(
             ContactRequestSubmissionOutcome.privateStoreNotReadMessage,
             ContactRequestSubmissionOutcome.privateRequestPendingMessage)
@@ -239,51 +149,9 @@ final class ContactRequestOutcomesTests: XCTestCase {
             ContactRequestSubmissionOutcome.of(
                 PlatformWalletError.privateContactPaymentsNotRestored("not restored")),
             .privatePaymentsNotRestored)
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(pending: true, restoring: true, error: nil),
-            ContactRequestSubmissionOutcome.settingUpPrivatePaymentsMessage)
         XCTAssertNotEqual(
             ContactRequestSubmissionOutcome.settingUpPrivatePaymentsMessage,
             ContactRequestSubmissionOutcome.privateRequestPendingMessage)
-    }
-
-    /// Code 72 after a failed restoration shows why it failed, read with the
-    /// readiness, until a readiness says restored; a shielded store that did
-    /// not open is shown over both.
-    func testShouldShowWhyARestorationFailedUntilTheReadinessSaysRestored() {
-        let contact = Data(repeating: 1, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        snapshot.recordReadiness(
-            PrivateContactReadiness(
-                privatePaymentsRestored: false, privateStoreRead: false,
-                unresolvedPrivatePayment: false, privatePaymentsRestoreFailed: true),
-            restoreFailure: "the journal does not read")
-        XCTAssertTrue(snapshot.isRestoringPrivatePayments)
-        XCTAssertEqual(snapshot.restoreFailure, "the journal does not read")
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(
-                pending: false, restoring: snapshot.isRestoringPrivatePayments,
-                restoreFailure: snapshot.restoreFailure, error: nil),
-            ContactRequestSubmissionOutcome.restoreFailedMessage("the journal does not read"))
-        XCTAssertEqual(
-            ContactRequestSubmissionOutcome.rowMessage(
-                pending: false, restoring: true, restoreFailure: snapshot.restoreFailure,
-                shieldedStoreFailure: "disk full", error: nil),
-            ContactRequestSubmissionOutcome.shieldedStoreFailedMessage("disk full"))
-
-        // A readiness that no longer flags a failure drops the reason.
-        snapshot.recordReadiness(
-            PrivateContactReadiness(
-                privatePaymentsRestored: false, privateStoreRead: false,
-                unresolvedPrivatePayment: false),
-            restoreFailure: "stale")
-        XCTAssertNil(snapshot.restoreFailure)
-
-        snapshot.recordReadiness(PrivateContactReadiness(
-            privatePaymentsRestored: true, privateStoreRead: false, unresolvedPrivatePayment: false))
-        XCTAssertFalse(snapshot.isRestoringPrivatePayments)
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
     }
 
     /// A store that cannot protect private payments (code 73) is a
@@ -293,60 +161,6 @@ final class ContactRequestOutcomesTests: XCTestCase {
             ContactRequestSubmissionOutcome.of(
                 PlatformWalletError.privateContactRecoveryUnsupported("no atomic scan state")),
             .failed(ContactRequestSubmissionOutcome.recoveryUnsupportedMessage))
-    }
-
-    /// A code 72 hold survives a successful pending read that finds nothing,
-    /// and a readiness read after a private sync that still says not
-    /// restored; only a readiness read that says restored lifts it.
-    func testShouldHoldOnCode72UntilTheReadinessSaysRestored() {
-        let contact = Data(repeating: 1, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.recordRestoringRefusal()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        XCTAssertTrue(snapshot.isRestoringPrivatePayments)
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-
-        // A private sync read the store to its end; the payments are still
-        // not restored.
-        snapshot.recordReadiness(PrivateContactReadiness(
-            privatePaymentsRestored: false, privateStoreRead: true, unresolvedPrivatePayment: true))
-        XCTAssertTrue(snapshot.isRestoringPrivatePayments)
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-
-        // A failed readiness read keeps what the last one said.
-        snapshot.recordReadiness(nil)
-        XCTAssertTrue(snapshot.isRestoringPrivatePayments)
-
-        snapshot.recordReadiness(PrivateContactReadiness(
-            privatePaymentsRestored: true, privateStoreRead: true, unresolvedPrivatePayment: false))
-        XCTAssertFalse(snapshot.isRestoringPrivatePayments)
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
-    }
-
-    /// A readiness that says not restored holds every contact without any
-    /// refusal, as the wallet would refuse them.
-    func testShouldShowRestoringFromTheReadinessAlone() {
-        let contact = Data(repeating: 1, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        snapshot.recordReadiness(PrivateContactReadiness(
-            privatePaymentsRestored: false, privateStoreRead: false, unresolvedPrivatePayment: false))
-        XCTAssertTrue(snapshot.isRestoringPrivatePayments)
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-    }
-
-    /// A successful read that found nothing pending offers every contact it
-    /// covered, and nothing it did not.
-    func testShouldOfferEveryContactASuccessfulEmptyReadCovered() {
-        let contact = Data(repeating: 1, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        XCTAssertFalse(snapshot.isUnavailable)
-        XCTAssertFalse(snapshot.isPending(contact))
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
-        XCTAssertFalse(
-            snapshot.allowsSubmission(to: Data(repeating: 2, count: 32)),
-            "a contact the read did not cover is not offered yet")
     }
 
     private func readiness(restored: Bool, failed: Bool = false) -> PrivateContactReadiness {
@@ -362,11 +176,9 @@ final class ContactRequestOutcomesTests: XCTestCase {
     /// no bind, no restart and no submitted request.
     @MainActor
     func testShouldRetryARestorationThatFailedAfterTheStoreOpenedOnARefresh() {
-        let contact = Data(repeating: 1, count: 32)
         var restorationFails = true
         var configures = 0
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
+        var payments = PrivatePaymentsStanding()
         let read = { () -> (readiness: PrivateContactReadiness?, restoreFailure: String?) in
             restorationFails
                 ? (self.readiness(restored: false, failed: true), "the journal could not be read")
@@ -376,26 +188,25 @@ final class ContactRequestOutcomesTests: XCTestCase {
         // The first refresh: the store opened, the restoration failed, and
         // the retry it asks for fails too.
         var refreshed = PrivatePaymentsRecovery.refresh(
-            lastReadiness: snapshot.readiness, storeFailure: nil, readReadiness: read,
+            lastReadiness: payments.readiness, storeFailure: nil, readReadiness: read,
             configureAgain: { configures += 1; return nil })
-        snapshot.recordReadiness(refreshed.readiness, restoreFailure: refreshed.restoreFailure)
+        (payments.readiness, payments.restoreFailure) = (refreshed.readiness, refreshed.restoreFailure)
         XCTAssertEqual(configures, 1, "not restored asks the wallet to retry with no store failure recorded")
         XCTAssertNil(refreshed.storeFailure)
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(snapshot.restoreFailure, "the journal could not be read")
-        XCTAssertNotNil(PrivatePaymentsRecovery.recheckDelay(after: snapshot.readiness, attempt: 0))
+        XCTAssertEqual(
+            payments.restoringText,
+            ContactRequestSubmissionOutcome.restoreFailedMessage("the journal could not be read"))
+        XCTAssertNotNil(PrivatePaymentsRecovery.recheckDelay(after: payments.readiness, attempt: 0))
 
         // The failure was transient: the next refresh asks first, the retry
         // restores, and the readiness shown is the one read after it.
         refreshed = PrivatePaymentsRecovery.refresh(
-            lastReadiness: snapshot.readiness, storeFailure: nil, readReadiness: read,
+            lastReadiness: payments.readiness, storeFailure: nil, readReadiness: read,
             configureAgain: { configures += 1; restorationFails = false; return nil })
-        snapshot.recordReadiness(refreshed.readiness, restoreFailure: refreshed.restoreFailure)
+        (payments.readiness, payments.restoreFailure) = (refreshed.readiness, refreshed.restoreFailure)
         XCTAssertEqual(configures, 2)
-        XCTAssertFalse(snapshot.isRestoringPrivatePayments)
-        XCTAssertNil(snapshot.restoreFailure)
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact), "the gate lifts on the refresh alone")
-        XCTAssertNil(PrivatePaymentsRecovery.recheckDelay(after: snapshot.readiness, attempt: 1))
+        XCTAssertNil(payments.restoringText, "the gate lifts on the refresh alone")
+        XCTAssertNil(PrivatePaymentsRecovery.recheckDelay(after: payments.readiness, attempt: 1))
     }
 
     /// A refresh asks for the retry before it reads the readiness it shows:
@@ -454,10 +265,8 @@ final class ContactRequestOutcomesTests: XCTestCase {
     /// and schedules no more.
     @MainActor
     func testShouldKeepRefreshingWhileARestorationStaysDeferred() async {
-        let contact = Data(repeating: 1, count: 32)
         var deferredDone = false
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
+        var payments = PrivatePaymentsStanding()
         let read = { () -> (readiness: PrivateContactReadiness?, restoreFailure: String?) in
             (self.readiness(restored: deferredDone), nil)
         }
@@ -466,17 +275,17 @@ final class ContactRequestOutcomesTests: XCTestCase {
         // Well past the first minute: 200 automatic refreshes, about 46 minutes.
         for attempt in 0..<200 {
             let refreshed = PrivatePaymentsRecovery.refresh(
-                lastReadiness: snapshot.readiness, storeFailure: nil, readReadiness: read,
+                lastReadiness: payments.readiness, storeFailure: nil, readReadiness: read,
                 configureAgain: { nil })
-            snapshot.recordReadiness(refreshed.readiness, restoreFailure: refreshed.restoreFailure)
+            (payments.readiness, payments.restoreFailure) = (refreshed.readiness, refreshed.restoreFailure)
             refreshes += 1
             if attempt == 150 { deferredDone = true }
             let due = await PrivatePaymentsRecovery.waitForRecheck(
-                after: snapshot.readiness, attempt: attempt, sleep: { pauses.append($0) })
+                after: payments.readiness, attempt: attempt, sleep: { pauses.append($0) })
             if !due { break }
         }
         XCTAssertEqual(refreshes, 152, "it kept refreshing until the restoration completed")
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
+        XCTAssertNil(payments.restoringText)
         XCTAssertEqual(pauses.count, 151, "no pause once the payments read restored")
         XCTAssertEqual(Array(pauses.prefix(20)), Array(repeating: .seconds(3), count: 20))
         XCTAssertEqual(Set(pauses.dropFirst(20)), [.seconds(15)])
@@ -555,161 +364,18 @@ final class ContactRequestOutcomesTests: XCTestCase {
     /// the wallet signed nothing. Not a failure to retry: the contact shows
     /// "being checked" and no submission is offered.
     func testShouldShowARefusedUnconfirmedPublicRequestAsBeingChecked() {
-        let contact = Data(repeating: 1, count: 32)
         let outcome = ContactRequestSubmissionOutcome.of(
             PlatformWalletError.publicContactRequestUnconfirmed("an earlier request awaits its outcome"))
         XCTAssertEqual(outcome, .publicRequestUnconfirmed)
-
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(privatelyHeld([]), for: [contact])
-        snapshot.recordOutcome(outcome, for: contact)
-        XCTAssertTrue(snapshot.isAwaitingOutcome(contact))
-        XCTAssertFalse(snapshot.isPending(contact), "not a private request pending")
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(rowMessage(snapshot, contact, error: nil),
-                       ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage)
+        XCTAssertEqual(outcome.mark, .unsettled)
+        XCTAssertFalse(outcome.mayHaveBeenSent, "this one was not")
     }
 
-    /// The public accept, reload and retry sequence: an accept that may have
-    /// gone through (20) holds the row at once; a reload whose sync did not
-    /// settle it reads the wallet's public hold, with nothing held privately,
-    /// and keeps the row held; a second accept is not offered, and one made
-    /// anyway is refused (76) with no error to retry; a failed read keeps it
-    /// held; once the sync settles the hold the read frees the pair and the
-    /// accept comes back.
-    func testShouldHoldAPublicAcceptThatMayHaveGoneThroughThroughAReloadAndARetryUntilTheWalletSettlesIt() {
-        let contact = Data(repeating: 1, count: 32)
-        var wallet = FakeContactRequestHolds()
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.record(wallet.read([contact]), for: [contact])
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact), "the accept is offered")
-
-        // The accept broadcasts and its result cannot be confirmed: the
-        // wallet holds the pair, the signed transition kept.
-        wallet.publicUnconfirmed.insert(contact)
-        let accepted = ContactRequestSubmissionOutcome.of(
-            PlatformWalletError.transactionBroadcastUnconfirmed(
-                "result could not be confirmed", payment: .maybeSent))
-        XCTAssertEqual(accepted, .mayHaveGoneThrough)
-        snapshot.recordOutcome(accepted, for: contact)
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(rowMessage(snapshot, contact, error: nil),
-                       ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage)
-
-        // A reload whose sync did not settle it: nothing is held privately,
-        // the public hold stands, and the row stays held.
-        let reload = wallet.read([contact])
-        XCTAssertEqual(reload?.privatelyHeld, [], "the private-pending read is empty")
-        snapshot.record(reload, for: [contact])
-        XCTAssertTrue(snapshot.isAwaitingOutcome(contact))
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact), "a second accept is not offered")
-        XCTAssertEqual(rowMessage(snapshot, contact, error: nil),
-                       ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage)
-
-        // A second accept made anyway is refused before anything is signed.
-        let retried = ContactRequestSubmissionOutcome.of(
-            PlatformWalletError.publicContactRequestUnconfirmed("an earlier request awaits its outcome"))
-        snapshot.recordOutcome(retried, for: contact)
-        snapshot.record(wallet.read([contact]), for: [contact])
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(rowMessage(snapshot, contact, error: nil),
-                       ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage,
-                       "a refusal while held is not an error to retry")
-
-        // A read that fails keeps the row held, as the last read found it.
-        snapshot.record(nil, for: [contact])
-        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
-        XCTAssertEqual(rowMessage(snapshot, contact, error: nil),
-                       ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage)
-
-        // The sync settles the hold (a proved-used nonce frees the pair; a
-        // request found is recorded as sent and the row leaves the list):
-        // the next read says free and the accept comes back.
-        wallet.publicUnconfirmed.remove(contact)
-        snapshot.record(wallet.read([contact]), for: [contact])
-        XCTAssertFalse(snapshot.isAwaitingOutcome(contact))
-        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
-        XCTAssertNil(rowMessage(snapshot, contact, error: nil))
-    }
-
-    /// An unconfirmed submission marks only its own contact, and a read that
-    /// does not cover it leaves the mark.
-    func testShouldKeepAnUnconfirmedSubmissionAReadDidNotCover() {
-        let unconfirmed = Data(repeating: 1, count: 32)
-        let other = Data(repeating: 2, count: 32)
-        var snapshot = PrivateRepliesPendingSnapshot()
-        snapshot.recordOutcome(.mayHaveGoneThrough, for: unconfirmed)
-        snapshot.record(privatelyHeld([]), for: [other])
-        XCTAssertTrue(snapshot.isAwaitingOutcome(unconfirmed))
-        XCTAssertTrue(snapshot.allowsSubmission(to: other))
-    }
-
-    /// The views' read covers both holds for every contact: the private one
-    /// and the public one. A sender the wallet does not manage (code 7) holds
-    /// nothing; any other failed read is nil, never "nothing held".
-    func testShouldReadBothHoldsAndTellAnUnmanagedIdentityFromAFailedRead() {
-        let privately = Data(repeating: 1, count: 32)
-        let publicly = Data(repeating: 2, count: 32)
-        let free = Data(repeating: 3, count: 32)
-        var wallet = FakeContactRequestHolds()
-        wallet.privatelyHeld = [privately]
-        wallet.publicUnconfirmed = [publicly]
-        XCTAssertEqual(
-            wallet.read([privately, publicly, free]),
-            ContactRequestHolds(privatelyHeld: [privately], publicUnconfirmed: [publicly]))
-
-        wallet.failure = PlatformWalletError.identityNotFound("not managed by this wallet")
-        XCTAssertEqual(wallet.read([privately]), ContactRequestHolds())
-
-        wallet.failure = PlatformWalletError.walletOperation("read failed")
-        XCTAssertNil(wallet.read([privately]))
-    }
 }
 
 extension ContactRequestSubmissionOutcome {
     /// How an older send or accept that was called ended.
     static func of(_ error: Error) -> ContactRequestSubmissionOutcome {
         of(error, sentOn: .classical)
-    }
-}
-
-/// A read of both holds that found `contacts` held for a private request and
-/// none awaiting a public request's outcome.
-private func privatelyHeld(_ contacts: Set<Data>) -> ContactRequestHolds {
-    ContactRequestHolds(privatelyHeld: contacts)
-}
-
-/// The message the views show for `contact`, from `snapshot`.
-private func rowMessage(_ snapshot: PrivateRepliesPendingSnapshot, _ contact: Data, error: String?) -> String? {
-    ContactRequestSubmissionOutcome.rowMessage(
-        pending: snapshot.isPending(contact),
-        awaitingOutcome: snapshot.isAwaitingOutcome(contact),
-        restoring: snapshot.isRestoringPrivatePayments,
-        restoreFailure: snapshot.restoreFailure,
-        unavailable: snapshot.isUnavailable,
-        error: error)
-}
-
-/// The wallet's two per-contact holds, read through the views' helper
-/// (`contactRequestHolds`) as the wallet answers them.
-private struct FakeContactRequestHolds {
-    var privatelyHeld: Set<Data> = []
-    var publicUnconfirmed: Set<Data> = []
-    /// Thrown by every read when set.
-    var failure: Error?
-
-    func read(_ contactIds: [Data]) -> ContactRequestHolds? {
-        contactRequestHolds(
-            contactIds: contactIds,
-            privatePairHeld: { contact in
-                if let failure { throw failure }
-                return privatelyHeld.contains(contact)
-            },
-            keyExchangePending: { _ in false },
-            publicUnconfirmed: { contact in
-                if let failure { throw failure }
-                return publicUnconfirmed.contains(contact)
-            }
-        )
     }
 }
