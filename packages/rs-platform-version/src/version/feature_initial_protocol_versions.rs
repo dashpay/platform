@@ -41,8 +41,6 @@ pub const MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion
 /// tradeable is refused without a fee. That covers protocol versions 15 to 18, whose software
 /// decodes the mode: the stored form of the mode is not final until the order transitions ship,
 /// so no contract may store it before then.
-/// The notes of protocol versions 15 and 16 name 17, the version that was planned when they were
-/// written.
 pub const TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 19;
 /// The protocol version emergency switches exist from: the first at which an evonode's vote
 /// flipping one decodes, and at which a paused or switched-off feature is refused.

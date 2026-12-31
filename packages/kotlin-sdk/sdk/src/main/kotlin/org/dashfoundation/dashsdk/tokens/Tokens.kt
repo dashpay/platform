@@ -420,7 +420,7 @@ sealed class TokenConfigChange {
      * MarketplaceTradeMode: the token's configuration for trading through
      * Platform. Changing it places no order. Platform decides whether the token
      * may become tradeable (it must be transferable, and the network at protocol
-     * version 17 or later) and refuses the update otherwise.
+     * version 19 or later) and refuses the update otherwise.
      */
     data class MarketplaceTradeMode(val tradeMode: TokenTradeMode) : TokenConfigChange() {
         override val tag: Int = 1

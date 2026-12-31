@@ -72,7 +72,7 @@ pub enum SystemDataContract {
     DecisionProposals = 11,
     /// The open listings and offers of the token marketplace (protocol version 19). Registered
     /// from protocol version 19 on: registered at genesis by chains born at 19 and inserted by
-    /// the upgrade to 18.
+    /// the upgrade to 19.
     TokenMarket = 12,
     /// One secret shared by two identities, for any application to use (protocol version 16).
     /// Registered from protocol version 16 on: registered at genesis by chains born at 16 and
