@@ -446,6 +446,71 @@ extension PlatformWalletManager {
         auth: PrivateDocumentSenderAuth,
         propertiesJSON: String
     ) async throws -> PrivateDocumentEntryCreated {
+        try await createPrivateDocumentEntry(
+            walletId: walletId, resolver: resolver, account: account, contractId: contractId,
+            documentTypeName: documentTypeName, senderIdentityId: senderIdentityId,
+            recipientIdentityId: recipientIdentityId, recipientKeyId: recipientKeyId, auth: auth,
+            propertiesJSON: propertiesJSON, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``createPrivateDocumentEntry(walletId:resolver:account:contractId:documentTypeName:senderIdentityId:recipientIdentityId:recipientKeyId:auth:propertiesJSON:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// entry's commitment and the sender's key id, as the plain call returns
+    /// it. Refuses, fails and succeeds exactly as the plain call does. An
+    /// error does not by itself mean that nothing was sent: read its payment
+    /// class (`PlatformWalletError.payment`). After
+    /// `.shieldedSpendUnconfirmed` the entry may already be in the store: do
+    /// not create it again.
+    ///
+    /// A create is one state transition, the private document create that
+    /// appends the entry. Its step,
+    /// ``WalletWriteStep/privateDocumentCreate``, holds what the wait for
+    /// that payment established. A create that succeeds always paid and
+    /// waited, so its steps are never empty.
+    ///
+    /// It is paid from the shielded pool, so a waited step is a shielded
+    /// payment's wait. A returned result means the payment was submitted and
+    /// its wait came back. The proof in that wait shows the state the
+    /// payment affects (its notes spent), which alone does not prove that
+    /// this transition executed; a verified receipt of its success, when the
+    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
+    /// which. The wallet keeps the notes reserved until a shielded sync
+    /// settles them.
+    public func createPrivateDocumentEntryWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        contractId: Identifier,
+        documentTypeName: String,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        recipientKeyId: UInt32,
+        auth: PrivateDocumentSenderAuth,
+        propertiesJSON: String
+    ) async throws -> WalletWriteResult<PrivateDocumentEntryCreated> {
+        let (value, evidence) = try await createPrivateDocumentEntry(
+            walletId: walletId, resolver: resolver, account: account, contractId: contractId,
+            documentTypeName: documentTypeName, senderIdentityId: senderIdentityId,
+            recipientIdentityId: recipientIdentityId, recipientKeyId: recipientKeyId, auth: auth,
+            propertiesJSON: propertiesJSON, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func createPrivateDocumentEntry<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        contractId: Identifier,
+        documentTypeName: String,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        recipientKeyId: UInt32,
+        auth: PrivateDocumentSenderAuth,
+        propertiesJSON: String,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: PrivateDocumentEntryCreated, evidence: Evidence) {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
         }
@@ -471,42 +536,46 @@ extension PlatformWalletManager {
         defer { finishNativeOp() }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
-            () -> PrivateDocumentEntryCreated in
+            () -> (value: PrivateDocumentEntryCreated, evidence: Evidence) in
             var created = PrivateDocumentEntryCreatedFFI()
             // Guaranteed resolver keepalive across the FFI call, whose
             // vtable callback fires during it.
-            try withExtendedLifetime(resolver) {
-                try walletId.withFFIBytes { walletPtr in
-                    try contractId.withFFIBytes { contractPtr in
-                        try senderIdentityId.withFFIBytes { senderPtr in
-                            try recipientIdentityId.withFFIBytes { recipientPtr in
-                                try documentTypeName.withCString { namePtr in
-                                    try propertiesJSON.withCString { propertiesPtr in
-                                        try platform_wallet_manager_create_private_document_entry(
-                                            handle,
-                                            walletPtr,
-                                            resolverHandle,
-                                            account,
-                                            contractPtr,
-                                            namePtr,
-                                            senderPtr,
-                                            recipientPtr,
-                                            recipientKeyId,
-                                            auth.rawValue,
-                                            propertiesPtr,
-                                            &created
-                                        ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime(resolver) {
+                    try walletId.withFFIBytes { walletPtr in
+                        try contractId.withFFIBytes { contractPtr in
+                            try senderIdentityId.withFFIBytes { senderPtr in
+                                try recipientIdentityId.withFFIBytes { recipientPtr in
+                                    documentTypeName.withCString { namePtr in
+                                        propertiesJSON.withCString { propertiesPtr in
+                                            platform_wallet_manager_create_private_document_entry_with_wait_result(
+                                                handle,
+                                                walletPtr,
+                                                resolverHandle,
+                                                account,
+                                                contractPtr,
+                                                namePtr,
+                                                senderPtr,
+                                                recipientPtr,
+                                                recipientKeyId,
+                                                auth.rawValue,
+                                                propertiesPtr,
+                                                &created,
+                                                waitResultOut
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            return PrivateDocumentEntryCreated(
-                commitment: withUnsafeBytes(of: created.commitment) { Data($0) },
-                senderKeyId: created.sender_key_id
-            )
+            }, value: {
+                return PrivateDocumentEntryCreated(
+                    commitment: withUnsafeBytes(of: created.commitment) { Data($0) },
+                    senderKeyId: created.sender_key_id
+                )
+            })
         }.value
     }
 }

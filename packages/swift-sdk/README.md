@@ -118,16 +118,27 @@ receipt and, from protocol version 16, the state before the block.
   pool: purchase, transfer, unshield; signed by an identity: shield, purchase
   and mint into the pool, transfer, unshield and burn from it); and the
   writes that hold an asset lock (a shield from an asset lock and its resume,
-  the CoinJoin drain, the wallet drain and the seed pool). The twin returns
-  `WalletWriteResult`
-  (the value and its `evidence`), or the evidence alone when the plain call
-  returns nothing, as for `transferCreditsWithWaitResult`,
+  the CoinJoin drain, the wallet drain and the seed pool); and the DashPay
+  writes paid from the shielded pool (a private contact request and its
+  private accept, the accept that replies in kind, a request through a key
+  exchange, also from a contact code, and its accept, the key exchange, and a
+  private document entry). The twin returns `WalletWriteResult` (the value and
+  its `evidence`), or the evidence alone when the plain call returns nothing,
+  as for `transferCreditsWithWaitResult`,
   `updateIdentityWithWaitResult`, `refundUnpayableExternalFundingWithWaitResult`
   or `shieldedTransferWithWaitResult`. The wallet drain does not throw: its
   twin returns its outcome and an evidence that is `nil` whenever the outcome
-  holds an error. The two deprecated address top-ups have no twin, and the
-  wallet's other writes, such as the DashPay writes paid from the shielded
-  pool, have none yet.
+  holds an error. The two deprecated address top-ups have no twin; they call
+  the evidence form of their export with no slot.
+
+Every wallet write this SDK calls hands out its evidence through a twin. The
+wallet's evidence forms that no Swift method calls, because the SDK does not
+call their plain form either, are `platform_address_wallet_withdraw` (Swift
+withdraws to a Core address through `withdraw_to_address`),
+`platform_wallet_create_or_update_dashpay_profile_with_signer` (Swift writes a
+profile through its `_with_addresses` sibling) and
+`platform_wallet_manager_shielded_identity_create_from_pool` (Swift creates
+through its `_typed` sibling).
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. A
@@ -189,13 +200,32 @@ read shows the identity with the submitted keys, not which transition created
 it; the second is under the same open question
 ([#8218](https://github.com/dashpay/platform/issues/8218)).
 
+A DashPay write paid from the shielded pool has one step:
+`dashpayPrivateContactRequest` for a private request or a private reply,
+`dashpayKeyExchangeContactRequest` for a request through a key exchange or its
+reply (with the key exchange, where the request starts one), `keyExchange` and
+`privateDocumentCreate`, the last two never missing from a write that
+succeeded. Its wait is a shielded payment's wait: a returned result means the
+payment was submitted and its wait came back. The proof in that wait shows the
+notes spent, which alone does not prove that this transition executed; a
+verified receipt of its success, when the node sent one, does
+(`executionProved`), and the wallet keeps the notes reserved until a shielded
+sync settles them. A private send or reply that nothing was paid for because a
+public request answered it carries `dashpayContactRequest` with
+`.absent(.earlierResultAdopted)` where a proved read of this call returned
+that very request, kind included, and no steps where the wallet only tracked
+it. The accept that replies in kind names its reply's kind by its step:
+`dashpayPrivateContactRequest` for a private reply, `dashpayContactRequest`
+for a public one. None of these writes reports `.provedByLaterRead`.
+
 A call that returns a value and no result of a write has evidence with no
 steps: an erase that submitted nothing, an app transition whose outcome is not
 confirmed, a refund of an unpayable funding called again only to store the
 record of the refund an earlier call sent, a seed pool run that found the pool
-at its target, a DashPay contact request the wallet tracked as sent already (a
-send that read one request and is handed a newer one tracked meanwhile
-included), an accept whose reply the wallet tracked already, or a contact info
+at its target, a DashPay contact request, public, private or through a key
+exchange, the wallet tracked as sent already (a send that read one request and
+is handed a newer one tracked meanwhile included), an accept whose reply the
+wallet tracked already, or a contact info
 edit stored and not published (deferred until two contacts, or a watch-only
 identity, where nothing was sent). No steps means this call holds no
 result of a wait. It does not mean that nothing was sent, nor that any call
@@ -245,7 +275,9 @@ DashPay contact request, accept or contact info comes back as `.maybeSent`
 and not retryable, one inside a profile write as a wallet error classed
 `.maybeSent` (sync the profiles before retrying), and one inside an invitation
 claim as `.maybeSent` with guidance to read the invitation's claim status
-before claiming again; never as one that sent nothing.
+before claiming again. One inside a DashPay write paid from the shielded pool
+comes back as `.shieldedSpendUnconfirmed`, not retryable; never as one that
+sent nothing.
 
 ## Schema changes
 

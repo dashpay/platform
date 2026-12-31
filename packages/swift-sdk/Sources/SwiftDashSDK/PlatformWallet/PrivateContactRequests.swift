@@ -314,6 +314,79 @@ extension PlatformWalletManager {
         autoAcceptProof: Data? = nil,
         signer: KeychainSigner
     ) async throws -> ContactRequestOutcome {
+        try await sendPrivateContactRequest(
+            walletId: walletId, resolver: resolver, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, shieldedAddress: shieldedAddress, accountLabel: accountLabel,
+            autoAcceptProof: autoAcceptProof, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:intent:shieldedAddress:accountLabel:autoAcceptProof:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// outcome, the missing shielded address's reason included, as the plain
+    /// call returns it. Refuses, fails and succeeds exactly as the plain
+    /// call does. An error does not by itself mean that nothing was sent:
+    /// read its payment class (`PlatformWalletError.payment`). After
+    /// `.shieldedSpendUnconfirmed` the payment may already be on chain: do
+    /// not send it again.
+    ///
+    /// The request is one state transition, the private document create that
+    /// appends it. Its step,
+    /// ``WalletWriteStep/dashpayPrivateContactRequest``, holds what the wait
+    /// for that payment established when the outcome is `.sent`. Where
+    /// nothing was paid because the request was sent before, the evidence is
+    /// one of two. Where a proved read of this call returned the very
+    /// request the call hands out, a public one (the same sender, recipient,
+    /// account reference and kind), its step is
+    /// ``WalletWriteStep/dashpayContactRequest`` with
+    /// ``WalletWriteAbsentWait/earlierResultAdopted``. Where the wallet only
+    /// tracked the request, the evidence has no steps, which says that this
+    /// call holds no result of a wait, and no more: never that nothing was
+    /// sent, and not that any call waited for it.
+    ///
+    /// It is paid from the shielded pool, so a waited step is a shielded
+    /// payment's wait. A returned result means the payment was submitted and
+    /// its wait came back. The proof in that wait shows the state the
+    /// payment affects (its notes spent), which alone does not prove that
+    /// this transition executed; a verified receipt of its success, when the
+    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
+    /// which. The wallet keeps the notes reserved until a shielded sync
+    /// settles them.
+    public func sendPrivateContactRequestWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        accountLabel: String? = nil,
+        autoAcceptProof: Data? = nil,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<ContactRequestOutcome> {
+        let (value, evidence) = try await sendPrivateContactRequest(
+            walletId: walletId, resolver: resolver, account: account,
+            senderIdentityId: senderIdentityId, recipientIdentityId: recipientIdentityId,
+            intent: intent, shieldedAddress: shieldedAddress, accountLabel: accountLabel,
+            autoAcceptProof: autoAcceptProof, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func sendPrivateContactRequest<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        intent: ContactRequestIntent,
+        shieldedAddress: ShieldedAddressChoice,
+        accountLabel: String?,
+        autoAcceptProof: Data?,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: ContactRequestOutcome, evidence: Evidence) {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -324,7 +397,7 @@ extension PlatformWalletManager {
         defer { finishNativeOp() }
         let signerHandle = signer.handle
         return try await Task.detached(priority: .userInitiated) {
-            () -> ContactRequestOutcome in
+            () -> (value: ContactRequestOutcome, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var outcome = UInt8.max
             var missingAddress = MissingShieldedAddressFFI()
@@ -332,40 +405,44 @@ extension PlatformWalletManager {
             // Guaranteed keepalive of the resolver and the signer across the
             // FFI call, whose vtable callbacks fire during it: same rationale
             // as `shieldedTransfer`.
-            try withExtendedLifetime((resolver, signer)) {
-                try walletId.withFFIBytes { widPtr in
-                    try senderIdentityId.withFFIBytes { senderPtr in
-                        try recipientIdentityId.withFFIBytes { recipientPtr in
-                            try withOptionalCString(accountLabel) { labelPtr in
-                                try withOptionalBytes(autoAcceptProof) { proofPtr, proofLen in
-                                    try platform_wallet_manager_send_private_contact_request(
-                                        handle,
-                                        widPtr,
-                                        resolverHandle,
-                                        account,
-                                        senderPtr,
-                                        recipientPtr,
-                                        intent.ffi,
-                                        shieldedAddress.leavesOut,
-                                        labelPtr,
-                                        proofPtr,
-                                        proofLen,
-                                        signerHandle,
-                                        &outHandle,
-                                        &outcome,
-                                        &missingAddress
-                                    ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, signer)) {
+                    try walletId.withFFIBytes { widPtr in
+                        try senderIdentityId.withFFIBytes { senderPtr in
+                            try recipientIdentityId.withFFIBytes { recipientPtr in
+                                withOptionalCString(accountLabel) { labelPtr in
+                                    withOptionalBytes(autoAcceptProof) { proofPtr, proofLen in
+                                        platform_wallet_manager_send_private_contact_request_with_wait_result(
+                                            handle,
+                                            widPtr,
+                                            resolverHandle,
+                                            account,
+                                            senderPtr,
+                                            recipientPtr,
+                                            intent.ffi,
+                                            shieldedAddress.leavesOut,
+                                            labelPtr,
+                                            proofPtr,
+                                            proofLen,
+                                            signerHandle,
+                                            &outHandle,
+                                            &outcome,
+                                            &missingAddress,
+                                            waitResultOut
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            // The request may be paid for by now
-            return try PlatformWalletError.readingPaidOutput {
-                try ContactRequestOutcome(
-                    ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
-            }
+            }, value: {
+                // The request may be paid for by now
+                return try PlatformWalletError.readingPaidOutput {
+                    try ContactRequestOutcome(
+                        ffi: outcome, request: ContactRequest(handle: outHandle), missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
@@ -384,6 +461,64 @@ extension PlatformWalletManager {
         shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
+        try await acceptPrivateContactRequest(
+            walletId: walletId, resolver: resolver, account: account, request: request,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``acceptPrivateContactRequest(walletId:resolver:account:request:shieldedAddress:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// contact and the missing shielded address's reason, as the plain call
+    /// returns it. Refuses, fails and succeeds exactly as the plain call
+    /// does. An error does not by itself mean that nothing was sent: read
+    /// its payment class (`PlatformWalletError.payment`). After
+    /// `.shieldedSpendUnconfirmed` the payment may already be on chain: do
+    /// not send it again.
+    ///
+    /// An accept sends one state transition at most, its private reply. Its
+    /// step, ``WalletWriteStep/dashpayPrivateContactRequest``, holds what
+    /// the wait for the reply's payment established. Where nothing was paid
+    /// because a reply was sent before, the evidence is as for an already
+    /// sent request of
+    /// ``sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:intent:shieldedAddress:accountLabel:autoAcceptProof:signer:)``:
+    /// ``WalletWriteStep/dashpayContactRequest`` with
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` for a public reply a
+    /// proved read of this call returned, and no steps for one the wallet
+    /// only tracked. No steps never mean that no reply was sent.
+    ///
+    /// It is paid from the shielded pool, so a waited step is a shielded
+    /// payment's wait. A returned result means the payment was submitted and
+    /// its wait came back. The proof in that wait shows the state the
+    /// payment affects (its notes spent), which alone does not prove that
+    /// this transition executed; a verified receipt of its success, when the
+    /// node sent one, does: the step's ``WaitEvidence/executionProved`` says
+    /// which. The wallet keeps the notes reserved until a shielded sync
+    /// settles them.
+    public func acceptPrivateContactRequestWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<AcceptedContactRequest> {
+        let (value, evidence) = try await acceptPrivateContactRequest(
+            walletId: walletId, resolver: resolver, account: account, request: request,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func acceptPrivateContactRequest<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: AcceptedContactRequest, evidence: Evidence) {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -395,29 +530,33 @@ extension PlatformWalletManager {
         let requestHandle = request.handle
         let signerHandle = signer.handle
         return try await Task.detached(priority: .userInitiated) {
-            () -> AcceptedContactRequest in
+            () -> (value: AcceptedContactRequest, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var missingAddress = MissingShieldedAddressFFI()
             let resolverHandle = resolver.handle
-            try withExtendedLifetime((resolver, signer, request)) {
-                try walletId.withFFIBytes { widPtr in
-                    try platform_wallet_manager_accept_private_contact_request(
-                        handle,
-                        widPtr,
-                        resolverHandle,
-                        account,
-                        requestHandle,
-                        shieldedAddress.leavesOut,
-                        signerHandle,
-                        &outHandle,
-                        &missingAddress
-                    ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, signer, request)) {
+                    try walletId.withFFIBytes { widPtr in
+                        platform_wallet_manager_accept_private_contact_request_with_wait_result(
+                            handle,
+                            widPtr,
+                            resolverHandle,
+                            account,
+                            requestHandle,
+                            shieldedAddress.leavesOut,
+                            signerHandle,
+                            &outHandle,
+                            &missingAddress,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            // The reply may be paid for by now
-            return try PlatformWalletError.readingPaidOutput {
-                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
-            }
+            }, value: {
+                // The reply may be paid for by now
+                return try PlatformWalletError.readingPaidOutput {
+                    try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
@@ -447,6 +586,66 @@ extension PlatformWalletManager {
         shieldedAddress: ShieldedAddressChoice = .give,
         signer: KeychainSigner
     ) async throws -> AcceptedContactRequest {
+        try await acceptContactRequestReplyingInKind(
+            walletId: walletId, resolver: resolver, account: account, request: request,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``acceptContactRequestReplyingInKind(walletId:resolver:account:request:shieldedAddress:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// contact and the missing shielded address's reason, as the plain call
+    /// returns it. Refuses, fails and succeeds exactly as the plain call
+    /// does. An error does not by itself mean that nothing was sent: read
+    /// its payment class (`PlatformWalletError.payment`). After
+    /// `.shieldedSpendUnconfirmed` or `.transactionBroadcastUnconfirmed` the
+    /// reply may already be on chain: do not accept again.
+    ///
+    /// An accept sends one state transition at most, its reply, and the step
+    /// says which reply it was.
+    /// ``WalletWriteStep/dashpayPrivateContactRequest``: a private reply,
+    /// paid from the shielded pool, with what the wait for its payment
+    /// established. ``WalletWriteStep/dashpayContactRequest``: a public
+    /// reply, a `contactRequest` document, with what its wait established,
+    /// as
+    /// ``ManagedPlatformWallet/acceptContactRequestWithWaitResult(_:shieldedAddress:signer:)``
+    /// gives it. A reply that a proved read of this call returned from
+    /// Platform carries ``WalletWriteAbsentWait/earlierResultAdopted``
+    /// instead of a wait. An accept that sent no reply, because the wallet
+    /// tracked one before the call, has evidence with no steps: this call
+    /// holds no result of a wait, which does not say that no reply was sent.
+    ///
+    /// A private reply's step is a shielded payment's wait. A returned
+    /// result means the payment was submitted and its wait came back. The
+    /// proof in that wait shows the notes spent, which alone does not prove
+    /// that this transition executed; a verified receipt of its success,
+    /// when the node sent one, does: the step's
+    /// ``WaitEvidence/executionProved`` says which. The wallet keeps the
+    /// notes reserved until a shielded sync settles them.
+    public func acceptContactRequestReplyingInKindWithWaitResult(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice = .give,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<AcceptedContactRequest> {
+        let (value, evidence) = try await acceptContactRequestReplyingInKind(
+            walletId: walletId, resolver: resolver, account: account, request: request,
+            shieldedAddress: shieldedAddress, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func acceptContactRequestReplyingInKind<Evidence>(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32,
+        request: ContactRequest,
+        shieldedAddress: ShieldedAddressChoice,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: AcceptedContactRequest, evidence: Evidence) {
         let handle = try privateContactRequestManagerHandle(
             walletId: walletId,
             resolver: resolver
@@ -458,31 +657,35 @@ extension PlatformWalletManager {
         let requestHandle = request.handle
         let signerHandle = signer.handle
         return try await Task.detached(priority: .userInitiated) {
-            () -> AcceptedContactRequest in
+            () -> (value: AcceptedContactRequest, evidence: Evidence) in
             var outHandle: Handle = NULL_HANDLE
             var missingAddress = MissingShieldedAddressFFI()
             let resolverHandle = resolver.handle
             // Keep the resolver, the signer and the request alive across the
             // FFI call, whose vtable callbacks fire during it.
-            try withExtendedLifetime((resolver, signer, request)) {
-                try walletId.withFFIBytes { widPtr in
-                    try platform_wallet_manager_accept_contact_request_replying_in_kind(
-                        handle,
-                        widPtr,
-                        resolverHandle,
-                        account,
-                        requestHandle,
-                        shieldedAddress.leavesOut,
-                        signerHandle,
-                        &outHandle,
-                        &missingAddress
-                    ).check()
+            return try waitEvidence.walletCall({ waitResultOut -> PlatformWalletFFIResult in
+                try withExtendedLifetime((resolver, signer, request)) {
+                    try walletId.withFFIBytes { widPtr in
+                        platform_wallet_manager_accept_contact_request_replying_in_kind_with_wait_result(
+                            handle,
+                            widPtr,
+                            resolverHandle,
+                            account,
+                            requestHandle,
+                            shieldedAddress.leavesOut,
+                            signerHandle,
+                            &outHandle,
+                            &missingAddress,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            // The reply may be paid for by now
-            return try PlatformWalletError.readingPaidOutput {
-                try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
-            }
+            }, value: {
+                // The reply may be paid for by now
+                return try PlatformWalletError.readingPaidOutput {
+                    try AcceptedContactRequest(handle: outHandle, missingAddress: missingAddress)
+                }
+            })
         }.value
     }
 
