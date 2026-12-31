@@ -195,11 +195,13 @@ the minimum. Measured in Drive's tests at protocol version 16:
 |---|---|---|
 | Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
 | Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
-| Credit withdrawal from an identity, signed with an `ECDSA_SECP256K1` key and naming its output script | 340,000,000 | 212,338,030 |
+| Credit withdrawal from an identity, signed with an `ECDSA_SECP256K1` key and naming its output script | 340,000,000 | 212,419,450 |
 
-A withdrawal that takes its address from a transfer key of the identity
-instead pays 212,237,830 when one key is read and 218,307,050 when 256 small
-ones are, the most a withdrawal may read (`max_transfer_keys_read_for_withdrawal`).
+These figures are for the longest key ids. With short ones that withdrawal pays
+about 80,000 less, and one that takes its address from a transfer key of the
+identity instead pays 212,237,830 when one key is read and 218,307,050 when 256
+small ones are, the most a withdrawal may read
+(`max_transfer_keys_read_for_withdrawal`).
 
 Between the minimum and the charge there is one more check: the payer must also
 cover the fee Drive estimates before it executes the transition. The estimate

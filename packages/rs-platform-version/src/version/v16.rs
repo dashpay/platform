@@ -1592,7 +1592,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     everything. The minimum of a withdrawal from Platform addresses does not change.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58)
+    fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58); an identity credit withdrawal must cover 340,000,000 credits beside its amount (note 63)
     // changed in `drive` below: update_document_for_contract_operations 3 lets a changed document's
     // indexes over windows that expire see each other's operations (note 58)
     consensus: ConsensusVersions {

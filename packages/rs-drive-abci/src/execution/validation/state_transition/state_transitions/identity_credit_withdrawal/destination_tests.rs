@@ -457,6 +457,15 @@ enum Destination {
     Script,
 }
 
+/// The key types that can sign a withdrawal as a TRANSFER key. The classical ones but
+/// ECDSA_SECP256K1 are keys an identity holds from before protocol version 16. An ECDSA_P384 key
+/// can only authenticate.
+fn transfer_signing_types() -> impl Iterator<Item = KeyType> {
+    KeyType::all_key_types()
+        .into_iter()
+        .filter(|kind| kind.signs_state_transitions() && *kind != KeyType::ECDSA_P384)
+}
+
 /// Withdraws the smallest amount from an identity that holds it and `minimum`, in the legacy form
 /// and in the split form, and fails unless both are executed. Returns what the legacy form, the
 /// dearer one, needs beside its amount (the fee estimated before execution) and what it is charged.
@@ -474,6 +483,9 @@ async fn withdraw_all_but(
         Destination::PayoutKeyAmongTheMost => limit() - 2,
         Destination::PayoutKey | Destination::Script => 0,
     };
+    let largest_type = transfer_signing_types()
+        .max_by_key(KeyType::default_size)
+        .unwrap();
     let transfer_key = |id, key_type, data: Vec<u8>, enabled: bool| -> IdentityPublicKey {
         IdentityPublicKeyV0 {
             id,
@@ -510,10 +522,11 @@ async fn withdraw_all_but(
         |keys| {
             keys.insert(signing_key.id(), signing_key.clone());
             for index in 1..=others {
-                let key_type = KeyType::ML_DSA_65_ECDSA_P384;
-                let data = key_type.random_public_key_data(&mut rng, version).unwrap();
+                let data = largest_type
+                    .random_public_key_data(&mut rng, version)
+                    .unwrap();
                 let id = payout_id - index;
-                keys.insert(id, transfer_key(id, key_type, data, false));
+                keys.insert(id, transfer_key(id, largest_type, data, false));
             }
         },
         version,
@@ -623,9 +636,7 @@ async fn withdraw_all_but(
 
 /// Wallets offer to withdraw everything but this reserve, so it has to cover what the dearest
 /// withdrawal an identity can make needs, which is more than the fee it is charged: signed by any
-/// key type that can sign as a TRANSFER key, with any destination, in either form. The classical
-/// types but ECDSA_SECP256K1 are keys an identity holds from before protocol version 16. An
-/// ECDSA_P384 key can only authenticate.
+/// key type that can sign as a TRANSFER key, with any destination, in either form.
 #[tokio::test]
 async fn should_withdraw_all_but_the_minimum_fee() {
     let version = PlatformVersion::latest();
@@ -633,11 +644,8 @@ async fn should_withdraw_all_but_the_minimum_fee() {
         .fee_version
         .state_transition_min_fees
         .credit_withdrawal;
-    let signing_types = KeyType::all_key_types()
-        .into_iter()
-        .filter(|kind| kind.signs_state_transitions() && *kind != KeyType::ECDSA_P384);
     let mut dearest = (0, 0);
-    for signing_type in signing_types {
+    for signing_type in transfer_signing_types() {
         for destination in [
             Destination::PayoutKey,
             Destination::PayoutKeyAmongTheMost,
@@ -660,7 +668,8 @@ async fn should_withdraw_all_but_the_minimum_fee() {
         }
     }
     assert_eq!(dearest, (330_036_260, 291_377_380));
-    // The book states these charges too: an identity whose TRANSFER keys are all address keys.
+    // The book states these charges too (also in `book/src/fees/moving-credits-cost.md`): an
+    // identity with short key ids whose TRANSFER keys are all address keys.
     let balance = minimum + min_withdrawal_amount_with_core_fee(1, version);
     for (keys, charged) in [
         (Keys::Enabled(1), 212_237_830),
