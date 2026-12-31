@@ -16,6 +16,7 @@ import {
   dpnsGiveUpClearsMainName,
   dpnsNameGiveUpChoices,
   giveUpDpnsName,
+  giveUpDpnsNameWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { DpnsNameGiveUpChoices, DpnsNameGiveUpMethod } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -63,6 +64,24 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
   const mainName = useMainName(ownerIdentityId);
   const methods = allowedMethods(choices);
   const clearsMain = sdkAnswer !== undefined && sdkAnswer.mainName === mainName && sdkAnswer.clears;
+
+  /** Refuses, before anything is signed, a method the choices read do not allow. */
+  const refuseUnacceptedMethod = () => {
+    if (!methods.includes(method)) {
+      throw new Error(
+        methods.length === 0
+          ? 'the network accepts no way to give up this name'
+          : `the network does not accept ${method} for this name`,
+      );
+    }
+  };
+
+  const markGivenUp = () => {
+    setGivenUp(true);
+    if (clearsMain) {
+      setMainName(ownerIdentityId, undefined);
+    }
+  };
 
   return (
     <>
@@ -133,21 +152,10 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
         call="giveUpDpnsName"
         note="Uses managerId and walletId; signs with the owner's key. Cannot be undone. Once the choices are read, a method they do not allow is refused here. A rejection with delivery maybeSent may still take effect: do not send it again; a marketplace sync later finds names that left."
         run={() => {
-          if (!methods.includes(method)) {
-            throw new Error(
-              methods.length === 0
-                ? 'the network accepts no way to give up this name'
-                : `the network does not accept ${method} for this name`,
-            );
-          }
+          refuseUnacceptedMethod();
           return giveUpDpnsName(managerId, walletId, { ownerIdentityId, name, expectedDocumentId, method });
         }}
-        onSuccess={() => {
-          setGivenUp(true);
-          if (clearsMain) {
-            setMainName(ownerIdentityId, undefined);
-          }
-        }}
+        onSuccess={markGivenUp}
       >
         <TextField
           testID="giveUpDpnsName-expectedDocumentId-input"
@@ -181,6 +189,16 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           </IdText>
         ) : null}
       </Action>
+
+      <Action
+        call="giveUpDpnsNameWithWaitResult"
+        note="The same give-up with the fields above, returning what was given up with the evidence of its wait (one step, dpns_name_delete or dpns_name_tombstone by method). It is a give-up of its own and cannot be undone: press one of the two."
+        run={() => {
+          refuseUnacceptedMethod();
+          return giveUpDpnsNameWithWaitResult(managerId, walletId, { ownerIdentityId, name, expectedDocumentId, method });
+        }}
+        onSuccess={markGivenUp}
+      />
     </>
   );
 }

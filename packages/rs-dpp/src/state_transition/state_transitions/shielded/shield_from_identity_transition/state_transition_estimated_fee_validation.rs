@@ -4,7 +4,8 @@ use crate::shielded::compute_shielded_identity_balance_write_fee;
 use crate::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use crate::state_transition::{
-    StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
+    validate_identity_balance_covers, StateTransitionEstimatedFeeValidation,
+    StateTransitionIdentityEstimatedFeeValidation,
 };
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
@@ -27,7 +28,7 @@ impl StateTransitionEstimatedFeeValidation for ShieldFromIdentityTransition {
 }
 
 impl StateTransitionIdentityEstimatedFeeValidation for ShieldFromIdentityTransition {
-    fn validate_estimated_fee(
+    fn validate_estimated_fee_v0(
         &self,
         identity_known_balance: Credits,
         platform_version: &PlatformVersion,
@@ -47,5 +48,20 @@ impl StateTransitionIdentityEstimatedFeeValidation for ShieldFromIdentityTransit
         }
 
         Ok(SimpleConsensusValidationResult::new())
+    }
+
+    fn validate_estimated_fee_v1(
+        &self,
+        identity_known_balance: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let required_fee =
+            self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
+
+        Ok(validate_identity_balance_covers(
+            self.identity_id(),
+            identity_known_balance,
+            self.amount().saturating_add(required_fee),
+        ))
     }
 }

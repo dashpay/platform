@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.ShieldP2pqkhNative
 import org.json.JSONObject
@@ -101,17 +103,42 @@ suspend fun PlatformWalletManager.shieldedShieldWithP2pqkh(
     paymentAccount: Int = 0,
     maxFeeCredits: Long? = null,
 ): Unit = teardownGate.opReturningCompletedResult {
-    mapNativeErrors {
-        ShieldP2pqkhNative.shield(
-            managerHandle,
-            walletId,
-            shieldedAccount,
-            paymentAccount,
-            amount,
-            maxFeeCredits != null,
-            maxFeeCredits ?: 0L,
-            signerHandle,
-            mnemonicResolverHandle,
-        )
-    }
+    sendShieldWithP2pqkh(
+        managerHandle, { signerHandle }, { mnemonicResolverHandle }, walletId, amount, shieldedAccount, paymentAccount,
+        if (maxFeeCredits == null) ShieldFeeLimit.None else ShieldFeeLimit.Credits(maxFeeCredits, wantWaitResult = false),
+        ShieldedWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedShieldWithP2pqkh] within the fee limit [maxFeeCredits], with the evidence of its
+ * wait: the same call, refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.Shield][org.dashfoundation.dashsdk.batch.WriteStep.Shield], holds what the wait
+ * established. The limit is required here: the evidence form of the shield without one waits on
+ * the bridging rule, as the reference Swift app always passes a limit. The evidence form of
+ * Swift's
+ * `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:maxFeeCredits:addressSigner:storage:)`.
+ *
+ * A returned result means the shield succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before shielding
+ * again. The unconfirmed outcome
+ * ([ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed])
+ * must not be sent again, and a panic in the native call comes back as it. An evidence with no
+ * steps means this call holds no result of a wait; it never means that nothing was sent.
+ */
+suspend fun PlatformWalletManager.shieldedShieldWithP2pqkhWithWaitResult(
+    walletId: ByteArray,
+    amount: Long,
+    maxFeeCredits: Long,
+    shieldedAccount: Int = 0,
+    paymentAccount: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldWithP2pqkh(
+            managerHandle, { signerHandle }, { mnemonicResolverHandle }, walletId, amount, shieldedAccount,
+            paymentAccount, ShieldFeeLimit.Credits(maxFeeCredits, wantWaitResult = true), ShieldedWritesNative.Jni,
+        ),
+    )
 }

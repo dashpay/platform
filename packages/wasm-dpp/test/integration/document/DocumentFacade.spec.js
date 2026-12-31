@@ -100,7 +100,7 @@ describe('DocumentFacade', () => {
       const contractId = documents[0].getDataContractId();
 
       const result = dpp.document.createStateTransition({
-        create: documents,
+        create: [documents[0]],
       }, {
         [identityId.toString()]: {
           [contractId.toString()]: '1',

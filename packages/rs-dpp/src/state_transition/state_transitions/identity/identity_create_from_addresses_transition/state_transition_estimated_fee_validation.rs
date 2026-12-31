@@ -50,12 +50,13 @@ impl IdentityCreateFromAddressesTransition {
     /// identity create registering `public_keys`, spending `input_count` addresses and, when
     /// `has_output`, crediting an output address, submitted with `user_fee_increase`, at
     /// `platform_version`: the larger of the version's processing floor for such a transition
-    /// ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee`], which no fee
-    /// increase raises) and its storage and processing fee by the model of the identity create
-    /// fee estimate (the bytes the create stores, priced by the version's storage schedule, the
-    /// processing raised by `user_fee_increase` percent as Drive raises it, with a margin; an
-    /// output is taken as one to an address that holds nothing yet, each input as costing its
-    /// floor cost to process and as storing no public key).
+    /// ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee_with_user_fee_increase`],
+    /// which the fee increase raises from protocol version 16) and its storage and processing
+    /// fee by the model of the identity create fee estimate (the bytes the create stores,
+    /// priced by the version's storage schedule, the processing raised by `user_fee_increase`
+    /// percent as Drive raises it, with a margin; an output is taken as one to an address that
+    /// holds nothing yet, each input as costing its floor cost to process and as storing no
+    /// public key).
     ///
     /// With the fee strategy `[DeductFromInput(0)]` the fee comes out of the first input's
     /// remaining balance, so a client picks a first input that keeps at least this much.
@@ -91,9 +92,10 @@ impl IdentityCreateFromAddressesTransition {
                     .map(|index| (placeholder(index), (0, 0)))
                     .collect(),
                 output: has_output.then(|| (placeholder(input_count), 0)),
+                user_fee_increase,
                 ..Default::default()
             })
-            .calculate_min_required_fee(platform_version)?;
+            .calculate_min_required_fee_with_user_fee_increase(platform_version)?;
         let input_processing = platform_version
             .fee_version
             .state_transition_min_fees
@@ -183,6 +185,25 @@ mod tests {
         .into()
     }
 
+    /// Drive asks the inputs for the minimum raised by the increase from protocol version 16, so
+    /// a client that keeps this estimate on its first input keeps at least that.
+    #[test]
+    fn should_cover_the_minimum_raised_by_the_fee_increase_from_protocol_version_16() {
+        let keys = [key(0, KeyType::ECDSA_HASH160)];
+        let estimate = |increase, version| {
+            IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                &keys, 1, false, increase, version,
+            )
+            .unwrap()
+        };
+        for increase in [0, 100, 10_000] {
+            assert!(
+                estimate(increase, PlatformVersion::latest())
+                    >= 9_000_000 + 9_000_000 * u64::from(increase) / 100
+            );
+        }
+    }
+
     /// The estimate archives exactly the bytes [`IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys`]
     /// reports, so a client reserving the archive fee of the bytes above them counts none twice.
     #[test]
@@ -203,7 +224,8 @@ mod tests {
         for keys in &key_sets {
             for input_count in 1..=3 {
                 for has_output in [false, true] {
-                    for user_fee_increase in [0, 2_000] {
+                    // Not so high that the raised minimum passes the metered fee
+                    for user_fee_increase in [0, 100] {
                         let fee_at = |version: &PlatformVersion| {
                             IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
                                 keys,

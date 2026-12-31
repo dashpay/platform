@@ -707,6 +707,40 @@ test('should raise no not-confirmed warning for a withdrawal that ends after ano
   expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(false);
 });
 
+test('should keep the not-confirmed warning of a later withdrawal when an earlier one succeeds', async () => {
+  let resolveFirst: (balance: string) => void = () => undefined;
+  nativeModule.masternodeWithdraw.mockReturnValueOnce(
+    new Promise(resolve => {
+      resolveFirst = resolve;
+    }),
+  );
+  await open('masternodeDetail');
+  await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
+  await type('masternodeWithdraw-amount-input', '100');
+  await press('masternodeWithdraw-button');
+
+  nativeModule.masternodeWithdraw.mockRejectedValueOnce(
+    Object.assign(new Error('timed out'), {
+      code: NATIVE_ERROR_CODE,
+      userInfo: {
+        domain: 'wallet',
+        code: 7,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'maybeSent',
+        retryable: false,
+        message: 'timed out',
+      },
+    }),
+  );
+  await press('masternodeWithdraw-button');
+  expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(true);
+
+  await settle(() => resolveFirst('900'));
+
+  expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(true);
+});
+
 test('should drop a keys lookup that ends after the masternode, wallet or manager changed', async () => {
   let resolveKeys: (value: unknown) => void = () => undefined;
   nativeModule.masternodeWithdrawalKeys.mockReturnValueOnce(

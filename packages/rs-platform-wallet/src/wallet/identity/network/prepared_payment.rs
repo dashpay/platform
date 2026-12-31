@@ -288,6 +288,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let outcome = match &broadcast {
             Err(
                 PlatformWalletError::TransactionBroadcast(_)
+                | PlatformWalletError::TransactionSuperseded { .. }
                 | PlatformWalletError::StaleReservation,
             ) => AddressOutcome::NotSent { used_before },
             _ => AddressOutcome::Sent,

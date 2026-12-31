@@ -16,6 +16,12 @@ The contracts are on the types they bind. These rules span more than one type:
   `PlatformWalletError::payment_delivery` and `is_retryable`; never derive
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
+- **Core transactions are sent in one place.** Only `wallet/core/send.rs` calls
+  the broadcaster; everything else goes through `CoreWallet::send`. The network
+  never says that it refused a transaction, so the send asks what the wallet saw
+  itself: a transaction that lost an input to an InstantSend-locked one ends as
+  `TransactionSuperseded`, not as `MaybeSent`. A winner that is only in a block
+  is no proof, because the block can be replaced, and nothing a node answers is.
 - **No new lock beside an unfinished one.** A registration is refused while any
   registration lock of the wallet is unfinished, a top-up while an unfinished
   lock pays the same identity (`UnfinishedAssetLocks`): the earlier one may
@@ -126,9 +132,12 @@ The contracts are on the types they bind. These rules span more than one type:
   domain. The identity credit writes (registration, top-up, credit transfer,
   withdrawal), the identity and key limits updates, the document, token and
   data contract writes, the DPNS, proposal, moderation, fee share and
-  masternode writes, the app transition and the Platform address writes
-  (transfer, withdrawal, funding from an asset lock) return it; the DashPay
-  and shielded writes follow. A batch hands out the evidence of its
+  masternode writes, the app transition, the Platform address writes
+  (transfer, withdrawal, funding from an asset lock) and the shielded writes
+  that spend the credit pool's notes or shield into it (shield, transfer and
+  tip, unshield, withdrawal, identity top-up and identity create) return it;
+  the DashPay writes and the other shielded writes (the token pool, the shield
+  from an asset lock, private documents) follow. A batch hands out the evidence of its
   one wait in its own form (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the

@@ -1107,56 +1107,53 @@ impl VersionMovesDuringAnchorFetch {
         let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         let (sdk, store) = (&self.sdk, &self.store);
         match kind {
-            ShieldedSpendKind::Transfer => {
-                transfer_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &keys.default_address,
-                    NOTE,
-                    [0; 36],
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
-            ShieldedSpendKind::Unshield => {
-                unshield_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &PlatformAddress::P2pkh([9; 20]),
-                    NOTE,
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
-            ShieldedSpendKind::Withdrawal { core_fee_per_byte } => {
-                withdraw_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &dashcore::Address::dummy(Network::Testnet, 1),
-                    NOTE,
-                    core_fee_per_byte,
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
+            ShieldedSpendKind::Transfer => transfer_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &keys.default_address,
+                NOTE,
+                [0; 36],
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
+            ShieldedSpendKind::Unshield => unshield_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &PlatformAddress::P2pkh([9; 20]),
+                NOTE,
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
+            ShieldedSpendKind::Withdrawal { core_fee_per_byte } => withdraw_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &dashcore::Address::dummy(Network::Testnet, 1),
+                NOTE,
+                core_fee_per_byte,
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
             ShieldedSpendKind::IdentityTopUp => identity_top_up_from_pool_with_plan(
                 sdk,
                 store,
@@ -1768,6 +1765,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             plan,
         )
         .await
+        .map(drop)
     }
     let withdrawal = ShieldedSpendKind::Withdrawal {
         core_fee_per_byte: 1,

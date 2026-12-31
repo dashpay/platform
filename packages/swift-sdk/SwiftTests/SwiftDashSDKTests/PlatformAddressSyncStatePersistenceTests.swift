@@ -33,7 +33,7 @@ final class PlatformAddressSyncStatePersistenceTests: XCTestCase {
 
         for (walletId, position): (Data, UInt64) in [(resynced, 900), (resynced, 0), (other, 950)] {
             handler.beginChangeset(walletId: walletId)
-            handler.persistSyncState(
+            try handler.persistSyncState(
                 walletId: walletId,
                 syncHeight: position,
                 syncTimestamp: position,

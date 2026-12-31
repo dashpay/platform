@@ -3,40 +3,10 @@
  * by `tests/forwarding.test.ts`. Optional arguments left out reach native as
  * `null`, the value codegen gives an absent nullable argument.
  */
-import { C, I, M, W, forward } from '../helpers/forwarding';
+import { C, I, M, W, forward, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
-import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
 /** A base58 contract id, as the SDKs' queries take it. */
-
-/** The evidence of a write's one wait, as both native modules give it, under the write's step. */
-const written = (step: string): WalletWriteEvidenceResult => ({
-  kind: 'available',
-  steps: [
-    {
-      step,
-      wait: {
-        kind: 'waited',
-        evidence: {
-          guarantee: { type: 'affectedState' },
-          executionProved: true,
-          ownerBalance: '5000',
-          metadata: {
-            height: '44',
-            coreChainLockedHeight: 7,
-            epoch: 3,
-            timeMs: '1800000000044',
-            protocolVersion: 16,
-            chainId: 'dash-test-1',
-          },
-          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
-          stateBeforeBlock: { type: 'notInResponse' },
-        },
-      },
-    },
-  ],
-});
-
 const B58 = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
 const DOC = '7CSFGeF4WNzgDmx94zwvHkYaG3Dx4XEe5LFsFgJswLbm';
 const D = 'ee'.repeat(32);
@@ -555,6 +525,23 @@ export const cases: ForwardCase[] = [
     },
   ),
   forward(
+    'transferFeeSharesWithWaitResult',
+    [M, W, { senderId: I, contractId: C, recipientId: D, shares: 100000 }],
+    'transferFeeSharesWithWaitResult',
+    [M, W, { senderId: I, contractId: C, recipientId: D, shares: 100000 }],
+    {
+      value: {
+        contractId: B58,
+        senderId: B58,
+        senderHolding: feeShareHolding,
+        senderOffer: null,
+        recipientId: DOC,
+        recipientHolding: feeShareHolding,
+      },
+      evidence: written('fee_share_transfer'),
+    },
+  ),
+  forward(
     'transferFeeShares',
     [M, W, { senderId: I, contractId: C, recipientId: I, shares: 0 }],
     'transferFeeShares',
@@ -577,11 +564,25 @@ export const cases: ForwardCase[] = [
     { contractId: B58, sellerId: B58, offer: feeShareOffer },
   ),
   forward(
+    'offerFeeSharesWithWaitResult',
+    [M, W, { sellerId: I, contractId: C, shares: 200000, pricePerShare: '1000' }],
+    'offerFeeSharesWithWaitResult',
+    [M, W, { sellerId: I, contractId: C, shares: 200000, pricePerShare: '1000' }],
+    { value: { contractId: B58, sellerId: B58, offer: feeShareOffer }, evidence: written('fee_share_offer') },
+  ),
+  forward(
     'withdrawFeeShareOffer',
     [M, W, { sellerId: I, contractId: C }],
     'withdrawFeeShareOffer',
     [M, W, { sellerId: I, contractId: C }],
     { contractId: B58, sellerId: B58, offer: null },
+  ),
+  forward(
+    'withdrawFeeShareOfferWithWaitResult',
+    [M, W, { sellerId: I, contractId: C }],
+    'withdrawFeeShareOfferWithWaitResult',
+    [M, W, { sellerId: I, contractId: C }],
+    { value: { contractId: B58, sellerId: B58, offer: null }, evidence: written('fee_share_offer_withdrawal') },
   ),
   forward(
     'purchaseFeeShares',
@@ -597,6 +598,25 @@ export const cases: ForwardCase[] = [
       sellerHolding: feeShareHolding,
       sellerOffer: feeShareOffer,
       sellerBalance: null,
+    },
+  ),
+  forward(
+    'purchaseFeeSharesWithWaitResult',
+    [M, W, { buyerId: I, contractId: C, sellerId: D, shares: 50000, totalAgreedPrice: '18446744073709551615' }],
+    'purchaseFeeSharesWithWaitResult',
+    [M, W, { buyerId: I, contractId: C, sellerId: D, shares: 50000, totalAgreedPrice: '18446744073709551615' }],
+    {
+      value: {
+        contractId: B58,
+        buyerId: B58,
+        buyerHolding: feeShareHolding,
+        buyerBalance: '18446744073709551615',
+        sellerId: DOC,
+        sellerHolding: feeShareHolding,
+        sellerOffer: feeShareOffer,
+        sellerBalance: null,
+      },
+      evidence: written('fee_share_purchase'),
     },
   ),
   forward('contractModerationOffer', [M, W, C], 'contractModerationOffer', [M, W, C], {
@@ -623,11 +643,42 @@ export const cases: ForwardCase[] = [
     },
   ),
   forward(
+    'moderateContractUserWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, targetIdentityId: D, action: 'suspend', suspendUntilMs: '1700000000000', reason }],
+    'moderateContractUserWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, targetIdentityId: D, action: 'suspend', suspendUntilMs: '1700000000000', reason }],
+    {
+      value: {
+        contractId: B58,
+        identityId: DOC,
+        status: {
+          lists: [],
+          banned: null,
+          banReason: null,
+          suspendedUntilMs: null,
+          suspensionReason: null,
+          warnings: null,
+        },
+      },
+      evidence: written('contract_user_moderation'),
+    },
+  ),
+  forward(
     'deleteContractDocument',
     [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason }],
     'deleteContractDocument',
     [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason }],
     { contractId: B58, documentTypeName: 'note', documentId: DOC, removal, documentBytes: '00ff' },
+  ),
+  forward(
+    'deleteContractDocumentWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason }],
+    'deleteContractDocumentWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason }],
+    {
+      value: { contractId: B58, documentTypeName: 'note', documentId: DOC, removal, documentBytes: '00ff' },
+      evidence: written('contract_user_moderation'),
+    },
   ),
   forward(
     'restoreContractDocument',
@@ -637,11 +688,31 @@ export const cases: ForwardCase[] = [
     { contractId: B58, documentTypeName: 'note', documentId: DOC, removal },
   ),
   forward(
+    'restoreContractDocumentWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentBytes: '00ff' }],
+    'restoreContractDocumentWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentBytes: '00ff' }],
+    {
+      value: { contractId: B58, documentTypeName: 'note', documentId: DOC, removal },
+      evidence: written('contract_user_moderation'),
+    },
+  ),
+  forward(
     'changeContractDocumentFields',
     [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, fieldsJson: '{"title":""}', reason }],
     'changeContractDocumentFields',
     [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, fieldsJson: '{"title":""}', reason }],
     { contractId: B58, documentTypeName: 'note', documentId: DOC, revision: '2', documentJson: '{}' },
+  ),
+  forward(
+    'changeContractDocumentFieldsWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, fieldsJson: '{"title":""}', reason }],
+    'changeContractDocumentFieldsWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, fieldsJson: '{"title":""}', reason }],
+    {
+      value: { contractId: B58, documentTypeName: 'note', documentId: DOC, revision: '2', documentJson: '{}' },
+      evidence: written('contract_user_moderation'),
+    },
   ),
   forward(
     'proposeSettledContractDocumentDeletion',
@@ -651,11 +722,25 @@ export const cases: ForwardCase[] = [
     { contractId: B58, actionId: DOC, status: 'active' },
   ),
   forward(
+    'proposeSettledContractDocumentDeletionWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason: { text: '' } }],
+    'proposeSettledContractDocumentDeletionWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, documentTypeName: 'note', documentId: D, reason: { text: '' } }],
+    { value: { contractId: B58, actionId: DOC, status: 'active' }, evidence: written('contract_user_moderation') },
+  ),
+  forward(
     'approveContractTeamAction',
     [M, W, { moderatorIdentityId: I, contractId: C, actionId: D }],
     'approveContractTeamAction',
     [M, W, { moderatorIdentityId: I, contractId: C, actionId: D }],
     { contractId: B58, actionId: DOC, status: 'closed' },
+  ),
+  forward(
+    'approveContractTeamActionWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, actionId: D }],
+    'approveContractTeamActionWithWaitResult',
+    [M, W, { moderatorIdentityId: I, contractId: C, actionId: D }],
+    { value: { contractId: B58, actionId: DOC, status: 'closed' }, evidence: written('contract_user_moderation') },
   ),
 
   // Private document entries

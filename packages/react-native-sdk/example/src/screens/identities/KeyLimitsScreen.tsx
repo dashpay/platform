@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import {
   previewIdentityKeyLimitsUpdate,
   updateIdentityKeyLimitsAsReviewed,
+  updateIdentityKeyLimitsAsReviewedWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   KeyLimitsUpdatePreview,
@@ -79,6 +80,14 @@ export function KeyLimitsScreen({ params }: ScreenProps) {
           onChangeText={setReviewed}
         />
       </Action>
+
+      <Action
+        call="updateIdentityKeyLimitsAsReviewedWithWaitResult"
+        note="The same update with the preview above, returning the evidence of its wait (one step, identity_key_limits_update). It is an update of its own: press one of the two."
+        run={() =>
+          updateIdentityKeyLimitsAsReviewedWithWaitResult(managerId, walletId, jsonArg(reviewed) as KeyLimitsUpdatePreview)
+        }
+      />
     </>
   );
 }

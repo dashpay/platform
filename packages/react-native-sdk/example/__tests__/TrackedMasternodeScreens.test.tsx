@@ -1365,6 +1365,39 @@ describe('the raw calls', () => {
     });
   });
 
+  test('should withdraw with the evidence under the same hold as the plain form, the key cleared after each attempt', async () => {
+    nativeModule.trackedMasternodeWithdrawWithWaitResult.mockRejectedValueOnce(
+      rejection({ code: 20, delivery: 'maybeSent', message: 'the native call panicked' }),
+    );
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await type('trackedMasternodeWithdraw-amountCredits-input', '100');
+    await press('trackedMasternodeWithdrawWithWaitResult-button');
+
+    expect(nativeCalls().trackedMasternodeWithdrawWithWaitResult).toStrictEqual([
+      ['m', { proTxHash: WIRE, amountCredits: '100', role: 'owner', key: KEY }],
+    ]);
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(shown('trackedMasternodeCalls.hold.release')).toBe(true);
+
+    // Held: the plain form is refused too, with no call.
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await press('trackedMasternodeWithdraw-button');
+    expect(nativeCalls().trackedMasternodeWithdraw).toBeUndefined();
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+
+    await press('trackedMasternodeCalls.hold.release');
+    await press('trackedMasternodeCalls.hold.release.confirm');
+    const written = RESULTS.trackedMasternodeWithdrawWithWaitResult;
+    nativeModule.trackedMasternodeWithdrawWithWaitResult.mockResolvedValue(written);
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await press('trackedMasternodeWithdrawWithWaitResult-button');
+
+    expect(output('trackedMasternodeWithdrawWithWaitResult')).toStrictEqual({ call: 2, ok: true, value: written });
+    expect(shown('trackedMasternodeCalls.hold.release')).toBe(false);
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(everythingShown()).not.toContain(KEY);
+  });
+
   test("should not hold after a refusal the wallet classed as not sent, and share a hold with the masternode's screen", async () => {
     nativeModule.trackedMasternodeWithdraw.mockRejectedValueOnce(
       rejection({ delivery: 'notSent', message: 'the key does not match' }),

@@ -215,13 +215,29 @@ impl SmartContractAction {
                     None => CodeSize::of(&deployment.modules).admission_fee(fees)?,
                 };
                 admission
-                    .checked_add(fees.version_poll_fee)
+                    .checked_add(self.fixed_fee(platform_version))
                     .ok_or(ProtocolError::Overflow("the fee of a deployment overflows"))
             }
             SmartContractAction::CancelPendingVersion { .. }
             | SmartContractAction::SetVersionStatus { .. }
             | SmartContractAction::CancelJob { .. }
             | SmartContractAction::Deposit(_) => Ok(0),
+        }
+    }
+
+    /// The part of [`Self::minimum_fee`] that is charged as it is, whatever fee increase the signer
+    /// chose: what the poll about a new version costs.
+    pub fn fixed_fee(&self, platform_version: &PlatformVersion) -> Credits {
+        match self {
+            SmartContractAction::Deploy(_) => {
+                platform_version.fee_version.smart_contract.version_poll_fee
+            }
+            SmartContractAction::Call(_)
+            | SmartContractAction::StoreCode(_)
+            | SmartContractAction::CancelPendingVersion { .. }
+            | SmartContractAction::SetVersionStatus { .. }
+            | SmartContractAction::CancelJob { .. }
+            | SmartContractAction::Deposit(_) => 0,
         }
     }
 

@@ -155,12 +155,16 @@ public struct BatchRefusal: Sendable, Equatable {
         /// The refused item's position in the batch as signed; `nil` for a
         /// refusal of the batch as a whole.
         public let itemIndex: UInt32?
+        /// Required and available credits when the refusal reports a balance shortfall.
+        public let required: UInt64?
+        public let found: UInt64?
 
         public let documentActionNotPermitted: DocumentActionNotPermitted?
 
         public init(
             consensusCode: UInt32, consensusKind: String?, message: String, itemIndex: UInt32?,
-            documentActionNotPermitted: DocumentActionNotPermitted? = nil
+            documentActionNotPermitted: DocumentActionNotPermitted? = nil,
+            required: UInt64? = nil, found: UInt64? = nil
         ) {
             self.documentActionNotPermitted = consensusCode == DocumentActionNotPermitted.consensusCode
                 ? documentActionNotPermitted : nil
@@ -168,6 +172,8 @@ public struct BatchRefusal: Sendable, Equatable {
             self.consensusKind = consensusKind
             self.message = message
             self.itemIndex = itemIndex
+            self.required = required
+            self.found = found
         }
     }
 
@@ -198,12 +204,13 @@ public struct BatchRefusal: Sendable, Equatable {
 /// retries, and nothing sends the items separately: that would drop the
 /// batch's all-or-nothing execution.
 public enum BatchError: Error, Sendable, Equatable {
-    /// The signer's balance is below what the batch requires: found before
-    /// sending (below the floor, `intent` is `nil`) or by the node's
-    /// admission (below the reserve, `intent` is the signed batch).
+    /// The local fee floor or an unindexed admission check exceeds the
+    /// signer's balance. A local shortfall has no signed `intent`.
     case insufficientBalance(required: UInt64, found: UInt64, intent: BatchIntent?)
-    /// The batch was refused: by the node, or by the SDK's own check of the
-    /// protocol's rules before sending (then `intent` is `nil`).
+    /// The node or local preflight refused the batch. If CheckTx identifies
+    /// the first item whose running reserve exceeds the balance, the hint
+    /// carries the consensus error code and message, `itemIndex`, `required`
+    /// and `found`. A local refusal has no signed `intent`.
     case refused(BatchRefusal, intent: BatchIntent?)
     /// Platform refused the batch with `code`, without a consensus error this
     /// SDK could read. `message` and `itemIndex` are the node's unverified
@@ -469,7 +476,9 @@ extension BatchError {
                     consensusKind: try e.optionalString("consensus_kind"),
                     message: try e.string("message"),
                     itemIndex: try e.optionalUInt32("item_index"),
-                    documentActionNotPermitted: detail),
+                    documentActionNotPermitted: detail,
+                    required: try? e.uint64("required"),
+                    found: try? e.uint64("found")),
                 stateAroundBlock: RefusalStateAroundBlock(batchRefusal: e))
             return .refused(refusal, intent: intent)
         case (2, "missing_detail"):

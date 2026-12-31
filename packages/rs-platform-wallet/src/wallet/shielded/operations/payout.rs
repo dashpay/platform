@@ -17,6 +17,16 @@ pub(super) enum Payout<'a> {
 }
 
 impl Payout<'_> {
+    /// The step the payout's transition is in the evidence of its write.
+    pub(super) fn step(&self) -> WriteStep {
+        match self {
+            Self::IdentityTopUp(_) => WriteStep::IdentityTopUpFromShieldedPool,
+            Self::Transfer { .. } => WriteStep::ShieldedTransfer,
+            Self::Unshield(_) => WriteStep::Unshield,
+            Self::Withdrawal { .. } => WriteStep::ShieldedWithdrawal,
+        }
+    }
+
     pub(super) fn terms(&self) -> (&'static str, ShieldedSpendKind, ShieldedActivityKind) {
         match self {
             Self::IdentityTopUp(identity) => (
@@ -343,6 +353,7 @@ where
             &mut reservation,
             &transition,
             operation,
+            payout.step(),
             match payout {
                 Payout::IdentityTopUp(_) => SpendResultWait::AffectedState,
                 _ => SpendResultWait::ExecutionProved,

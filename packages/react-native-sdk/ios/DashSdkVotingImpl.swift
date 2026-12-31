@@ -21,6 +21,15 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     /// The module is going away. It holds nothing per manager or instance.
     @objc public func invalidate() {}
 
+    /// The manager's signer for a wallet write that signs. Rust holds an
+    /// unretained pointer to it for the whole SDK call, so every call site
+    /// binds it to a name and ends with `defer { withExtendedLifetime(signer) {} }`,
+    /// which keeps it until the awaited call has returned.
+    @MainActor
+    private static func signer(_ entry: DashSdkManagerEntry) -> KeychainSigner {
+        KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+    }
+
     // MARK: - Emergency switches
 
     @objc(fetchEmergencySwitches:resolve:reject:)
@@ -174,33 +183,83 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `createDecisionProposal` and its `...WithWaitResult`
+    /// sibling.
+    private static func createDecisionProposalInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ params: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, params: DecisionProposalParams) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(params, "params")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            params: DecisionProposalParams(
+                title: try given.string("title"),
+                description: try given.string("description"),
+                url: try given.optionalString("url"),
+                passPercent: try given.uint8("passPercent"),
+                minimumTurnoutPercent: try given.uint8("minimumTurnoutPercent"),
+                endDateMs: try given.uint64("endDateMs")))
+    }
+
     @objc(createDecisionProposal:walletId:ownerIdentityId:params:resolve:reject:)
     public func createDecisionProposal(
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, params: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(params, "params")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                params: DecisionProposalParams(
-                    title: try given.string("title"),
-                    description: try given.string("description"),
-                    url: try given.optionalString("url"),
-                    passPercent: try given.uint8("passPercent"),
-                    minimumTurnoutPercent: try given.uint8("minimumTurnoutPercent"),
-                    endDateMs: try given.uint64("endDateMs")))
+            try Self.createDecisionProposalInput(managerId, walletId, ownerIdentityId, params)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).createDecisionProposal(
                 ownerIdentityId: input.owner,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
         }
+    }
+
+    @objc(createDecisionProposalWithWaitResult:walletId:ownerIdentityId:params:resolve:reject:)
+    public func createDecisionProposalWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, params: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.createDecisionProposalInput(managerId, walletId, ownerIdentityId, params)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await DashSdkCalls.wallet(entry, input.wallet).createDecisionProposalWithWaitResult(
+                ownerIdentityId: input.owner,
+                params: input.params,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
+                evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `editDecisionProposal` and its `...WithWaitResult`
+    /// sibling.
+    private static func editDecisionProposalInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ proposalId: Any?, _ edit: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, proposal: Data, edit: DecisionProposalEdit) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(edit, "edit")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            proposal: try DashSdkVotingMarshal.base58Id(
+                try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
+            edit: DecisionProposalEdit(
+                title: try given.optionalString("title"),
+                description: try given.optionalString("description"),
+                url: try DashSdkVotingMarshal.urlChange(given)))
     }
 
     @objc(editDecisionProposal:walletId:ownerIdentityId:proposalId:edit:resolve:reject:)
@@ -209,25 +268,38 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(edit, "edit")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                proposal: try DashSdkVotingMarshal.base58Id(
-                    try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
-                edit: DecisionProposalEdit(
-                    title: try given.optionalString("title"),
-                    description: try given.optionalString("description"),
-                    url: try DashSdkVotingMarshal.urlChange(given)))
+            try Self.editDecisionProposalInput(managerId, walletId, ownerIdentityId, proposalId, edit)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return try await DashSdkCalls.wallet(entry, input.wallet).editDecisionProposal(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
+        }
+    }
+
+    @objc(editDecisionProposalWithWaitResult:walletId:ownerIdentityId:proposalId:edit:resolve:reject:)
+    public func editDecisionProposalWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, proposalId: Any?, edit: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.editDecisionProposalInput(managerId, walletId, ownerIdentityId, proposalId, edit)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await DashSdkCalls.wallet(entry, input.wallet).editDecisionProposalWithWaitResult(
+                ownerIdentityId: input.owner,
+                proposalId: input.proposal,
+                edit: input.edit,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
         }
     }
 
@@ -417,32 +489,85 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `createMultipleChoiceProposal` and its
+    /// `...WithWaitResult` sibling.
+    private static func createMultipleChoiceProposalInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ params: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, params: MultipleChoiceProposalParams) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(params, "params")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            params: MultipleChoiceProposalParams(
+                title: try given.string("title"),
+                descriptionDocument: try given.optionalObject("descriptionDocument")
+                    .map(DashSdkVotingMarshal.descriptionDocument),
+                url: try given.optionalString("url"),
+                open: try given.boolean("open")))
+    }
+
     @objc(createMultipleChoiceProposal:walletId:ownerIdentityId:params:resolve:reject:)
     public func createMultipleChoiceProposal(
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, params: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(params, "params")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                params: MultipleChoiceProposalParams(
-                    title: try given.string("title"),
-                    descriptionDocument: try given.optionalObject("descriptionDocument")
-                        .map(DashSdkVotingMarshal.descriptionDocument),
-                    url: try given.optionalString("url"),
-                    open: try given.boolean("open")))
+            try Self.createMultipleChoiceProposalInput(managerId, walletId, ownerIdentityId, params)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).createMultipleChoiceProposal(
                 ownerIdentityId: input.owner,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
         }
+    }
+
+    @objc(createMultipleChoiceProposalWithWaitResult:walletId:ownerIdentityId:params:resolve:reject:)
+    public func createMultipleChoiceProposalWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, params: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.createMultipleChoiceProposalInput(managerId, walletId, ownerIdentityId, params)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await DashSdkCalls.wallet(entry, input.wallet)
+                .createMultipleChoiceProposalWithWaitResult(
+                    ownerIdentityId: input.owner,
+                    params: input.params,
+                    signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
+                evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `editMultipleChoiceProposal` and its
+    /// `...WithWaitResult` sibling.
+    private static func editMultipleChoiceProposalInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ proposalId: Any?, _ edit: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, proposal: Data, edit: MultipleChoiceProposalEdit) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(edit, "edit")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            proposal: try DashSdkVotingMarshal.base58Id(
+                try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
+            edit: MultipleChoiceProposalEdit(
+                title: try given.optionalString("title"),
+                descriptionDocument: try DashSdkVotingMarshal.change(given, "descriptionDocument") {
+                    try DashSdkVotingMarshal.descriptionDocument(try $0.object("value"))
+                },
+                url: try DashSdkVotingMarshal.change(given, "url") { try $0.string("value") }))
     }
 
     @objc(editMultipleChoiceProposal:walletId:ownerIdentityId:proposalId:edit:resolve:reject:)
@@ -451,28 +576,56 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(edit, "edit")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                proposal: try DashSdkVotingMarshal.base58Id(
-                    try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
-                edit: MultipleChoiceProposalEdit(
-                    title: try given.optionalString("title"),
-                    descriptionDocument: try DashSdkVotingMarshal.change(given, "descriptionDocument") {
-                        try DashSdkVotingMarshal.descriptionDocument(try $0.object("value"))
-                    },
-                    url: try DashSdkVotingMarshal.change(given, "url") { try $0.string("value") }))
+            try Self.editMultipleChoiceProposalInput(managerId, walletId, ownerIdentityId, proposalId, edit)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return try await DashSdkCalls.wallet(entry, input.wallet).editMultipleChoiceProposal(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
         }
+    }
+
+    @objc(editMultipleChoiceProposalWithWaitResult:walletId:ownerIdentityId:proposalId:edit:resolve:reject:)
+    public func editMultipleChoiceProposalWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, proposalId: Any?, edit: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.editMultipleChoiceProposalInput(managerId, walletId, ownerIdentityId, proposalId, edit)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await DashSdkCalls.wallet(entry, input.wallet).editMultipleChoiceProposalWithWaitResult(
+                ownerIdentityId: input.owner,
+                proposalId: input.proposal,
+                edit: input.edit,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `enterMultipleChoiceProposalChoice` and its
+    /// `...WithWaitResult` sibling.
+    private static func enterChoiceInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ proposalId: Any?, _ params: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, proposal: Data, params: ProposalChoiceParams) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(params, "params")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            proposal: try DashSdkVotingMarshal.base58Id(
+                try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
+            params: ProposalChoiceParams(
+                title: try given.string("title"),
+                description: try given.optionalString("description")))
     }
 
     @objc(enterMultipleChoiceProposalChoice:walletId:ownerIdentityId:proposalId:params:resolve:reject:)
@@ -481,25 +634,42 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(params, "params")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                proposal: try DashSdkVotingMarshal.base58Id(
-                    try DashSdkArguments.string(proposalId, "proposalId"), "proposalId"),
-                params: ProposalChoiceParams(
-                    title: try given.string("title"),
-                    description: try given.optionalString("description")))
+            try Self.enterChoiceInput(managerId, walletId, ownerIdentityId, proposalId, params)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).enterMultipleChoiceProposalChoice(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
+        }
+    }
+
+    @objc(enterMultipleChoiceProposalChoiceWithWaitResult:walletId:ownerIdentityId:proposalId:params:resolve:reject:)
+    public func enterMultipleChoiceProposalChoiceWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, proposalId: Any?, params: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.enterChoiceInput(managerId, walletId, ownerIdentityId, proposalId, params)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await DashSdkCalls.wallet(entry, input.wallet)
+                .enterMultipleChoiceProposalChoiceWithWaitResult(
+                    ownerIdentityId: input.owner,
+                    proposalId: input.proposal,
+                    params: input.params,
+                    signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
+                evidence: written.evidence)
         }
     }
 
@@ -666,21 +836,31 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             voter: try DashSdkVotingMarshal.voter(try given.object("voter")))
     }
 
+    /// The arguments of `castMasternodeContestedResourceVote` and its
+    /// `...WithWaitResult` sibling.
+    private static func masternodeVoteInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data,
+        poll: (contractId: String, documentType: String, indexName: String, indexValues: [String]),
+        proTxHash: Data, choice: ContestedResourceVoteChoice, keyIndexHint: UInt32?
+    ) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkVotingObject.of(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            poll: try DashSdkVotingMarshal.poll(given),
+            proTxHash: try given.bytes("proTxHash", length: DashSdkVotingMarshal.proTxHashLength),
+            choice: try DashSdkVotingMarshal.contestedChoice(try given.object("choice")),
+            keyIndexHint: try given.optionalNumber("votingKeyIndexHint"))
+    }
+
     @objc(castMasternodeContestedResourceVote:walletId:args:resolve:reject:)
     public func castMasternodeContestedResourceVote(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkVotingObject.of(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                poll: try DashSdkVotingMarshal.poll(given),
-                proTxHash: try given.bytes("proTxHash", length: DashSdkVotingMarshal.proTxHashLength),
-                choice: try DashSdkVotingMarshal.contestedChoice(try given.object("choice")),
-                keyIndexHint: try given.optionalNumber("votingKeyIndexHint"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.masternodeVoteInput(managerId, walletId, args) }) else {
+            return
+        }
         DashSdkCalls.run(resolve, reject) {
             let keyIndex = try await DashSdkCalls.entry(input.manager).manager.castMasternodeContestedResourceVote(
                 walletId: input.wallet,
@@ -692,6 +872,33 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
                 choice: input.choice,
                 votingKeyIndexHint: input.keyIndexHint)
             return NSNumber(value: keyIndex)
+        }
+    }
+
+    /// A wallet write, unlike the other votes' `...WithWaitResult` forms:
+    /// it resolves with a `WalletWriteResult` (the key's index and the
+    /// evidence), not a `WaitEvidence`.
+    @objc(castMasternodeContestedResourceVoteWithWaitResult:walletId:args:resolve:reject:)
+    public func castMasternodeContestedResourceVoteWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.masternodeVoteInput(managerId, walletId, args) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let written = try await DashSdkCalls.entry(input.manager).manager
+                .castMasternodeContestedResourceVoteWithWaitResult(
+                    walletId: input.wallet,
+                    proTxHash: input.proTxHash,
+                    dataContractId: input.poll.contractId,
+                    documentTypeName: input.poll.documentType,
+                    indexName: input.poll.indexName,
+                    indexValues: input.poll.indexValues,
+                    choice: input.choice,
+                    votingKeyIndexHint: input.keyIndexHint)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: NSNumber(value: written.value), evidence: written.evidence)
         }
     }
 

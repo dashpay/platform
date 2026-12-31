@@ -7,6 +7,9 @@ import DashSDKFFI
 /// injecting the functions keeps each wrapper's real body, its admission and
 /// its result mapping under test without calling Rust. Every field mirrors
 /// its C export's imported Swift type, so `.live` is the exports themselves.
+/// A write's field is its `_with_wait_result` export, whose last argument is
+/// the evidence slot (`WaitResultOut`): the plain wrapper passes null, which
+/// is the plain export's behaviour, and its `...WithWaitResult` form a slot.
 /// The unchecked conformance is intentional: the closures are immutable
 /// C-entry wrappers, and the whole value is copied into the wrapper's
 /// admitted detached task.
@@ -22,6 +25,8 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     typealias Resolver = UnsafeMutablePointer<MnemonicResolverHandle>?
     /// A plan's 32-byte digest (`ShieldedSpendPlan.digest`).
     typealias Digest = UnsafePointer<UInt8>?
+    /// The `wait_result_json_out` of a write's `_with_wait_result` export.
+    typealias WaitResultOut = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 
     /// `platform_wallet_manager_shielded_plan_spend`.
     typealias PlanSpend = @Sendable (
@@ -33,93 +38,94 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
         Handle, WalletId, UInt32, UnsafePointer<CChar>?, UInt64, Bool, UInt32,
         UnsafeMutablePointer<ShieldedSpendPlanFFI>?
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_transfer_with_plan`.
+    /// `platform_wallet_manager_shielded_transfer_with_plan_with_wait_result`.
     typealias TransferWithPlan = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?, Digest
+        UnsafePointer<CChar>?, Digest, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_unshield_with_plan`.
+    /// `platform_wallet_manager_shielded_unshield_with_plan_with_wait_result`.
     typealias UnshieldWithPlan = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, Digest
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, Digest, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan`.
+    /// `platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan_with_wait_result`.
     typealias IdentityTopUpFromPoolWithPlan = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64, Digest
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64, Digest, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_withdraw_with_plan`.
+    /// `platform_wallet_manager_shielded_withdraw_with_plan_with_wait_result`.
     typealias WithdrawWithPlan = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, UInt32, Digest
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, UInt32, Digest,
+        WaitResultOut
     ) -> PlatformWalletFFIResult
 
-    /// `platform_wallet_manager_shielded_transfer`.
+    /// `platform_wallet_manager_shielded_transfer_with_wait_result`.
     typealias Transfer = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?
+        UnsafePointer<CChar>?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield`.
+    /// `platform_wallet_manager_shielded_shield_with_wait_result`.
     typealias Shield = @Sendable (
-        Handle, WalletId, UInt32, UInt32, UInt64, OpaquePointer?
+        Handle, WalletId, UInt32, UInt32, UInt64, OpaquePointer?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_from_identity`.
+    /// `platform_wallet_manager_shielded_shield_from_identity_with_wait_result`.
     typealias ShieldFromIdentity = @Sendable (
         Handle, WalletId, UInt32, UnsafePointer<UInt8>?, UInt64, OpaquePointer?,
-        UnsafeMutablePointer<UInt64>?
+        UnsafeMutablePointer<UInt64>?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_to_recipient`.
+    /// `platform_wallet_manager_shielded_shield_to_recipient_with_wait_result`.
     typealias ShieldToRecipient = @Sendable (
         Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?, OpaquePointer?
+        UnsafePointer<CChar>?, OpaquePointer?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_with_mnemonic_resolver`.
+    /// `platform_wallet_manager_shielded_shield_with_mnemonic_resolver_with_wait_result`.
     typealias ShieldWithP2pqkh = @Sendable (
-        Handle, WalletId, UInt32, UInt32, UInt64, OpaquePointer?, Resolver
+        Handle, WalletId, UInt32, UInt32, UInt64, OpaquePointer?, Resolver, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`.
+    /// `platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver_with_wait_result`.
     typealias ShieldToRecipientWithP2pqkh = @Sendable (
         Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?, OpaquePointer?, Resolver
+        UnsafePointer<CChar>?, OpaquePointer?, Resolver, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_within_fee_limit`.
+    /// `platform_wallet_manager_shielded_shield_within_fee_limit_with_wait_result`.
     typealias ShieldWithinFeeLimit = @Sendable (
-        Handle, WalletId, UInt32, UInt32, UInt64, UInt64, OpaquePointer?
+        Handle, WalletId, UInt32, UInt32, UInt64, UInt64, OpaquePointer?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit`.
+    /// `platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_wait_result`.
     typealias ShieldToRecipientWithinFeeLimit = @Sendable (
         Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?, UInt64, OpaquePointer?
+        UnsafePointer<CChar>?, UInt64, OpaquePointer?, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver`.
+    /// `platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result`.
     typealias ShieldWithP2pqkhWithinFeeLimit = @Sendable (
-        Handle, WalletId, UInt32, UInt32, UInt64, UInt64, OpaquePointer?, Resolver
+        Handle, WalletId, UInt32, UInt32, UInt64, UInt64, OpaquePointer?, Resolver, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver`.
+    /// `platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_with_wait_result`.
     typealias ShieldToRecipientWithP2pqkhWithinFeeLimit = @Sendable (
         Handle, WalletId, UInt32, UInt32, UnsafePointer<UInt8>?, UInt64,
-        UnsafePointer<CChar>?, UInt64, OpaquePointer?, Resolver
+        UnsafePointer<CChar>?, UInt64, OpaquePointer?, Resolver, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_unshield`.
+    /// `platform_wallet_manager_shielded_unshield_with_wait_result`.
     typealias Unshield = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_identity_top_up_from_pool`.
+    /// `platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result`.
     typealias IdentityTopUpFromPool = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64, WaitResultOut
     ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_token_purchase_from_pool`.
     typealias TokenPurchaseFromPool = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt16, UInt64,
         UInt64
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_withdraw`.
+    /// `platform_wallet_manager_shielded_withdraw_with_wait_result`.
     typealias Withdraw = @Sendable (
-        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, UInt32
+        Handle, WalletId, Resolver, UInt32, UnsafePointer<CChar>?, UInt64, UInt32, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_identity_create_from_pool_typed`: the
+    /// `platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result`: the
     /// fallback address goes with its length, so it may be of any type.
     typealias IdentityCreateFromPool = @Sendable (
         Handle, WalletId, Resolver, UInt32, UInt32, UnsafePointer<IdentityPubkeyFFI>?,
         UInt, UInt64, UnsafePointer<UInt8>?, UInt, OpaquePointer?,
-        UnsafeMutablePointer<FFIByteTuple32>?
+        UnsafeMutablePointer<FFIByteTuple32>?, WaitResultOut
     ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_abandon_shielded_identity_debit`.
     typealias AbandonIdentityDebit = @Sendable (
@@ -152,30 +158,34 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     static let live = PlatformWalletNativeShieldedSpendCalls(
         planSpend: platform_wallet_manager_shielded_plan_spend,
         planWithdrawal: platform_wallet_manager_shielded_plan_withdrawal,
-        transfer: platform_wallet_manager_shielded_transfer,
-        transferWithPlan: platform_wallet_manager_shielded_transfer_with_plan,
-        shield: platform_wallet_manager_shielded_shield,
-        shieldFromIdentity: platform_wallet_manager_shielded_shield_from_identity,
-        shieldToRecipient: platform_wallet_manager_shielded_shield_to_recipient,
-        shieldWithP2pqkh: platform_wallet_manager_shielded_shield_with_mnemonic_resolver,
+        transfer: platform_wallet_manager_shielded_transfer_with_wait_result,
+        transferWithPlan: platform_wallet_manager_shielded_transfer_with_plan_with_wait_result,
+        shield: platform_wallet_manager_shielded_shield_with_wait_result,
+        shieldFromIdentity: platform_wallet_manager_shielded_shield_from_identity_with_wait_result,
+        shieldToRecipient: platform_wallet_manager_shielded_shield_to_recipient_with_wait_result,
+        shieldWithP2pqkh:
+            platform_wallet_manager_shielded_shield_with_mnemonic_resolver_with_wait_result,
         shieldToRecipientWithP2pqkh:
-            platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver,
-        shieldWithinFeeLimit: platform_wallet_manager_shielded_shield_within_fee_limit,
+            platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver_with_wait_result,
+        shieldWithinFeeLimit:
+            platform_wallet_manager_shielded_shield_within_fee_limit_with_wait_result,
         shieldToRecipientWithinFeeLimit:
-            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit,
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_wait_result,
         shieldWithP2pqkhWithinFeeLimit:
-            platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver,
+            platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver_with_wait_result,
         shieldToRecipientWithP2pqkhWithinFeeLimit:
-            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver,
-        unshield: platform_wallet_manager_shielded_unshield,
-        unshieldWithPlan: platform_wallet_manager_shielded_unshield_with_plan,
-        identityTopUpFromPool: platform_wallet_manager_shielded_identity_top_up_from_pool,
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver_with_wait_result,
+        unshield: platform_wallet_manager_shielded_unshield_with_wait_result,
+        unshieldWithPlan: platform_wallet_manager_shielded_unshield_with_plan_with_wait_result,
+        identityTopUpFromPool:
+            platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result,
         identityTopUpFromPoolWithPlan:
-            platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan,
+            platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan_with_wait_result,
         tokenPurchaseFromPool: platform_wallet_manager_shielded_token_purchase_from_pool,
-        withdraw: platform_wallet_manager_shielded_withdraw,
-        withdrawWithPlan: platform_wallet_manager_shielded_withdraw_with_plan,
-        identityCreateFromPool: platform_wallet_manager_shielded_identity_create_from_pool_typed,
+        withdraw: platform_wallet_manager_shielded_withdraw_with_wait_result,
+        withdrawWithPlan: platform_wallet_manager_shielded_withdraw_with_plan_with_wait_result,
+        identityCreateFromPool:
+            platform_wallet_manager_shielded_identity_create_from_pool_typed_with_wait_result,
         abandonIdentityDebit: platform_wallet_manager_abandon_shielded_identity_debit
     )
 }

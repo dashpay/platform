@@ -30,6 +30,9 @@ mod documents_tokens_contracts;
 mod guard;
 mod keys_names_teams;
 mod platform_addresses;
+#[cfg(feature = "shielded")]
+mod shielded;
+mod shielded_operations;
 
 fn metadata(height: u64) -> ResponseMetadata {
     ResponseMetadata {

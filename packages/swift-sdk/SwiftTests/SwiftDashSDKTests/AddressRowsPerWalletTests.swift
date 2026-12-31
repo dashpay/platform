@@ -246,8 +246,8 @@ final class AddressRowsPerWalletTests: XCTestCase {
         for (id, balance) in [(devnetId, UInt64(500)), (testnetId, 7)] {
             let handler = handler(container, id)
             round(handler, id) { emit(handler, id, address, type: 14) }
-            round(handler, id) {
-                handler.persistAddressBalances(walletId: id, entries: [(0, platformHash, balance, 3, 0, 0, 90)])
+            try round(handler, id) {
+                try handler.persistAddressBalances(walletId: id, entries: [(0, platformHash, balance, 3, 0, 0, 90)])
             }
         }
         // Another pool emit updates the wallet's own row.
@@ -487,11 +487,11 @@ final class AddressRowsPerWalletTests: XCTestCase {
         // Both keys hold in the migrated store, not only in a new one.
         let devnet = handler(container, devnetId)
         let address = try platformAddress()
-        round(devnet, devnetId) {
+        try round(devnet, devnetId) {
             emit(devnet, devnetId, "yInvitation")
             emit(devnet, devnetId, "yPaid", isUsed: true)
             emit(devnet, devnetId, address, type: 14)
-            devnet.persistAddressBalances(walletId: devnetId, entries: [(0, platformHash, 500, 1, 0, 6, 12)])
+            try devnet.persistAddressBalances(walletId: devnetId, entries: [(0, platformHash, 500, 1, 0, 6, 12)])
         }
         XCTAssertEqual(try coreRows(container, devnetId).count, 3)
         XCTAssertEqual(try coreRows(container, testnetId).count, 3)

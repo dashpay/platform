@@ -5,6 +5,7 @@
  * exported function has no case or a spec method is reached by none.
  */
 import type * as api from '../../src/index';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
 import { moduleOfMethod } from './specs';
 
 type Api = typeof api;
@@ -57,3 +58,31 @@ export const W = 'aa'.repeat(32);
 export const I = 'bb'.repeat(32);
 export const C = 'cc'.repeat(32);
 export const ADDR = 'dd'.repeat(43);
+
+/** The evidence of a write's one wait, as both native modules give it, under the write's step. */
+export const written = (step: string): WalletWriteEvidenceResult => ({
+  kind: 'available',
+  steps: [
+    {
+      step,
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'affectedState' },
+          executionProved: true,
+          ownerBalance: '5000',
+          metadata: {
+            height: '44',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000044',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+});

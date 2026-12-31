@@ -87,7 +87,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNati
 }
 
 /// Flip a switch for an evonode, or withdraw its flip, and wait for the response
-/// (`dash_sdk_emergency_switch_vote`).
+/// (`dash_sdk_emergency_switch_vote_with_wait_result`).
 ///
 /// * `voterProTxHash` / `votingPrivateKey` - each a 32-byte `byte[]`; the pro_tx_hash in wire
 ///   order, as for `DecisionProposalsNative.castVote`. The key is read through a zeroizing
@@ -139,8 +139,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNati
 }
 
 /// Flip a switch for an evonode, or withdraw its flip, with the host's signer and wait for
-/// the response (`dash_sdk_emergency_switch_vote_with_signer`): the vote of `vote`, signed by
-/// `signerHandle` with the voting key Rust builds from `votingAddress`.
+/// the response (`dash_sdk_emergency_switch_vote_with_signer_with_wait_result`): the vote of
+/// `vote`, signed by `signerHandle` with the voting key Rust builds from `votingAddress`.
 ///
 /// * `voterProTxHash` - a 32-byte `byte[]`, the pro_tx_hash in wire order, as for `vote`.
 /// * `votingAddress` - a 20-byte `byte[]`, the hash160 of the compressed voting public key.

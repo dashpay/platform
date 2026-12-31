@@ -28,6 +28,8 @@ enum Answer {
     Refuse,
     /// Never answers.
     Hang,
+    /// Says nothing until the broadcaster gives up, as for a transaction the network refuses.
+    Silence,
 }
 
 /// The Core network as a wallet's broadcaster sees it.
@@ -71,6 +73,12 @@ impl TransactionBroadcaster for CoreNetwork {
             Answer::Accept => Ok(txid),
             Answer::Refuse => refused("refused before dispatch"),
             Answer::Hang => std::future::pending().await,
+            Answer::Silence => {
+                seconds(60).await;
+                Err(BroadcastError::MaybeSent {
+                    reason: "no acceptance signal".to_string(),
+                })
+            }
         }
     }
 
@@ -239,6 +247,47 @@ async fn should_send_an_interrupted_lock_and_store_its_proof_once_it_arrives() {
         assert!(wallet.open().is_empty());
         assert_eq!(wallet.reason(out_point).await, None);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_drop_a_lock_once_its_transaction_was_superseded() {
+    let wallet = Restarted::wallet().await;
+    let out_point = wallet.interrupted(Built, 1).await;
+    wallet.network.answers(Answer::Silence);
+
+    tokio::join!(wallet.pass_at(START), async {
+        seconds(20).await;
+        let sends = wallet.manager.core.generation().sends_in_flight();
+        sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
+    });
+
+    let row = wallet.manager.tracked_resume_metadata(&out_point).await;
+    assert!(row.is_none());
+    assert!(wallet.open().is_empty());
+    assert_eq!(wallet.reason(out_point).await, None);
+    assert_eq!(wallet.network.sent(), [out_point.txid]);
+}
+
+/// The load recorded the lock's transaction, so the wallet can sweep it before the resume sends it.
+#[tokio::test(start_paused = true)]
+async fn should_not_send_a_lock_superseded_while_the_resume_waits_for_a_connection() {
+    let wallet = Restarted::wallet().await;
+    let out_point = wallet.track(IdentityRegistration, Built, 1).await;
+    wallet.network.connected.send_replace(false);
+
+    let resume = wallet.manager.resume_asset_lock(&out_point, None);
+    let (resumed, ()) = tokio::join!(resume, async {
+        seconds(5).await;
+        let sends = wallet.manager.core.generation().sends_in_flight();
+        sends.note_swept(&[out_point.txid], Txid::from_byte_array([0xee; 32]));
+        wallet.network.connected.send_replace(true);
+    });
+
+    assert_matches!(
+        resumed,
+        Err(PlatformWalletError::TransactionSuperseded { .. })
+    );
+    assert!(wallet.network.sent().is_empty());
 }
 
 /// Its own flow sends it: a second send would turn a clean refusal of the first into an unknown

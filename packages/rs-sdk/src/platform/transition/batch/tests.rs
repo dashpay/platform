@@ -331,25 +331,39 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
         options: Default::default(),
     };
     let builder = || BatchBuilder::new(OWNER, u64::MAX);
-    for (builder, code) in [
-        (builder().with_item(pool(1)).with_item(pool(2)), 10430),
+    for (builder, code, index) in [
+        (
+            builder().with_item(pool(1)).with_item(pool(2)),
+            10430,
+            Some(1),
+        ),
         (
             builder()
-                .with_item(mint(0, None))
-                .with_item(mint(0, Some(OTHER))),
+                .with_item(mint(0, Some(OTHER)))
+                .with_item(mint(0, None)),
             10432,
+            Some(1),
         ),
         (
             builder()
                 .with_item(mint(2, Some(OWNER)))
                 .with_item(mint(1, Some(OTHER))),
             10429,
+            Some(1),
         ),
         (
             builder()
                 .with_item(doc(DocumentAction::Erase))
                 .with_item(mint(0, Some(OTHER))),
             10431,
+            Some(0),
+        ),
+        (
+            builder()
+                .with_item(doc(DocumentAction::Delete))
+                .with_item(doc(DocumentAction::Delete)),
+            10401,
+            None,
         ),
     ] {
         let error = builder
@@ -358,7 +372,7 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
             .err()
             .unwrap();
         assert!(
-            matches!(&error, BatchError::Refused(e) if e.error.code() == code),
+            matches!(&error, BatchError::Refused(e) if e.error.code() == code && e.item_index == index),
             "{error:?}"
         );
     }
@@ -660,6 +674,7 @@ fn response<T>(inner: T) -> ExecutionResponse<T> {
 }
 
 struct Admission {
+    item_index: Option<u32>,
     expected: RawStateTransition,
     balance: AtomicUsize,
     calls: AtomicUsize,
@@ -680,10 +695,10 @@ impl SplitBatchTransport for Admission {
             IdentityInsufficientBalanceError::new(OWNER, balance, 100).into()
         };
         let mut status = Status::invalid_argument("admission refused");
-        if balance == 0 {
+        if let Some(index) = self.item_index {
             status
                 .metadata_mut()
-                .insert("dash-batch-item-index", "1".parse().unwrap());
+                .insert("dash-batch-item-index", index.to_string().parse().unwrap());
         }
         status.metadata_mut().insert_bin(
             "dash-serialized-consensus-error-bin",
@@ -732,6 +747,7 @@ async fn should_give_no_relay_a_split_batch_with_a_fee_share_item_before_the_net
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(100),
+        item_index: None,
     };
 
     let error = intent
@@ -773,6 +789,7 @@ async fn should_send_a_split_batch_without_a_fee_share_item_whatever_the_network
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(100),
+        item_index: None,
     };
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
     assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
@@ -789,6 +806,7 @@ async fn should_report_the_check_tx_item_index() {
         .await
         .unwrap();
     let relay = Admission {
+        item_index: Some(0),
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(0),
@@ -798,8 +816,67 @@ async fn should_report_the_check_tx_item_index() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, BatchError::Refused(e) if e.item_index == Some(1) && e.receipt.is_none())
+        matches!(error, BatchError::Refused(e) if e.item_index == Some(0) && e.receipt.is_none())
     );
+}
+
+#[tokio::test]
+async fn should_forward_indexed_admission_shortfall() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .build(&sdk, &key, &signer, None)
+        .await
+        .unwrap();
+    let relay = Admission {
+        item_index: Some(1),
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(60),
+    };
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
+    let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 60, 100).into();
+    assert!(
+        matches!(&error, BatchError::Refused(e)
+        if e.item_index == Some(1) && e.receipt.is_none() && e.error == cause),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn should_keep_paid_balance_shortfall_with_receipt() {
+    let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 60, 100).into();
+    let receipt = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: cause.code(),
+        gas_used: 9,
+    };
+    let error = BatchError::refusal(
+        cause.clone(),
+        None,
+        Some(receipt),
+        Some(Box::new(batch_refusal_pair())),
+    );
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
+    assert!(matches!(error, BatchError::Refused(e)
+        if e.receipt == Some(receipt) && e.error == cause
+            && e.state_around_block.as_deref() == Some(&batch_refusal_pair())));
 }
 
 #[tokio::test]
@@ -813,17 +890,23 @@ async fn should_resend_the_same_attempt_after_topping_up() {
         .await
         .unwrap();
     let relay = Admission {
+        item_index: None,
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(1),
     };
-    assert!(matches!(
-        intent.submit(&signer, None, Some(&relay)).await,
-        Err(BatchError::InsufficientBalance {
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
             found: 1,
-            required: 100
         })
-    ));
+    );
+    assert!(matches!(error, BatchError::InsufficientBalance { .. }));
     intent.reconcile_nonces().await.unwrap();
     relay.balance.store(100, Ordering::SeqCst);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
@@ -1730,7 +1813,7 @@ async fn should_check_empty_input_and_the_active_count_limit_before_nonce_reads(
         two(u64::MAX)
             .build_at(&sdk, &key, &signer, None, &version)
             .await,
-        Err(BatchError::Refused(_))
+        Err(BatchError::Refused(e)) if e.error.code() == 10412 && e.item_index.is_none()
     ));
 }
 

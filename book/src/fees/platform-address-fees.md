@@ -310,6 +310,10 @@ distributed to proposers at epoch end.
 
 ## Minimum Fee Calculation
 
+From protocol version 16 the pre-check raises the minimum below by the
+transition's `user_fee_increase` (see
+[Minimum Fees](overview.md#minimum-fees)).
+
 For `AddressFundsTransfer`, the minimum fee scales with the number of inputs
 and outputs:
 
