@@ -40,6 +40,9 @@ final class ContactStandingTests: XCTestCase {
         var unsettled = UnsettledContactRequest.notNamed
         var payments = PrivatePaymentsStanding()
         var asked: [ContactRequestPair] = []
+        var questions = 0
+        /// What it says of a contact in place of `answer`.
+        var special: [ContactRequestPair: LatestContactRequests] = [:]
         /// Runs while the wallet is asked.
         var meanwhile: @MainActor () async -> Void = {}
 
@@ -47,11 +50,12 @@ final class ContactStandingTests: XCTestCase {
         var calls: ContactRequestAnswers.Calls {
             .init(
                 payments: { _ in self.payments },
-                latest: { pair in
-                    self.asked.append(pair)
+                latest: { pairs in
+                    self.asked += pairs
+                    self.questions += 1
                     await self.meanwhile()
                     guard let answer = self.answer else { throw PlatformWalletError.walletOperation("store closed") }
-                    return answer
+                    return pairs.map { self.special[$0] ?? answer }
                 },
                 unsettled: { _ in self.unsettled })
         }
@@ -181,6 +185,28 @@ final class ContactStandingTests: XCTestCase {
 
         await answers.ask(about: [other], activity, wallet.calls)
         XCTAssertFalse(answers.isAsked(about: pair), "nothing of one contact is kept for another")
+    }
+
+    /// A list asks once. Each contact gets its own answer, and a question that failed is none for any.
+    @MainActor
+    func testShouldAskOnceForAllContactsOfAList() async {
+        let activity = ContactRequestActivity()
+        let answers = ContactRequestAnswers()
+        let wallet = Wallet()
+        wallet.answer = latest(.nothingToFollow)
+        wallet.special = [pair: latest(.earlierUnsettled)]
+        await answers.ask(about: [other, pair], activity, wallet.calls)
+        XCTAssertEqual(wallet.questions, 1)
+        XCTAssertEqual(wallet.asked, [other, pair])
+        XCTAssertTrue(answers.standing(of: pair, activity).isUnsettled)
+        XCTAssertTrue(answers.standing(of: other, activity).offersSubmission)
+
+        wallet.special = [:]
+        wallet.answer = nil
+        await answers.ask(about: [other, pair], activity, wallet.calls)
+        for contact in [pair, other] {
+            XCTAssertEqual(answers.standing(of: contact, activity), .unknown)
+        }
     }
 
     /// A question that failed is no answer: nothing is offered, and the text says so.
