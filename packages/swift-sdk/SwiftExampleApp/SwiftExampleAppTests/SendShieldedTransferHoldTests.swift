@@ -106,7 +106,8 @@ final class SendShieldedTransferHoldTests: XCTestCase {
     }
 
     /// The update must not lose a hold: the file of an earlier version keeps Send off
-    /// for a shielded transfer, and for nothing else (`ShieldedTransferHoldsTests`).
+    /// for a shielded transfer, and for nothing else, until the wallet's own hold was
+    /// read (`ShieldedTransferHoldsTests`).
     func testShouldKeepSendOffByTheFileOfAnEarlierVersion() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(
             path: "SendShieldedTransferHoldTests-\(UUID())")
@@ -124,10 +125,13 @@ final class SendShieldedTransferHoldTests: XCTestCase {
         XCTAssertFalse(form.isShieldedTransferHeld, "only a shielded transfer")
 
         form.selectSource(.shielded)
+        await holds.read(walletId) { throw CocoaError(.fileReadUnknown) }
+        XCTAssertFalse(form.canSend, "a read that failed is no answer")
+        XCTAssertTrue(form.showsShieldedTransfer)
+        // The wallet reports no open transfer: the hold ends with nothing tapped
         await holds.read(walletId) { self.nothing }
-        XCTAssertFalse(form.canSend, "the wallet's silence releases nothing")
-        holds.releaseEarlierVersion(of: walletId)
         XCTAssertTrue(form.canSend)
+        XCTAssertFalse(form.showsShieldedTransfer)
     }
 
     /// Code 133 is the wallet's refusal with nothing sent: never "may have gone through",

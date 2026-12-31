@@ -14,8 +14,8 @@ struct WalletShieldedTransferHold: Equatable {
     /// is not shown: a wallet without shielded support fails every read, and
     /// the wallet's refusal says what holds a payment when one is refused.
     var readFailure: String?
-    /// A file of an earlier version of the app still holds the wallet
-    /// (`EarlierShieldedTransferFiles`).
+    /// A file of an earlier version of the app still holds the wallet, because
+    /// the wallet's own hold was not read yet (`EarlierShieldedTransferFiles`).
     var isHeldByEarlierVersion = false
 
     /// Whether the wallet's last answer lists anything that holds it.
@@ -25,13 +25,6 @@ struct WalletShieldedTransferHold: Equatable {
     /// form keeps Send off for a shielded transfer. The wallet refuses one by
     /// itself, so for its own hold this only spares the user the tap.
     var isOn: Bool { isHeldByEarlierVersion || isReported }
-
-    /// Whether the user may release the file of the earlier version: the wallet
-    /// was read, and lists no transfer that would stand for it. Either a sync
-    /// settled that transfer, or the wallet was deleted and added again with
-    /// the earlier version, which removed the wallet's record of it. The wallet
-    /// cannot say which, so only the user's release ends it.
-    var canReleaseEarlierVersion: Bool { isHeldByEarlierVersion && answer != nil }
 }
 
 /// The transfer was refused before the wallet was asked for it, so nothing was sent and
@@ -71,7 +64,8 @@ final class ShieldedTransferHolds: ObservableObject {
     /// Why a shielded transfer is not sent while only the earlier version's file
     /// holds the wallet: no refusal of the wallet stands behind that one.
     static let earlierVersionRefusal = "Nothing was sent. An earlier version of this app recorded a shielded "
-        + "transfer from this wallet that may have gone through. Release it at the top of this form first."
+        + "transfer from this wallet that may have gone through, and the wallet's own record of it has not "
+        + "been read yet. Try again once it has."
 
     @Published private var answers: [Data: ShieldedTransferHold] = [:]
     @Published private var readFailures: [Data: String] = [:]
@@ -96,8 +90,9 @@ final class ShieldedTransferHolds: ObservableObject {
 
     /// Asks the wallet through `ask` and shows what it says. A read that fails
     /// changes nothing but its reason: neither the answer before it nor the file
-    /// of an earlier version goes. That file goes once the wallet lists a
-    /// transfer, which it then holds itself.
+    /// of an earlier version goes. That file goes with any read that answers:
+    /// the wallet holds what is still open, and reports nothing for what is
+    /// settled.
     func read(_ walletId: Data, _ ask: () async throws -> ShieldedTransferHold) async {
         let number = (lastRead[walletId] ?? 0) + 1
         lastRead[walletId] = number
@@ -110,22 +105,12 @@ final class ShieldedTransferHolds: ObservableObject {
         guard lastRead[walletId] == number else { return }
         switch result {
         case .success(let hold):
+            earlier.walletAnswered(for: walletId)
             readFailures[walletId] = nil
             answers[walletId] = hold
-            if self.hold(of: walletId).isReported { earlier.remove(of: walletId) }
         case .failure(let error):
             readFailures[walletId] = error.localizedDescription
         }
-    }
-}
-
-extension ShieldedTransferHolds {
-    /// The user checked the transfer an earlier version of the app recorded,
-    /// which the wallet does not list (`canReleaseEarlierVersion`).
-    func releaseEarlierVersion(of walletId: Data) {
-        guard hold(of: walletId).canReleaseEarlierVersion else { return }
-        objectWillChange.send()
-        earlier.remove(of: walletId)
     }
 }
 

@@ -126,10 +126,9 @@ final class ShieldedTransferHoldsTests: XCTestCase {
 
     private func isOn(_ holds: ShieldedTransferHolds) -> Bool { holds.hold(of: walletId).isOn }
 
-    /// The update must not lose the hold: the file holds, whatever it says. The wallet
-    /// cannot tell a transfer a sync settled from one whose record went when the earlier
-    /// version deleted the wallet, so where it lists none, only the user's release ends it.
-    func testShouldHoldByAFileOfTheEarlierVersionUntilTheUserReleasesIt() async throws {
+    /// The update must not lose the hold: the file holds, whatever it says, until the
+    /// wallet has spoken. A read that fails is not an answer.
+    func testShouldHoldByAFileOfTheEarlierVersionUntilTheWalletWasRead() async throws {
         for contents in ["{\"credits\":1}", "{", ""] {
             try leaveFile(of: walletId, contents)
             let holds = started()
@@ -138,26 +137,43 @@ final class ShieldedTransferHoldsTests: XCTestCase {
             XCTAssertFalse(holds.hold(of: otherWallet).isOn, "only the wallet of the file")
             XCTAssertTrue(isOn(started()), "after a restart too")
 
-            holds.releaseEarlierVersion(of: walletId)
-            XCTAssertTrue(isOn(holds), "no release before the wallet was read")
             await holds.read(walletId) { throw ReadFailed() }
-            XCTAssertFalse(holds.hold(of: walletId).canReleaseEarlierVersion, "a read that failed says nothing")
-            holds.releaseEarlierVersion(of: walletId)
+            XCTAssertTrue(holds.hold(of: walletId).isHeldByEarlierVersion, "a read that failed says nothing")
+            XCTAssertNotNil(holds.hold(of: walletId).readFailure, "the screen says why it still holds")
             XCTAssertTrue(isOn(holds))
             XCTAssertTrue(hasFile(of: walletId))
+            XCTAssertTrue(isOn(started()), "nor does a restart end it")
 
             await holds.read(walletId) { self.nothing }
-            XCTAssertTrue(holds.hold(of: walletId).canReleaseEarlierVersion)
-            XCTAssertTrue(isOn(holds), "the wallet's silence releases nothing")
-            XCTAssertTrue(hasFile(of: walletId))
-            XCTAssertTrue(isOn(started()), "nor does a restart")
-
-            holds.releaseEarlierVersion(of: walletId)
-            XCTAssertFalse(holds.hold(of: walletId).isHeldByEarlierVersion)
             XCTAssertFalse(isOn(holds))
             XCTAssertFalse(hasFile(of: walletId))
-            XCTAssertFalse(isOn(started()), "also after another restart")
         }
+    }
+
+    /// The wallet reports no open transfer: the hold of the earlier version ends, with
+    /// nothing tapped, and the file goes for good. The wallet holds whatever is still
+    /// open, and reports nothing for what is settled.
+    ///
+    /// Known gap: a wallet that was deleted and added again on a build from before the
+    /// wallet kept the hold has no record in the wallet, as that build removed it with the
+    /// wallet. The wallet reports nothing for it too, so its hold ends with the update.
+    func testShouldEndTheHoldOfAnEarlierVersionWhenTheWalletListsNothing() async throws {
+        try leaveFile(of: walletId)
+        let holds = started()
+        XCTAssertTrue(isOn(holds))
+
+        await holds.read(walletId) { self.nothing }
+        let hold = holds.hold(of: walletId)
+        XCTAssertFalse(hold.isHeldByEarlierVersion)
+        XCTAssertEqual(hold.answer, nothing)
+        XCTAssertNil(hold.readFailure)
+        XCTAssertFalse(hold.isOn)
+        XCTAssertFalse(hasFile(of: walletId))
+        XCTAssertFalse(isOn(started()), "also after a restart")
+
+        // A read that fails later brings nothing back
+        await holds.read(walletId) { throw ReadFailed() }
+        XCTAssertFalse(isOn(holds))
     }
 
     /// The wallet holds what is still open, so the file goes, and what ends the hold
@@ -182,45 +198,46 @@ final class ShieldedTransferHoldsTests: XCTestCase {
         try leaveFile(of: walletId)
         try leaveFile(of: otherWallet)
         let holds = started()
-        await holds.read(walletId) { self.held }
+        await holds.read(walletId) { self.nothing }
         XCTAssertFalse(hasFile(of: walletId))
         XCTAssertTrue(hasFile(of: otherWallet))
         XCTAssertTrue(holds.hold(of: otherWallet).isHeldByEarlierVersion)
-        XCTAssertFalse(holds.hold(of: otherWallet).canReleaseEarlierVersion)
     }
 
-    /// As in the earlier version: the file holds nothing more in this run. After a
-    /// restart it holds once more, which is the safe side.
+    /// As in the earlier version: the wallet has spoken, so the file holds nothing more
+    /// in this run. After a restart it holds until the wallet was read again.
     func testShouldNotHoldByAFileThatCouldNotBeRemoved() async throws {
-        for isReleased in [true, false] {
+        for reported in [nothing, held] {
             try leaveFile(of: walletId)
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
             let holds = started()
-            await holds.read(walletId) { isReleased ? self.nothing : self.held }
-            if isReleased { holds.releaseEarlierVersion(of: walletId) }
+            await holds.read(walletId) { reported }
             XCTAssertTrue(hasFile(of: walletId), "the removal failed")
             XCTAssertFalse(holds.hold(of: walletId).isHeldByEarlierVersion)
-            XCTAssertEqual(isOn(holds), !isReleased)
+            XCTAssertEqual(isOn(holds), reported == held, "what the wallet reports, and no more")
 
-            XCTAssertTrue(started().hold(of: walletId).isHeldByEarlierVersion, "after a restart")
+            let restarted = started()
+            XCTAssertTrue(restarted.hold(of: walletId).isHeldByEarlierVersion, "after a restart")
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            try FileManager.default.removeItem(at: folder)
+            await restarted.read(walletId) { self.nothing }
+            XCTAssertFalse(isOn(restarted))
+            XCTAssertFalse(hasFile(of: walletId))
         }
     }
 
     /// Not known is not none: where the device cannot say whether the file is there, the
-    /// wallet is held as by one.
+    /// wallet is held as by one, until a read of the wallet succeeds.
     func testShouldHoldWhereTheFolderCannotBeLookedInto() async throws {
         try leaveFile(of: walletId)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
         let holds = started()
         XCTAssertTrue(holds.hold(of: walletId).isHeldByEarlierVersion)
         XCTAssertTrue(holds.hold(of: otherWallet).isHeldByEarlierVersion, "it may have one too")
+        await holds.read(walletId) { throw ReadFailed() }
+        XCTAssertTrue(isOn(holds))
         await holds.read(walletId) { self.nothing }
-        XCTAssertTrue(isOn(holds), "until the user releases it")
-        holds.releaseEarlierVersion(of: walletId)
         XCTAssertFalse(isOn(holds))
-        XCTAssertTrue(isOn(started()), "after a restart it holds once more")
+        XCTAssertTrue(isOn(started()), "after a restart it holds until the wallet was read again")
     }
 
     func testShouldHoldNothingWhereNoEarlierVersionRan() {

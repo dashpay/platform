@@ -464,8 +464,9 @@ struct WalletInfoView: View {
     /// that record through its removal, so the confirmation says that apart,
     /// from the wallet's own read
     /// (`shieldedTransferHold`, `nil` where it could not be read). The app
-    /// keeps nothing of its own, but for the file an earlier version of it left
-    /// (`heldByEarlierVersion`, `EarlierShieldedTransferFiles`).
+    /// keeps nothing of its own, but for the file an earlier version of it left,
+    /// which is still there only where that read failed (`heldByEarlierVersion`,
+    /// `EarlierShieldedTransferFiles`).
     static func deleteWalletMessage(
         openPendingOperations: Int?,
         shieldedTransferHold: ShieldedTransferHold? = noShieldedTransferHold,
@@ -490,8 +491,8 @@ struct WalletInfoView: View {
         if heldByEarlierVersion {
             message += "\n\nAn earlier version of this app recorded a shielded transfer of this wallet that "
                 + "may have gone through. Deleting the wallet does not cancel it, and this device keeps that "
-                + "record: if you add the wallet again, it sends no other shielded transfer until you release "
-                + "it."
+                + "record: if you add the wallet again, it sends no other shielded transfer until the wallet's "
+                + "own record of it has been read."
         }
         let staysHeld = "Deleting the wallet does not cancel it, and the wallet keeps its record of it: if "
             + "you add the wallet again from its recovery phrase, it stays held, and sends no other shielded "

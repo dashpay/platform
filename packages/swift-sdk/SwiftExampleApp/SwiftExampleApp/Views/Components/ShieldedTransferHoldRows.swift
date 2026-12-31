@@ -43,30 +43,14 @@ struct ShieldedTransferHoldRows: View {
         + "and no payment into the pool for anyone but itself. A release covers what cannot be read now: a "
         + "saved spend that stops reading later holds the wallet again."
 
-    /// What the file of an earlier version of the app means, before the wallet
-    /// was read and after it listed no transfer.
-    static func earlierVersionText(walletListsNone: Bool) -> String {
-        "An earlier version of this app recorded a shielded transfer from this wallet that may have gone "
-            + "through. Shielded transfers from this wallet stay off "
-            + (walletListsNone
-                ? "until you release it. The wallet lists no transfer that is not settled: a shielded sync "
-                    + "settled that one, or the wallet was deleted and added again since, which removed the "
-                    + "wallet's record of it then. Check it in Shielded Activity first."
-                : "until the wallet's own record of it has been read.")
-    }
+    static let earlierVersionText = "An earlier version of this app recorded a shielded transfer from this "
+        + "wallet that may have gone through. Shielded transfers from this wallet stay off until the wallet's "
+        + "own record of it has been read."
 
     var body: some View {
         let hold = holds.hold(of: walletId)
         if hold.isHeldByEarlierVersion {
-            notice(
-                Self.earlierVersionText(walletListsNone: hold.canReleaseEarlierVersion),
-                identifier: "send.shieldedTransfer.earlierVersion")
-            if hold.canReleaseEarlierVersion {
-                ShieldedTransferHoldReleaseButton(
-                    identifier: "send.shieldedTransfer.releaseEarlierVersion", isReleasing: isReleasing,
-                    confirmation: ShieldedTransferHoldReleaseButton.checkedConfirmation
-                ) { holds.releaseEarlierVersion(of: walletId) }
-            }
+            notice(Self.earlierVersionText, identifier: "send.shieldedTransfer.earlierVersion")
         }
         ForEach(hold.answer?.transfers ?? [], id: \.self) { transfer in
             VStack(alignment: .leading, spacing: 6) {
@@ -150,20 +134,13 @@ struct ShieldedTransferHoldRows: View {
 private struct ShieldedTransferHoldReleaseButton: View {
     let identifier: String
     let isReleasing: Bool
-    var confirmation = ShieldedTransferHoldReleaseButton.syncFirstConfirmation
     let onRelease: () -> Void
 
     @State private var isConfirming = false
 
-    /// For a hold of the wallet, which a sync can end with no risk.
-    static let syncFirstConfirmation = "Run a shielded sync first, then check Shielded Activity: the sync may "
-        + "settle the earlier transfer, and then nothing is left to release. A release cancels nothing. That "
-        + "transfer may have gone through, or may still, so a new payment may pay twice."
-
-    /// For the file of an earlier version of the app, which no sync ends.
-    static let checkedConfirmation = "Release only after a shielded sync, and after Shielded Activity shows the "
-        + "earlier transfer as completed or failed. A release cancels nothing. That transfer may have gone "
-        + "through, or may still, so a new payment may pay twice."
+    static let confirmation = "Run a shielded sync first, then check Shielded Activity: the sync may settle the "
+        + "earlier transfer, and then nothing is left to release. A release cancels nothing. That transfer may "
+        + "have gone through, or may still, so a new payment may pay twice."
 
     var body: some View {
         Button {
@@ -175,7 +152,7 @@ private struct ShieldedTransferHoldReleaseButton: View {
         .buttonStyle(.bordered)
         .disabled(isReleasing)
         .accessibilityIdentifier(identifier)
-        .confirmationDialog(confirmation, isPresented: $isConfirming, titleVisibility: .visible) {
+        .confirmationDialog(Self.confirmation, isPresented: $isConfirming, titleVisibility: .visible) {
             Button("Release", role: .destructive, action: onRelease)
         }
     }
