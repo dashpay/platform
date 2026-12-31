@@ -16,10 +16,11 @@ use dpp::prelude::AddressNonce;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::util::ml_dsa_65;
 use dpp::ProtocolError;
+use zeroize::Zeroizing;
 
 use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AddressCreditWithdrawal, AddressFundsTransfer};
-use crate::outbox::record::{Gate, PendingOperation};
+use crate::outbox::record::PendingOperation;
 use crate::outbox::resolve::{OutcomeSource, Resolution};
 use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::pinned_mock_sdk_on_network_at;
@@ -46,6 +47,9 @@ pub(crate) const ACCOUNT: u32 = 0;
 pub(crate) const CORE_FEE_PER_BYTE: u32 = 1;
 pub(crate) const FEE_STRATEGY: [AddressFundsFeeStrategyStep; 1] =
     [AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+/// The seed `WalletScenario` creates its wallet from.
+const SEED: [u8; 64] = [7; 64];
 
 /// A host signer for any address, which counts what it is asked and can be told to decline.
 #[derive(Debug, Default)]
@@ -245,6 +249,11 @@ impl Fixture {
         InputSelection::Explicit(BTreeMap::from([(self.inputs[1], AMOUNT)]))
     }
 
+    /// [`AMOUNT`] from the wallet's `P2pqkh` address, with the first nonce it can sign.
+    fn p2pqkh_input(&self) -> InputSelection {
+        InputSelection::ExplicitWithNonces(BTreeMap::from([(self.payee, (1, AMOUNT))]))
+    }
+
     pub(crate) fn outputs(&self) -> BTreeMap<PlatformAddress, Credits> {
         BTreeMap::from([(self.payee, AMOUNT)])
     }
@@ -269,6 +278,24 @@ impl Fixture {
                 self.outputs(),
                 FEE_STRATEGY.to_vec(),
                 None,
+                &self.signer,
+            )
+            .await
+    }
+
+    /// A transfer from the wallet's `P2pqkh` address, signed with its seed: sent and left
+    /// unconfirmed, as [`Self::transfer`].
+    pub(crate) async fn transfer_with_the_seed(
+        &self,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.wallet
+            .platform()
+            .transfer_with_p2pqkh_seed(
+                ACCOUNT,
+                self.p2pqkh_input(),
+                BTreeMap::from([(PlatformAddress::P2pqkh([0x44; 32]), AMOUNT)]),
+                FEE_STRATEGY.to_vec(),
+                Some(Zeroizing::new(SEED)),
                 &self.signer,
             )
             .await
@@ -321,14 +348,14 @@ impl Fixture {
         let spend = AddressSpend::Transfer(AddressFundsTransfer {
             account_index: ACCOUNT,
         });
-        let sign = async |admission| {
+        let sign = async |admission, inputs| {
             before_record().await?;
             self.wallet
                 .platform()
                 .sign_transfer(
                     admission,
                     ACCOUNT,
-                    self.first_input(),
+                    inputs,
                     self.outputs(),
                     FEE_STRATEGY.to_vec(),
                     None,
@@ -371,6 +398,24 @@ impl Fixture {
             .await
     }
 
+    /// A withdrawal as [`Self::transfer_with_the_seed`] is a transfer.
+    pub(crate) async fn withdraw_with_the_seed(
+        &self,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.wallet
+            .platform()
+            .withdraw_with_p2pqkh_seed(
+                ACCOUNT,
+                self.p2pqkh_input(),
+                Self::core_script(),
+                CORE_FEE_PER_BYTE,
+                FEE_STRATEGY.to_vec(),
+                Some(Zeroizing::new(SEED)),
+                &self.signer,
+            )
+            .await
+    }
+
     /// The withdrawal with its real steps, the result wait answering `waited` and the proved
     /// reads answering as `reads`.
     pub(crate) async fn withdraw_with(
@@ -398,14 +443,14 @@ impl Fixture {
         let spend = AddressSpend::Withdrawal(AddressCreditWithdrawal {
             account_index: ACCOUNT,
         });
-        let sign = async |admission| {
+        let sign = async |admission, inputs| {
             before_record().await?;
             self.wallet
                 .platform()
                 .sign_withdrawal(
                     admission,
                     ACCOUNT,
-                    self.first_input(),
+                    inputs,
                     Self::core_script(),
                     CORE_FEE_PER_BYTE,
                     FEE_STRATEGY.to_vec(),
@@ -426,15 +471,15 @@ impl Fixture {
         source: &impl OutcomeSource,
         spend: AddressSpend,
         answer: SpendAnswer,
-        sign: impl AsyncFnOnce(Admission) -> WalletResult<SignedAddressSpend>,
+        sign: impl AsyncFnOnce(Admission, InputSelection) -> WalletResult<SignedAddressSpend>,
         once_signed: impl AsyncFnOnce(),
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.wallet
             .spend_from_addresses_with(
                 source,
-                spend,
-                &[Gate::PlatformAddress(self.inputs[0])],
-                async |admission| sign(admission).await,
+                self.wallet.begin_address_spend(spend)?,
+                self.first_input(),
+                async |admission, inputs| sign(admission, inputs).await,
                 async |signed| {
                     once_signed().await;
                     let (operation, _) =

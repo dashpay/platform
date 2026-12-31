@@ -1,7 +1,8 @@
 //! Two calls for one request, the second beginning before the first has recorded anything: the
 //! request is paid once.
 
-use std::pin::pin;
+use std::fmt::Debug;
+use std::pin::{pin, Pin};
 use std::time::Duration;
 
 use dpp::state_transition::identity_credit_transfer_transition::accessors::IdentityCreditTransferTransitionAccessorsV0;
@@ -10,16 +11,17 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::error::PaymentDelivery;
-use crate::outbox::kind::AddressFundsTransfer;
+use crate::outbox::kind::{AddressCreditWithdrawal, AddressFundsTransfer};
 use crate::test_support::outbox::{still_possible, ScriptedReads};
-use crate::test_support::overlap::{assert_waits, Pause};
+use crate::test_support::overlap::{assert_waits, begin, Pause};
 use crate::test_support::prelude::*;
 use crate::wallet::identity::network::{signed_credit_transfer, signed_withdrawal};
-use crate::wallet::platform_addresses::AddressSpend;
+use crate::wallet::platform_addresses::{AddressSpend, InputSelection};
 use crate::wallet::platform_wallet::address_spend::fixture::{Fixture, ACCOUNT};
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::{
-    Fixture as IdentityFixture, NONCE_ON_PLATFORM,
+    transfer_of, withdrawal_of, Fixture as IdentityFixture, NONCE_ON_PLATFORM,
 };
+use crate::PlatformAddressChangeSet;
 
 fn timed_out() -> dash_sdk::Error {
     dash_sdk::Error::Generic("the wait timed out".to_string())
@@ -108,6 +110,119 @@ async fn should_refuse_a_transfer_that_began_before_the_first_was_recorded_and_c
         .await
         .expect("a new transfer");
     assert_eq!(fixture.signer.asked(), 2);
+}
+
+/// A spend that was noted and has not had its turn yet, while another one of the same request is
+/// recorded, executes and is closed: it is told that the other one executed, and signs nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_address_spend_that_another_overtook_before_its_turn() {
+    let account_index = ACCOUNT;
+    for spend in [
+        AddressSpend::Transfer(AddressFundsTransfer { account_index }),
+        AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }),
+    ] {
+        let mut fixture = Fixture::new().await;
+        let reads = ScriptedReads::in_block(0, 0);
+        let overtaken = fixture.wallet.begin_address_spend(spend).expect("noted");
+        let other = match spend {
+            AddressSpend::Transfer(_) => {
+                fixture.expect_addresses_after().await;
+                fixture.transfer_with(&reads, Ok(fixture.waited(0))).await
+            }
+            AddressSpend::Withdrawal(_) => {
+                fixture.expect_input_after().await;
+                fixture
+                    .withdraw_with(&reads, Ok(fixture.waited_withdrawal(0)))
+                    .await
+            }
+        };
+        other.expect("executed");
+        assert!(fixture.wallet.open_operations().is_empty());
+
+        let refusal = fixture
+            .wallet
+            .spend_from_addresses(overtaken, InputSelection::Auto, async |_, _| {
+                unreachable!("nothing is signed")
+            })
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            refusal,
+            PlatformWalletError::EarlierOperationExecuted { .. },
+            "{spend:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+/// `call` was noted as one for `intent` by the time it awaits anything, so it knows of every
+/// other one that is recorded meanwhile.
+async fn assert_noted_first<T: Debug>(
+    wallet: &PlatformWallet,
+    intent: IntentKey,
+    call: impl Future<Output = WalletResult<T>>,
+    case: &str,
+) {
+    let noted = || wallet.outbox().has_noted(wallet.wallet_id(), &intent);
+    let mut call = Box::pin(call);
+    assert!(!noted(), "{case}");
+
+    begin(call.as_mut()).await;
+
+    assert!(noted(), "{case} awaited something first");
+    drop(call);
+    assert!(!noted(), "{case}");
+}
+
+type SpendCall<'a> =
+    Pin<Box<dyn Future<Output = WalletResult<Written<PlatformAddressChangeSet>>> + 'a>>;
+
+/// With inputs the wallet chooses, a spend looks up the addresses of the account; signed with the
+/// seed, it makes its signer. Neither comes before it is noted.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_note_an_address_spend_before_it_awaits_anything() {
+    let fixture = Fixture::new().await;
+    let account_index = ACCOUNT;
+    let transfer = AddressSpend::Transfer(AddressFundsTransfer { account_index });
+    let withdrawal = AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index });
+    let named = || fixture.first_input();
+    let calls: [(&str, AddressSpend, SpendCall<'_>); 6] = [
+        (
+            "a transfer",
+            transfer,
+            Box::pin(fixture.transfer_of(ACCOUNT, named())),
+        ),
+        (
+            "an automatic transfer",
+            transfer,
+            Box::pin(fixture.transfer_of(ACCOUNT, InputSelection::Auto)),
+        ),
+        (
+            "a transfer signed with the seed",
+            transfer,
+            Box::pin(fixture.transfer_with_the_seed()),
+        ),
+        (
+            "a withdrawal",
+            withdrawal,
+            Box::pin(fixture.withdraw_of(ACCOUNT, named())),
+        ),
+        (
+            "an automatic withdrawal",
+            withdrawal,
+            Box::pin(fixture.withdraw_of(ACCOUNT, InputSelection::Auto)),
+        ),
+        (
+            "a withdrawal signed with the seed",
+            withdrawal,
+            Box::pin(fixture.withdraw_with_the_seed()),
+        ),
+    ];
+
+    for (case, spend, call) in calls {
+        assert_noted_first(&fixture.wallet, spend.intent_key(), call, case).await;
+    }
 }
 
 /// A first call that fails before its record, or that the host cancels there, paid nothing and
@@ -259,6 +374,20 @@ async fn should_refuse_an_address_withdrawal_that_began_before_the_first_was_rec
     );
     assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(fixture.signer.asked(), 2, "one transfer, one withdrawal");
+}
+
+/// So is a transfer or a withdrawal of an identity's credits.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_note_a_credit_spend_before_it_awaits_anything() {
+    let fixture = IdentityFixture::new().await;
+    let wallet = &fixture.wallet;
+    let (transfer, withdrawal) = (
+        transfer_of(fixture.identity_id).intent_key(),
+        withdrawal_of(fixture.identity_id).intent_key(),
+    );
+
+    assert_noted_first(wallet, transfer, fixture.transfer(), "a transfer").await;
+    assert_noted_first(wallet, withdrawal, fixture.withdraw(), "a withdrawal").await;
 }
 
 /// The credit transfer goes through the same step. A withdrawal of the same identity is another

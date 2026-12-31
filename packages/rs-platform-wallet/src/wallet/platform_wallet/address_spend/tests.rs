@@ -610,9 +610,9 @@ async fn should_start_a_transfer_only_once_the_earlier_operation_is_settled() {
         .wallet
         .spend_from_addresses_with(
             &ScriptedReads::in_block(40_000, 0),
-            spend,
-            &earlier.gates,
-            async |_| {
+            fixture.wallet.begin_address_spend(spend).expect("begun"),
+            fixture.first_input(),
+            async |_, _| {
                 assert!(fixture.wallet.open_operations().is_empty());
                 assert_matches!(
                     fixture.wallet.stored_operation(earlier.id).state,
@@ -749,23 +749,8 @@ async fn should_keep_an_executed_transfer_open_until_its_balances_are_stored() {
 #[tokio::test(flavor = "multi_thread")]
 async fn should_record_a_transfer_from_a_p2pqkh_address_signed_with_the_seed() {
     let fixture = Fixture::new().await;
-    let platform = fixture.wallet.platform();
-    let transfer = async || {
-        platform
-            .transfer_with_p2pqkh_seed(
-                ACCOUNT,
-                InputSelection::ExplicitWithNonces(BTreeMap::from([(fixture.payee, (1, AMOUNT))])),
-                BTreeMap::from([(PlatformAddress::P2pqkh([0x44; 32]), AMOUNT)]),
-                FEE_STRATEGY.to_vec(),
-                // The seed `WalletScenario` creates its wallet from.
-                Some(zeroize::Zeroizing::new([7; 64])),
-                &fixture.signer,
-            )
-            .await
-            .unwrap_err()
-    };
 
-    let error = transfer().await;
+    let error = fixture.transfer_with_the_seed().await.unwrap_err();
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     let record = fixture.wallet.pending_operation();
@@ -777,7 +762,7 @@ async fn should_record_a_transfer_from_a_p2pqkh_address_signed_with_the_seed() {
         "the seed signs, and not the host"
     );
     assert_matches!(
-        transfer().await,
+        fixture.transfer_with_the_seed().await.unwrap_err(),
         PlatformWalletError::PendingOperationInProgress { .. }
     );
 }

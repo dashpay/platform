@@ -22,7 +22,9 @@ use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::ledger::{Registered, WalletLedger};
 #[cfg(test)]
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::platform_wallet::{PlatformWallet, WalletId, WeakPlatformWallet};
+use crate::wallet::platform_wallet::{
+    BegunAddressSpend, PlatformWallet, WalletId, WeakPlatformWallet,
+};
 
 use crate::wallet::persister::WalletPersister;
 
@@ -30,6 +32,7 @@ use super::p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhDiscoveryControl,
 };
 use super::provider::PlatformPaymentAddressProvider;
+use super::spend::AddressSpend;
 
 use dash_sdk::platform::address_sync::AddressProvider;
 use dash_sdk::query_types::AddressInfos;
@@ -121,6 +124,12 @@ impl PlatformAddressWallet {
         self.owner.upgrade().ok_or_else(|| {
             PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
         })
+    }
+
+    /// Begin `spend` of the wallet this is a part of: the first step of a call that sends one,
+    /// before it awaits anything ([`BegunAddressSpend`]).
+    pub(super) fn begin_spend(&self, spend: AddressSpend) -> WalletResult<BegunAddressSpend> {
+        self.owner()?.begin_address_spend(spend)
     }
 
     fn new(

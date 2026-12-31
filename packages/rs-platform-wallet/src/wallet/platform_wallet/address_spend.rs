@@ -14,18 +14,49 @@ use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use super::recorded_spend::SentSpend;
 use super::*;
 use crate::error::promote_address_nonce_error_or_sdk;
-use crate::outbox::admission::Admission;
+use crate::outbox::admission::{Admission, Arrival};
 use crate::outbox::kind::{ApplyError, DurablyApplied};
 use crate::outbox::record::{OperationId, OperationState, PendingOperation};
 use crate::outbox::resolve::{latest_transition, OutcomeSource};
 use crate::wallet::identity::network::{unconfirmed, SpendAnswer, WaitedResult};
-use crate::wallet::platform_addresses::{address_lookup_batches, AddressSpend, SignedAddressSpend};
+use crate::wallet::platform_addresses::{
+    address_lookup_batches, AddressSpend, InputSelection, SignedAddressSpend,
+};
 use crate::write_evidence::Written;
 use crate::{PlatformAddressChangeSet, WalletResult};
 
+/// A spend from Platform addresses, from the first step of the call for it ([`Arrival`]).
+///
+/// Sending one takes this, so the call cannot await anything (a signer, its addresses) without
+/// counting the spends of the same request that are recorded meanwhile.
+pub(in crate::wallet) struct BegunAddressSpend {
+    spend: AddressSpend,
+    arrival: Arrival,
+}
+
+impl BegunAddressSpend {
+    /// The payment account the spend is of.
+    pub(in crate::wallet) fn account_index(&self) -> u32 {
+        self.spend.account_index()
+    }
+}
+
 impl PlatformWallet {
-    /// Send `spend`, which `sign` builds, records and signs, and wait for its result. `gates` are
-    /// the addresses it may take from.
+    /// Begin `spend`, before anything is awaited for it.
+    pub(in crate::wallet) fn begin_address_spend(
+        &self,
+        spend: AddressSpend,
+    ) -> WalletResult<BegunAddressSpend> {
+        let arrival = self.arrive_for(spend.intent_key())?;
+        Ok(BegunAddressSpend { spend, arrival })
+    }
+
+    /// Send the spend `begun` from `inputs`, which `sign` builds, records and signs, and wait for
+    /// its result.
+    ///
+    /// The addresses it holds while it looks for earlier operations
+    /// ([`PlatformAddressWallet::gates_of_inputs`]) are worked out here, once the call has its
+    /// turn.
     ///
     /// The changes the proof of its result made to the wallet's address balances are returned
     /// with the evidence of its wait ([`SpendAnswer::into_evidence`]). A spend that other proved
@@ -33,14 +64,15 @@ impl PlatformWallet {
     /// or are written there later ([`Self::apply_address_spend_outcome`]).
     pub(in crate::wallet) async fn spend_from_addresses<Signed>(
         &self,
-        spend: AddressSpend,
-        gates: &[Gate],
-        sign: impl FnOnce(Admission) -> Signed,
+        begun: BegunAddressSpend,
+        inputs: InputSelection,
+        sign: impl FnOnce(Admission, InputSelection) -> Signed,
     ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         Signed: Future<Output = WalletResult<SignedAddressSpend>>,
     {
-        self.spend_from_addresses_with(self.sdk(), spend, gates, sign, async |signed| {
+        let spend = begun.spend;
+        self.spend_from_addresses_with(self.sdk(), begun, inputs, sign, async |signed| {
             self.send_signed_address_spend(spend, signed).await
         })
         .await
@@ -56,16 +88,25 @@ impl PlatformWallet {
     async fn spend_from_addresses_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
-        spend: AddressSpend,
-        gates: &[Gate],
-        sign: impl FnOnce(Admission) -> Signed,
+        begun: BegunAddressSpend,
+        inputs: InputSelection,
+        sign: impl FnOnce(Admission, InputSelection) -> Signed,
         send: impl AsyncFnOnce(T) -> WalletResult<(OperationId, SpendAnswer)>,
     ) -> WalletResult<Written<PlatformAddressChangeSet>>
     where
         Signed: Future<Output = WalletResult<T>>,
     {
+        let BegunAddressSpend { spend, arrival } = begun;
+        let admission = self.let_in(arrival).await?;
+        let gates = self
+            .platform()
+            .gates_of_inputs(spend.account_index(), &inputs)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let signed = self
-            .sign_after_earlier_operations(source, spend.intent_key(), gates, sign)
+            .sign_admitted(source, admission, &gates, |admission| {
+                sign(admission, inputs)
+            })
             .await?;
         let (operation, answer) = send(signed).await?;
 

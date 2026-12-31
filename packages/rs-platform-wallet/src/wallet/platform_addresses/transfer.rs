@@ -20,6 +20,7 @@ use crate::outbox::admission::Admission;
 use crate::outbox::kind::AddressFundsTransfer;
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
+use crate::wallet::platform_wallet::BegunAddressSpend;
 use crate::wallet::PlatformAddressWallet;
 use crate::write_evidence::Written;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
@@ -286,10 +287,50 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.transfer_begun(
+            self.begin_transfer(account_index, &input_selection, &outputs, &fee_strategy)?,
+            input_selection,
+            outputs,
+            fee_strategy,
+            max_fee_credits,
+            platform_version,
+            address_signer,
+        )
+        .await
+    }
+
+    /// The first step of a transfer from the account, before anything is awaited for it. A
+    /// malformed one is refused here.
+    pub(super) fn begin_transfer(
+        &self,
+        account_index: u32,
+        input_selection: &InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &AddressFundsFeeStrategy,
+    ) -> WalletResult<BegunAddressSpend> {
+        require_transfer_well_formed(input_selection, outputs, fee_strategy)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.begin_spend(AddressSpend::Transfer(AddressFundsTransfer {
+            account_index,
+        }))
+    }
+
+    /// [`Self::transfer_within_fee_limit`] for the transfer `begun`.
+    #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
+    pub(super) async fn transfer_begun<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        begun: BegunAddressSpend,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         if max_fee_credits.is_none() {
             return self
                 .send_transfer(
-                    account_index,
+                    begun,
                     input_selection,
                     outputs,
                     fee_strategy,
@@ -301,7 +342,7 @@ impl PlatformAddressWallet {
         }
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
         self.send_transfer(
-            account_index,
+            begun,
             input_selection,
             outputs,
             fee_strategy,
@@ -327,7 +368,7 @@ impl PlatformAddressWallet {
     #[allow(clippy::too_many_arguments)] // `transfer_within_fee_limit`
     async fn send_transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
-        account_index: u32,
+        begun: BegunAddressSpend,
         input_selection: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
         fee_strategy: AddressFundsFeeStrategy,
@@ -335,15 +376,8 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        require_transfer_well_formed(&input_selection, &outputs, &fee_strategy)
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let wallet = self.owner()?;
-        let gates = self
-            .gates_of_inputs(account_index, &input_selection)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let spend = AddressSpend::Transfer(AddressFundsTransfer { account_index });
-        let sign = |admission| {
+        let account_index = begun.account_index();
+        let sign = |admission, input_selection| {
             self.sign_transfer(
                 admission,
                 account_index,
@@ -355,7 +389,9 @@ impl PlatformAddressWallet {
                 address_signer,
             )
         };
-        wallet.spend_from_addresses(spend, &gates, sign).await
+        self.owner()?
+            .spend_from_addresses(begun, input_selection, sign)
+            .await
     }
 
     /// Ask the network whether it takes a transfer to these addresses, choose the inputs, then

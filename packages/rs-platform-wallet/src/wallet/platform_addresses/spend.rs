@@ -46,6 +46,14 @@ impl AddressSpend {
         })
     }
 
+    /// The payment account the spend is of.
+    pub(crate) fn account_index(&self) -> u32 {
+        match self {
+            AddressSpend::Transfer(AddressFundsTransfer { account_index })
+            | AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }) => *account_index,
+        }
+    }
+
     fn kind(self) -> OperationKind {
         match self {
             AddressSpend::Transfer(transfer) => OperationKind::AddressFundsTransfer(transfer),
@@ -96,7 +104,7 @@ impl PlatformAddressWallet {
     /// With the inputs left to the wallet, an open operation on any of the addresses stops the
     /// spend, though it could take others: the same payment made again would otherwise go
     /// through beside the first one, from the addresses that one left.
-    pub(super) async fn gates_of_inputs(
+    pub(in crate::wallet) async fn gates_of_inputs(
         &self,
         account_index: u32,
         inputs: &InputSelection,

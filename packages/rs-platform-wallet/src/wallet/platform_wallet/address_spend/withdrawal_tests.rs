@@ -476,16 +476,16 @@ async fn should_say_a_withdrawal_may_have_been_sent_when_its_wallet_is_removed_m
         .wallet
         .spend_from_addresses_with(
             &ScriptedReads::in_block(0, 0),
-            spend,
-            &[Gate::PlatformAddress(fixture.inputs[0])],
-            async |admission| {
+            fixture.wallet.begin_address_spend(spend).expect("begun"),
+            fixture.first_input(),
+            async |admission, inputs| {
                 fixture
                     .wallet
                     .platform()
                     .sign_withdrawal(
                         admission,
                         ACCOUNT,
-                        fixture.first_input(),
+                        inputs,
                         Fixture::core_script(),
                         CORE_FEE_PER_BYTE,
                         FEE_STRATEGY.to_vec(),
@@ -559,24 +559,8 @@ async fn should_keep_an_executed_withdrawal_open_until_its_balance_is_stored() {
 #[tokio::test(flavor = "multi_thread")]
 async fn should_record_a_withdrawal_from_a_p2pqkh_address_signed_with_the_seed() {
     let fixture = Fixture::new().await;
-    let platform = fixture.wallet.platform();
-    let withdraw = async || {
-        platform
-            .withdraw_with_p2pqkh_seed(
-                ACCOUNT,
-                InputSelection::ExplicitWithNonces(BTreeMap::from([(fixture.payee, (1, AMOUNT))])),
-                Fixture::core_script(),
-                CORE_FEE_PER_BYTE,
-                FEE_STRATEGY.to_vec(),
-                // The seed `WalletScenario` creates its wallet from.
-                Some(zeroize::Zeroizing::new([7; 64])),
-                &fixture.signer,
-            )
-            .await
-            .unwrap_err()
-    };
 
-    let error = withdraw().await;
+    let error = fixture.withdraw_with_the_seed().await.unwrap_err();
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     let record = fixture.wallet.pending_operation();
@@ -588,7 +572,7 @@ async fn should_record_a_withdrawal_from_a_p2pqkh_address_signed_with_the_seed()
         "the seed signs, and not the host"
     );
     assert_matches!(
-        withdraw().await,
+        fixture.withdraw_with_the_seed().await.unwrap_err(),
         PlatformWalletError::PendingOperationInProgress { .. }
     );
 }

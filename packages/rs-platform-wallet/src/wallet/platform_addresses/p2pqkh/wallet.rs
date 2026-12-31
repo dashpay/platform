@@ -813,6 +813,7 @@ impl PlatformAddressWallet {
                 )
                 .await;
         };
+        let begun = self.begin_transfer(account_index, &inputs, &outputs, &fee_strategy)?;
         let p2pqkh = self.p2pqkh_signer(&seed).await?;
         // The signer holds its own copy, wiped when it is dropped.
         drop(seed);
@@ -820,8 +821,8 @@ impl PlatformAddressWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.transfer_within_fee_limit(
-            account_index,
+        self.transfer_begun(
+            begun,
             inputs,
             outputs,
             fee_strategy,
@@ -933,6 +934,8 @@ impl PlatformAddressWallet {
                 )
                 .await;
         };
+        let begun =
+            self.begin_withdrawal(account_index, &inputs, &output_script, max_fee_credits)?;
         let p2pqkh = self.p2pqkh_signer(&seed).await?;
         // The signer holds its own copy, wiped when it is dropped.
         drop(seed);
@@ -940,8 +943,8 @@ impl PlatformAddressWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.withdraw_within_fee_limit(
-            account_index,
+        self.withdraw_begun(
+            begun,
             inputs,
             output_script,
             core_fee_per_byte,

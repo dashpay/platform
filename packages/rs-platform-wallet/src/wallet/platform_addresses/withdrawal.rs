@@ -32,6 +32,7 @@ use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits,
 use crate::outbox::admission::Admission;
 use crate::outbox::kind::AddressCreditWithdrawal;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
+use crate::wallet::platform_wallet::BegunAddressSpend;
 use crate::wallet::PlatformAddressWallet;
 use crate::write_evidence::Written;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
@@ -158,6 +159,33 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.withdraw_begun(
+            self.begin_withdrawal(
+                account_index,
+                &input_selection,
+                &output_script,
+                max_fee_credits,
+            )?,
+            input_selection,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            max_fee_credits,
+            platform_version,
+            address_signer,
+        )
+        .await
+    }
+
+    /// The first step of a withdrawal from the account, before anything is awaited for it. A
+    /// malformed one is refused here.
+    pub(super) fn begin_withdrawal(
+        &self,
+        account_index: u32,
+        input_selection: &InputSelection,
+        output_script: &CoreScript,
+        max_fee_credits: Option<Credits>,
+    ) -> WalletResult<BegunAddressSpend> {
         if max_fee_credits.is_some()
             && !matches!(
                 input_selection,
@@ -170,13 +198,33 @@ impl PlatformAddressWallet {
                     .to_string(),
             ));
         }
+        require_withdrawal_well_formed(input_selection, output_script)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.begin_spend(AddressSpend::Withdrawal(AddressCreditWithdrawal {
+            account_index,
+        }))
+    }
+
+    /// [`Self::withdraw_within_fee_limit`] for the withdrawal `begun`.
+    #[allow(clippy::too_many_arguments)] // `withdraw_within_fee_limit`
+    pub(super) async fn withdraw_begun<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        begun: BegunAddressSpend,
+        input_selection: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         if matches!(
             input_selection,
             InputSelection::Explicit(_) | InputSelection::ExplicitWithNonces(_)
         ) {
             return self
                 .send_withdrawal(
-                    account_index,
+                    begun,
                     input_selection,
                     output_script,
                     core_fee_per_byte,
@@ -189,7 +237,7 @@ impl PlatformAddressWallet {
         }
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
         self.send_withdrawal(
-            account_index,
+            begun,
             input_selection,
             output_script,
             core_fee_per_byte,
@@ -216,7 +264,7 @@ impl PlatformAddressWallet {
     #[allow(clippy::too_many_arguments)] // `withdraw_within_fee_limit`
     async fn send_withdrawal<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
-        account_index: u32,
+        begun: BegunAddressSpend,
         input_selection: InputSelection,
         output_script: CoreScript,
         core_fee_per_byte: u32,
@@ -225,15 +273,8 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<Written<PlatformAddressChangeSet>> {
-        require_withdrawal_well_formed(&input_selection, &output_script)
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let wallet = self.owner()?;
-        let gates = self
-            .gates_of_inputs(account_index, &input_selection)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let spend = AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index });
-        let sign = |admission| {
+        let account_index = begun.account_index();
+        let sign = |admission, input_selection| {
             self.sign_withdrawal(
                 admission,
                 account_index,
@@ -246,7 +287,9 @@ impl PlatformAddressWallet {
                 address_signer,
             )
         };
-        wallet.spend_from_addresses(spend, &gates, sign).await
+        self.owner()?
+            .spend_from_addresses(begun, input_selection, sign)
+            .await
     }
 
     /// Choose the inputs of a withdrawal, then build, record and sign it. Nothing is sent.

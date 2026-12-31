@@ -64,6 +64,7 @@ impl PlatformWallet {
                 )
                 .await;
         };
+        let arrival = self.begin_top_up(identity_id)?;
         let p2pqkh = self.platform().p2pqkh_signer(&seed).await?;
         // The signer holds its own copy, wiped when it is dropped.
         drop(seed);
@@ -71,7 +72,8 @@ impl PlatformWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.top_up_identity_from_account_addresses(
+        self.top_up_begun(
+            arrival,
             identity_id,
             account_index,
             amount,
