@@ -81,9 +81,12 @@ final class PendingOperationsTests: XCTestCase {
             row(kind: PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER)))
         let withdrawal = try XCTUnwrap(PendingOperation.decode(
             row(kind: PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL)))
+        let shield = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_SHIELD_FROM_ADDRESSES)))
 
         XCTAssertEqual(transfer.kind, .platformAddressTransfer)
         XCTAssertEqual(withdrawal.kind, .platformAddressWithdrawal)
+        XCTAssertEqual(shield.kind, .shieldFromAddresses)
         XCTAssertEqual(withdrawal.status, .dispatched)
     }
 

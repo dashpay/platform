@@ -76,6 +76,7 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         let names: [(PendingOperationKind, String)] = [
             (.platformAddressTransfer, "Platform address transfer"),
             (.platformAddressWithdrawal, "Platform address withdrawal to Core"),
+            (.shieldFromAddresses, "Shield from Platform addresses"),
         ]
         for (kind, name) in names {
             let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(

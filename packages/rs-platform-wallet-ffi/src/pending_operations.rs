@@ -57,6 +57,10 @@ pub enum PendingOperationKindFFI {
     /// A withdrawal from Platform addresses of the wallet to Core. The row
     /// carries neither them nor the Core address: `identity_id` is zeros.
     AddressCreditWithdrawal = 20,
+    /// A shield from Platform addresses of the wallet into the shielded pool,
+    /// for this wallet or for someone else. The row carries neither them nor
+    /// whom it pays: `identity_id` is zeros.
+    ShieldFromAddresses = 21,
     /// A shield of the credits of the identity
     /// `PendingOperationFFI::identity_id` into the shielded pool, for this
     /// wallet or for someone else, which the row does not tell.
@@ -177,15 +181,16 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
             PendingOperationKind::AddressCreditWithdrawal { .. } => {
                 (PendingOperationKindFFI::AddressCreditWithdrawal, 0, [0; 32])
             }
+            PendingOperationKind::ShieldFromAddresses { .. } => {
+                (PendingOperationKindFFI::ShieldFromAddresses, 0, [0; 32])
+            }
             PendingOperationKind::ShieldFromIdentity { identity_id } => (
                 PendingOperationKindFFI::ShieldFromIdentity,
                 0,
                 identity_id.to_buffer(),
             ),
-            // A registration paid by an asset lock and a shield from Platform addresses have no
-            // value of their own here yet.
+            // A registration paid by an asset lock has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
-            | PendingOperationKind::ShieldFromAddresses { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -502,6 +507,10 @@ mod tests {
                 PendingOperationKind::AddressCreditWithdrawal { account_index: 3 },
                 PendingOperationKindFFI::AddressCreditWithdrawal,
             ),
+            (
+                PendingOperationKind::ShieldFromAddresses { account_index: 3 },
+                PendingOperationKindFFI::ShieldFromAddresses,
+            ),
         ] {
             let row = PendingOperationFFI::from(&info(spend, PendingOperationStatus::Dispatched));
 
@@ -613,19 +622,18 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_kind_with_no_value_of_its_own_as_unknown_with_its_tag() {
+    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
         let registration = PendingOperationKind::IdentityCreateFromAssetLock {
             identity_id: Identifier::from([8; 32]),
         };
-        let shield = PendingOperationKind::ShieldFromAddresses { account_index: 2 };
-        for (kind, tag) in [(registration, 3), (shield, 21)] {
-            let row = PendingOperationFFI::from(&info(kind, PendingOperationStatus::Dispatched));
 
-            assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-            assert_eq!(row.kind_tag, tag);
-            assert_eq!(row.identity_id, [0; 32]);
-            assert!(row.can_abandon);
-        }
+        let row =
+            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
+
+        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+        assert_eq!(row.kind_tag, 3);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert!(row.can_abandon);
     }
 
     #[test]
