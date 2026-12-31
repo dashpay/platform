@@ -202,6 +202,7 @@ fn transfer_kind() -> IdentitySpendKind {
         operation: TOKEN_TRANSFER_OPERATION,
         max_notes: max_transfer_notes,
         evidence: SpendEvidence::SpentNullifiers,
+        step: WriteStep::TokenShieldedTransfer,
         admit: None,
     }
 }

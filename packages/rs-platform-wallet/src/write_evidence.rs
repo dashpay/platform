@@ -261,6 +261,26 @@ pub enum WriteStep {
     IdentityCreateFromShieldedPool,
     /// The identity top-up paid from the shielded pool.
     IdentityTopUpFromShieldedPool,
+    /// The shield of an asset lock's credits into the shielded pool.
+    ShieldFromAssetLock,
+    /// The purchase of tokens into their shielded pool, paid from the credit pool.
+    TokenPurchaseFromShieldedPool,
+    /// The transfer of tokens inside their shielded pool, its fee paid from the credit pool.
+    TokenShieldedTransferWithShieldedFee,
+    /// The unshield of tokens to an identity's balance, its fee paid from the credit pool.
+    TokenUnshieldWithShieldedFee,
+    /// The shield of an identity's tokens into the token's shielded pool.
+    TokenShield,
+    /// The purchase of tokens into their shielded pool, paid by an identity.
+    TokenDirectPurchaseToPool,
+    /// The mint of tokens into their shielded pool.
+    TokenMintToPool,
+    /// The transfer of tokens inside their shielded pool, its fee paid by an identity.
+    TokenShieldedTransfer,
+    /// The unshield of tokens to an identity's balance, its fee paid by an identity.
+    TokenUnshield,
+    /// The burn of tokens from their shielded pool.
+    TokenBurnFromPool,
 }
 
 impl WriteStep {
@@ -320,6 +340,16 @@ impl WriteStep {
             Self::ShieldedWithdrawal => "shielded_withdrawal",
             Self::IdentityCreateFromShieldedPool => "identity_create_from_shielded_pool",
             Self::IdentityTopUpFromShieldedPool => "identity_top_up_from_shielded_pool",
+            Self::ShieldFromAssetLock => "shield_from_asset_lock",
+            Self::TokenPurchaseFromShieldedPool => "token_purchase_from_shielded_pool",
+            Self::TokenShieldedTransferWithShieldedFee => "token_shielded_transfer_with_shielded_fee",
+            Self::TokenUnshieldWithShieldedFee => "token_unshield_with_shielded_fee",
+            Self::TokenShield => "token_shield",
+            Self::TokenDirectPurchaseToPool => "token_direct_purchase_to_pool",
+            Self::TokenMintToPool => "token_mint_to_pool",
+            Self::TokenShieldedTransfer => "token_shielded_transfer",
+            Self::TokenUnshield => "token_unshield",
+            Self::TokenBurnFromPool => "token_burn_from_pool",
         }
     }
 }
@@ -492,6 +522,16 @@ pub(crate) mod test_steps {
             WriteStep::ShieldedWithdrawal,
             WriteStep::IdentityCreateFromShieldedPool,
             WriteStep::IdentityTopUpFromShieldedPool,
+            WriteStep::ShieldFromAssetLock,
+            WriteStep::TokenPurchaseFromShieldedPool,
+            WriteStep::TokenShieldedTransferWithShieldedFee,
+            WriteStep::TokenUnshieldWithShieldedFee,
+            WriteStep::TokenShield,
+            WriteStep::TokenDirectPurchaseToPool,
+            WriteStep::TokenMintToPool,
+            WriteStep::TokenShieldedTransfer,
+            WriteStep::TokenUnshield,
+            WriteStep::TokenBurnFromPool,
         ];
         for step in &all {
             match step {
@@ -547,7 +587,17 @@ pub(crate) mod test_steps {
                 | WriteStep::Unshield
                 | WriteStep::ShieldedWithdrawal
                 | WriteStep::IdentityCreateFromShieldedPool
-                | WriteStep::IdentityTopUpFromShieldedPool => {}
+                | WriteStep::IdentityTopUpFromShieldedPool
+                | WriteStep::ShieldFromAssetLock
+                | WriteStep::TokenPurchaseFromShieldedPool
+                | WriteStep::TokenShieldedTransferWithShieldedFee
+                | WriteStep::TokenUnshieldWithShieldedFee
+                | WriteStep::TokenShield
+                | WriteStep::TokenDirectPurchaseToPool
+                | WriteStep::TokenMintToPool
+                | WriteStep::TokenShieldedTransfer
+                | WriteStep::TokenUnshield
+                | WriteStep::TokenBurnFromPool => {}
             }
         }
         all

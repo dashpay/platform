@@ -59,7 +59,7 @@ use super::note_selection::{
     largest_action, max_bundle_actions, token_pool_spend_token_actions,
 };
 use super::operations::{
-    admit_re_broadcast, await_dispatch, broadcast_shielded_spend_classified,
+    admit_re_broadcast, await_dispatch, broadcast_shielded_spend_waited,
     default_orchard_address, deserialize_note, fetch_shielded_pool_token_contract,
     fetch_token_pool_anchor_set, fetch_token_pool_anchor_set_at, identity_nonce_proves_unused,
     map_shield_from_identity_build_error, ReBroadcastAnswer, ShieldedTokenSpendOutcome,
@@ -77,6 +77,7 @@ use super::token_pool_identity::{
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 const TOKEN_TRANSFER_OPERATION: &str = "token shielded transfer from identity";
 
@@ -161,6 +162,9 @@ pub(crate) struct IdentitySpendKind {
     pub max_notes: fn(&PlatformVersion) -> WalletResult<usize>,
     /// What the result proof of an accepted spend of the kind shows.
     pub evidence: SpendEvidence,
+    /// The step an accepted spend of the kind is reported under, with what its wait
+    /// established.
+    pub step: WriteStep,
     /// What the token's verified contract has to say before a note is held, for a kind the
     /// token's configuration can refuse to this identity. `None` for a kind any holder of
     /// notes may make.
@@ -1027,7 +1031,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     reservation: TokenNoteReservation,
     built: &BuiltSpend,
     kind: &IdentitySpendKind,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let operation = kind.operation;
     let marker = reservation.marker();
     let token_id = spender.token_id();
@@ -1052,7 +1056,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
             )
             .await?;
         }
-        broadcast_shielded_spend_classified(
+        broadcast_shielded_spend_waited(
             sdk,
             &built.state_transition,
             operation,
@@ -1062,9 +1066,12 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
         .await
     }
     .await;
-    let failure = match sent {
-        Ok((result, _)) if kind.evidence.shown_by(&result) => {
-            return Ok(ShieldedTokenSpendOutcome::Submitted);
+    let failure = match sent.map(split_typed_wait) {
+        Ok((result, wait)) if kind.evidence.shown_by(&result) => {
+            return Ok(Written {
+                value: ShieldedTokenSpendOutcome::Submitted,
+                evidence: WriteEvidence::waited(kind.step, wait),
+            });
         }
         Ok((other, _)) => {
             return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
@@ -1139,7 +1146,7 @@ pub(crate) async fn submit_identity_signed_token_pool_spend<S, B, Fut>(
     amount: TokenAmount,
     kind: IdentitySpendKind,
     build: B,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: TokenPoolConnection,
     B: FnOnce(TokenPoolSpendInputs, IdentityNonce) -> Fut,
@@ -1207,7 +1214,7 @@ pub(in crate::wallet) async fn token_shielded_transfer_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -1226,6 +1233,7 @@ where
             operation: TOKEN_TRANSFER_OPERATION,
             max_notes: max_transfer_notes,
             evidence: SpendEvidence::SpentNullifiers,
+            step: WriteStep::TokenShieldedTransfer,
             admit: None,
         },
         |inputs, nonce| async move {
@@ -1268,7 +1276,7 @@ pub(in crate::wallet) async fn token_unshield_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -1289,6 +1297,7 @@ where
             operation: TOKEN_UNSHIELD_OPERATION,
             max_notes: max_unshield_notes,
             evidence: SpendEvidence::TokenBalanceOf(recipient_id),
+            step: WriteStep::TokenUnshield,
             admit: None,
         },
         |inputs, nonce| async move {
@@ -1386,7 +1395,7 @@ pub(in crate::wallet) async fn token_burn_from_pool_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -1407,6 +1416,7 @@ where
             operation: TOKEN_BURN_OPERATION,
             max_notes: max_burn_notes,
             evidence: SpendEvidence::SpentNullifiers,
+            step: WriteStep::TokenBurnFromPool,
             admit: Some(ensure_identity_may_burn_from_pool),
         },
         |inputs, nonce| async move {

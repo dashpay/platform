@@ -1617,7 +1617,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     token_count: TokenAmount,
     total_agreed_price: Credits,
     prover: &P,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     token_purchase_from_pool_dispatched(
         sdk,
         store,
@@ -1654,7 +1654,7 @@ pub(in crate::wallet) async fn token_purchase_from_pool_dispatched<
     total_agreed_price: Credits,
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     ensure_token_purchase_count(token_count)?;
     sdk.ensure_protocol_requirement(token_purchase_from_shielded_pool_requirement())
         .await?;
@@ -1759,7 +1759,7 @@ pub(in crate::wallet) async fn token_purchase_from_pool_dispatched<
             None,
             || Ok(()),
             || {
-                broadcast_shielded_spend_classified(
+                broadcast_shielded_spend_waited(
                     sdk,
                     &state_transition,
                     TOKEN_PURCHASE_OPERATION,
@@ -1780,7 +1780,7 @@ pub(in crate::wallet) async fn token_purchase_from_pool_dispatched<
         token_id,
         &pending_entry,
         reservation,
-        result.map(|(proof, _metadata)| proof),
+        result,
     )
     .await
 }
@@ -1823,10 +1823,10 @@ async fn settle_token_purchase<S: ShieldedStore>(
     token_id: Identifier,
     pending_entry: &Option<ShieldedActivityEntry>,
     reservation: NoteReservation<S>,
-    result: Result<StateTransitionProofResult, SpendFailure>,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
-    match result {
-        Ok(proof) => {
+    result: Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
+    match result.map(split_typed_wait) {
+        Ok((proof, wait)) => {
             match proof {
                 StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(proven, _)
                     if proven == token_id =>
@@ -1848,7 +1848,10 @@ async fn settle_token_purchase<S: ShieldedStore>(
                     );
                 }
             }
-            Ok(ShieldedTokenPurchaseOutcome::Submitted)
+            Ok(Written {
+                value: ShieldedTokenPurchaseOutcome::Submitted,
+                evidence: WriteEvidence::waited(WriteStep::TokenPurchaseFromShieldedPool, wait),
+            })
         }
         Err(failure) => Err(settle_failed_spend(
             store,
@@ -1936,6 +1939,15 @@ impl TokenPoolSpendTarget<'_> {
         match self {
             Self::ShieldedTransfer { .. } => "token shielded transfer",
             Self::Unshield { .. } => "token unshield",
+        }
+    }
+
+    /// The step an accepted spend to this target is reported under, with what its wait
+    /// established.
+    fn step(&self) -> WriteStep {
+        match self {
+            Self::ShieldedTransfer { .. } => WriteStep::TokenShieldedTransferWithShieldedFee,
+            Self::Unshield { .. } => WriteStep::TokenUnshieldWithShieldedFee,
         }
     }
 
@@ -2147,7 +2159,7 @@ pub async fn token_shielded_transfer<S, P>(
     recipient: &OrchardAddress,
     amount: TokenAmount,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -2185,7 +2197,7 @@ pub async fn token_unshield<S, P>(
     recipient_id: Identifier,
     amount: TokenAmount,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -2223,7 +2235,7 @@ pub(in crate::wallet) async fn token_pool_spend<S, P>(
     amount: TokenAmount,
     dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -2455,7 +2467,7 @@ where
             None,
             || Ok(()),
             || {
-                broadcast_shielded_spend_classified(
+                broadcast_shielded_spend_waited(
                     sdk,
                     &state_transition,
                     operation,
@@ -2478,7 +2490,8 @@ where
         reservation,
         token_reservation,
         operation,
-        result.map(|(proof, _metadata)| proof),
+        target.step(),
+        result,
     )
     .await
 }
@@ -2494,20 +2507,24 @@ async fn settle_token_pool_spend<S>(
     reservation: NoteReservation<S>,
     token_reservation: TokenNoteReservation,
     operation: &'static str,
-    result: Result<StateTransitionProofResult, SpendFailure>,
-) -> WalletResult<ShieldedTokenSpendOutcome>
+    step: WriteStep,
+    result: Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
-    match result {
-        Ok(proof) => {
+    match result.map(split_typed_wait) {
+        Ok((proof, wait)) => {
             info!(
                 account = id.account_index,
                 token = %token_id,
                 result = ?std::mem::discriminant(&proof),
                 "{operation} accepted; pending until a shielded sync confirms it"
             );
-            Ok(ShieldedTokenSpendOutcome::Submitted)
+            Ok(Written {
+                value: ShieldedTokenSpendOutcome::Submitted,
+                evidence: WriteEvidence::waited(step, wait),
+            })
         }
         Err(failure) => {
             let error = settle_failed_spend(

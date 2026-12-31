@@ -180,6 +180,16 @@ fn should_give_each_write_step_a_name_of_its_own() {
             "shielded_withdrawal",
             "identity_create_from_shielded_pool",
             "identity_top_up_from_shielded_pool",
+            "shield_from_asset_lock",
+            "token_purchase_from_shielded_pool",
+            "token_shielded_transfer_with_shielded_fee",
+            "token_unshield_with_shielded_fee",
+            "token_shield",
+            "token_direct_purchase_to_pool",
+            "token_mint_to_pool",
+            "token_shielded_transfer",
+            "token_unshield",
+            "token_burn_from_pool",
         ]
     );
 }
