@@ -363,7 +363,8 @@ unsafe fn write_transfer_preflight(
 /// withdrawal runs. One that changed since the fee was shown is refused before
 /// anything is signed, with `ErrorAddressFeeAboveLimit` (116), whose message is
 /// `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`, and `payment_delivery`
-/// `NotSent`.
+/// `NotSent`. The refusals for an earlier operation are those of the
+/// withdrawal without a limit.
 ///
 /// # Safety
 /// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].

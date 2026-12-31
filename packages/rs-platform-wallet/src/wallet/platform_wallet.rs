@@ -4,7 +4,9 @@ use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::WalletResult;
 mod account_address_registration;
 mod account_address_top_up;
+pub use account_address_top_up::BegunAddressTopUp;
 mod address_spend;
+pub(in crate::wallet) use address_spend::BegunAddressSpend;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
@@ -94,7 +96,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, WalletCommits,
 };
 use crate::error::{PaymentDelivery, PlatformWalletError};
-use crate::outbox::admission::Admission;
+use crate::outbox::admission::{Admission, Arrival};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::resolve::OutcomeSource;
@@ -1074,6 +1076,38 @@ impl PlatformWallet {
     where
         S: Signer<PlatformAddress> + Send + Sync,
     {
+        self.top_up_begun(
+            self.begin_top_up(identity_id)?,
+            identity_id,
+            account_index,
+            amount,
+            fee_reserve,
+            address_signer,
+            settings,
+        )
+        .await
+    }
+
+    /// The first step of an address top-up of `identity_id`, before anything is awaited for it.
+    fn begin_top_up(&self, identity_id: &Identifier) -> WalletResult<Arrival> {
+        self.arrive_for(top_up_intent_key(identity_id))
+    }
+
+    /// [`Self::top_up_identity_from_account_addresses`] for the call that arrived.
+    #[allow(clippy::too_many_arguments)] // `top_up_identity_from_account_addresses`
+    async fn top_up_begun<S>(
+        &self,
+        arrival: Arrival,
+        identity_id: &Identifier,
+        account_index: u32,
+        amount: Credits,
+        fee_reserve: Option<Credits>,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Written<Credits>>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+    {
         let Some(fee_reserve) = fee_reserve else {
             return Err(PlatformWalletError::AddressOperation(
                 "An automatic top-up needs the credits its paying address keeps for the fee: \
@@ -1092,6 +1126,7 @@ impl PlatformWallet {
         let topped_up = self
             .top_up_identity_with(
                 self.sdk(),
+                arrival,
                 identity_id,
                 &[],
                 async |admission| {
@@ -1223,6 +1258,7 @@ impl PlatformWallet {
             .collect();
         self.top_up_identity_with(
             self.sdk(),
+            self.begin_top_up(identity_id)?,
             identity_id,
             &gates,
             |admission| {
@@ -1250,7 +1286,8 @@ impl PlatformWallet {
     /// `sign` runs once an earlier top-up of this identity, and an earlier spend that holds one
     /// of `gates`, is settled from the proved reads of `source`: its nonces decide which nonces
     /// this one may sign. Of the top-ups of this identity that overlap, one at a time is between
-    /// that and its record ([`Self::sign_after_earlier_operations`]).
+    /// that and its record. `arrival` is from the first step of the call for it, so that one
+    /// recorded while the call waits for anything (a signer, its turn) counts as earlier.
     ///
     /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real `send`
     /// takes the gate itself for its dispatches. The gate is taken only for the bookkeeping of a
@@ -1259,6 +1296,7 @@ impl PlatformWallet {
     pub(crate) async fn top_up_identity_with<T, Signed>(
         &self,
         source: &impl OutcomeSource,
+        arrival: Arrival,
         identity_id: &Identifier,
         gates: &[Gate],
         sign: impl FnOnce(Admission) -> Signed,
@@ -1267,9 +1305,8 @@ impl PlatformWallet {
     where
         Signed: Future<Output = WalletResult<T>>,
     {
-        let signed = self
-            .sign_after_earlier_operations(source, top_up_intent_key(identity_id), gates, sign)
-            .await?;
+        let admission = self.let_in(arrival).await?;
+        let signed = self.sign_admitted(source, admission, gates, sign).await?;
         let confirmed = send(signed).await?;
         self.record_confirmed_top_up(identity_id, confirmed).await
     }

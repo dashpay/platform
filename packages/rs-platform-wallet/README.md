@@ -32,6 +32,14 @@ The contracts are on the types they bind. These rules span more than one type:
   A refused registration has given its slot back, so the new one provisions a
   slot first. Resumes, invitations and the lock builds of `AssetLockManager` are
   not refused.
+- **A payment from Platform addresses counts from the first step of its call.**
+  A transfer, a withdrawal to Core and a top-up of an identity from addresses
+  are begun before anything is awaited for them, the host's recovery phrase
+  included (`PlatformAddressWallet::begin_transfer`, `begin_withdrawal`,
+  `PlatformWallet::begin_top_up_from_account_addresses`). When another call for
+  the same request executes meanwhile, this one is refused with
+  `EarlierOperationExecuted`, so a payment asked for twice at once goes out
+  once. A binding begins the call before it asks the host for anything.
 - **A registration from an asset lock settles itself.** Once its lock is proved,
   `PlatformWallet::register_identity_with_funding` records the signed bytes
   before it sends them. Until proved reads show the outcome, after a restart

@@ -32,16 +32,63 @@ impl Turn {
     }
 }
 
-/// The turns of the requests that a call is waiting for or holds.
+/// The turns of the requests that a call has arrived for, is waiting for or holds.
 #[derive(Default)]
 pub(super) struct Turns(Mutex<BTreeMap<(WalletId, IntentKey), Arc<Turn>>>);
 
 impl Turns {
     fn of(&self, wallet_id: WalletId, intent_key: &IntentKey) -> Arc<Turn> {
         let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Those that no call waits for or holds.
+        // Those that no call has arrived for, waits for or holds.
         turns.retain(|_, turn| Arc::strong_count(turn) > 1);
         Arc::clone(turns.entry((wallet_id, intent_key.clone())).or_default())
+    }
+}
+
+/// A call for a request, from its first step: what of the request was open then is noted, and
+/// what is recorded for it from then on is counted.
+///
+/// A call takes it before it awaits anything. While it waits for something else first (its
+/// addresses, a signer), another call can record its operation, execute and close it: that one is
+/// among the [`Admission::earlier`] ones all the same.
+///
+/// It holds nothing up: the call has its turn only once it is [`Self::admitted`].
+pub(crate) struct Arrival {
+    wallet_id: WalletId,
+    intent_key: IntentKey,
+    /// Those that were open.
+    open: Vec<OperationId>,
+    /// How many the overlapping calls had recorded.
+    recorded_before: usize,
+    turn: Arc<Turn>,
+}
+
+impl Arrival {
+    /// Wait until no other call for the request is between its look at the earlier operations and
+    /// its record.
+    ///
+    /// The caller holds neither the wallet's lifecycle gate nor another lock ([`Admission`]).
+    pub(crate) async fn admitted(self) -> Admission {
+        let Self {
+            wallet_id,
+            intent_key,
+            open: mut earlier,
+            recorded_before,
+            turn,
+        } = self;
+        let held = Arc::clone(&turn.lock).lock_owned().await;
+        for id in turn.recorded().iter().skip(recorded_before) {
+            if !earlier.contains(id) {
+                earlier.push(*id);
+            }
+        }
+        Admission {
+            wallet_id,
+            intent_key,
+            earlier,
+            turn,
+            _held: held,
+        }
     }
 }
 
@@ -74,42 +121,42 @@ impl Admission {
         &self.intent_key
     }
 
-    /// The operations of the request that were open when this call began, or were recorded while
-    /// it waited. One may be closed by now, and it still refuses this call if it executed: the
-    /// caller asked without knowing of it.
+    /// The operations of the request that were open when this call arrived, or were recorded
+    /// between that and its turn. One may be closed by now, and it still refuses this call if it
+    /// executed: the caller asked without knowing of it.
     pub(crate) fn earlier(&self) -> &[OperationId] {
         &self.earlier
     }
 }
 
 impl Outbox {
-    /// Wait until no other call for the request `intent_key` of the wallet is between its look at
-    /// the earlier operations and its record.
-    ///
-    /// The caller holds neither the wallet's lifecycle gate nor another lock ([`Admission`]).
+    /// Note a call for the request `intent_key` of the wallet, without waiting for anything.
+    pub(crate) fn arrive(
+        &self,
+        wallet_id: WalletId,
+        intent_key: IntentKey,
+    ) -> Result<Arrival, OutboxStoreError> {
+        let turn = self.turns.of(wallet_id, &intent_key);
+        // Counted before the open ones are read, so that one recorded in between is in both and
+        // not in neither.
+        let recorded_before = turn.recorded().len();
+        let open = self.open_operations_of(wallet_id, &intent_key)?;
+        Ok(Arrival {
+            wallet_id,
+            intent_key,
+            open,
+            recorded_before,
+            turn,
+        })
+    }
+
+    /// [`Self::arrive`], and wait for the turn at once ([`Arrival::admitted`]).
     pub(crate) async fn admit(
         &self,
         wallet_id: WalletId,
         intent_key: IntentKey,
     ) -> Result<Admission, OutboxStoreError> {
-        let turn = self.turns.of(wallet_id, &intent_key);
-        // Counted before the open ones are read, so that one recorded in between is in both and
-        // not in neither.
-        let recorded_before = turn.recorded().len();
-        let mut earlier = self.open_operations_of(wallet_id, &intent_key)?;
-        let held = Arc::clone(&turn.lock).lock_owned().await;
-        for id in turn.recorded().iter().skip(recorded_before) {
-            if !earlier.contains(id) {
-                earlier.push(*id);
-            }
-        }
-        Ok(Admission {
-            wallet_id,
-            intent_key,
-            earlier,
-            turn,
-            _held: held,
-        })
+        Ok(self.arrive(wallet_id, intent_key)?.admitted().await)
     }
 
     /// [`Self::admit`] for a call that does not wait: `None` while another one holds the turn.
@@ -147,6 +194,15 @@ impl Outbox {
             .filter(|record| record.intent_key == *intent_key)
             .map(|record| record.id)
             .collect())
+    }
+
+    /// Whether a call for the request was noted and has not ended or recorded its operation yet.
+    #[cfg(test)]
+    pub(crate) fn has_noted(&self, wallet_id: WalletId, intent_key: &IntentKey) -> bool {
+        let turns = self.turns.0.lock().unwrap_or_else(PoisonError::into_inner);
+        turns
+            .get(&(wallet_id, intent_key.clone()))
+            .is_some_and(|turn| Arc::strong_count(turn) > 1)
     }
 
     /// [`Self::reserve`] for the request `admission` was given for. The next call for it is let

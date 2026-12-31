@@ -666,22 +666,22 @@ pub(super) unsafe fn transfer(
     let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
     let wallet = unwrap_option_or_return!(option);
 
-    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, output_map, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, output_map, None),
+    // The first step, before the seed question and the host's keychain are waited for: another
+    // transfer that is sent and settled meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_transfer(
+        account_index,
+        input_selection,
+        output_map,
+        fee,
+        max_fee_credits,
+    ));
+
+    let (begun, seed) = match mnemonic_resolver_handle {
+        None => (begun, None),
         Some(resolver) => {
             // Let the wallet refuse known invalid destinations before accessing the keychain.
-            let asked = wallet.clone();
-            let (needed, input_selection, output_map) = block_on_worker(async move {
-                let needed = asked
-                    .transfer_with_outputs_needs_p2pqkh_seed(
-                        account_index,
-                        &input_selection,
-                        &output_map,
-                    )
-                    .await;
-                (needed, input_selection, output_map)
-            });
+            let (needed, begun) =
+                block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
                     resolver,
@@ -690,36 +690,13 @@ pub(super) unsafe fn transfer(
             } else {
                 None
             };
-            (input_selection, output_map, seed)
+            (begun, seed)
         }
     };
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        if signs_for_p2pqkh {
-            return wallet
-                .transfer_with_p2pqkh_seed_within_fee_limit(
-                    account_index,
-                    input_selection,
-                    output_map,
-                    fee,
-                    max_fee_credits,
-                    seed,
-                    address_signer,
-                )
-                .await;
-        }
-        wallet
-            .transfer_within_fee_limit(
-                account_index,
-                input_selection,
-                output_map,
-                fee,
-                max_fee_credits,
-                None, // platform_version -> wallet SDK version
-                address_signer,
-            )
-            .await
+        begun.send_with_p2pqkh_seed(seed, address_signer).await
     });
     let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
@@ -731,8 +708,9 @@ mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        expect_balances, message, mock_manager_over, mock_sdk as unseeded_mock_sdk, noop_persister,
-        p2pqkh_storing_persister, wallet_over, CountingResolver, HostSigner,
+        assert_overtaken, expect_balances, message, mock_manager_over,
+        mock_sdk as unseeded_mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
+        CountingResolver, HostSigner,
     };
     use dpp::version::PlatformVersion;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
@@ -1048,6 +1026,36 @@ mod tests {
             PlatformWalletFFIPaymentDelivery::NotSent
         );
         assert!(signer.asked().is_empty());
+    }
+
+    /// Another transfer of the account is recorded, executes and is closed
+    /// while the host looks up the recovery phrase: this one was asked for
+    /// before, so it is told and not paid as well.
+    #[test]
+    fn should_refuse_a_transfer_overtaken_while_the_mnemonic_was_read() {
+        let sdk = mock_sdk();
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+        let own = wallet.p2pqkh_addresses()[2].address();
+        let classical = PlatformAddress::P2pkh([0x11; 20]);
+        expect_balances(&sdk, &[(classical, FUNDED), (own, FUNDED)]);
+        let other = wallet.clone();
+        let resolver =
+            CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC)).meanwhile(move || {
+                let begun = other
+                    .begin_transfer(
+                        0,
+                        InputSelection::Explicit([(classical, 1_000_000)].into()),
+                        [(PlatformAddress::P2pqkh([0x33; 32]), 1_000_000)].into(),
+                        unsafe { parse_fee_strategy(ptr::null(), 0) },
+                        None,
+                    )
+                    .expect("begun");
+                runtime().block_on(begun.execute_for_test());
+            });
+
+        let signer = HostSigner::default();
+        let refused = transfer_with_resolver(&wallet, Some(&[own, classical]), &signer, &resolver);
+        assert_overtaken(&refused, &signer, &resolver);
     }
 
     /// With the inputs left to the wallet, its `P2pqkh` addresses are
