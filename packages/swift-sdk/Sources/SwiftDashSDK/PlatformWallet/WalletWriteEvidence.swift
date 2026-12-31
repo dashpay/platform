@@ -15,14 +15,17 @@ public struct WalletWriteEvidence: Sendable, Equatable {
     /// The write's steps, in the order their transitions were sent.
     ///
     /// Empty when the call succeeded and holds no result of a write: an
-    /// erase that submitted nothing (`eraseDocumentAndObserve`), or an app
-    /// transition whose outcome is not confirmed (`submitAppTransition`).
+    /// erase that submitted nothing (`eraseDocumentAndObserve`), an app
+    /// transition whose outcome is not confirmed (`submitAppTransition`), or
+    /// a refund of an unpayable funding called again only to store the record
+    /// of the refund an earlier call sent
+    /// (`ManagedPlatformAddressWallet.refundUnpayableExternalFunding`).
     /// An empty list is evidence, not missing evidence: this call holds no
     /// result of a wait. It does not say that nothing was sent. An app
-    /// transition that is `pending` may have reached a node, so the write's
-    /// value (``DocumentEraseOutcome``, ``AppTransitionOutcome``) decides
-    /// whether anything was sent and whether to submit again, never the
-    /// empty list.
+    /// transition that is `pending` may have reached a node, and that refund
+    /// went through, so the write's value (``DocumentEraseOutcome``,
+    /// ``AppTransitionOutcome``) decides whether anything was sent and
+    /// whether to submit again, never the empty list.
     public let steps: [WalletWriteStepEvidence]
 
     public init(steps: [WalletWriteStepEvidence]) {
@@ -133,6 +136,12 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     /// This call sent the transition, and its wait returned no verified result
     /// (it failed, or the node that refused the transition was not waited on).
     /// Proved reads made afterwards showed that the transition executed.
+    ///
+    /// For an identity create from the shielded pool
+    /// (``WalletWriteStep/identityCreateFromShieldedPool``) the reads found an
+    /// identity with the derived id holding every submitted key. That read
+    /// does not show which transition created the identity. Whether that case
+    /// gets a reason of its own is open (#8218).
     case provedByLaterRead
     /// A reason this SDK version does not know, with the name, the tag and the
     /// other fields it came with.
@@ -247,6 +256,20 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
     case addressCreditWithdrawal
     /// The funding of Platform addresses from an asset lock.
     case addressFundingFromAssetLock
+    /// The shield of credits from Platform addresses into the shielded pool.
+    case shield
+    /// The shield of credits from an identity's balance into the shielded pool.
+    case shieldFromIdentity
+    /// The transfer of credits inside the shielded pool, a tip included.
+    case shieldedTransfer
+    /// The unshield of credits from the shielded pool to a Platform address.
+    case unshield
+    /// The withdrawal of credits from the shielded pool to a Core address.
+    case shieldedWithdrawal
+    /// The identity create paid from the shielded pool.
+    case identityCreateFromShieldedPool
+    /// The identity top-up paid from the shielded pool.
+    case identityTopUpFromShieldedPool
     /// A step this SDK version does not know, by the name Rust wrote.
     /// ``init(name:)`` never puts a known name here.
     case other(String)
@@ -299,6 +322,13 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         .addressFundsTransfer,
         .addressCreditWithdrawal,
         .addressFundingFromAssetLock,
+        .shield,
+        .shieldFromIdentity,
+        .shieldedTransfer,
+        .unshield,
+        .shieldedWithdrawal,
+        .identityCreateFromShieldedPool,
+        .identityTopUpFromShieldedPool,
     ]
 
     /// The step Rust names `name`: its case when this SDK version knows it,
@@ -356,6 +386,13 @@ public enum WalletWriteStep: Sendable, Equatable, Hashable {
         case .addressFundsTransfer: return "address_funds_transfer"
         case .addressCreditWithdrawal: return "address_credit_withdrawal"
         case .addressFundingFromAssetLock: return "address_funding_from_asset_lock"
+        case .shield: return "shield"
+        case .shieldFromIdentity: return "shield_from_identity"
+        case .shieldedTransfer: return "shielded_transfer"
+        case .unshield: return "unshield"
+        case .shieldedWithdrawal: return "shielded_withdrawal"
+        case .identityCreateFromShieldedPool: return "identity_create_from_shielded_pool"
+        case .identityTopUpFromShieldedPool: return "identity_top_up_from_shielded_pool"
         case .other(let name): return name
         }
     }

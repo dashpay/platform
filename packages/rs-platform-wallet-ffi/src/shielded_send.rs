@@ -2047,7 +2047,8 @@ fn catch_plan_panic(
 ///   whichever entry point it came in through — both are caller-state errors
 ///   that no retry fixes, unlike the timeout and proof-wait failures below
 ///   that keep the contextual `ErrorWalletOperation`.
-/// - `TransactionBroadcast` -> `ErrorTransactionBroadcastRejected` (26) and
+/// - `TransactionBroadcast` and `TransactionSuperseded` ->
+///   `ErrorTransactionBroadcastRejected` (26) and
 ///   `TransactionBroadcastUnconfirmed` -> `ErrorTransactionBroadcastUnconfirmed`
 ///   (20), as the CoinJoin-drain sibling reports them, for both the fresh
 ///   build and the resume entry point. A host that was handed the lock's
@@ -2084,6 +2085,7 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
         | PlatformWalletError::AssetLockFeeAboveCeiling { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
+        | PlatformWalletError::TransactionSuperseded { .. }
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
         // A lock whose recipient row could not be made durable was removed
         // before anything was sent: code 93, as the CoinJoin drain reports.
@@ -9765,6 +9767,17 @@ mod tests {
         );
         assert_eq!(
             rejected.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
+        );
+        let superseded = map_asset_lock_funding_result(
+            Err(PlatformWalletError::TransactionSuperseded {
+                txid: dashcore::Txid::all_zeros(),
+                by: dashcore::Txid::all_zeros(),
+            }),
+            "shielded resume fund-from-asset-lock",
+        );
+        assert_eq!(
+            superseded.code,
             PlatformWalletFFIResultCode::ErrorTransactionBroadcastRejected
         );
         let unconfirmed = map_asset_lock_funding_result(

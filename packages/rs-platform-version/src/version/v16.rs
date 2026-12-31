@@ -1590,6 +1590,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     before. It is what the identity must hold beside the amount before the withdrawal is
 ///     executed, not what it is charged, and wallets leave it behind when they withdraw
 ///     everything. The minimum of a withdrawal from Platform addresses does not change.
+///
+/// 64. **Balance pre-checks count the user fee increase**. `min_fee_with_user_fee_increase` 1
+///     (`STATE_TRANSITION_VERSIONS_V6`) raises the minimum fee a payer has to cover before its
+///     transition is executed by the transition's `user_fee_increase`, as the processing fee is
+///     raised when it is charged. The refusal stays without a fee and names the raised amount.
+///     - It covers every pre-check of a transition that carries an increase, whether an identity,
+///       platform addresses or an asset lock pays. The batch already raised its own (note 35).
+///       A transparent `Shield` has no such pre-check.
+///     - The registration fee inside the minimum of a contract create or update is not raised, as
+///       it is not when it is charged.
+///     - The credits a transfer or a withdrawal moves are not raised. A minimum above the fee
+///       that is charged, as that of a withdrawal is, now refuses payers who could pay the
+///       raised fee but not hold the raised minimum.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5, // the time_range_ttl group is read: a write prepays the removal of the trees and queue entries it creates under a timeRange index with a ttl (note 58); an identity credit withdrawal must cover 340,000,000 credits beside its amount (note 63)
@@ -1625,7 +1638,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions, a MASTER key that rests on ML-DSA alone, and a temporary classical key without a budget of at most 10 Dash; an ECDSA_SECP256K1 key is still taken at every level (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30); verify_token_payment_signing_key Some(0) checks the key a client signs a token payment with (note 47)
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
-        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
+        state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: min_fee_with_user_fee_increase 1 raises the minimum of a balance pre-check by the user fee increase (note 64). deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: split form 0 (note 48), a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },

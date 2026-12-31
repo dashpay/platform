@@ -223,16 +223,32 @@ and Drive must accept that withdrawal whichever key signs it. A
 `StateTransitionMinFees` holds the base amounts. At protocol version 16 the
 check adds to them:
 
-- A transfer or a withdrawal must also cover its amount.
-- A batch must also cover the credits it spends (document purchases and the
-  collateral of contested creates), the compute fee of the shielded bundles it
-  carries, what its `user_fee_increase` adds to the base amount and that
-  compute fee, and the flat fee of each multiple-choice proposal.
+- Every check raises its minimum by the transition's
+  [`user_fee_increase`](#user-fee-increase), as the processing fee is raised
+  when it is charged: an increase of 100 doubles it. Where the minimum is above
+  the fee, the raised minimum is too. A withdrawal from an identity with an
+  increase of 100 needs 680,000,000 credits beside its amount, and pays about
+  315,000,000.
+- A transfer or a withdrawal must also cover its amount, which is not raised.
+- A data contract create or update must also cover the
+  [registration fees](#data-contract-registration-fees-protocol-version-9) of
+  its contract, which are not raised: they are charged once, whatever the
+  increase.
+- A batch must also cover the compute fee of the shielded bundles it carries,
+  which is raised with the base amount, and two amounts that are not raised: the
+  credits it spends (document purchases and the collateral of contested creates)
+  and the flat fee of each multiple-choice proposal.
 - A batch of more than one item must cover the archive fee of the whole signed
   batch as well, and its signer must cover all of it even when its items ask
   the contract owner to pay the gas. A batch of one item that asks for that is
   checked as [Gas paid by the contract owner](#gas-paid-by-the-contract-owner)
   describes.
+
+`calculate_min_required_fee_with_user_fee_increase` (`rs-dpp`) returns the
+raised minimum of a transition, and `min_fee_with_user_fee_increase` raises a
+minimum for a caller that has no transition yet. The checks and clients both use
+them. Through protocol version 15 only a batch raised its minimum (from protocol
+version 14), and both functions return the minimum unraised.
 
 The base amounts:
 

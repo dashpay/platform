@@ -160,8 +160,9 @@ identity_balance_after = identity_balance_before - amount - fee
 ```
 
 `user_fee_increase` applies to the metered processing portion. The stateless
-floor requires `identity_balance >= amount + compute_shielded_identity_balance_write_fee`,
-the conservative complete admission estimate: `compute_minimum_shielded_fee`, plus
+floor requires `identity_balance >= amount + compute_shielded_identity_balance_write_fee`
+(from protocol version 16 that fee is raised by the `user_fee_increase`), the
+conservative complete admission estimate: `compute_minimum_shielded_fee`, plus
 PV14's versioned `shielded_identity_action_write_storage_bytes` (400 effective
 bytes per action) and `shielded_identity_balance_write_storage_bytes` (500 flat
 bytes), each priced at the storage rate. The allowances cover the complete

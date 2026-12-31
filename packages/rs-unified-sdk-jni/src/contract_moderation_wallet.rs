@@ -163,7 +163,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ContractModerationNat
 }
 
 /// Pay out fee pot `pot` (0 owner, 1 moderators) of `contractId`, signed by
-/// `claimantIdentityId` (`platform_wallet_contract_fee_claim`):
+/// `claimantIdentityId` (`platform_wallet_contract_fee_claim_with_wait_result`):
 /// `{"contractId", "pot", "potAfterClaim", "balances"}`, and `"sharedOwnerPot"` beside
 /// them for the owner pot of a contract that shares it among the holders of its fee shares.
 #[no_mangle]

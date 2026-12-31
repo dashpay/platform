@@ -153,7 +153,7 @@ internal object CreditsNative {
 
     /**
      * [transferCreditsToAddresses] to recipients of any address type; binds
-     * `platform_wallet_transfer_credits_to_addresses_with_signer_typed`. The
+     * `platform_wallet_transfer_credits_to_addresses_with_signer_typed_with_wait_result`. The
      * fixed-row sibling names P2PKH or P2SH addresses only, which protocol
      * version 16 no longer credits.
      *
