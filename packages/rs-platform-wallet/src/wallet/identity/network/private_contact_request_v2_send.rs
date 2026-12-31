@@ -29,8 +29,8 @@
 //!
 //! A second send while the first is unresolved is refused: by the wallet's saved spends until the
 //! payment settles, and then until the requests are read to the block it settled in
-//! (`PlatformWallet::key_exchange_settled_floor`, which says what a restart leaves of that;
-//! dashpay/platform#7030). Whether a call pays is decided once, after everything it waited for, in
+//! (`PlatformWallet::key_exchange_settled_floor`, which the shielded store keeps over a restart).
+//! Whether a call pays is decided once, after everything it waited for, in
 //! the lock that holds the contact for it ([`IdentityWallet::claim_key_exchange_request`]).
 
 use dash_sdk::platform::dashpay::{
@@ -42,19 +42,18 @@ use dash_sdk::platform::private_document_exchange::{
 };
 use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::identity::dashpay_address_roots::DASHPAY_REQUEST_VERSIONS;
 use dpp::prelude::Identifier;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
-use platform_encryption::{
-    account_reference_version, ContactRequestV2Keys, KEY_EXCHANGE_SHARED_SECRET_LEN,
-};
+use platform_encryption::{ContactRequestV2Keys, KEY_EXCHANGE_SHARED_SECRET_LEN};
 
 use super::contact_claim::ContactClaim;
-use super::contact_request_route::may_have_a_key_exchange;
+use super::contact_request_standing::{
+    are_requests_read, next_request_version, refuse_unsettled_request,
+};
 use super::contact_shielded_address::ContactShieldedAddress;
 use super::key_exchange_contacts::pair_of;
 use super::private_contact_requests::PaymentStarted;
-use super::private_contact_requests_v2::{request_bucket, requests_read_with};
+use super::private_contact_requests_v2::request_bucket;
 use super::{dashpay_contract, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -165,86 +164,8 @@ impl KeyExchangeRequestOutcome {
     }
 }
 
-/// Which kind of contact request the latest one from one identity to another is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LatestContactRequest {
-    /// The wallet tracks none.
-    None,
-    /// One of DashPay's older types.
-    OlderType,
-    /// One through a key exchange.
-    ThroughKeyExchange,
-}
-
-impl From<Option<&ContactRequest>> for LatestContactRequest {
-    fn from(tracked: Option<&ContactRequest>) -> Self {
-        match tracked {
-            None => Self::None,
-            Some(request) if request.came_through_key_exchange() => Self::ThroughKeyExchange,
-            Some(_) => Self::OlderType,
-        }
-    }
-}
-
-/// Whether another request can follow the latest one ([`KeyExchangeRequestIntent::Rotation`]), by the
-/// rules the send judges it by. The keys of the two identities and the funds are not looked at.
-///
-/// A host may rely on this: [`Self::Possible`], [`Self::NothingToFollow`] and
-/// [`Self::ReferencesUsedUp`] are given only where nothing from the identity to the contact is
-/// unsettled, of any type, and all of the two's requests are read. Otherwise the answer is
-/// [`Self::EarlierUnsettled`] or [`Self::NotReadYet`], the first where both fit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RotationReadiness {
-    /// One can.
-    Possible,
-    /// There is no request through a key exchange to follow.
-    NothingToFollow,
-    /// A request to the contact, of any type, is being sent, or may still land, or the wallet has
-    /// not restored the payments that say so yet.
-    EarlierUnsettled,
-    /// Every account reference to the contact is used.
-    ReferencesUsedUp,
-    /// The wallet has not read, or not tracked, every request between the two: at a start before the
-    /// first sync, and later while a sync left something. Whether another sync helps is for the sync's
-    /// report to say (`PrivateContactRequestV2SyncReport::disposition`). Never for an identity without
-    /// a key for key exchanges that is in none, so not on a network without them: it has nothing to
-    /// read.
-    NotReadYet,
-}
-
-/// How the latest contact requests between an identity of the wallet and a contact went
-/// ([`PlatformWallet::latest_contact_requests`](crate::PlatformWallet::latest_contact_requests)).
-/// A host needs no state of its own beside it, other than which of its calls still run:
-///
-/// - `rotation` is the state for every request to the contact, a first one and a reply too. It is
-///   [`RotationReadiness::EarlierUnsettled`] before [`RotationReadiness::NotReadYet`] before the other
-///   three, and on those three a host may end what it held for the contact.
-/// - What is unsettled follows from the other two fields: with `sent` through a key exchange, another
-///   request; else with one `received`, the reply to it; else the first request. It is always a call
-///   or a saved payment of this wallet. What another device sent is not known before it is read.
-/// - A first request or a reply can be offered on [`RotationReadiness::NothingToFollow`], another one
-///   on [`RotationReadiness::Possible`]. That is also the state where the latest request is a rotation
-///   nobody was told of, which only a call tells: it is answered as sent already, and pays nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LatestContactRequests {
-    /// The identity's to the contact.
-    pub sent: LatestContactRequest,
-    /// The contact's to the identity.
-    pub received: LatestContactRequest,
-    /// Whether the identity can send another one through a key exchange.
-    pub rotation: RotationReadiness,
-}
-
 /// The one DashPay account of an identity the wallet uses: the account number its requests give.
 const DASHPAY_ACCOUNT_NUMBER: u32 = 0;
-
-/// The version of the request after `previous`, the latest one sent. `None` once there is none left.
-fn next_request_version(previous: Option<&ContactRequest>) -> Option<u32> {
-    let version = previous.map_or(0, |previous| {
-        account_reference_version(previous.account_reference) + 1
-    });
-    (version < DASHPAY_REQUEST_VERSIONS).then_some(version)
-}
 
 /// Where an entry of a request sits: what names it, whoever writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,10 +300,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         recipient_id: &Identifier,
         evidence: &RequestEvidence<'_>,
     ) -> WalletResult<KeyExchangeRequestVerdict> {
-        // Tries a restore that is owed again. What it leaves is judged
+        // Tries a restore that is owed again, and drops the holds that are over. What is left is judged
         self.dashpay()
             .private_payments_still_unrestored(sender_id)
             .await?;
+        self.release_finished_key_exchange_requests().await?;
         let info = self.core.ledger().read().await?;
         let managed = info
             .identity_manager
@@ -435,21 +357,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         ))
     }
 
-    /// Judges a call for a request from `managed` to `recipient_id` by what the wallet holds now:
+    /// Judges a call for a request from `managed` to `recipient_id` by what the wallet holds now. The
+    /// first and the third step are the two rules a host's question is answered by
+    /// ([`Self::latest_contact_requests`]):
     ///
-    /// 1. Every request the sender sent is read and tracked: those of a payment settled at
-    ///    `settled_at_height` among them, and none the book keeps is later than the one tracked.
-    ///    Before that the call is refused, retryably
+    /// 1. Every request the sender sent is read and tracked ([`are_requests_read`]): those of a
+    ///    payment settled at `settled_at_height` among them, and none the book keeps is later than the
+    ///    one tracked. Before that the call is refused, retryably
     ///    ([`PlatformWalletError::KeyExchangeScanBehind`]).
     /// 2. The request the wallet tracks as sent, of any type, may be the one asked for
     ///    ([`RequestAskedFor`]).
-    /// 3. One of `saved` may still land: the user waits for it
-    ///    ([`PlatformWalletError::PrivateContactRequestPending`]).
+    /// 3. Nothing to the contact is unsettled, of any type ([`refuse_unsettled_request`]): one of
+    ///    `saved` may still land, a request of an older type may be being sent or have no proved
+    ///    outcome, or the wallet cannot tell.
     /// 4. A rotation follows a request through a key exchange, and a reply a request of the
     ///    contact's, which the user may have dismissed since
     ///    ([`PlatformWalletError::ContactRequestNotFound`]).
-    /// 5. A request of an older type may be being sent or have no proved outcome, or the wallet
-    ///    cannot tell ([`PlatformWalletError::PrivateContactPaymentsNotRestored`]).
     fn judge(
         &self,
         managed: &ManagedIdentity,
@@ -461,8 +384,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             saved,
             settled_at_height,
         } = evidence;
-        let read_to = requests_read_with(managed, recipient_id)?;
-        if read_to.is_none_or(|read_to| read_to < *settled_at_height) {
+        if !are_requests_read(managed, recipient_id, *settled_at_height)? {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
         let dashpay = managed.dashpay();
@@ -471,11 +393,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if let Some(sent) = sent.filter(|sent| asked_for.is_answered_by(sent, may_land)) {
             return Ok(KeyExchangeRequestVerdict::AlreadySent(sent.clone()));
         }
-        if may_land {
-            return Err(PlatformWalletError::PrivateContactRequestPending(
-                *recipient_id,
-            ));
-        }
+        refuse_unsettled_request(managed, &self.persister, recipient_id, may_land)?;
         let previous = sent.filter(|sent| sent.came_through_key_exchange());
         let follows_nothing = match asked_for {
             RequestAskedFor::First { .. } => false,
@@ -485,87 +403,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if follows_nothing {
             return Err(PlatformWalletError::ContactRequestNotFound(*recipient_id));
         }
-        self.refuse_unsettled_older_request(managed, recipient_id)?;
         Ok(KeyExchangeRequestVerdict::Pays {
             previous: previous.cloned(),
-        })
-    }
-
-    /// Refuses while a request of an older type from `managed` to `recipient_id` is being sent or has
-    /// no proved outcome, and while the wallet cannot tell.
-    fn refuse_unsettled_older_request(
-        &self,
-        managed: &ManagedIdentity,
-        recipient_id: &Identifier,
-    ) -> WalletResult<()> {
-        let dashpay = managed.dashpay();
-        if self.persister.private_payments_unrestored() || dashpay.private_payments_unrestored() {
-            return Err(PlatformWalletError::PrivateContactPaymentsNotRestored);
-        }
-        if dashpay.private_reply_pending(recipient_id)
-            || self
-                .persister
-                .private_pair_journaled(&managed.id(), recipient_id)
-        {
-            return Err(PlatformWalletError::PrivateContactRequestPending(
-                *recipient_id,
-            ));
-        }
-        if dashpay.public_contact_request_claimed(recipient_id)
-            || dashpay.public_contact_request_unconfirmed(recipient_id)
-        {
-            return Err(PlatformWalletError::PublicContactRequestUnconfirmed(
-                *recipient_id,
-            ));
-        }
-        Ok(())
-    }
-
-    /// [`PlatformWallet::latest_contact_requests`](crate::PlatformWallet::latest_contact_requests),
-    /// with what the shielded store says given: the hashes of the entries that saved spends pay for,
-    /// of requests from `identity_id` to `contact_id`, and the latest block a payment settled at.
-    /// `running` is whether a call for the two runs.
-    pub(crate) async fn latest_contact_requests(
-        &self,
-        identity_id: &Identifier,
-        contact_id: &Identifier,
-        running: bool,
-        saved: &[[u8; 32]],
-        settled_at_height: u64,
-    ) -> WalletResult<LatestContactRequests> {
-        let info = self.core.ledger().read().await?;
-        let managed = info
-            .identity_manager
-            .wallet_identity(&self.core.wallet_id, identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        let dashpay = managed.dashpay();
-        let sent = dashpay.outgoing_request(contact_id);
-        let book = managed.key_exchanges();
-        // Held for one that settled and is not read yet. One that never executed is held too, and
-        // stands in the way of none
-        let read_to = requests_read_with(managed, contact_id)?;
-        let read_back = read_to.is_some_and(|read_to| read_to >= settled_at_height);
-        let unsettled = running
-            || saved
-                .iter()
-                .any(|entry| !book.keeps_private_contact_request_v2_entry(entry))
-            || (dashpay.key_exchange_request_pending(contact_id) && !read_back)
-            || self
-                .refuse_unsettled_older_request(managed, contact_id)
-                .is_err();
-        let rotation = match sent.filter(|sent| sent.came_through_key_exchange()) {
-            _ if unsettled => RotationReadiness::EarlierUnsettled,
-            _ if read_to.is_none() && may_have_a_key_exchange(managed) => {
-                RotationReadiness::NotReadYet
-            }
-            None => RotationReadiness::NothingToFollow,
-            previous if next_request_version(previous).is_some() => RotationReadiness::Possible,
-            Some(_) => RotationReadiness::ReferencesUsedUp,
-        };
-        Ok(LatestContactRequests {
-            sent: sent.into(),
-            received: dashpay.incoming_request(contact_id).into(),
-            rotation,
         })
     }
 

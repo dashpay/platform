@@ -21,6 +21,7 @@ use rusqlite::OptionalExtension;
 use tokio::sync::watch;
 
 use super::balance::{ShieldedBalanceSource, ShieldedLocalAccountBalance};
+use super::operations::pays_for_key_exchange;
 use super::shown_contact_codes;
 use super::store::{
     ContactRequestPair, PaidContactRequest, PendingRedrive, PrivateContactPayment,
@@ -221,6 +222,80 @@ fn tip_recipient_from_columns(
             reason: corrupted.to_owned(),
         }),
     }
+}
+
+/// Raises the number kept under `key` to `value`, unless it is higher already.
+fn raise_meta(
+    conn: &rusqlite::Connection,
+    key: &str,
+    value: u64,
+) -> Result<(), FileShieldedStoreError> {
+    let value = i64::try_from(value).map_err(|_| {
+        FileShieldedStoreError::Storage(format!("{key} {value} past SQLite's integers"))
+    })?;
+    conn.execute(
+        "INSERT INTO shielded_store_meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
+        rusqlite::params![key, value],
+    )
+    .map(|_| ())
+    .map_err(|e| FileShieldedStoreError::Storage(format!("raise {key}: {e}")))
+}
+
+/// The number kept under `key`, 0 when there is none.
+fn read_meta(conn: &rusqlite::Connection, key: &str) -> Result<u64, FileShieldedStoreError> {
+    let value: Option<i64> = conn
+        .query_row(
+            "SELECT value FROM shielded_store_meta WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| FileShieldedStoreError::Storage(format!("read {key}: {e}")))?;
+    let value = value.unwrap_or_default();
+    u64::try_from(value).map_err(|_| FileShieldedStoreError::RecoveryCorrupted {
+        account_index: None,
+        reason: format!("a negative {key} {value}"),
+    })
+}
+
+/// Where [`ShieldedStore::note_key_exchange_settled`] keeps the block of `wallet_id`.
+fn key_exchange_settled_key(wallet_id: WalletId) -> String {
+    format!("key_exchange_settled:{}", hex::encode(wallet_id))
+}
+
+/// Where `id`'s saved spend `activity_id` pays for a key exchange or for a request under one, keeps the
+/// block of the latest scan as the one it settled in, in the transaction `tx` that drops its record: it
+/// executed by then, or may have. This is for whatever drops a record without having noted the block
+/// ([`ShieldedStore::note_key_exchange_settled`]). A record that does not decode counts as such a one.
+fn keep_block_of_key_exchange_payment(
+    tx: &rusqlite::Transaction<'_>,
+    id: SubwalletId,
+    activity_id: &[u8; 32],
+) -> Result<(), FileShieldedStoreError> {
+    let st_bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT st_bytes FROM shielded_pending_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            rusqlite::params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                activity_id.as_slice(),
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| FileShieldedStoreError::Storage(format!("read dropped redrive: {e}")))?;
+    let pays_for_one = st_bytes.is_some_and(|st_bytes| {
+        StateTransition::deserialize_from_bytes_trusted(&st_bytes)
+            .map_or(true, |transition| pays_for_key_exchange(&transition))
+    });
+    if !pays_for_one {
+        return Ok(());
+    }
+    let scanned_to = super::token_pool::sweep_height(tx)
+        .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))?;
+    raise_meta(tx, &key_exchange_settled_key(id.wallet_id), scanned_to)
 }
 
 impl FileBackedShieldedStore {
@@ -1058,27 +1133,9 @@ impl FileBackedShieldedStore {
     }
 
     fn raise_largest_tree_size(&self, size: u64) -> Result<u64, FileShieldedStoreError> {
-        let size = i64::try_from(size).map_err(|_| {
-            FileShieldedStoreError::Storage(format!("tree size {size} past SQLite's integers"))
-        })?;
         let conn = Self::lock_recovery(&self.pending_conn)?;
-        conn.execute(
-            "INSERT INTO shielded_store_meta (key, value) VALUES ('largest_tree_size', ?1) \
-             ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
-            rusqlite::params![size],
-        )
-        .map_err(|e| FileShieldedStoreError::Storage(format!("raise largest tree size: {e}")))?;
-        let largest: i64 = conn
-            .query_row(
-                "SELECT value FROM shielded_store_meta WHERE key = 'largest_tree_size'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| FileShieldedStoreError::Storage(format!("read largest tree size: {e}")))?;
-        u64::try_from(largest).map_err(|_| FileShieldedStoreError::RecoveryCorrupted {
-            account_index: None,
-            reason: format!("a negative largest tree size {largest}"),
-        })
+        raise_meta(&conn, "largest_tree_size", size)?;
+        read_meta(&conn, "largest_tree_size")
     }
 
     fn rehydrate_pending_spends(&mut self) -> Result<(), FileShieldedStoreError> {
@@ -1399,6 +1456,9 @@ impl FileBackedShieldedStore {
         let tx = conn
             .transaction()
             .map_err(|e| FileShieldedStoreError::Storage(format!("begin redrive delete: {e}")))?;
+        if executed != Some(false) {
+            keep_block_of_key_exchange_payment(&tx, id, activity_id)?;
+        }
         tx.execute(
             "DELETE FROM shielded_pending_spends \
              WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
@@ -1544,6 +1604,20 @@ impl ShieldedStore for FileBackedShieldedStore {
         let conn = Self::lock_recovery(&self.pending_conn)?;
         super::token_pool::sweep_height(&conn)
             .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
+    }
+
+    fn note_key_exchange_settled(
+        &mut self,
+        wallet_id: WalletId,
+        height: u64,
+    ) -> Result<(), Self::Error> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        raise_meta(&conn, &key_exchange_settled_key(wallet_id), height)
+    }
+
+    fn key_exchange_settled_height(&self, wallet_id: WalletId) -> Result<u64, Self::Error> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        read_meta(&conn, &key_exchange_settled_key(wallet_id))
     }
 
     fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
@@ -2228,6 +2302,15 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending spends for wallet: {e}"))
             })?;
+            tx.execute(
+                "DELETE FROM shielded_store_meta WHERE key = ?1",
+                [key_exchange_settled_key(wallet_id)],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!(
+                    "purge the settled block of a key exchange for wallet: {e}"
+                ))
+            })?;
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
             })?;
@@ -2355,4 +2438,4 @@ impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

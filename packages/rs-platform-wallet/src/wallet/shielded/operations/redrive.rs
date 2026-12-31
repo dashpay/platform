@@ -1,10 +1,14 @@
 use super::super::rebroadcast_pace::{claim_next_rebroadcast, rebroadcasts_allowed};
 use super::*;
-use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME;
+use dash_sdk::platform::dashpay::{
+    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME, PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+};
+use dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::data_contracts::SystemDataContract;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::system_data_contracts::key_exchange_contract;
 use dpp::util::hash::hash_single;
 
 #[allow(clippy::too_many_arguments)]
@@ -662,6 +666,25 @@ pub(crate) fn private_document_entries(
             })
             .collect(),
     )
+}
+
+/// Whether `state_transition` appends a key exchange, or a contact request under one: a payment whose
+/// block is kept once it settles ([`ShieldedStore::note_key_exchange_settled`]).
+pub(in crate::wallet::shielded) fn pays_for_key_exchange(
+    state_transition: &StateTransition,
+) -> bool {
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
+    else {
+        return false;
+    };
+    let dashpay_id = SystemDataContract::Dashpay.id();
+    transition.targets().iter().any(|target| {
+        let type_name: &str = target.document_type_name;
+        (target.data_contract_id == key_exchange_contract::ID
+            && type_name == KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+            || (target.data_contract_id == dashpay_id
+                && type_name == PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+    })
 }
 
 /// The commitments of [`private_document_entries`].
