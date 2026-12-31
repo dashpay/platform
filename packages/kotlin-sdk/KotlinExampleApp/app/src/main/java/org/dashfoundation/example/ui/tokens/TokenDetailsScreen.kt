@@ -68,8 +68,8 @@ fun TokenDetailsScreen(tokenIdHex: String, navController: NavHostController) {
     // Every emission: a rewritten row (the paused flag) is equal by id.
     val token by tokenFlow.collectEachAsStateWithLifecycle(initialValue = null)
 
-    val historyFlow = remember(tokenIdHex) {
-        container.database.tokenDao().observeHistoryByToken(tokenId)
+    val historyFlow = remember(tokenIdHex, network) {
+        container.database.tokenDao().observeHistoryByTokenOnNetwork(tokenId, network.ffiValue)
     }
     val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 

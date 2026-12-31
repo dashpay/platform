@@ -5,10 +5,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -115,6 +117,9 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
         .flatMapLatest { network ->
             if (network == null) flowOf(whenUnbound) else database.platformAddressDao().query(network.ffiValue)
         }
+        // No buffer between the queries and the collector: a slow collector
+        // must not be handed the old network's number after a switch.
+        .buffer(Channel.RENDEZVOUS)
         .distinctUntilChanged()
 
     private var manager: PlatformWalletManager? = null

@@ -1,7 +1,9 @@
 package org.dashfoundation.dashsdk.services
 
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -217,6 +219,38 @@ class PlatformBalanceSyncServiceTest {
         bind(Network.TESTNET) // a rebind to the same network shows nothing in between
         service.reset()
         assertNext(0, 0)
+        collectors.cancel()
+    }
+
+    @Test
+    fun shouldNotHandASlowCollectorTheOldNetworksTotalAfterASwitch() = runBlocking {
+        storeOneFundedWalletPerNetwork()
+        bind(Network.DEVNET)
+        val prompt = Channel<Long>(Channel.UNLIMITED)
+        val slow = Channel<Long>(Channel.UNLIMITED)
+        val release = CompletableDeferred<Unit>()
+        val collectors = launch {
+            launch { service.totalPlatformBalance.collect(prompt::send) }
+            launch {
+                service.totalPlatformBalance.collect {
+                    slow.send(it)
+                    release.await()
+                }
+            }
+        }
+        suspend fun next(totals: Channel<Long>) = withTimeout(10_000) { totals.receive() }
+        assertEquals(20_002_000L, next(prompt))
+        assertEquals(20_002_000L, next(slow))
+
+        // A devnet change while the slow collector is still busy with the first total.
+        db.platformAddressDao().upsert(address(1, 30_000_000, ByteArray(32) { 5 }))
+        assertEquals(30_002_000L, next(prompt))
+        delay(300) // the slow collector's own query reads it too
+
+        bind(Network.TESTNET)
+        assertEquals(295_130L, next(prompt))
+        release.complete(Unit)
+        assertEquals(295_130L, next(slow))
         collectors.cancel()
     }
 

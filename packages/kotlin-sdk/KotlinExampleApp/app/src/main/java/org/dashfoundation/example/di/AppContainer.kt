@@ -257,6 +257,9 @@ class AppContainer(private val context: Context) {
                 if (previousManager != null && previousManager !== activatedManager) {
                     contactRequestReads.forgetAll()
                     contactRequestCoordinator.walletReplaced()
+                    // Bound again once the new manager's wallets are loaded. If
+                    // that fails it must not go on showing the old wallet.
+                    shieldedService.unbind()
                 }
                 // Before the wallets load: the Sync tab's Platform balance is
                 // then the new network's during the load, and also when the
