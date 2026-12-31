@@ -1559,6 +1559,7 @@ mod action_fee_tests {
         );
         assert_eq!(pots(&setup, &tx), (0, 0));
     }
+
     /// `game` whose card also has a rarity that the next block draws.
     fn game_that_draws(
         offered: GasFeesPaidBy,
