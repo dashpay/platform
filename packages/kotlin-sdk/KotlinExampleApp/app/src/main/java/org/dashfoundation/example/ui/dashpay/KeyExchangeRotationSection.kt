@@ -18,10 +18,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,7 +27,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Date
-import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -41,7 +38,7 @@ import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.formatDate
-import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.hexToBytes
 
 internal const val ROTATION_SENT_MESSAGE =
     "Sent. Once they read it, this contact pays you at the new address."
@@ -71,82 +68,135 @@ internal fun lastPrivateAddressSentAt(
 internal fun lastPrivateAddressSentText(sentAt: Long): String =
     "Last private address sent to this contact: ${formatDate(Date(sentAt))}."
 
-/**
- * Whether a contact's page has the section: this identity's latest request went
- * through a key exchange, or the wallet could not say yet how the one it sent went
- * ([hasReadFailed], with [sentThroughKeyExchange] still null). The section then says that.
- * ← Swift `LatestRequestsRead.showsRotationSection`.
- */
-internal fun showsRotationSection(
-    sentThroughKeyExchange: Boolean?,
-    hasSentRequest: Boolean,
-    hasReadFailed: Boolean,
-): Boolean = sentThroughKeyExchange ?: (hasSentRequest && hasReadFailed)
-
 internal fun rotationWarning(contactName: String): String =
     "$contactName gets another private request, with a new shielded address to pay you at. It is " +
         "paid from this wallet's shielded balance, and paid again each time you send one. Only a " +
         "limited number can be sent to a contact."
 
 /**
+ * What a contact's page says and offers of a rotation, from what runs or ended for the contact
+ * and how the wallet says that its requests stand.
+ * ← Swift `KeyExchangeRotationState`.
+ */
+internal data class KeyExchangeRotationState(
+    /**
+     * Whether one may be sent now. [ContactStanding] alone says whether it can follow, except
+     * while a request of this session runs.
+     */
+    val offersRotation: Boolean,
+    /** The kind of [text], by which a test finds it on the page. */
+    val kind: Kind,
+    val text: String?,
+    /** That a rotation sent nothing, or that one, this or an earlier, may be paid for. */
+    val isError: Boolean = false,
+    /** Whether the sync that the text asks for is offered beside it. */
+    val offersSync: Boolean = false,
+    /** Whether it is a rotation that runs. */
+    val isRotating: Boolean = false,
+) {
+    enum class Kind(val tag: String) {
+        RUNNING("running"),
+        SENT("sent"),
+        ALREADY_SENT("alreadySent"),
+
+        /** What the contact waits for, or why the last rotation sent nothing. */
+        MESSAGE("message"),
+    }
+
+    companion object {
+        fun of(
+            key: Key,
+            requests: ContactRequestCoordinator.State,
+            standing: ContactStanding,
+        ): KeyExchangeRotationState {
+            requests.running[key]?.let {
+                return KeyExchangeRotationState(
+                    offersRotation = false,
+                    kind = Kind.RUNNING,
+                    text = it.runningMessage,
+                    isRotating = it.kind == ContactRequestCoordinator.Kind.ROTATION,
+                )
+            }
+            val ended = requests.ended[key]?.takeIf { it.request.kind == ContactRequestCoordinator.Kind.ROTATION }
+            val answer = requests.answer(key, standing, ended) {
+                when (it.end) {
+                    ContactRequestEnd.Sent -> ROTATION_SENT_MESSAGE
+                    ContactRequestEnd.AlreadySent -> ROTATION_ALREADY_SENT_MESSAGE
+                    else -> it.answerText
+                }
+            }
+            // Before a hold: that would only say that the earlier one is settling.
+            if (ended?.end == ContactRequestEnd.AlreadySent) {
+                return KeyExchangeRotationState(
+                    offersRotation = standing.offersRotation,
+                    kind = Kind.ALREADY_SENT,
+                    text = answer?.text,
+                    isError = answer?.isError == true,
+                    offersSync = true,
+                )
+            }
+            // A button that is off never stands without a word.
+            val note = noteOf(standing)
+            val isHeld = standing.speaksForEarlierRequest
+            val isSent = answer?.isSuccess == true && !isHeld
+            // One that may be paid for comes before everything else. A hold says enough beside
+            // a rotation that sent nothing.
+            val waitsFirst = standing.wait != null && !isSent && answer?.isUnsettled != true
+            val lines = if (waitsFirst) {
+                listOf(note?.text, answer?.text.takeIf { !isHeld || answer?.offersSync == true })
+            } else {
+                // The answer to a tap can say it already.
+                listOf(answer?.text, note?.text.takeIf { it != null && answer?.text?.contains(it) != true })
+            }
+            return KeyExchangeRotationState(
+                offersRotation = standing.offersRotation,
+                kind = if (isSent) Kind.SENT else Kind.MESSAGE,
+                text = lines.filterNotNull().joinToString("\n").ifEmpty { null },
+                isError = waitsFirst || answer?.isError == true,
+                offersSync = note?.control != null || answer?.offersSync == true,
+            )
+        }
+
+        /** What the contact waits for, or why the wallet says that no rotation can follow. */
+        private fun noteOf(standing: ContactStanding): ContactRequestWait? = when {
+            standing == ContactStanding.NotReadYet ->
+                ContactRequestWait(ContactStanding.NOT_READ_YET_MESSAGE, ContactRequestSync.SYNC_PRIVATE)
+            standing is ContactStanding.Settled &&
+                standing.latest.rotation == KeyExchangeRotation.REFERENCES_USED_UP ->
+                ContactRequestWait(ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE, control = null)
+            else -> standing.wait
+        }
+    }
+}
+
+/**
  * Gives a contact a new shielded address to pay this identity at: another
  * contact request through a key exchange. Shown for a contact this identity's
- * request went to that way. Every one is paid for, so it is sent only on this
- * button, after a warning, and never repeated by the app: one that may have been
- * sent has no [HeldRequestRetryButton] either. It runs in [coordinator], past
- * this screen.
+ * request went to that way ([ContactRequestAnswers.showsRotation]). Every one is
+ * paid for, so it is sent only on this button, after a warning, and never repeated
+ * by the app. It runs in [coordinator], past this screen.
  * ← Swift `KeyExchangeRotationSection`.
  */
 @Composable
 internal fun KeyExchangeRotationSection(
     manager: PlatformWalletManager,
     wallet: ManagedPlatformWallet,
-    identityId: ByteArray,
-    contactId: ByteArray,
+    key: Key,
     contactName: String,
     /** Whether the wallet says that the latest request went through a key exchange. False where it could not say. */
     hasPrivateAddress: Boolean,
     /** [lastPrivateAddressSentAt] */
     lastSentAt: Long?,
+    answers: ContactRequestAnswers,
     coordinator: ContactRequestCoordinator,
     hasShielded: Boolean,
-    /** The wallet's answers need its shielded store: they are read again once it is there. */
-    isShieldedBound: Boolean,
+    /** A read of the requests runs, whoever started it. */
+    isSyncing: Boolean,
+    /** Runs every sync that can settle a request to the contact ([settleContactRequests]). */
+    onSync: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val contactHex = contactId.toHex()
-    val identityHex = identityId.toHex()
-    val key = remember(identityHex, contactHex) { Key(identityHex, contactHex) }
     val requests by coordinator.state.collectAsStateWithLifecycle()
-    val isRotating = requests.running[key]?.kind == Kind.ROTATION
-    val rotation = requests.ended[key]?.takeIf { it.request.kind == Kind.ROTATION }?.end
-
     var isConfirming by remember(key) { mutableStateOf(false) }
-    var isSyncing by remember(key) { mutableStateOf(false) }
-    var syncNotice by remember(key) { mutableStateOf<String?>(null) }
-    var holdsReadVersion by remember(key) { mutableIntStateOf(0) }
-    // The wallet's holds on the contact, and how many requests had ended when
-    // they were read: a read made before one ended says nothing about it.
-    var holdsRead by remember(key) { mutableStateOf(PrivateRepliesPendingSnapshot()) }
-    var holdsReadAfter by remember(key) { mutableIntStateOf(-1) }
-    val holds = holdsRead.during(requests.busyContacts(identityHex, holdsReadAfter))
-    // The wallet's answer whether another one can follow, read with them.
-    var rotationRead by remember(key) { mutableStateOf<KeyExchangeRotation?>(null) }
-    fun rotationNow(now: ContactRequestCoordinator.State): KeyExchangeRotation? =
-        now.currentRotation(key, rotationRead, holdsReadAfter)
-    val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
-    LaunchedEffect(key, wallet, requests.ends, syncing, isShieldedBound, holdsReadVersion) {
-        val readAfter = requests.ends
-        val readiness = privateContactReadiness(wallet, identityId)
-        val latest = latestContactRequests(manager, wallet, identityId, contactId)
-        // Without the wallet's answer nothing is known of the contact, whatever it holds.
-        val read = contactRequestHolds(wallet, identityId, listOf(contactId)).takeIf { latest != null }
-        holdsRead = requests.markOutcomes(holdsRead, identityHex, holdsReadAfter)
-            .withReadiness(readiness?.readiness, readiness?.restoreFailure)
-            .recorded(read, listOf(contactHex))
-        rotationRead = latest?.rotation
-        holdsReadAfter = readAfter
-    }
     // The first proof does not wait for the prover's key then.
     rememberProverReady(active = hasShielded && isConfirming)
 
@@ -154,25 +204,15 @@ internal fun KeyExchangeRotationSection(
         // By what is known at the tap: this page may have been in the background
         // while another one paid, and not have drawn that yet.
         val now = coordinator.state.value
-        if (!now.offersRotation(key, rotationNow(now))) return
-        syncNotice = null
+        if (!KeyExchangeRotationState.of(key, now, answers.standing(key, now)).offersRotation) return
         coordinator.start(key, Request(Kind.ROTATION, contactName)) {
-            sendThroughKeyExchange(wallet, manager, identityId, contactId, KeyExchangeRequestIntent.ROTATION)
-        }
-    }
-
-    // Read the private stores, which ends the hold of a request that landed.
-    fun syncRequests() {
-        isSyncing = true
-        scope.launch {
-            try {
-                syncNotice = syncAllPrivateContactRequests(wallet, manager)
-                // Read now: what a refusal said of an earlier request is over.
-                if (syncNotice == null) coordinator.forget(listOf(key))
-            } finally {
-                isSyncing = false
-                holdsReadVersion++
-            }
+            sendThroughKeyExchange(
+                wallet,
+                manager,
+                key.identityIdHex.hexToBytes(),
+                key.contactIdHex.hexToBytes(),
+                KeyExchangeRequestIntent.ROTATION,
+            )
         }
     }
 
@@ -180,13 +220,9 @@ internal fun KeyExchangeRotationSection(
         contactName = contactName,
         hasPrivateAddress = hasPrivateAddress,
         lastSentAt = lastSentAt,
-        canSend = requests.offersRotation(key, rotationNow(requests)),
-        isRotating = isRotating,
-        running = requests.running[key]?.runningMessage,
-        end = rotation,
-        notice = requests.rotationNotice(key, holds, rotationNow(requests), syncNotice),
+        state = KeyExchangeRotationState.of(key, requests, answers.standing(key, requests)),
         isSyncing = isSyncing,
-        onSync = { syncRequests() },
+        onSync = onSync,
         isConfirming = isConfirming,
         onAsk = { isConfirming = it },
         onRotate = { rotate() },
@@ -203,35 +239,22 @@ internal fun KeyExchangeRotationContent(
     contactName: String,
     hasPrivateAddress: Boolean,
     lastSentAt: Long?,
-    canSend: Boolean,
-    isRotating: Boolean,
-    /** Says what runs for the contact, a rotation or another request, null when nothing does. */
-    running: String?,
-    /** How the last rotation ended, null when none did. */
-    end: ContactRequestEnd?,
-    notice: RotationNotice,
+    state: KeyExchangeRotationState,
     isSyncing: Boolean,
     onSync: () -> Unit,
     isConfirming: Boolean,
     onAsk: (Boolean) -> Unit,
     onRotate: () -> Unit,
 ) {
-    val answer = when {
-        // The last one that could be sent.
-        end == ContactRequestEnd.Sent && notice.text == ContactRequestSubmissionOutcome.REQUESTS_USED_UP_MESSAGE ->
-            RotationAnswer("$ROTATION_SENT_MESSAGE\n${notice.text}", "sent")
-        // A hold, a refusal, or that it may have been paid for: as on a Requests row.
-        notice.text != null -> RotationAnswer(notice.text, "message", MaterialTheme.colorScheme.error)
-        end == ContactRequestEnd.Sent -> RotationAnswer(ROTATION_SENT_MESSAGE, "sent")
-        end == ContactRequestEnd.AlreadySent -> RotationAnswer(ROTATION_ALREADY_SENT_MESSAGE, "alreadySent")
-        else -> null
-    }
+    val canSend = state.offersRotation
+    val isRotating = state.isRotating
+    val answer = state.text?.takeIf { state.kind != KeyExchangeRotationState.Kind.RUNNING }
     val answerInView = remember { BringIntoViewRequester() }
     val answerAndButtonInView = remember { BringIntoViewRequester() }
     // A hold that was there when the page opened answers nothing, so the page
     // stays where it is until a rotation or a sync was started or ran here.
     var hasRun by remember { mutableStateOf(false) }
-    LaunchedEffect(answer?.text, isRotating, isSyncing) {
+    LaunchedEffect(answer, isRotating, isSyncing) {
         if (isRotating || isSyncing) {
             hasRun = true
         } else if (hasRun && answer != null) {
@@ -257,25 +280,22 @@ internal fun KeyExchangeRotationContent(
             )
         }
         Column(Modifier.bringIntoViewRequester(answerAndButtonInView)) {
-            if (running != null) {
+            state.text?.let { text ->
                 Text(
-                    running,
+                    text,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("dashpay.detail.rotate.running"),
-                )
-            }
-            if (answer != null) {
-                Text(
-                    answer.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = answer.color,
+                    color = when {
+                        state.isError -> MaterialTheme.colorScheme.error
+                        answer == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> Color.Unspecified
+                    },
                     modifier = Modifier
                         .bringIntoViewRequester(answerInView)
-                        .testTag("dashpay.detail.rotate.${answer.tag}"),
+                        .testTag("dashpay.detail.rotate.${state.kind.tag}"),
                 )
             }
-            if (notice.offersSync) {
+            if (state.offersSync) {
+                val sync = ContactRequestSync.SYNC_PRIVATE
                 TextButton(
                     onClick = {
                         hasRun = true
@@ -283,7 +303,7 @@ internal fun KeyExchangeRotationContent(
                     },
                     enabled = !isSyncing,
                     modifier = Modifier.testTag("dashpay.detail.rotate.sync"),
-                ) { Text(if (isSyncing) "Syncing private requests…" else "Sync private requests") }
+                ) { Text(if (isSyncing) sync.runningTitle else sync.title) }
             }
             ListItem(
                 modifier = Modifier
@@ -341,6 +361,3 @@ internal fun KeyExchangeRotationContent(
         )
     }
 }
-
-/** What the section says of a rotation. [tag] ends the text's test tag. */
-private class RotationAnswer(val text: String, val tag: String, val color: Color = Color.Unspecified)

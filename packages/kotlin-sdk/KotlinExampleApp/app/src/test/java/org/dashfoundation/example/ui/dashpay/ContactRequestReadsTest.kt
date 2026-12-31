@@ -14,6 +14,8 @@ import org.dashfoundation.example.ui.dashpay.ContactRequestReads.Result
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -153,11 +155,17 @@ class ContactRequestReadsTest {
 
     private val wallet = FakeWallet(loaded = setOf(shown, other).mapTo(mutableSetOf()) { Key.of(it).identityIdHex })
 
+    private suspend fun result(
+        wallet: ContactRequestWallet? = this.wallet,
+        syncDashPay: suspend () -> Unit = {},
+        settle: (suspend () -> String?)? = null,
+    ): Result = reads.refresh(shown, ofWallet = { listOf(shown, other) }, syncDashPay, settle, wallet = { wallet })
+
     private suspend fun refresh(
         wallet: ContactRequestWallet? = this.wallet,
         syncDashPay: suspend () -> Unit = {},
     ): ContactRequestReadState {
-        reads.refresh(shown, ofWallet = { listOf(shown, other) }, syncDashPay = syncDashPay, wallet = { wallet })
+        result(wallet, syncDashPay)
         return stateOf(Key.of(shown))
     }
 
@@ -174,6 +182,50 @@ class ContactRequestReadsTest {
         assertEquals(ContactRequestReadState.Complete, state)
         assertEquals(ContactRequestReadState.Complete, stateOf(Key.of(other)))
         assertEquals(listOf("DashPay", "loaded", "older", "exchanges", "public"), wallet.calls)
+    }
+
+    /**
+     * The shielded sync drops the record of a payment as it begins, so it comes after the read
+     * that finds the request, and before the one that has to reach its block.
+     */
+    @Test
+    fun `should run every sync that can settle a request in order`() = runTest {
+        val result = result(syncDashPay = { wallet.calls += "DashPay" }, settle = { wallet.calls += "shielded"; null })
+        assertEquals(listOf("DashPay", "loaded", "older", "shielded", "exchanges", "public"), wallet.calls)
+        assertNull(result.settleFailure(Key.of(shown), isPublic = false))
+        assertNull(result.settleFailure(Key.of(shown), isPublic = true))
+    }
+
+    /**
+     * **Check again** beside a public request says why that could not be checked. Beside a private
+     * one a public read that failed says nothing.
+     */
+    @Test
+    fun `should say why what the contact waits for was not settled`() = runTest {
+        val key = Key.of(shown)
+        for (identities in listOf(null, setOf(key.identityIdHex))) {
+            wallet.publicRequests = listOf(failed("no node answered").copy(identities = identities))
+            val result = result(settle = { null })
+            assertEquals(
+                "Contact requests could not be read. no node answered",
+                result.settleFailure(key, isPublic = true),
+            )
+            assertNull(result.settleFailure(key, isPublic = false))
+            assertTrue(result.isReadPrivately(key))
+        }
+        wallet.publicRequests = emptyList()
+        for (isPublic in listOf(true, false)) {
+            assertEquals("still running", result(settle = { "still running" }).settleFailure(key, isPublic))
+        }
+        wallet.olderPrivate = failed("no node answered")
+        val unread = result(settle = { "still running" })
+        assertFalse(unread.isReadPrivately(key))
+        assertEquals(
+            "why it was not read comes first",
+            "Contact requests could not be read. no node answered",
+            unread.settleFailure(key, isPublic = false),
+        )
+        assertNotNull("no wallet", result(wallet = null).settleFailure(key, isPublic = false))
     }
 
     /** A list must not be called empty after it, and it says so until a later read succeeds. */

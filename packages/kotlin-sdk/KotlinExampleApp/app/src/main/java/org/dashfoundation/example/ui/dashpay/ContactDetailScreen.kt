@@ -61,6 +61,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.LocalFieldEditor
+import org.dashfoundation.example.ui.components.ScreenLeftEffect
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.shielded.ContactPayment
 import org.dashfoundation.example.ui.shielded.NEEDS_OTHERS_NOTE
@@ -232,42 +233,36 @@ fun ContactDetailScreen(
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
-    // Whether our latest request to the contact went through a key exchange, as
-    // the wallet knows it: read again when a sync ends, a stored row changes or the
-    // shielded store is there, which the answer needs. A read that fails keeps the
-    // last answer, null where there is none yet.
+    // How the wallet says that the requests between the two stand. What the page shows of the
+    // past keeps its last answer where a later question fails.
     val contactWallet = remember(manager, walletId) {
         walletId?.let { manager?.wallet(forWalletId = it) }
     }
-    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
-    var hasReadFailed by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
-    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
-    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, isShieldedBound) {
-        if (contactWallet == null) return@LaunchedEffect
-        val answer = sentThroughKeyExchange(manager, contactWallet, idBytes, contactBytes)
-        // A build without shielded support has no such requests, and no answer.
-        hasReadFailed = answer == null && container.shieldedService.isAvailable
-        if (answer != null) sentThroughKeyExchange = answer
+    val pairKey = remember(identityIdHex, contactIdHex) { ContactRequestCoordinator.Key(identityIdHex, contactIdHex) }
+    val answers = rememberContactRequestAnswers(if (contactWallet == null) emptyList() else listOf(pairKey), manager) {
+        contactWallet
     }
+    val latestKnown = answers.lastKnown(pairKey)
+    val sentThroughKeyExchange = latestKnown?.isSentThroughKeyExchange == true
+    ScreenLeftEffect(navController) { container.contactRequestCoordinator.leftContactPage(pairKey) }
+    val isShieldedBound by container.shieldedService.isBound.collectAsStateWithLifecycle()
 
     // How the contact can be paid: whether its latest request came through a key
     // exchange, and so gives no Core address, and whether it carries a private
     // one. The wallet stores both. A newer request never gives a Core address
     // either, but it can give another private one, so that one counts only once
     // the requests were read since the start. Looked at again when a read or a sync
-    // ends and when a stored row changes. While the wallet cannot say, the private
+    // ends, when a stored row changes and when the wallet's answer above does. While the wallet cannot say, the private
     // payment is not offered, and the line of the Core one keeps the last answer.
     val reads by container.contactRequestReads.state.collectAsStateWithLifecycle()
     val requestsRead = identity?.let { reads.of(ContactRequestReads.Key.of(it)) } ?: ContactRequestReadState.NotRead
     var payPrivately by remember(contactWallet, contactIdHex) { mutableStateOf<PayPrivatelyState?>(null) }
-    var receivedThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead, isShieldedBound) {
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows, requestsRead, isShieldedBound, latestKnown) {
         val wallet = contactWallet ?: return@LaunchedEffect
         try {
             val latest = latestContactRequests(manager, wallet, idBytes, contactBytes)
             payPrivately =
                 PayPrivatelyState.of(requestsRead, latest, wallet.dashpay.privateContact(idBytes, contactBytes))
-            if (latest != null) receivedThroughKeyExchange = latest.received == LatestContactRequest.KEY_EXCHANGE
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -366,7 +361,7 @@ fun ContactDetailScreen(
             // Send
             FormSection {
                 SendDashEntry(
-                    receivedThroughKeyExchange = receivedThroughKeyExchange,
+                    receivedThroughKeyExchange = latestKnown?.let { it.received == LatestContactRequest.KEY_EXCHANGE },
                     payPrivately = payPrivately.takeIf { container.shieldedService.isAvailable },
                     isEnabled = !channelBroken,
                     onSend = { showPaymentSheet = true },
@@ -434,18 +429,21 @@ fun ContactDetailScreen(
             // Another request through a key exchange follows one that went that
             // way, so it is offered only then.
             val hasSentRequest = pairRows.any { it.isOutgoing && it.contactIdentityId.contentEquals(contactBytes) }
-            if (contactWallet != null && showsRotationSection(sentThroughKeyExchange, hasSentRequest, hasReadFailed)) {
+            if (contactWallet != null && answers.showsRotation(pairKey, hasSentRequest)) {
                 KeyExchangeRotationSection(
                     manager = manager!!,
                     wallet = contactWallet,
-                    identityId = idBytes,
-                    contactId = contactBytes,
+                    key = pairKey,
                     contactName = nameInText,
-                    hasPrivateAddress = sentThroughKeyExchange == true,
-                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange == true),
+                    hasPrivateAddress = sentThroughKeyExchange,
+                    lastSentAt = lastPrivateAddressSentAt(pairRows, contactBytes, sentThroughKeyExchange),
+                    answers = answers,
                     coordinator = container.contactRequestCoordinator,
                     hasShielded = container.shieldedService.isAvailable,
-                    isShieldedBound = isShieldedBound,
+                    isSyncing = requestsRead == ContactRequestReadState.Reading,
+                    onSync = {
+                        identity?.let { scope.launch { container.settleContactRequests(it, manager, listOf(pairKey)) } }
+                    },
                 )
             }
 
