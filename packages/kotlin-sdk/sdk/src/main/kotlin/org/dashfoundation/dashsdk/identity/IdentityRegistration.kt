@@ -360,9 +360,11 @@ class IdentityRegistration internal constructor(
 
     /**
      * [resumeWithExistingAssetLock] with the evidence of its waits beside the identity id:
-     * the same call, refusing, failing and succeeding exactly as it does. Its evidence reads as
-     * [registerWithWalletFundingWithWaitResult]'s: one identity create step, with its wait or one of
-     * the same three reasons. Port of Swift's
+     * the same call, refusing, failing and succeeding exactly as it does. Its evidence is one
+     * identity create step, with what its wait established or one of three reasons:
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted] where an earlier attempt had registered the identity with this
+     * lock, so this call sent nothing, or one of the two later-read reasons
+     * [registerWithWalletFundingWithWaitResult] names. Port of Swift's
      * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
      * (`consumeInvitationVoucher: false`). See [IdentityRegistration] for what a returned
      * result and a thrown error mean.
@@ -459,9 +461,11 @@ class IdentityRegistration internal constructor(
 
     /**
      * [reclaimInvitationAsNewIdentity] with the evidence of its waits beside the identity id:
-     * the same call, refusing, failing and succeeding exactly as it does. Its evidence reads as
-     * [registerWithWalletFundingWithWaitResult]'s: one identity create step, with its wait or one of
-     * the same three reasons. Port of Swift's
+     * the same call, refusing, failing and succeeding exactly as it does. Its evidence is one
+     * identity create step, with what its wait established or one of three reasons:
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted] where an earlier attempt had registered the identity with this
+     * lock, so this call sent nothing, or one of the two later-read reasons
+     * [registerWithWalletFundingWithWaitResult] names. Port of Swift's
      * `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`
      * (`consumeInvitationVoucher: true`). See [IdentityRegistration] for what a returned
      * result and a thrown error mean.
@@ -1104,12 +1108,16 @@ class IdentityRegistration internal constructor(
      *
      * The identity comes with what the wait for the identity create established
      * ([WriteStep.IdentityCreate][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreate]), or with the reason there is none:
-     * - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]: an earlier attempt had registered it, so this call sent nothing;
      * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: this call's wait returned no verified result, and a proved block made afterwards
      *   holds this call's own registration, with result code 0;
      * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: this call's wait returned no verified result, and proved reads found only its
      *   effect, an identity at the lock's id that holds a key this call signed, which another
      *   registration the same lock paid for would leave as well.
+     *
+     * This write pays for a new lock, which no earlier attempt can have registered with, so it gives
+     * no other absent reason: taking over an earlier attempt's identity
+     * ([AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]) happens only when a lock is
+     * resumed ([resumeWithExistingAssetLockWithWaitResult], [reclaimInvitationAsNewIdentityWithWaitResult]).
      *
      * Port of Swift's `ManagedPlatformWallet.registerIdentityWithFundingWithWaitResult`. See
      * [IdentityRegistration] for what a returned result and a thrown error mean.

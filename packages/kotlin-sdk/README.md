@@ -316,19 +316,22 @@ meant. With `EffectProvedByLaterRead` proved reads show the state the
 transition writes, and cannot tell this call's transition from another that
 writes the same state (another device with the same seed, or an earlier
 attempt). A write picks between them by how its success was proved. The forms
-that can return either one:
+that can return either one, and whether each can also return
+`EarlierResultAdopted` (an earlier attempt had done the write, so this call sent
+nothing):
 
-| Form | Later-read reasons | What the effect read shows |
-|---|---|---|
-| `IdentityCredits.transferWithWaitResult` | `ProvedByLaterRead` only | |
-| `withdrawWithP2pqkhWithWaitResult` (Platform addresses) | `ProvedByLaterRead` only | |
-| `IdentityCredits.withdrawWithWaitResult` | both | the nonce used and the withdrawal document stored |
-| `shieldedShieldFromIdentityWithWaitResult` | both | the nonce used and the bundle's nullifiers spent |
-| `shieldedShieldWithP2pqkhWithWaitResult` | both | the nonces used and every nullifier of the bundle spent |
-| `registerWithWalletFundingWithWaitResult`, `resumeWithExistingAssetLockWithWaitResult`, `reclaimInvitationAsNewIdentityWithWaitResult` | both | an identity at the lock's id holding a key this call signed |
-| `shieldedIdentityCreateFromPoolWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the derived id holding every submitted key |
-| `shieldedFundFromWalletDrainWithWaitResult`, and `shieldedResumeFundFromAssetLockWithWaitResult` for a drain's lock | `EffectProvedByLaterRead` only | the lock consumed |
-| `claimInvitationWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the invitation's id with the submitted keys |
+| Form | Later-read reasons | What the effect read shows | Also `EarlierResultAdopted` |
+|---|---|---|---|
+| `IdentityCredits.transferWithWaitResult` | `ProvedByLaterRead` only | | no |
+| `withdrawWithP2pqkhWithWaitResult` (Platform addresses) | `ProvedByLaterRead` only | | no |
+| `IdentityCredits.withdrawWithWaitResult` | both | the nonce used and the withdrawal document stored | no |
+| `shieldedShieldFromIdentityWithWaitResult` | both | the nonce used and the bundle's nullifiers spent | no |
+| `shieldedShieldWithP2pqkhWithWaitResult` | both | the nonces used and every nullifier of the bundle spent | no |
+| `registerWithWalletFundingWithWaitResult` (a new lock) | both | an identity at the lock's id holding a key this call signed | no |
+| `resumeWithExistingAssetLockWithWaitResult`, `reclaimInvitationAsNewIdentityWithWaitResult` | both | an identity at the lock's id holding a key this call signed | yes |
+| `shieldedIdentityCreateFromPoolWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the derived id holding every submitted key | no |
+| `shieldedFundFromWalletDrainWithWaitResult`, and `shieldedResumeFundFromAssetLockWithWaitResult` for a drain's lock | `EffectProvedByLaterRead` only | the lock consumed | yes |
+| `claimInvitationWithWaitResult` | `EffectProvedByLaterRead` only | an identity at the invitation's id with the submitted keys | yes |
 
 No other form returns a later-read reason. A reason this version does not know
 reads as `AbsentWait.Other`, with its tag and object kept; since a later version
