@@ -8,6 +8,8 @@ use crate::version::fee::document_reference::v1::FEE_DOCUMENT_REFERENCE_VERSION1
 use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 use crate::version::fee::document_ttl::v1::FEE_DOCUMENT_TTL_VERSION1;
 use crate::version::fee::document_ttl::FeeDocumentTtlVersion;
+use crate::version::fee::document_validation::v1::FEE_DOCUMENT_VALIDATION_VERSION1;
+use crate::version::fee::document_validation::FeeDocumentValidationVersion;
 use crate::version::fee::hashing::v1::FEE_HASHING_VERSION1;
 use crate::version::fee::hashing::{FeeHashingVersion, FeeHashingVersionBeforeVersion11};
 use crate::version::fee::private_document::v1::FEE_PRIVATE_DOCUMENT_VERSION1;
@@ -35,6 +37,7 @@ pub mod data_contract_registration;
 mod data_contract_validation;
 pub mod document_reference;
 pub mod document_ttl;
+pub mod document_validation;
 mod hashing;
 pub mod private_document;
 mod processing;
@@ -97,6 +100,10 @@ pub struct FeeVersion {
     /// Fee versions are stored by number only, so this group does not touch any stored
     /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
     pub time_range_ttl: FeeTimeRangeTtlVersion,
+    /// Fees of checking a document against its document type (read from protocol version
+    /// 16). Fee versions are stored by number only, so this group does not touch any stored
+    /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
+    pub document_validation: FeeDocumentValidationVersion,
 }
 
 impl FeeVersion {
@@ -207,6 +214,9 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             archive: FEE_ARCHIVE_VERSION1,
             // Nor do they remove expired windows after a block; the group is unread there too.
             time_range_ttl: FEE_TIME_RANGE_TTL_VERSION1,
+            // Nor do they charge a document for matching its texts; the group is unread
+            // there too.
+            document_validation: FEE_DOCUMENT_VALIDATION_VERSION1,
         }
     }
 }

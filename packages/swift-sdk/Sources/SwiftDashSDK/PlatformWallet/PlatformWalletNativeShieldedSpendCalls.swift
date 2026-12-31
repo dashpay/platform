@@ -111,10 +111,10 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
     typealias IdentityTopUpFromPool = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt64, WaitResultOut
     ) -> PlatformWalletFFIResult
-    /// `platform_wallet_manager_shielded_token_purchase_from_pool`.
+    /// `platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result`.
     typealias TokenPurchaseFromPool = @Sendable (
         Handle, WalletId, Resolver, UInt32, UnsafePointer<UInt8>?, UInt16, UInt64,
-        UInt64
+        UInt64, WaitResultOut
     ) -> PlatformWalletFFIResult
     /// `platform_wallet_manager_shielded_withdraw_with_wait_result`.
     typealias Withdraw = @Sendable (
@@ -181,7 +181,8 @@ struct PlatformWalletNativeShieldedSpendCalls: @unchecked Sendable {
             platform_wallet_manager_shielded_identity_top_up_from_pool_with_wait_result,
         identityTopUpFromPoolWithPlan:
             platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan_with_wait_result,
-        tokenPurchaseFromPool: platform_wallet_manager_shielded_token_purchase_from_pool,
+        tokenPurchaseFromPool:
+            platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result,
         withdraw: platform_wallet_manager_shielded_withdraw_with_wait_result,
         withdrawWithPlan: platform_wallet_manager_shielded_withdraw_with_plan_with_wait_result,
         identityCreateFromPool:

@@ -410,6 +410,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// One read of [`Self::sync_private_contact_requests_v2`], the second of its call where the `first`
     /// is given, holding the wallet's key exchange reads for its whole run, as the key exchange sync
     /// does. A failed or dropped read releases them.
+    ///
+    /// Its one caller is the accept of a request through a key exchange, which is built with the
+    /// `shielded` feature alone.
+    #[cfg(feature = "shielded")]
     pub(crate) async fn read_private_contact_requests_v2<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,

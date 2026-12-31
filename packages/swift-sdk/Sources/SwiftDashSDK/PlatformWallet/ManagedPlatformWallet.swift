@@ -8231,8 +8231,16 @@ extension ManagedPlatformWallet {
     /// (`unfinishedAssetLocks()` says how), or, once the user agreed to a
     /// warning that names the locks, acknowledge each
     /// (`acknowledgeUnfinishedAssetLock`), provision a slot and its keys again
-    /// and call with those: a new payment. Of two registrations started at
-    /// once, one is refused this way.
+    /// and call with those: a new payment. While another registration, a
+    /// resume or an invitation taken back is running and was not sent yet, a
+    /// call is refused after that too, with `.invalidParameter` and nothing
+    /// built: call again once that one was sent or has ended.
+    ///
+    /// A registration that was sent is a pending operation until its outcome is
+    /// proved, after a restart too. Until then this throws
+    /// `PlatformWalletError.pendingOperationInProgress` with nothing built or
+    /// signed; `.earlierOperationExecuted` says once that an earlier one, paid by
+    /// another lock, turns out to have registered its identity.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
@@ -8387,7 +8395,12 @@ extension ManagedPlatformWallet {
     /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
-    /// registered identity.
+    /// registered identity. When an earlier registration paid by this lock was
+    /// sent and executed, that is the identity it registered, and nothing is
+    /// signed. While its outcome is not known, this throws
+    /// `PlatformWalletError.pendingOperationInProgress`. While another
+    /// registration of the wallet is running and was not sent yet, it throws
+    /// `.invalidParameter` with the lock kept.
     ///
     /// `consumeInvitationVoucher` is the explicit authorization to consume an
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
@@ -8403,7 +8416,7 @@ extension ManagedPlatformWallet {
     ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
     ///   not sent, the lock still tracked): resume it with the recorded slot.
     ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
-    ///   registers at any slot. A lock rebuilt from the chain, whose slot is not
+    ///   registers at any free slot. A lock rebuilt from the chain, whose slot is not
     ///   known, takes any slot with no identity in the wallet or on Platform and
     ///   no other unfinished registration, and records it before anything is sent.
     /// - `identityPubkeys` that are not all the keys the wallet derives at
@@ -8414,8 +8427,7 @@ extension ManagedPlatformWallet {
     ///
     /// Neither is retryable as it is. The rule lives in Rust; this wrapper
     /// checks neither. For the key check Rust asks the mnemonic resolver for
-    /// the seed once, before submitting (not only after Platform accepted, as
-    /// `registerIdentityWithFunding` does).
+    /// the seed once, before anything is relayed or signed.
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -8685,7 +8697,9 @@ extension ManagedPlatformWallet {
     /// `IdentityInvitation`-typed lock (a DashPay bearer voucher whose key is
     /// shared in the invitation link). Defaults to `false`: generic top-up
     /// crash-recovery surfaces are refused invitation locks by the Rust
-    /// funding resolver. Only the invitation reclaim flow passes `true`.
+    /// funding resolver. Only the invitation reclaim flow passes `true`. While
+    /// a registration paid by the same invitation may still execute, this
+    /// throws `PlatformWalletError.pendingOperationInProgress` and sends nothing.
     public func resumeTopUpWithAssetLock(
         identityId: Data,
         outPointTxid: Data,

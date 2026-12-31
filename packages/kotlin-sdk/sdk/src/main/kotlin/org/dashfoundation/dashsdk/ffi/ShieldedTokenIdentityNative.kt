@@ -19,15 +19,25 @@ package org.dashfoundation.dashsdk.ffi
  * [identitySignerHandle] is a native `SignerHandle` for the identity's key;
  * [resolverHandle] the manager's `MnemonicResolverHandle` (the spend
  * authority over the notes).
+ *
+ * Each calls the `_with_wait_result` form. The ones that return nothing take
+ * `wantWaitResult` and return the write's evidence text when it is set and
+ * the wallet wrote it, null otherwise; [shieldFromIdentityV2] keeps its balance
+ * and takes `waitResultOut`, null for no evidence or a one-element array that
+ * receives the text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
  */
 internal object ShieldedTokenIdentityNative {
 
     /**
      * Type 26 batch with an identity-paid fee (bridges
-     * `platform_wallet_manager_shielded_token_transfer_from_identity`).
+     * `platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result`).
+     *
+     * Renamed from `transferFromIdentity` when the evidence flag was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun transferFromIdentity(
+    external fun transferFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -38,14 +48,20 @@ internal object ShieldedTokenIdentityNative {
         recipientRaw43: ByteArray,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Unshield to an identity's token balance, the fee paid by an identity
-     * (bridges `platform_wallet_manager_shielded_token_unshield_from_identity`).
+     * (bridges
+     * `platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result`).
+     *
+     * Renamed from `unshieldFromIdentity` when the evidence flag was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun unshieldFromIdentity(
+    external fun unshieldFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -56,14 +72,19 @@ internal object ShieldedTokenIdentityNative {
         recipientIdentityId: ByteArray,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Burn tokens from the pool, the fee paid by an identity (bridges
-     * `platform_wallet_manager_shielded_token_burn_from_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result`).
+     *
+     * Renamed from `burnFromPoolFromIdentity` when the evidence flag was added, so a stale
+     * native library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments
+     * on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun burnFromPoolFromIdentity(
+    external fun burnFromPoolFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -73,16 +94,21 @@ internal object ShieldedTokenIdentityNative {
         tokenPosition: Int,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * An identity's token balance into the pool (bridges
-     * `platform_wallet_manager_shielded_token_shield_from_identity`).
+     * `platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result`).
      * Returns the identity's proved token balance as the two's-complement
      * `Long` of the unsigned value.
+     *
+     * Renamed from `shieldFromIdentity` when the evidence slot was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun shieldFromIdentity(
+    external fun shieldFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         shieldedAccount: Int,
@@ -91,14 +117,19 @@ internal object ShieldedTokenIdentityNative {
         tokenPosition: Int,
         amount: Long,
         identitySignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /**
      * An identity's credits buy tokens into the pool (bridges
-     * `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result`).
+     *
+     * Renamed from `purchaseToPoolFromIdentity` when the evidence flag was added, so a stale
+     * native library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments
+     * on a paid write.
      */
     @Suppress("LongParameterList")
-    external fun purchaseToPoolFromIdentity(
+    external fun purchaseToPoolFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         shieldedAccount: Int,
@@ -108,15 +139,20 @@ internal object ShieldedTokenIdentityNative {
         tokenCount: Long,
         totalAgreedPrice: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * An identity mints tokens into the pool (bridges
-     * `platform_wallet_manager_shielded_token_mint_to_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result`).
      * [publicNote] is null for none.
+     *
+     * Renamed from `mintToPoolFromIdentity` when the evidence flag was added, so a stale native
+     * library fails with `UnsatisfiedLinkError` instead of receiving mismatched arguments on a
+     * paid write.
      */
     @Suppress("LongParameterList")
-    external fun mintToPoolFromIdentity(
+    external fun mintToPoolFromIdentityV2(
         managerHandle: Long,
         walletId: ByteArray,
         shieldedAccount: Int,
@@ -126,5 +162,6 @@ internal object ShieldedTokenIdentityNative {
         amount: Long,
         publicNote: String?,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

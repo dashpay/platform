@@ -238,9 +238,9 @@ pub(crate) fn signed_identity_nonce(
             signed_identity_shield(record).map(|signed| (signed.identity_id(), signed.nonce())),
         ),
         // They spend address nonces, which their gates hold while the record is open.
-        OperationKind::IdentityTopUpFromAddresses(_) | OperationKind::AddressFundsTransfer(_) => {
-            return None
-        }
+        OperationKind::IdentityTopUpFromAddresses(_)
+        | OperationKind::AddressFundsTransfer(_)
+        | OperationKind::AddressCreditWithdrawal(_) => return None,
         // Its asset lock pays, and it spends no nonce.
         OperationKind::IdentityCreateFromAssetLock(_) => return None,
         #[cfg(any(test, feature = "test-utils"))]

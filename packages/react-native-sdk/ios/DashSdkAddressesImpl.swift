@@ -148,8 +148,10 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.transfer(
-                accountIndex: input.account, outputs: input.outputs, signer: try Self.signer(input.manager))
+                accountIndex: input.account, outputs: input.outputs, signer: signer)
             return Out.updatedBalances(updated)
         }
     }
@@ -168,8 +170,10 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.transferWithP2pqkh(
-                accountIndex: input.account, destinations: input.destinations, signer: try Self.signer(input.manager))
+                accountIndex: input.account, destinations: input.destinations, signer: signer)
             return Out.updatedBalances(updated)
         }
     }
@@ -215,8 +219,10 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 fee: try DashSdkArguments.number(coreFeePerByte, "coreFeePerByte"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawalWithP2pqkh(
-                accountIndex: input.account, coreFeePerByte: input.fee, signer: try Self.signer(input.manager))
+                accountIndex: input.account, coreFeePerByte: input.fee, signer: signer)
             return Out.preflight(preflight)
         }
     }
@@ -235,9 +241,11 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 fee: try DashSdkArguments.number(coreFeePerByte, "coreFeePerByte"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let preflight = try await Self.addressWallet(input.manager, input.wallet).preflightWithdrawalWithP2pqkh(
                 accountIndex: input.account, amountCredits: input.amount, coreFeePerByte: input.fee,
-                signer: try Self.signer(input.manager))
+                signer: signer)
             return Out.preflight(preflight)
         }
     }
@@ -275,9 +283,11 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.withdrawWithP2pqkh(
                 accountIndex: input.account, coreAddress: input.address, coreFeePerByte: input.fee,
-                signer: try Self.signer(input.manager))
+                signer: signer)
             return Out.updatedBalances(updated)
         }
     }
@@ -299,9 +309,11 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.withdrawWithP2pqkh(
                 accountIndex: input.account, coreAddress: input.address, amountCredits: input.amount,
-                coreFeePerByte: input.fee, signer: try Self.signer(input.manager))
+                coreFeePerByte: input.fee, signer: signer)
             return Out.updatedBalances(updated)
         }
     }
@@ -328,11 +340,32 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.fundFromAssetLock(
                 amountDuffs: input.amount, fundingAccountIndex: input.funding, platformAccountIndex: input.platform,
-                recipients: input.recipients, signer: try Self.signer(input.manager), maxFeeDuffs: input.maxFee)
+                recipients: input.recipients, signer: signer, maxFeeDuffs: input.maxFee)
             return Out.updatedBalances(updated)
         }
+    }
+
+    /// The arguments of `fundPlatformAddressesFromAssetLockToDestinations` and
+    /// its `...WithWaitResult` sibling.
+    private static func fundToDestinationsInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, amount: UInt64, funding: UInt32, platform: UInt32,
+        destinations: [PlatformAddressDestinationFunding], maxFee: UInt64?
+    ) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            amount: try given.uint64("amountDuffs"),
+            funding: try given.number("fundingAccountIndex"),
+            platform: try given.number("platformAccountIndex"),
+            destinations: try Args.destinationFundings(args, "args", "destinations"),
+            maxFee: try given.optionalString("maxFeeDuffs").map {
+                try DashSdkArguments.uint64($0, "args.maxFeeDuffs")
+            })
     }
 
     @objc(fundPlatformAddressesFromAssetLockToDestinations:walletId:args:resolve:reject:)
@@ -341,24 +374,36 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                amount: try given.uint64("amountDuffs"),
-                funding: try given.number("fundingAccountIndex"),
-                platform: try given.number("platformAccountIndex"),
-                destinations: try Args.destinationFundings(args, "args", "destinations"),
-                maxFee: try given.optionalString("maxFeeDuffs").map {
-                    try DashSdkArguments.uint64($0, "args.maxFeeDuffs")
-                })
+            try Self.fundToDestinationsInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.fundFromAssetLock(
                 amountDuffs: input.amount, fundingAccountIndex: input.funding, platformAccountIndex: input.platform,
-                destinations: input.destinations, signer: try Self.signer(input.manager), maxFeeDuffs: input.maxFee)
+                destinations: input.destinations, signer: signer, maxFeeDuffs: input.maxFee)
             return Out.updatedBalances(updated)
+        }
+    }
+
+    @objc(fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:walletId:args:resolve:reject:)
+    public func fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.fundToDestinationsInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await wallet.fundFromAssetLockWithWaitResult(
+                amountDuffs: input.amount, fundingAccountIndex: input.funding, platformAccountIndex: input.platform,
+                destinations: input.destinations, signer: signer, maxFeeDuffs: input.maxFee)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: Out.updatedBalances(written.value), evidence: written.evidence)
         }
     }
 
@@ -379,11 +424,29 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.resumeFundFromAssetLock(
                 outPointTxid: input.txid, outPointVout: input.vout, platformAccountIndex: input.platform,
-                recipients: input.recipients, signer: try Self.signer(input.manager))
+                recipients: input.recipients, signer: signer)
             return Out.updatedBalances(updated)
         }
+    }
+
+    /// The arguments of `resumeFundPlatformAddressesFromAssetLockToDestinations`
+    /// and its `...WithWaitResult` sibling.
+    private static func resumeToDestinationsInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, txid: Data, vout: UInt32, platform: UInt32,
+        destinations: [PlatformAddressDestinationFunding]
+    ) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            txid: try given.txid("outPointTxid"),
+            vout: try given.number("outPointVout"),
+            platform: try given.number("platformAccountIndex"),
+            destinations: try Args.destinationFundings(args, "args", "destinations"))
     }
 
     @objc(resumeFundPlatformAddressesFromAssetLockToDestinations:walletId:args:resolve:reject:)
@@ -392,21 +455,36 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                txid: try given.txid("outPointTxid"),
-                vout: try given.number("outPointVout"),
-                platform: try given.number("platformAccountIndex"),
-                destinations: try Args.destinationFundings(args, "args", "destinations"))
+            try Self.resumeToDestinationsInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
             let updated = try await wallet.resumeFundFromAssetLock(
                 outPointTxid: input.txid, outPointVout: input.vout, platformAccountIndex: input.platform,
-                destinations: input.destinations, signer: try Self.signer(input.manager))
+                destinations: input.destinations, signer: signer)
             return Out.updatedBalances(updated)
+        }
+    }
+
+    @objc(resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:walletId:args:resolve:reject:)
+    public func resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.resumeToDestinationsInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let signer = try Self.signer(input.manager)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await wallet.resumeFundFromAssetLockWithWaitResult(
+                outPointTxid: input.txid, outPointVout: input.vout, platformAccountIndex: input.platform,
+                destinations: input.destinations, signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: Out.updatedBalances(written.value), evidence: written.evidence)
         }
     }
 

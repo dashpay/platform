@@ -319,13 +319,13 @@ impl PlatformWallet {
         self.identity()
             .dashpay()
             .accept_contact_request_replying_with(request, crypto, || async {
-                Ok(match send(reply).await? {
+                Ok(reply_paid_from_the_pool(match send(reply).await? {
                     KeyExchangeRequestOutcome::Sent(_) => ReplyOutcome::Sent(None),
                     KeyExchangeRequestOutcome::AlreadySent(_) => ReplyOutcome::AlreadyReplied,
-                })
+                }))
             })
             .await
-            .map(|accepted| accepted.contact)
+            .map(|accepted| accepted.value.contact)
     }
 
     /// How the latest contact requests between `identity_id`, an identity of this wallet, and

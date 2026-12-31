@@ -218,6 +218,8 @@ mod payments;
 pub(crate) use payments::{record_incoming_dashpay_payments, sent_payment_status_for_record};
 mod prepared_payment;
 pub use prepared_payment::PreparedDashPayPayment;
+#[cfg(feature = "shielded")]
+pub(crate) use tokens::write_step::TokenPoolWrite;
 pub use tokens::TokenConfigUpdateOutcome;
 mod private_contact_requests;
 #[cfg(feature = "shielded")]
@@ -257,10 +259,10 @@ mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
 pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
-#[cfg(feature = "shielded")]
-pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::{reply_paid_from_the_pool, ReplyOutcome};
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,

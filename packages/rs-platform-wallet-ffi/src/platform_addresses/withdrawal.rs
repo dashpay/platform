@@ -23,6 +23,43 @@ use rs_sdk_ffi::wait_result::WaitEvidence;
 use std::ptr;
 
 /// Withdraw platform credits to a Core L1 address.
+///
+/// The withdrawal is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are kept
+/// before they are first sent, the same bytes are sent again after a restart,
+/// and the host hears through `on_pending_operation_resolved_fn` when its
+/// outcome is proved. That the withdrawal executed is what is proved, not that
+/// Core paid it out. While its outcome is not known it holds its account,
+/// against another withdrawal, and the addresses it takes from, against every
+/// spend of the wallet. So besides its own errors a withdrawal answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier withdrawal from this
+///   account, or an earlier spend from one of the named inputs, was sent and
+///   its outcome is not known yet. When the wallet chooses the inputs, an
+///   earlier spend from any address of the account counts, so that the same
+///   withdrawal made again does not go out from other addresses. Nothing was
+///   signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier withdrawal from this
+///   account turns out to have executed. Nothing was signed; calling again
+///   withdraws again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
+///   so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier withdrawal from this
+///   account was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   withdraws.
+///
+/// An error whose delivery class is "maybe sent" usually leaves the operation
+/// open, a node's own refusal included: the host must not withdraw again on
+/// its own, and a second call is refused with 101 until the first is
+/// resolved. The class does not say whether the record is open; the
+/// pending-operations list does.
+///
+/// On success `out_changeset` is empty when the result of the withdrawal
+/// brought no balances and other proved reads showed that it executed
+/// (`proved_by_later_read` in the evidence of the `_with_wait_result` form).
+/// The wallet's own balances are then right, or become so with the next sync.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_address_wallet_withdraw(
@@ -207,8 +244,8 @@ unsafe fn withdraw_to_script(
 /// testnet-shaped address can never be withdrawn to on a mainnet
 /// wallet (and vice versa). The resulting P2PKH/P2SH `script_pubkey`
 /// is then handed to the same `wallet.withdraw(...)` entry point, so
-/// input selection, fee strategy, and signing are identical to the
-/// raw-script path.
+/// input selection, fee strategy, signing and the refusals for an earlier
+/// operation are identical to the raw-script path.
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (e.g. via `KeychainSigner.handle`)
@@ -392,6 +429,9 @@ unsafe fn withdraw_to_address(
 /// [`platform_address_wallet_preflight_withdrawal_amount`] reports the range
 /// that would work.
 ///
+/// It is a pending operation of the wallet, and answers for it, as
+/// [`platform_address_wallet_withdraw`] does.
+///
 /// The address is parsed and network-checked as in
 /// [`platform_address_wallet_withdraw_to_address`], and the result is freed
 /// the same way, with `platform_address_wallet_free_changeset`.
@@ -542,7 +582,13 @@ unsafe fn withdraw_amount_to_address(
 /// On success `out_changeset` lists the wallet's P2PKH addresses the
 /// withdrawal changed, and is empty when it changed none. It never lists a
 /// P2PQKH address, which does not fit its rows: read the new balances of
-/// those with `platform_address_wallet_p2pqkh_addresses`.
+/// those with `platform_address_wallet_p2pqkh_addresses`. The wallet has
+/// recorded them by then, unless the node asked for them was behind the block
+/// that holds the withdrawal: they are recorded later, and the pending
+/// operation stays open until they are.
+///
+/// The withdrawal is a pending operation of the wallet, and answers for it, as
+/// [`platform_address_wallet_withdraw`] does.
 ///
 /// What is refused with nothing sent, and with which code, is as on
 /// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`](super::platform_address_wallet_transfer_typed_with_mnemonic_resolver):
@@ -942,19 +988,24 @@ unsafe fn withdraw_to_checked_address(
     };
     let core_script = CoreScript::new(checked_address.script_pubkey());
 
-    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, None),
+    // The first step, before the seed question and the host's keychain are waited for: another
+    // withdrawal that is sent and settled meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_withdrawal(
+        account_index,
+        input_selection,
+        core_script,
+        core_fee_per_byte,
+        fee,
+        max_fee_credits,
+    ));
+
+    let (begun, seed) = match mnemonic_resolver_handle {
+        None => (begun, None),
         Some(resolver) => {
             // Before the seed is read: a withdrawal that needs none, or is
             // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let (needed, input_selection) = block_on_worker(async move {
-                let needed = asked
-                    .withdrawal_needs_p2pqkh_seed(account_index, &input_selection)
-                    .await;
-                (needed, input_selection)
-            });
+            let (needed, begun) =
+                block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
                     resolver,
@@ -963,7 +1014,7 @@ unsafe fn withdraw_to_checked_address(
             } else {
                 None
             };
-            (input_selection, seed)
+            (begun, seed)
         }
     };
 
@@ -978,32 +1029,7 @@ unsafe fn withdraw_to_checked_address(
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        if signs_for_p2pqkh {
-            return wallet
-                .withdraw_with_p2pqkh_seed_within_fee_limit(
-                    account_index,
-                    input_selection,
-                    core_script,
-                    core_fee_per_byte,
-                    fee,
-                    max_fee_credits,
-                    seed,
-                    address_signer,
-                )
-                .await;
-        }
-        wallet
-            .withdraw_within_fee_limit(
-                account_index,
-                input_selection,
-                core_script,
-                core_fee_per_byte,
-                fee,
-                max_fee_credits,
-                None,
-                address_signer,
-            )
-            .await
+        begun.send_with_p2pqkh_seed(seed, address_signer).await
     });
     let changeset = keep(evidence, unwrap_result_or_return!(result));
     *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);

@@ -367,23 +367,52 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.sendShieldedTip(walletId, source, username, expectedRecipient, amount, memo, contactIdentityId)`. */
-    override fun sendShieldedTip(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun sendShieldedTip(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { sendShieldedTip(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [sendShieldedTip] with `PlatformWalletManager.sendShieldedTipWithWaitResult`: the `WalletWriteEvidenceResult`
+     * alone, as the plain form returns nothing.
+     */
+    override fun sendShieldedTipWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { sendShieldedTip(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.sendShieldedTip(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val tip = Args.of(args, "args")
         val expected = tip.obj("expectedRecipient")
-        manager.sendShieldedTip(
-            walletId = tip.hex("walletId", ByteLength.WALLET_ID),
-            source = tipSource(tip.obj("source"), "args.source"),
-            username = tip.string("username"),
-            expectedRecipient = ShieldedTipRecipient(
-                identityId = expected.hex("identityId", ByteLength.IDENTITY_ID),
-                address = expected.hex("address", ByteLength.SHIELDED_ADDRESS),
-            ),
-            amount = tip.decimal("amount"),
-            memo = tip.optString("memo"),
-            contactIdentityId = tip.optHex("contactIdentityId", ByteLength.IDENTITY_ID),
+        val walletId = tip.hex("walletId", ByteLength.WALLET_ID)
+        val source = tipSource(tip.obj("source"), "args.source")
+        val username = tip.string("username")
+        val recipient = ShieldedTipRecipient(
+            identityId = expected.hex("identityId", ByteLength.IDENTITY_ID),
+            address = expected.hex("address", ByteLength.SHIELDED_ADDRESS),
         )
-        null
+        val amount = tip.decimal("amount")
+        val memo = tip.optString("memo")
+        val contact = tip.optHex("contactIdentityId", ByteLength.IDENTITY_ID)
+        if (!wantWaitResult) {
+            manager.sendShieldedTip(
+                walletId = walletId,
+                source = source,
+                username = username,
+                expectedRecipient = recipient,
+                amount = amount,
+                memo = memo,
+                contactIdentityId = contact,
+            )
+            return null
+        }
+        val evidence = manager.sendShieldedTipWithWaitResult(
+            walletId = walletId,
+            source = source,
+            username = username,
+            expectedRecipient = recipient,
+            amount = amount,
+            memo = memo,
+            contactIdentityId = contact,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `ShieldedTipSource`, from its tag and the field that tag carries. */
@@ -394,17 +423,42 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.shieldedTransfer(walletId, recipientRaw43, amount, account, memo)`. */
-    override fun shieldedTransfer(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun shieldedTransfer(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldedTransfer(managerId, args, wantWaitResult = false) }
+
+    /**
+     * [shieldedTransfer] with `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan): the
+     * `WalletWriteEvidenceResult` alone, as the plain form returns nothing.
+     */
+    override fun shieldedTransferWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldedTransfer(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldedTransfer(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val transfer = Args.of(args, "args")
-        manager.shieldedTransfer(
-            walletId = transfer.hex("walletId", ByteLength.WALLET_ID),
-            recipientRaw43 = transfer.hex("recipient", ByteLength.SHIELDED_ADDRESS),
-            amount = transfer.decimal("amount"),
-            account = transfer.count("account"),
-            memo = transfer.optString("memo"),
+        val walletId = transfer.hex("walletId", ByteLength.WALLET_ID)
+        val recipient = transfer.hex("recipient", ByteLength.SHIELDED_ADDRESS)
+        val amount = transfer.decimal("amount")
+        val account = transfer.count("account")
+        val memo = transfer.optString("memo")
+        if (!wantWaitResult) {
+            manager.shieldedTransfer(
+                walletId = walletId,
+                recipientRaw43 = recipient,
+                amount = amount,
+                account = account,
+                memo = memo,
+            )
+            return null
+        }
+        val evidence = manager.shieldedTransferWithWaitResult(
+            walletId = walletId,
+            recipientRaw43 = recipient,
+            amount = amount,
+            account = account,
+            memo = memo,
         )
-        null
+        return map(BatchMarshal.walletWriteEvidence(evidence))
     }
 
     /** `PlatformWalletManager.shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`, with no fee limit. */
@@ -421,16 +475,36 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     }
 
     /** `PlatformWalletManager.shieldedShieldFromIdentity(walletId, identityId, amount, shieldedAccount)`. */
-    override fun shieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
+    override fun shieldFromIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldFromIdentity(managerId, args, wantWaitResult = false) }
+
+    /** [shieldFromIdentity] with `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`: `WalletWriteResult`. */
+    override fun shieldFromIdentityWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        call(promise) { shieldFromIdentity(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.shieldFromIdentity(managerId: String?, args: ReadableMap?, wantWaitResult: Boolean): Any? {
         val manager = manager(managerId)
         val shield = Args.of(args, "args")
-        val balance = manager.shieldedShieldFromIdentity(
-            walletId = shield.hex("walletId", ByteLength.WALLET_ID),
-            identityId = shield.hex("identityId", ByteLength.IDENTITY_ID),
-            amount = shield.decimal("amount"),
-            shieldedAccount = shield.count("shieldedAccount"),
+        val walletId = shield.hex("walletId", ByteLength.WALLET_ID)
+        val identityId = shield.hex("identityId", ByteLength.IDENTITY_ID)
+        val amount = shield.decimal("amount")
+        val shieldedAccount = shield.count("shieldedAccount")
+        if (!wantWaitResult) {
+            val balance = manager.shieldedShieldFromIdentity(
+                walletId = walletId,
+                identityId = identityId,
+                amount = amount,
+                shieldedAccount = shieldedAccount,
+            )
+            return Marshal.decimal(balance)
+        }
+        val written = manager.shieldedShieldFromIdentityWithWaitResult(
+            walletId = walletId,
+            identityId = identityId,
+            amount = amount,
+            shieldedAccount = shieldedAccount,
         )
-        Marshal.decimal(balance)
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     // ── DashPay sync ───────────────────────────────────────────────────

@@ -18,13 +18,7 @@ const IOS = path.join(__dirname, '..', 'ios');
  * Files that still pass the signer as a temporary, to be converted in a change
  * of their own. A file leaves this list once it has none.
  */
-const NOT_YET_CONVERTED = [
-  'DashSdkAddressesImpl.swift',
-  'DashSdkDashPayImpl.swift',
-  'DashSdkImpl.swift',
-  'DashSdkShieldedImpl.swift',
-  'DashSdkTokensImpl.swift',
-];
+const NOT_YET_CONVERTED = ['DashSdkDashPayImpl.swift', 'DashSdkImpl.swift', 'DashSdkTokensImpl.swift'];
 
 /**
  * A signer built in an argument: `signer:`, `addressSigner:`, `identitySigner:`
@@ -33,11 +27,17 @@ const NOT_YET_CONVERTED = [
  */
 const TEMPORARY = /\b\w*[sS]igner:\s*(?:try\s+)?(?:Self\.\w*[sS]igner\(|KeychainSigner\()/g;
 
-/** A signer bound to the name `signer` from the module's helper, on one line or two. */
-const BOUND = /\blet\s+signer\s*=\s*(?:try\s+)?Self\.signer\(/g;
+/**
+ * A signer bound to a name (`signer`, `identitySigner` and the like) from any
+ * `Self.*signer(` helper or a `KeychainSigner(`, with or without a `try`, on
+ * one line or two. The name is the first group.
+ */
+const BOUND = /\blet\s+(\w*[sS]igner)\s*=\s*(?:try\s+)?(?:Self\.\w*[sS]igner\(|KeychainSigner\()/g;
 
-/** What must follow a bound signer: the keepalive, or a synchronous call inside one. */
-const KEPT = /^(?:defer \{ withExtendedLifetime\(signer\) \{\} \}|[^\n]*\bwithExtendedLifetime\(signer\) \{ )/;
+/** What must follow the signer bound to `name`: its keepalive, or a synchronous call inside one. */
+const kept = (name: string) => new RegExp(
+  `^(?:defer \\{ withExtendedLifetime\\(${name}\\) \\{\\} \\}|[^\\n]*\\bwithExtendedLifetime\\(${name}\\) \\{ )`,
+);
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split('\n').length;
 
@@ -62,7 +62,7 @@ function unkept(text: string): number[] {
         }
         at += 1;
       }
-      return !KEPT.test(text.slice(at).trimStart());
+      return !kept(match[1]).test(text.slice(at).trimStart());
     })
     .map(match => lineOf(text, match.index));
 }
@@ -110,6 +110,13 @@ describe('the source check itself', () => {
     ['on one line', 'let signer = Self.signer(entry)\ntry await call(signer: signer)'],
     ['broken after the equals sign', 'let signer =\n    Self.signer(entry)\ntry await call(signer: signer)'],
     ['with a nested call', 'let signer = Self.signer(try DashSdkCalls.entry(input.manager))\nreturn 1'],
+    ['under another name', 'let identitySigner = Self.identitySigner(entry)\ntry await call(identitySigner: identitySigner)'],
+    ['built inline', 'let identitySigner = KeychainSigner(modelContainer: c, network: n)\nreturn 1'],
+    ['behind a try', 'let signer = try Self.signer(input.manager)\nreturn 1'],
+    [
+      'kept under another name',
+      'let identitySigner = Self.identitySigner(entry)\ndefer { withExtendedLifetime(signer) {} }',
+    ],
   ])('should find a bound signer that is not kept alive, %s', (_name, text) => {
     expect(unkept(text)).toStrictEqual([1]);
   });
@@ -118,6 +125,15 @@ describe('the source check itself', () => {
     ['by a defer', 'let signer = Self.signer(entry)\n    defer { withExtendedLifetime(signer) {} }\ncall()'],
     ['by a defer, broken after the equals sign', 'let signer =\n    Self.signer(entry)\ndefer { withExtendedLifetime(signer) {} }'],
     ['around a synchronous call', 'let signer = Self.signer(entry)\nreturn withExtendedLifetime(signer) { signer.canSign() }'],
+    [
+      'under another name',
+      'let identitySigner = Self.identitySigner(entry)\ndefer { withExtendedLifetime(identitySigner) {} }',
+    ],
+    [
+      'built inline',
+      'let identitySigner = KeychainSigner(modelContainer: c, network: n)\ndefer { withExtendedLifetime(identitySigner) {} }',
+    ],
+    ['behind a try', 'let signer = try Self.signer(input.manager)\ndefer { withExtendedLifetime(signer) {} }'],
   ])('should accept a bound signer kept alive %s', (_name, text) => {
     expect(unkept(text)).toStrictEqual([]);
   });

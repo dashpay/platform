@@ -182,6 +182,25 @@ class BatchMarshalWalletWriteTest {
             StepEvidence(WriteStep.named("dpns_preorder"), StepWait.Absent(AbsentWait.EarlierResultAdopted)),
             dpnsDomain,
         ),
+        // A spend from the shielded pool: the spent note's nullifier and the credited address at the block before.
+        "shieldedUnshielded" to available(
+            waitedWithEntries(
+                WriteStep.named("unshield"),
+                null,
+                StateEntry(StateKey.CreditPoolNullifier("2a".repeat(32)), EntryState.Absent),
+                StateEntry(
+                    StateKey.AddressBalance("00" + "3c".repeat(20)),
+                    EntryState.Value(StateValue.AddressFunds(3u, 50_000u)),
+                ),
+            ),
+        ),
+        // A create from the pool whose wait returned nothing; proved reads later found the identity.
+        "identityCreatedFromPoolProvedLater" to available(
+            StepEvidence(
+                WriteStep.named("identity_create_from_shielded_pool"),
+                StepWait.Absent(AbsentWait.ProvedByLaterRead),
+            ),
+        ),
         // What an erase that submitted nothing gives: valid evidence, with no step.
         "noSteps" to available(),
         // The Kotlin SDK keeps an identity id as the text Rust wrote; this one is not base58.

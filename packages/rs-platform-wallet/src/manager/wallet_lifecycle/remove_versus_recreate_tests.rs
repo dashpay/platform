@@ -1,10 +1,7 @@
 use crate::test_support::prelude::*;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
+use std::sync::Mutex;
 
-use super::REMOVE_WALLET_MIDPOINT_HOOK;
+use super::{RemoveWalletMidpointHook, REMOVE_WALLET_MIDPOINT_HOOK};
 use crate::{
     changeset::PlatformWalletChangeSet,
     test_support::{
@@ -18,18 +15,6 @@ const SHARED_IDENTITY_ID: [u8; 32] = [0x1D; 32];
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
-
-/// Clears [`REMOVE_WALLET_MIDPOINT_HOOK`] on drop, including on panic, so a failing assertion can
-/// never leave the hook armed for another test in the same binary.
-struct MidpointHookGuard;
-
-impl Drop for MidpointHookGuard {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = REMOVE_WALLET_MIDPOINT_HOOK.lock() {
-            *slot = None;
-        }
-    }
-}
 
 #[tokio::test]
 async fn removal_leaves_a_generation_registered_during_it_intact() {
@@ -59,22 +44,14 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
 
     let recreated: Arc<Mutex<Option<Arc<PlatformWallet>>>> = Arc::new(Mutex::new(None));
 
-    let _hook_guard = MidpointHookGuard;
-    {
+    let register_again: RemoveWalletMidpointHook = {
         let manager_for_hook = Arc::clone(&manager);
         let recreated_slot = Arc::clone(&recreated);
-        // One-shot: the re-registration must not recurse into a later
-        // removal, and no other test in this binary may see the hook.
-        let fired = AtomicBool::new(false);
-        *REMOVE_WALLET_MIDPOINT_HOOK.lock().unwrap() = Some(Box::new(move |id| {
-            let already_fired = fired.swap(true, Ordering::SeqCst);
+        Box::new(move |id| {
             let manager = Arc::clone(&manager_for_hook);
             let recreated_slot = Arc::clone(&recreated_slot);
             let id = *id;
             Box::pin(async move {
-                if already_fired {
-                    return;
-                }
                 let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
                 let seed_bytes = mnemonic.to_seed("");
                 let wallet = manager
@@ -97,16 +74,17 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
                     .is_some());
                 *recreated_slot.lock().unwrap() = Some(wallet);
             })
-        }));
-    }
+        })
+    };
 
     let torn_down: Arc<Mutex<Option<Arc<WalletGeneration>>>> = Arc::new(Mutex::new(None));
     let torn_down_slot = Arc::clone(&torn_down);
 
-    let removed = manager
-        .remove_wallet_with_teardown(&wallet_id, move |wallet| {
-            *torn_down_slot.lock().unwrap() = Some(Arc::clone(wallet.generation()));
-        })
+    let removal = manager.remove_wallet_with_teardown(&wallet_id, move |wallet| {
+        *torn_down_slot.lock().unwrap() = Some(Arc::clone(wallet.generation()));
+    });
+    let removed = REMOVE_WALLET_MIDPOINT_HOOK
+        .scope(register_again, removal)
         .await
         .unwrap();
 

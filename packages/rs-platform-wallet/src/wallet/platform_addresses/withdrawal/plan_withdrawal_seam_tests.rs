@@ -23,8 +23,10 @@ use tokio::sync::RwLock;
 
 use super::{inputs_with_next_nonce, AddressFundsFeeStrategy, CoreScript, InputSelection};
 use crate::error::PaymentDelivery;
-use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
-use crate::wallet::PlatformAddressWallet;
+use crate::test_support::{
+    platform_address_wallet_in, platform_wallet_with_sdk, TEST_PLATFORM_WALLET_MNEMONIC,
+};
+use crate::PlatformWallet;
 
 fn address_for(byte: u8) -> dashcore::Address {
     PlatformP2PKHAddress::new([byte; 20]).to_address(Network::Testnet)
@@ -299,7 +301,7 @@ async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
     let funded_byte = 0x44u8;
 
     // No `fetch_many` expectation: the planner's balance read fails.
-    let sdk = Arc::new(Sdk::new_mock());
+    let sdk = Sdk::new_mock();
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
@@ -341,9 +343,10 @@ async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
             .accounts
             .insert_platform_account(platform_account);
     }
-    let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+    let wallet = platform_wallet_with_sdk(Arc::new(RwLock::new(wm)), wallet_id, sdk).await;
 
     let error = wallet
+        .platform()
         .withdraw(
             ACCOUNT,
             InputSelection::AutoForAmount(dpp::dash_to_credits!(0.01)),
@@ -446,12 +449,13 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
         .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
         .expect("set fetch_many expectation");
-    let sdk = Arc::new(sdk);
     let wallet = wallet_with_cached_balances(
-        Arc::clone(&sdk),
+        sdk.clone(),
         ACCOUNT,
         &[(funded_byte, funded_balance), (dust_byte, 1)],
-    );
+    )
+    .await;
+    let wallet = wallet.platform();
 
     let amount = dpp::dash_to_credits!(0.01);
     let output_script = CoreScript::new_p2pkh([0x55; 20]);
@@ -474,7 +478,7 @@ async fn should_sign_with_the_planning_read_and_read_nothing_else() {
         "the withdrawal must reach signing without another read, got {error:?}"
     );
     assert_eq!(
-        (*sdk).clone().mock().request_count(&planning_read).await,
+        sdk.mock().request_count(&planning_read).await,
         1,
         "the planning read runs once and is not repeated before signing"
     );
@@ -533,11 +537,9 @@ async fn should_sign_each_input_one_past_its_own_lookups_nonce() {
             .await
             .expect("set fetch_many expectation");
     }
-    let wallet = wallet_with_cached_balances(
-        Arc::new(sdk),
-        ACCOUNT,
-        &funded.map(|(byte, _)| (byte, balance)),
-    );
+    let wallet =
+        wallet_with_cached_balances(sdk, ACCOUNT, &funded.map(|(byte, _)| (byte, balance))).await;
+    let wallet = wallet.platform();
 
     let output_script = CoreScript::new_p2pkh([0x55; 20]);
     let signer = RefusingAddressSigner::default();
@@ -625,11 +627,7 @@ async fn signable_for(
 
 /// A wallet whose platform account `account` holds one pool row per byte,
 /// with the given cached credit balance.
-fn wallet_with_cached_balances(
-    sdk: Arc<Sdk>,
-    account: u32,
-    rows: &[(u8, u64)],
-) -> PlatformAddressWallet {
+async fn wallet_with_cached_balances(sdk: Sdk, account: u32, rows: &[(u8, u64)]) -> PlatformWallet {
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_from_mnemonic(
@@ -672,7 +670,7 @@ fn wallet_with_cached_balances(
     info.core_wallet
         .accounts
         .insert_platform_account(platform_account);
-    platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id)
+    platform_wallet_with_sdk(Arc::new(RwLock::new(wm)), wallet_id, sdk).await
 }
 
 #[test]
@@ -692,10 +690,7 @@ fn should_sign_inputs_one_past_the_planning_nonce() {
 
 /// A wallet whose platform account holds one known address, and a mock SDK
 /// whose `fetch_many` reports `balance` for it: what the planner reads.
-async fn wallet_with_one_funded_address(
-    byte: u8,
-    balance: u64,
-) -> crate::wallet::PlatformAddressWallet {
+async fn wallet_with_one_funded_address(byte: u8, balance: u64) -> PlatformWallet {
     use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -742,7 +737,7 @@ async fn wallet_with_one_funded_address(
             .accounts
             .insert_platform_account(platform_account);
     }
-    platform_address_wallet_in(Arc::new(sdk), Arc::new(RwLock::new(wm)), wallet_id)
+    platform_wallet_with_sdk(Arc::new(RwLock::new(wm)), wallet_id, sdk).await
 }
 
 /// The public amount preflight reads 0 as the default rate: 20,000,000
@@ -755,6 +750,7 @@ async fn should_preflight_a_rate_of_zero_at_the_default_rate() {
 
     const AMOUNT: u64 = 20_000_000;
     let wallet = wallet_with_one_funded_address(0x33, 1_000_000_000).await;
+    let wallet = wallet.platform();
     let default_minimum = min_withdrawal_amount_with_core_fee(
         DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
         wallet.sdk.version(),
@@ -817,8 +813,9 @@ impl dpp::identity::signer::Signer<PlatformAddress> for PlaceholderSigner {
 }
 
 /// Withdraws 100,000,000 credits from one address with a known nonce at
-/// `rate` and returns the failure: the mock SDK answers no broadcast, so a
-/// transition that passes the SDK's structure check fails there instead.
+/// `rate` and returns the failure: the mock SDK answers neither the broadcast
+/// nor the wait for its result, so a transition that passes the structure check
+/// fails in that wait instead.
 async fn withdrawal_failure_at(rate: u32) -> String {
     use dpp::address_funds::AddressFundsFeeStrategyStep;
     use dpp::identity::core_script::CoreScript;
@@ -829,6 +826,7 @@ async fn withdrawal_failure_at(rate: u32) -> String {
         .into_iter()
         .collect();
     let error = wallet
+        .platform()
         .withdraw(
             0,
             super::InputSelection::ExplicitWithNonces(inputs),
@@ -839,19 +837,19 @@ async fn withdrawal_failure_at(rate: u32) -> String {
             &PlaceholderSigner,
         )
         .await
-        .expect_err("the mock SDK answers no broadcast");
+        .expect_err("the mock SDK answers no wait");
     format!("{error:?}")
 }
 
-/// `withdraw` itself reads 0 as the default rate before the SDK builds the
-/// transition: at 0 it broadcasts the same transition as at 144, while an
+/// `withdraw` itself reads 0 as the default rate before it builds the
+/// transition: at 0 it sends the same transition as at 144, while an
 /// unaccepted rate is refused by the structure check before it gets there.
 #[tokio::test]
 async fn should_submit_a_rate_of_zero_at_the_default_rate() {
     const CORE_FEE_ERROR: &str = "InvalidCreditWithdrawalTransitionCoreFeeError";
-    // The mock SDK has no answer for a broadcast, so a transition that
-    // passes every check before it fails here and nowhere else.
-    const UNANSWERED_BROADCAST: &str = "BroadcastStateTransitionRequest";
+    // The mock SDK has no answer for a result, so a transition that was sent
+    // fails here and nowhere else. The request names the transition's hash.
+    const UNANSWERED_WAIT: &str = "WaitForStateTransitionResultRequest";
 
     let unaccepted = withdrawal_failure_at(4).await;
     assert!(
@@ -861,12 +859,12 @@ async fn should_submit_a_rate_of_zero_at_the_default_rate() {
 
     let at_default = withdrawal_failure_at(super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE).await;
     assert!(
-        at_default.contains(UNANSWERED_BROADCAST),
-        "the default rate must pass the structure check and reach the broadcast: {at_default}"
+        at_default.contains(UNANSWERED_WAIT),
+        "the default rate must pass the structure check and be sent: {at_default}"
     );
     // The fixture is deterministic, so the same rate builds the same
-    // transition: rate 0 must broadcast exactly what the default does,
-    // and rate 1, which also reaches the broadcast, something else.
+    // transition: rate 0 must send exactly what the default does, and
+    // rate 1, which is sent too, something else.
     assert_eq!(
         withdrawal_failure_at(0).await,
         at_default,
@@ -875,6 +873,6 @@ async fn should_submit_a_rate_of_zero_at_the_default_rate() {
     assert_ne!(
         withdrawal_failure_at(1).await,
         at_default,
-        "the broadcast request must tell rates apart"
+        "the request must tell rates apart"
     );
 }

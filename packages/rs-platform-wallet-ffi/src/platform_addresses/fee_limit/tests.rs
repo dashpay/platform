@@ -228,19 +228,9 @@ fn withdraw_within(
     result
 }
 
-/// The mock SDK answers the nonce lookup and no broadcast, so a withdrawal that was signed for
-/// every input fails at the broadcast.
-fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
-    let message = message(result);
-    assert!(
-        message.contains("BroadcastStateTransitionRequest"),
-        "{message}"
-    );
-}
-
-/// As [`assert_signed_and_broadcast`], of a transfer: it is a pending operation of the wallet, whose
-/// result is waited for after a broadcast nothing answered.
-fn assert_transfer_sent(result: &PlatformWalletFFIResult) {
+/// The mock SDK answers the nonce lookup, and neither the broadcast nor the result wait, so a
+/// spend that was signed for every input is sent and its outcome stays unknown.
+fn assert_signed_and_sent(result: &PlatformWalletFFIResult) {
     let message = message(result);
     assert!(
         message.contains("WaitForStateTransitionResultRequest"),
@@ -310,7 +300,7 @@ fn should_hold_a_transfer_from_a_p2pqkh_address_to_the_fee_its_preflight_showed(
         // account.
         let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_transfer_sent(&transfer_within(
+        assert_signed_and_sent(&transfer_within(
             &wallet,
             recipient(SINCE),
             amount,
@@ -371,7 +361,7 @@ fn should_hold_a_transfer_from_addresses_of_both_kinds_to_the_fee_its_preflight_
 
     let signer = HostSigner::holding_every_key();
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-    assert_transfer_sent(&transfer_within(
+    assert_signed_and_sent(&transfer_within(
         &wallet,
         recipient(SINCE),
         amount,
@@ -405,7 +395,7 @@ fn should_hold_a_transfer_from_p2pkh_addresses_to_the_fee_its_preflight_showed()
     assert_refused_over_the_fee(&refused, shown.fee_reserve, limit, &signer);
 
     let signer = HostSigner::default();
-    assert_transfer_sent(&transfer_within(
+    assert_signed_and_sent(&transfer_within(
         &wallet,
         to,
         amount,
@@ -624,7 +614,9 @@ fn should_hold_a_withdrawal_to_the_fee_its_preflight_showed() {
     let own = own_addresses(&wallet);
     fund(&sdk, &own, &own[5..6], &own[5..6]);
 
+    // A wallet for each: the outcome of a withdrawal is not known here, which holds the account.
     for amount in [None, Some(FUNDED / 2)] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let signer = HostSigner::default();
         let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
         let signer_handle = signer.handle();
@@ -676,7 +668,7 @@ fn should_hold_a_withdrawal_to_the_fee_its_preflight_showed() {
         assert_refused_over_the_fee(&refused, fee, fee - 1, &signer);
 
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&withdraw_within(&wallet, amount, fee, &signer, &resolver));
+        assert_signed_and_sent(&withdraw_within(&wallet, amount, fee, &signer, &resolver));
         assert_eq!(resolver.asked(), 1);
     }
 }

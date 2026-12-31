@@ -312,6 +312,68 @@ extension PlatformWalletManager {
         minimumLockDuffs: UInt64? = nil,
         minimumRecipientCredits: UInt64? = nil
     ) async -> WalletDrainOutcome {
+        await shieldedFundFromWalletDrain(
+            walletId: walletId, operationId: operationId, fundingAccountIndex: fundingAccountIndex,
+            recipientRaw43: recipientRaw43, minimumLockDuffs: minimumLockDuffs,
+            minimumRecipientCredits: minimumRecipientCredits, waitEvidence: .discard
+        ).outcome
+    }
+
+    /// ``shieldedFundFromWalletDrain(walletId:operationId:fundingAccountIndex:recipientRaw43:minimumLockDuffs:minimumRecipientCredits:)``
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside its
+    /// outcome, which is the plain call's in every case. The drain does not
+    /// throw: it reports a failure in the outcome's `error`, and it hands
+    /// out evidence only when it succeeded. So `evidence` is `nil` whenever
+    /// `outcome.error` is set (read the outcome's `state` for whether
+    /// anything was sent, as for the plain call), and otherwise holds what
+    /// the call wrote, or why it handed out none
+    /// (``WalletWriteEvidenceError``). Admitted as the plain call is.
+    ///
+    /// Its one step, ``WalletWriteStep/shieldFromAssetLock``, holds what the
+    /// wait established: the state the transition affects (the lock,
+    /// consumed), which alone does not prove that this transition executed.
+    /// A verified receipt of its success, when the node sent one, does: the
+    /// step's ``WaitEvidence/executionProved`` says which.
+    ///
+    /// A drain can complete with no wait of this call, and the step then
+    /// carries the reason and no wait.
+    /// ``WalletWriteAbsentWait/earlierResultAdopted``: before anything was
+    /// priced, proved or sent, Platform proved the drain's lock consumed by
+    /// an earlier attempt; this call sent nothing.
+    /// ``WalletWriteAbsentWait/provedByLaterRead``: this call submitted the
+    /// transition, a node refused it as spending a lock that is already
+    /// consumed, and a proved read made afterwards showed the lock consumed.
+    /// That read proves the lock is consumed. It does not say which
+    /// submission consumed it, this call's or an earlier attempt's. Whether
+    /// this case gets a reason of its own is open (#8218).
+    public func shieldedFundFromWalletDrainWithWaitResult(
+        walletId: Data,
+        operationId: UUID,
+        fundingAccountIndex: UInt32 = 0,
+        recipientRaw43: Data,
+        minimumLockDuffs: UInt64? = nil,
+        minimumRecipientCredits: UInt64? = nil
+    ) async -> (
+        outcome: WalletDrainOutcome,
+        evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>?
+    ) {
+        await shieldedFundFromWalletDrain(
+            walletId: walletId, operationId: operationId, fundingAccountIndex: fundingAccountIndex,
+            recipientRaw43: recipientRaw43, minimumLockDuffs: minimumLockDuffs,
+            minimumRecipientCredits: minimumRecipientCredits, waitEvidence: .keepWalletWrite)
+    }
+
+    /// The body of `shieldedFundFromWalletDrain` and its `...WithWaitResult`
+    /// form: the evidence is `nil` unless the drain succeeded.
+    private func shieldedFundFromWalletDrain<Evidence>(
+        walletId: Data,
+        operationId: UUID,
+        fundingAccountIndex: UInt32,
+        recipientRaw43: Data,
+        minimumLockDuffs: UInt64?,
+        minimumRecipientCredits: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async -> (outcome: WalletDrainOutcome, evidence: Evidence?) {
         do {
             try walletDrainReadPreflight(walletId: walletId)
             guard recipientRaw43.count == 43 else {
@@ -322,8 +384,11 @@ extension PlatformWalletManager {
         } catch {
             // The ID may belong to an earlier call. Local validation cannot
             // establish that the persisted operation was never dispatched.
-            return WalletDrainOutcome(
-                state: .pending, outpoint: nil, error: Self.walletDrainError(error))
+            return (
+                WalletDrainOutcome(
+                    state: .pending, outpoint: nil, error: Self.walletDrainError(error)),
+                nil
+            )
         }
 
         defer { finishNativeOp() }
@@ -339,35 +404,49 @@ extension PlatformWalletManager {
             }
         }
         let coreSigner = MnemonicResolver()
-        return await Task.detached(priority: .userInitiated) {
+        typealias Drained = (outcome: WalletDrainOutcome, evidence: Evidence?)
+        return await Task.detached(priority: .userInitiated) { () -> Drained in
             do {
                 return try Self.withWalletDrainIDs(walletId, operationId: operationId) { walletPtr, operationPtr in
-                    try recipientRaw43.withUnsafeBytes { raw in
+                    try recipientRaw43.withUnsafeBytes { raw -> Drained in
                         guard let recipientPtr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
                             throw PlatformWalletError.invalidParameter("recipient baseAddress is nil")
                         }
                         var outcome = WalletDrainOutcomeFFI()
                         // Fail closed even if a future FFI returns before initializing it.
                         outcome.state = WalletDrainOutcome.State.pending.rawValue
-                        let ffiResult = withExtendedLifetime(coreSigner) {
-                            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
-                                handle, walletPtr, operationPtr, fundingAccountIndex,
-                                recipientPtr, minimumLockDuffs ?? 0, minimumRecipientCredits ?? 0,
-                                coreSigner.handle, &outcome
-                            )
+                        // The evidence slot, null for the plain form. Rust writes it
+                        // on success only; the string is freed once on every path.
+                        var waitResultJSON: UnsafeMutablePointer<CChar>?
+                        defer { platform_wallet_string_free(waitResultJSON) }
+                        let ffiResult = waitEvidence.passing(&waitResultJSON) { waitResultOut in
+                            withExtendedLifetime(coreSigner) {
+                                platform_wallet_manager_shielded_fund_from_wallet_drain_v2_with_wait_result(
+                                    handle, walletPtr, operationPtr, fundingAccountIndex,
+                                    recipientPtr, minimumLockDuffs ?? 0, minimumRecipientCredits ?? 0,
+                                    coreSigner.handle, &outcome, waitResultOut
+                                )
+                            }
                         }
                         let result = PlatformWalletResult(ffiResult)
-                        return WalletDrainOutcome(
+                        let drained = WalletDrainOutcome(
                             ffi: outcome,
                             error: result.isSuccess ? nil : PlatformWalletError(result: result)
                         )
+                        // Read only once the code says success: a failed drain
+                        // hands out no evidence, and its outcome says the rest.
+                        let evidence = result.isSuccess ? try waitEvidence.read(waitResultJSON) : nil
+                        return (drained, evidence)
                     }
                 }
             } catch {
                 // These guards precede this call, but cannot disprove an
                 // earlier dispatch under the same operation UUID.
-                return WalletDrainOutcome(
-                    state: .pending, outpoint: nil, error: Self.walletDrainError(error))
+                return (
+                    WalletDrainOutcome(
+                        state: .pending, outpoint: nil, error: Self.walletDrainError(error)),
+                    nil
+                )
             }
         }.value
     }
