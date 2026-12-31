@@ -1270,14 +1270,20 @@ What a rejection asks of you differs by write:
   (wallet code 76, `publicContactRequestUnconfirmed`); the DashPay sync
   settles it.
 - **A contact info save** that rejects with `maybeSent` may have published
-  the document: read the contact (a DashPay sync refreshes it) before saving
-  again.
+  the document. The wallet stores the edit locally before it sends and keeps
+  it when the send fails, so the contact shows the edit whether or not
+  Platform has the document, and a sync that could not read the document
+  leaves it so. Run a DashPay sync and read the contact before deciding to
+  save again, and do not take matching details alone as proof that the
+  document was published.
 - **A profile write** that rejects with `maybeSent` may have written the
   profile: sync profiles (`syncProfiles`) before writing it again.
 - **An invitation claim** that rejects with `maybeSent` may have claimed the
   invitation: read its claim status before claiming again, as the identity
   it names is there once a claim went through. Both SDKs have that read
-  (`invitationClaimStatus`), which this package does not bridge yet.
+  (Swift `invitationClaimStatus(uri:)`, Kotlin
+  `Dashpay.invitationClaimStatusForThisWallet(uri)`), which this package
+  does not bridge yet.
 - On Android a panic in one of these DashPay writes rejects with `maybeSent`
   (`transactionBroadcastUnconfirmed`, wallet code 20, for all but the
   profile write); the iOS library aborts on a panic.

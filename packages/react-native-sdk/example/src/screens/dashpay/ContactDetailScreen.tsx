@@ -158,7 +158,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
       <Action
         call="setContactInfoWithWaitResult"
         pays
-        note="The same save with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_contact_info_create or dashpay_contact_info_replace, when it published; no steps when it published nothing (deferredUntilTwoContacts, skippedWatchOnly), and there nothing was sent. Press one of the two. A maybeSent rejection may have published it: read the contact before saving again."
+        note="The same save with the fields above, returning the outcome as value beside the evidence of its wait: one step, dashpay_contact_info_create or dashpay_contact_info_replace, when it published; no steps when it published nothing (deferredUntilTwoContacts, skippedWatchOnly), and there nothing was sent. Press one of the two. A maybeSent rejection may have published it. The edit is stored locally either way, so matching details do not prove it was published: sync and read the contact before deciding to save again."
         run={() => setContactInfoWithWaitResult(managerId, walletId, contactInfoArgs())}
       />
 

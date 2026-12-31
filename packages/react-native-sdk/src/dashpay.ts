@@ -932,8 +932,12 @@ export function setContactInfo(
  *   locally and nothing is published, so there are no steps, and here no
  *   steps do mean that nothing was sent; the value says why.
  *
- * A rejection with `delivery: 'maybeSent'` may have published the document:
- * do not save again before the contact is read (a DashPay sync refreshes it).
+ * A rejection with `delivery: 'maybeSent'` may have published the document.
+ * The wallet stores the edit locally before it sends and keeps it when the
+ * send fails, so the contact shows the edit whether or not Platform has the
+ * document, and a sync that could not read the document leaves it so. Run a
+ * DashPay sync and read the contact before deciding to save again, and do
+ * not take matching details alone as proof that the document was published.
  * On Android a panic in the native call rejects with `maybeSent` too
  * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
  * on a panic.
@@ -1670,10 +1674,11 @@ export function claimInvitation(
  * A rejection with `delivery: 'maybeSent'` may have claimed the invitation:
  * do not claim again before reading the invitation's claim status, as the
  * identity it names is there once a claim went through. Both SDKs have that
- * read (`invitationClaimStatus`), which this package does not bridge yet. On
- * Android a panic in the native call rejects with `maybeSent` too
- * (`transactionBroadcastUnconfirmed`, wallet code 20); the iOS library aborts
- * on a panic.
+ * read (Swift `invitationClaimStatus(uri:)`, Kotlin
+ * `Dashpay.invitationClaimStatusForThisWallet(uri)`), which this package
+ * does not bridge yet. On Android a panic in the native call rejects with
+ * `maybeSent` too (`transactionBroadcastUnconfirmed`, wallet code 20); the
+ * iOS library aborts on a panic.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write
