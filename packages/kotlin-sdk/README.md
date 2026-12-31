@@ -256,9 +256,15 @@ from protocol version 16, the state before the block.
   contact (null from `acceptIncomingRequestWithWaitResult` where the plain call
   gives null), the contact info outcome, the profile or the new identity's id.
   The reason a request or a reply carries no shielded address comes back as the
-  plain call gives it. The private contact requests and their accepts, the key
-  exchanges, the private documents and the accept that replies in kind have no
-  twin yet.
+  plain call gives it.
+- The DashPay writes paid from the shielded pool, on the manager:
+  `sendPrivateContactRequest`, `acceptPrivateContactRequest`,
+  `sendKeyExchangeContactRequest`, `sendKeyExchangeContactRequestFromCode`,
+  `acceptContactRequestThroughKeyExchange` and `createPrivateDocumentEntry`
+  return `WalletWriteResult` with what the plain call returns: the request, the
+  contact or the created entry. `acceptContactRequestReplyingInKind` has no twin
+  yet (SwiftExampleApp does not call the Swift accept in kind), and the Kotlin
+  SDK has no call that sends a key exchange alone.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
@@ -355,6 +361,31 @@ an identity exists, not which transition created it, so in the second case it
 may still be an earlier call's. That case is under the same open question
 ([#8218](https://github.com/dashpay/platform/issues/8218)).
 
+A DashPay write paid from the shielded pool is one state transition, a private
+document create that appends what the write sends: `dashpay_private_contact_request`
+for a private contact request or a private reply,
+`dashpay_key_exchange_contact_request` for a request through a key exchange or
+its accept (with the key exchange where the request starts one: one step, not
+two), and `private_document_create` for a private document entry. A step that
+holds a wait is a payment this call made. A private send or reply this call did
+not pay for reads as a public send does: where a proved read of this call
+returned the very request handed back, a public one (the same sender, recipient,
+account reference and kind), the step is `dashpay_contact_request` with
+`EarlierResultAdopted`; where the wallet only tracked the request as sent, the
+evidence has no steps. An accept through a key exchange that adopts a request
+sent before reads the same way, and a request through a key exchange the wallet
+had sent has no steps. Those empty steps say that this call holds no result of a
+wait, never that nothing was sent. A private document entry that returns always
+paid and waited, so its steps are never empty. None of these writes reports
+`ProvedByLaterRead`.
+
+The wait of such a payment proves the notes it spent, which alone does not
+prove that its transition executed; a verified receipt of its success, when the
+node sent one, does (`WaitEvidence.executionProved`). So a returned result of
+these writes means the payment was submitted and its wait came back. Once that
+wait returns, the wallet marks the payment's notes spent; where the confirmed
+activity row did not reach the host, the notes stay reserved for the next scan.
+
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
     walletHandle, identityId, amountDuffs = 500_000, accountIndex = 0, manager.mnemonicResolverHandle,
@@ -401,7 +432,12 @@ retryable): sync the contact requests, read the contact's details again, or read
 the invitation's claim status (the identity it names is there once a claim went
 through) before writing again. The profile write reports one as
 `WalletOperation` (`MAYBE_SENT`, not retryable): sync profiles before writing it
-again.
+again. The DashPay writes paid from the shielded pool report a panic as
+`ShieldedSpendUnconfirmed` (`MAYBE_SENT`, not retryable), the error they give a
+payment that may be on chain: do not send the write again before a shielded sync
+has reconciled it, and not seeing it after a sync does not prove it failed. For
+that error thrown without a panic, the wallet keeps the payment's notes reserved
+until a shielded sync settles it.
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and

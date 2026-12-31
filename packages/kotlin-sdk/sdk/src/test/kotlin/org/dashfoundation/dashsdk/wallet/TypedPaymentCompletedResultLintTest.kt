@@ -12,7 +12,8 @@ import org.junit.Test
  * moderation, masternode votes and withdrawals, fee shares, the Platform address
  * writes, the shielded spends and shields, the writes of a token's shielded pool
  * and the shielded writes that hold an asset lock, the DashPay writes that
- * publish a document or claim an invitation) and its `...WithWaitResult` twin,
+ * publish a document or claim an invitation, the DashPay writes paid from the shielded pool)
+ * and its `...WithWaitResult` twin,
  * every send and accept of a contact request of DashPay's older types, and
  * `Dashpay.sendPayment`, runs its blocking
  * JNI call through
@@ -143,7 +144,9 @@ class TypedPaymentCompletedResultLintTest {
             ),
             "wallet/PlatformWalletManager.kt" to listOf(
                 "sendPrivateContactRequest",
+                "sendPrivateContactRequestWithWaitResult",
                 "acceptPrivateContactRequest",
+                "acceptPrivateContactRequestWithWaitResult",
                 "acceptContactRequestReplyingInKind",
                 "shieldedTransfer",
                 "shieldedTransferWithWaitResult",
@@ -189,6 +192,18 @@ class TypedPaymentCompletedResultLintTest {
             // `shieldedFundFromWalletDrain` and its twin both run this one body, which opens the
             // gate; they add only the evidence slot and never throw for a failed drain.
             "wallet/PlatformWalletManagerWalletDrain.kt" to listOf("walletDrain"),
+            "wallet/PlatformWalletManagerKeyExchangeContactRequests.kt" to listOf(
+                "sendKeyExchangeContactRequest",
+                "sendKeyExchangeContactRequestWithWaitResult",
+                "sendKeyExchangeContactRequestFromCode",
+                "sendKeyExchangeContactRequestFromCodeWithWaitResult",
+                "acceptContactRequestThroughKeyExchange",
+                "acceptContactRequestThroughKeyExchangeWithWaitResult",
+            ),
+            "wallet/PlatformWalletManagerPrivateDocuments.kt" to listOf(
+                "createPrivateDocumentEntry",
+                "createPrivateDocumentEntryWithWaitResult",
+            ),
             "credits/IdentityCredits.kt" to listOf(
                 "transfer",
                 "transferWithWaitResult",

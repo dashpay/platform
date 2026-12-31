@@ -4603,23 +4603,65 @@ class PlatformWalletManager(
         account: Int = 0,
         shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): ContactRequestResult = teardownGate.opReturningCompletedResult {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        val sent = mapNativeErrors {
-            DashpayNative.sendPrivateContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                senderIdentityId,
-                recipientIdentityId,
-                intent.ffiValue,
-                shieldedAddress.leavesOut,
-                accountLabel,
-                autoAcceptProof,
-                signerHandle,
+        privateContactRequestSend(
+            managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, senderIdentityId,
+            recipientIdentityId, intent, accountLabel, autoAcceptProof, account, shieldedAddress, null,
+            ShieldedDashPayWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [sendPrivateContactRequest] with the evidence of its wait beside the request: the same call,
+     * refusing, failing and returning exactly as it does, the reason a request it paid for carries
+     * no shielded address included. The evidence form of Swift's
+     * `PlatformWalletManager.sendPrivateContactRequest`.
+     *
+     * The request is one state transition, the private document create that appends it, paid from
+     * the shielded pool, under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest].
+     * With [ContactRequestOutcome.SENT][org.dashfoundation.dashsdk.tokens.ContactRequestOutcome.SENT]
+     * its step holds what the wait for that payment established. With
+     * [ContactRequestOutcome.ALREADY_SENT][org.dashfoundation.dashsdk.tokens.ContactRequestOutcome.ALREADY_SENT]
+     * nothing was paid, and the evidence is one of two. Where a proved read of this call returned
+     * the very request handed back, a public one (the same sender, recipient, account reference and
+     * kind), its step is
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+     * with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted],
+     * as a public send reports it. Where the wallet only tracked the request as sent, the evidence
+     * has no steps. Empty steps say that this call holds no result of a wait, and no more: never
+     * that nothing was sent, and not that any call waited for the request.
+     *
+     * The wait proves the notes the payment spent, which alone does not prove that this
+     * transition executed. A verified receipt of its success, when the node sent one, does:
+     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So a returned result means the payment was submitted and its wait came back.
+     *
+     * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
+     * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
+     * sending again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the payment may be
+     * on chain: its notes stay reserved until a shielded sync settles it. A panic in the native call
+     * comes back as that error too (maybe sent, not retryable): do not send the request again before
+     * a shielded sync has reconciled the payment, and not seeing it after a sync does not prove it
+     * failed.
+     */
+    suspend fun sendPrivateContactRequestWithWaitResult(
+        walletId: ByteArray,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
+        accountLabel: String? = null,
+        autoAcceptProof: ByteArray? = null,
+        account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<ContactRequestResult> = teardownGate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            privateContactRequestSend(
+                managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, senderIdentityId,
+                recipientIdentityId, intent, accountLabel, autoAcceptProof, account, shieldedAddress, out,
+                ShieldedDashPayWritesNative.Jni,
             )
         }
-        ContactRequestResult.of(sent)
     }
 
     /**
@@ -4645,19 +4687,53 @@ class PlatformWalletManager(
         account: Int = 0,
         shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
     ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        val accepted = mapNativeErrors {
-            DashpayNative.acceptPrivateContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                request.value,
-                shieldedAddress.leavesOut,
-                signerHandle,
+        privateContactRequestAccept(
+            managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, request, account,
+            shieldedAddress, null, ShieldedDashPayWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [acceptPrivateContactRequest] with the evidence of its wait beside the contact: the same
+     * call, refusing, failing and returning exactly as it does. The evidence form of Swift's
+     * `PlatformWalletManager.acceptPrivateContactRequest`.
+     *
+     * An accept sends one state transition at most, its private reply, under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]:
+     * its step holds what the wait for that payment established. Where nothing was paid because a
+     * reply was sent before, the evidence is that of a request sent already, as
+     * [sendPrivateContactRequestWithWaitResult] gives it:
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+     * with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * for a public reply a proved read of this call returned, and no steps for one the wallet only
+     * tracked. Empty steps say that this call holds no result of a wait, never that no reply was
+     * sent.
+     *
+     * The wait proves the notes the payment spent, which alone does not prove that this
+     * transition executed. A verified receipt of its success, when the node sent one, does:
+     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So a returned result means the payment was submitted and its wait came back.
+     *
+     * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
+     * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
+     * accepting again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the reply's
+     * payment may be on chain: its notes stay reserved until a shielded sync settles it. A panic in
+     * the native call comes back as that error too (maybe sent, not retryable): do not accept the
+     * request again before a shielded sync has reconciled the payment.
+     */
+    suspend fun acceptPrivateContactRequestWithWaitResult(
+        walletId: ByteArray,
+        request: ContactRequestRef,
+        account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<AcceptedContactRequest> = teardownGate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            privateContactRequestAccept(
+                managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, request, account,
+                shieldedAddress, out, ShieldedDashPayWritesNative.Jni,
             )
         }
-        AcceptedContactRequest.of(accepted)
     }
 
     /**

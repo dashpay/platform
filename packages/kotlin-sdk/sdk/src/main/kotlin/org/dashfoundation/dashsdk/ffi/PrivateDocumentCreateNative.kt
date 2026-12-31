@@ -38,9 +38,15 @@ internal object PrivateDocumentCreateNative {
      * FFI's byte (0 anonymous, 1 deniable MAC). Returns 36 bytes: the commitment, then the
      * sender key id as a little-endian u32; null after throwing. Blocking (Halo 2 proof,
      * network). Only on a shielded build.
+     *
+     * Calls `platform_wallet_manager_create_private_document_entry_with_wait_result`:
+     * [waitResultOut] is null for no evidence, or a one-element array that receives the write's
+     * evidence JSON on success (`rs-unified-sdk-jni/src/wait_result.rs`). Renamed from
+     * `createEntry` when the evidence slot was added, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
     @Suppress("LongParameterList")
-    external fun createEntry(
+    external fun createEntryV2(
         managerHandle: Long,
         walletId: ByteArray,
         resolverHandle: Long,
@@ -52,5 +58,6 @@ internal object PrivateDocumentCreateNative {
         recipientKeyId: Long,
         authMode: Int,
         propertiesJson: String,
+        waitResultOut: Array<String?>?,
     ): ByteArray?
 }

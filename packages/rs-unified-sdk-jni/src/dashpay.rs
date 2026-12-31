@@ -2104,7 +2104,7 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 
 /// Send a DashPay private contact request from `senderIdentityId` to
 /// `recipientIdentityId`, paying for it from `account`'s shielded notes
-/// (bridges `platform_wallet_manager_send_private_contact_request`).
+/// (bridges `platform_wallet_manager_send_private_contact_request_with_wait_result`).
 /// `resolverHandle` supplies the Orchard spend authority and the DashPay
 /// keys; `signerHandle` is the identity signer (`SignerHandle`) the public
 /// [`crate::tokens`] `sendContactRequestV2` takes, and signs the request.
@@ -2112,10 +2112,15 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 /// Orchard address the request carries, one for this contact alone. Blocks
 /// for the Halo 2 proof. Takes `intent` and returns its longs as
 /// `TokensNative.sendContactRequestV2` does.
+///
+/// Calls `platform_wallet_manager_send_private_contact_request_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `sendPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -2129,8 +2134,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
     account_label: JString,
     auto_accept_proof: JByteArray,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
             return ptr::null_mut();
@@ -2160,8 +2169,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
         let mut out_handle: Handle = 0;
         let mut outcome = 0u8;
         let mut missing = MissingShieldedAddressFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_send_private_contact_request(
+            platform_wallet_ffi::platform_wallet_manager_send_private_contact_request_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -2177,27 +2187,36 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
                 &mut out_handle,
                 &mut outcome,
                 &mut missing,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing))
+        let sent =
+            hand_back_sent_request(env, &older_contact_send_longs(out_handle, outcome, missing));
+        evidence.deliver(env, &wait_result_out);
+        sent
     })
 }
 
 /// Accept the incoming contact request `requestHandle` with a private reply,
 /// paying for the reply from `account`'s shielded notes (bridges
-/// `platform_wallet_manager_accept_private_contact_request`). The handles
-/// are as for [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequest`],
+/// `platform_wallet_manager_accept_private_contact_request_with_wait_result`). The handles
+/// are as for [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequestV2`],
 /// and the wallet derives the Orchard address the reply carries the same
 /// way. Blocks for the Halo 2 proof; returns the longs of
 /// [`accepted_contact_longs`], which start with the `EstablishedContact` handle
 /// (destroy via `TokensNative.establishedContactDestroy`).
+///
+/// Calls `platform_wallet_manager_accept_private_contact_request_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `acceptPrivateContactRequest` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptPrivateContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptPrivateContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -2207,8 +2226,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
     request_handle: jlong,
     leave_out_shielded_address: jboolean,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
             return ptr::null_mut();
@@ -2218,8 +2241,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
         };
         let mut out_handle: Handle = 0;
         let mut missing = MissingShieldedAddressFFI::default();
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_accept_private_contact_request(
+            platform_wallet_ffi::platform_wallet_manager_accept_private_contact_request_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -2229,12 +2253,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
                 &mut missing,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing))
+        let accepted =
+            hand_back_accepted_contact(env, &accepted_contact_longs(out_handle, missing));
+        evidence.deliver(env, &wait_result_out);
+        accepted
     })
 }
 
@@ -2244,11 +2272,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
 /// privately, paid from `account`'s shielded notes, when it came privately
 /// and no reply exists yet; otherwise with a `contactRequest` document, or by
 /// adopting the reply already sent. The wallet decides; this is the accept a
-/// host calls. Arguments and result are as for the private accept above, and
-/// a private reply carries the Orchard address the wallet derives for this
-/// contact. Exported in every build: without the `shielded` feature a request
-/// that needs a private reply is refused with `ErrorShieldedBuildRequired`,
-/// and a public or adopted reply works as in a shielded build.
+/// host calls. Arguments and result are as for the private accept above,
+/// without its evidence slot, and a private reply carries the Orchard address
+/// the wallet derives for this contact. Exported in every build: without the
+/// `shielded` feature a request that needs a private reply is refused with
+/// `ErrorShieldedBuildRequired`, and a public or adopted reply works as in a
+/// shielded build. Calls the plain C form: Kotlin bridges an evidence form only
+/// where SwiftExampleApp calls the Swift method, and it does not call the
+/// accept in kind.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptContactRequestReplyingInKind(
@@ -2367,19 +2398,20 @@ mod tests {
         );
         declared(
             DASHPAY_NATIVE_KT,
-            "sendPrivateContactRequest",
+            "sendPrivateContactRequestV2",
             &[
-                "Long",       // manager_handle
-                "ByteArray",  // wallet_id
-                "Long",       // resolver_handle
-                "Int",        // account
-                "ByteArray",  // sender_identity_id
-                "ByteArray",  // recipient_identity_id
-                "Int",        // intent
-                "Boolean",    // leave_out_shielded_address
-                "String?",    // account_label
-                "ByteArray?", // auto_accept_proof
-                "Long",       // signer_handle
+                "Long",            // manager_handle
+                "ByteArray",       // wallet_id
+                "Long",            // resolver_handle
+                "Int",             // account
+                "ByteArray",       // sender_identity_id
+                "ByteArray",       // recipient_identity_id
+                "Int",             // intent
+                "Boolean",         // leave_out_shielded_address
+                "String?",         // account_label
+                "ByteArray?",      // auto_accept_proof
+                "Long",            // signer_handle
+                "Array<String?>?", // wait_result_out
             ],
         );
     }
@@ -2478,24 +2510,26 @@ mod tests {
                 "Array<String?>?", // wait_result_out
             ],
         );
-        for name in [
-            "acceptPrivateContactRequest",
+        let private_accept = [
+            "Long",      // manager_handle
+            "ByteArray", // wallet_id
+            "Long",      // resolver_handle
+            "Int",       // account
+            "Long",      // request_handle
+            "Boolean",   // leave_out_shielded_address
+            "Long",      // signer_handle
+        ];
+        declared(
+            DASHPAY_NATIVE_KT,
+            "acceptPrivateContactRequestV2",
+            &[&private_accept[..], &["Array<String?>?"]].concat(), // wait_result_out last
+        );
+        // Waits on the bridging rule (no SwiftExampleApp caller): its descriptor is unchanged.
+        declared(
+            DASHPAY_NATIVE_KT,
             "acceptContactRequestReplyingInKind",
-        ] {
-            declared(
-                DASHPAY_NATIVE_KT,
-                name,
-                &[
-                    "Long",      // manager_handle
-                    "ByteArray", // wallet_id
-                    "Long",      // resolver_handle
-                    "Int",       // account
-                    "Long",      // request_handle
-                    "Boolean",   // leave_out_shielded_address
-                    "Long",      // signer_handle
-                ],
-            );
-        }
+            &private_accept,
+        );
     }
 
     /// Kotlin reads the code from the seventh byte on.
