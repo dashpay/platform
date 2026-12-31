@@ -277,6 +277,14 @@ final class ContactStandingTests: XCTestCase {
                 XCTAssertFalse(page(activity, standing).offersSync)
             }
         }
+        XCTAssertNil(
+            PrivatePaymentsStanding(readiness: readiness(restored: true), storeFailure: "x").restoringText,
+            "the wallet says that they are restored")
+        XCTAssertNotNil(PrivatePaymentsStanding(storeFailure: "x").restoringText)
+        // An answer from before the wallet had to restore them again says nothing of now
+        for rotation in everyReadiness {
+            XCTAssertEqual(standing(latest(rotation), restoring: "x"), .restoring("x"))
+        }
         wallet.payments = PrivatePaymentsStanding(readiness: readiness(restored: true))
         wallet.answer = latest(.nothingToFollow)
         await answers.ask(about: [pair], activity, wallet.calls)
@@ -449,6 +457,20 @@ final class ContactStandingTests: XCTestCase {
             XCTAssertFalse(settled.text?.contains(failure) == true)
             XCTAssertTrue(settled.offersRotation)
         }
+        // What became of an attempt stays beside a later sync that failed, and after it
+        let told = ContactRequestActivity()
+        end(rotation, with: unsettledErrors[0].error, told)
+        told.settle(pair, by: latest(.possible, sent: .throughKeyExchange))
+        let settledText = UnsettledAttempt.rotationSettledMessage
+        told.keepSync(failure, of: pair, at: .contactPage, startedAt: told.moment)
+        let later = page(told, standing(latest(.possible, sent: .throughKeyExchange)))
+        XCTAssertEqual(later.text, "\(settledText)\n\(failure)")
+        XCTAssertEqual(later.mark, .failed)
+        XCTAssertTrue(later.offersSync && later.offersRotation)
+        told.endReadFailures(of: pair.identityId)
+        XCTAssertEqual(told.ending(of: pair, at: .contactPage)?.wholeText, settledText)
+        XCTAssertNil(told.ending(of: pair, at: .contactPage)?.mark)
+
         // Nothing may be paid for: the button stays, with the sync beside it
         let activity = ContactRequestActivity()
         activity.keepSync(failure, of: pair, at: .contactPage, startedAt: activity.moment)

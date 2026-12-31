@@ -102,12 +102,14 @@ final class ContactRequestActivity: ObservableObject {
         var unsettled: UnsettledAttempt?
         /// Whether it took the place of such a text.
         var isSettled = false
-        /// Why the last sync that was asked for beside an `unsettled` one failed.
+        /// Why the last sync that was asked for beside an `unsettled` one, or since it was
+        /// settled, failed.
         var syncFailure: String?
 
         /// How the text is marked, nil for one that is no failure.
         var mark: FailureMark? {
             if unsettled != nil { return .unsettled }
+            if syncFailure != nil { return .failed }
             return isSuccess || isAlreadySent || isSettled ? nil : .failed
         }
 
@@ -229,7 +231,7 @@ final class ContactRequestActivity: ObservableObject {
     /// word, and what became of a request that may be on its way stays.
     func keepSync(_ failure: String?, of pair: ContactRequestPair, at place: Place, startedAt moment: Int) {
         guard !hasAttempt(for: pair, after: moment) else { return }
-        if var before = ending(of: pair, at: place), before.unsettled != nil || (before.isSettled && failure == nil) {
+        if var before = ending(of: pair, at: place), before.unsettled != nil || before.isSettled {
             before.syncFailure = failure
             keep(before, of: pair, at: place)
         } else {
@@ -353,7 +355,7 @@ extension ContactRequestActivity.Ending {
     var wholeText: String { [text, syncFailure].compactMap { $0 }.joined(separator: "\n") }
 
     /// Whether the text asks for a sync, which is then offered beside it.
-    var offersSync: Bool { asksForSync || unsettled != nil }
+    var offersSync: Bool { asksForSync || unsettled != nil || syncFailure != nil }
 
     /// What is left to say beside how the wallet says that the requests stand. A text that a
     /// request may be on its way never stands beside a wallet that knows better:

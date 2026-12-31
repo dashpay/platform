@@ -165,6 +165,15 @@ final class ContactRequestReads: ObservableObject {
             readPrivately.contains(identity) ? nil : state(of: identity).text(isListEmpty: false)
         }
 
+        /// Why the syncs did not do all that a contact of `identity` waits for, nil when they
+        /// did. A public request (`isPublic`) is settled by the read of the public ones, and
+        /// one through a private store needs no word about that.
+        func settleFailure(of identity: AnyHashable, isPublic: Bool) -> String? {
+            let unread = isPublic
+                ? state(of: identity).text(isListEmpty: false) : textOfPrivateRead(of: identity)
+            return unread ?? settleFailure
+        }
+
         func state(of identity: AnyHashable) -> State {
             if let notice = missed[identity] ?? notice {
                 return notice.isFailure ? .failed(notice.text) : .incomplete(notice.text)
@@ -339,15 +348,20 @@ struct ShieldedSettlingPass {
 }
 
 /// Reads what Requests and Contacts show, for every identity of `identity`'s
-/// wallet. Gives why the private ones of `identity` may be missing some
-/// (`Outcome.textOfPrivateRead`). `settles`: a contact waits for a request to be settled,
-/// so every sync that can do that runs (`ContactRequestReadCalls.read`), and why one of
-/// them did not end is given too.
+/// wallet. `settles`: a contact waits for a request to be settled, so every sync that can
+/// do that runs (`ContactRequestReadCalls.read`).
 @MainActor
-@discardableResult
 func refreshContactRequests(
     of identity: PersistentIdentity, walletManager: PlatformWalletManager, settles: Bool = false
-) async -> String? {
+) async {
+    _ = await readContactRequests(of: identity, walletManager: walletManager, settles: settles)
+}
+
+/// `refreshContactRequests`, with what it came to.
+@MainActor
+private func readContactRequests(
+    of identity: PersistentIdentity, walletManager: PlatformWalletManager, settles: Bool
+) async -> ContactRequestReads.Outcome {
     let walletId = identity.wallet?.walletId
     let activity = ContactRequestActivity.shared
     var identities: [AnyHashable: Data] = [identity.persistentModelID: identity.identityId]
@@ -381,7 +395,7 @@ func refreshContactRequests(
         return outcome
     }
     activity.noteSync()
-    return outcome.textOfPrivateRead(of: identity.persistentModelID) ?? outcome.settleFailure
+    return outcome
 }
 
 /// Runs every sync that can settle what `pair` waits for, as the text beside the control
@@ -394,8 +408,12 @@ func settleContactRequests(
 ) async {
     let activity = ContactRequestActivity.shared
     let start = activity.moment
-    let failure = await refreshContactRequests(of: identity, walletManager: walletManager, settles: true)
-    activity.keepSync(failure, of: pair, at: place, startedAt: start)
+    let wallet = identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
+    let isPublic = unsettledContactRequest(wallet, of: pair) == .publicRequest
+    let outcome = await readContactRequests(of: identity, walletManager: walletManager, settles: true)
+    activity.keepSync(
+        outcome.settleFailure(of: identity.persistentModelID, isPublic: isPublic), of: pair, at: place,
+        startedAt: start)
 }
 
 /// Says at the top of a list that its requests are being read, or that some may

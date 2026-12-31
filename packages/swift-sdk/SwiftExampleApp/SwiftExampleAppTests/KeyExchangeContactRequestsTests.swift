@@ -150,6 +150,22 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         XCTAssertEqual(read.calls, ["loaded", "every", "older", "key exchanges", "public"], "nothing waits")
     }
 
+    /// **Check again** beside a public request says why that could not be checked. Beside a
+    /// private one a public read that failed says nothing.
+    func testShouldSayWhyWhatTheContactWaitsForWasNotSettled() async {
+        for read in [
+            await refresh(publicError: offline, settles: true),
+            await refresh(missed: .init(notRead: [Data([1])]), settles: true),
+        ] {
+            XCTAssertNotNil(read.outcome.settleFailure(of: "row a", isPublic: true))
+            XCTAssertNil(read.outcome.settleFailure(of: "row a", isPublic: false))
+        }
+        let stopped = await refresh(settles: true, settleFailure: "still running")
+        for isPublic in [true, false] {
+            XCTAssertEqual(stopped.outcome.settleFailure(of: "row a", isPublic: isPublic), "still running")
+        }
+    }
+
     /// Public requests that could not be read are no word about the private ones.
     func testShouldTellTheReadOfThePrivateRequestsFromThatOfThePublicOnes() async {
         for read in [

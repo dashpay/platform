@@ -122,13 +122,15 @@ struct AddViaQRSheet: View {
 
     private var standing: ContactStanding { owner.map { answers.standing(of: $0, activity) } ?? .notAsked }
 
-    /// Whether the wallet's answer about the owner stands in the way. Before a tap found them
-    /// there is none, and the tap asks before it sends.
-    private var isHeld: Bool { standing.wait != nil }
+    private var isRunning: Bool { isSending || owner.map(activity.isRunning) == true }
+
+    /// Whether nothing may be sent to the owner now, by the wallet's answer or as a request to
+    /// them runs. Before a tap found them there is no answer, and the tap asks before it sends.
+    private var isHeld: Bool { owner != nil && (isRunning || !standing.offersSubmission) }
 
     private var notes: AddContactNotes {
         AddContactNotes(
-            standing: standing, isRunning: isSending,
+            standing: standing, isRunning: isRunning,
             ending: owner.flatMap { activity.ending(of: $0, at: .contactCode) }, error: failure)
     }
 

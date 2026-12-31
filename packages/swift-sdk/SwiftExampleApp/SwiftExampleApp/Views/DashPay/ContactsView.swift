@@ -215,7 +215,15 @@ func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
         }
         return
     }
+    await runDashPaySync(walletManager)
+}
+
+/// One DashPay sync, or nothing where one runs. Every screen asks the wallet again after it:
+/// a quick one ends before `dashPaySyncIsSyncing`, which is polled, shows it.
+@MainActor
+func runDashPaySync(_ walletManager: PlatformWalletManager) async {
     _ = try? await walletManager.dashPaySyncNow()
+    ContactRequestActivity.shared.noteSync()
 }
 
 /// Fire-and-forget kick of a DashPay sync pass after a local mutation
@@ -226,7 +234,7 @@ func attachOrStartSync(_ walletManager: PlatformWalletManager) async {
 /// the Rust manager folds an in-flight pass into a no-op.
 @MainActor
 func kickDashPaySync(_ walletManager: PlatformWalletManager) {
-    Task { _ = try? await walletManager.dashPaySyncNow() }
+    Task { await runDashPaySync(walletManager) }
 }
 
 /// The wallet's readiness for `identityId`'s contact requests and, when it

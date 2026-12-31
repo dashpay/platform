@@ -34,20 +34,19 @@ enum ContactStanding: Equatable {
     case settled(LatestContactRequests)
 
     /// `latest`: the wallet's answer, nil when it could not say. `restoring`: what to say
-    /// while its private payments are not restored. `unsettled` is asked only where it
-    /// words the text.
+    /// while its private payments are not restored. That comes first: it can be newer than
+    /// the answer, which then does not know of payments that may still arrive.
+    /// `unsettled` is asked only where it words the text.
     init(
         _ latest: LatestContactRequests?, restoring: String?, unsettled: () -> UnsettledContactRequest
     ) {
-        switch latest {
-        case .some(let latest) where latest.isSettled:
-            self = .settled(latest)
-        case .some(let latest) where latest.rotation == .notReadYet:
-            self = .notReadYet
-        case .some:
-            self = restoring.map(ContactStanding.restoring) ?? .unsettled(unsettled())
-        case nil:
-            self = restoring.map(ContactStanding.restoring) ?? .unknown
+        if let restoring {
+            self = .restoring(restoring)
+        } else if let latest {
+            self = latest.isSettled
+                ? .settled(latest) : latest.rotation == .notReadYet ? .notReadYet : .unsettled(unsettled())
+        } else {
+            self = .unknown
         }
     }
 
@@ -167,9 +166,10 @@ struct PrivatePaymentsStanding: Equatable {
     /// Why the shielded store could not be opened, nil when it is open.
     var storeFailure: String?
 
-    /// What to say while they are not restored.
+    /// What to say while they are not restored. The wallet's readiness decides. Where it could
+    /// not be read, a store that did not open says as much.
     var restoringText: String? {
-        guard storeFailure != nil || readiness?.privatePaymentsRestored == false else { return nil }
+        guard !(readiness?.privatePaymentsRestored ?? (storeFailure == nil)) else { return nil }
         return ContactRequestSubmissionOutcome.restoringMessage(
             restoreFailure: restoreFailure, shieldedStoreFailure: storeFailure)
     }
