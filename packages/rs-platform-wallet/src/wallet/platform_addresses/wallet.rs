@@ -22,7 +22,9 @@ use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::ledger::{Registered, WalletLedger};
 #[cfg(test)]
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::platform_wallet::{PlatformWallet, WalletId, WeakPlatformWallet};
+use crate::wallet::platform_wallet::{
+    BegunAddressSpend, PlatformWallet, WalletId, WeakPlatformWallet,
+};
 
 use crate::wallet::persister::WalletPersister;
 
@@ -30,10 +32,9 @@ use super::p2pqkh::{
     P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressHash, P2pqkhDiscoveryControl,
 };
 use super::provider::PlatformPaymentAddressProvider;
+use super::spend::AddressSpend;
 
-use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 use dash_sdk::platform::address_sync::AddressProvider;
-use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::query_types::AddressInfos;
 
 pub(crate) fn merge_platform_payment_candidate_addresses(
@@ -123,6 +124,19 @@ impl PlatformAddressWallet {
         self.owner.upgrade().ok_or_else(|| {
             PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
         })
+    }
+
+    /// Begin `spend` of the wallet this is a part of: the first step of a call that sends one,
+    /// before it awaits anything ([`BegunAddressSpend`]).
+    pub(super) fn begin_spend(&self, spend: AddressSpend) -> WalletResult<BegunAddressSpend> {
+        self.owner()?.begin_address_spend(spend)
+    }
+
+    /// Record the spend `begun` as executed and closed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(super) async fn execute_begun_for_test(&self, begun: BegunAddressSpend) {
+        let owner = self.owner().expect("the wallet is there");
+        owner.execute_address_spend_for_test(begun).await;
     }
 
     fn new(
@@ -383,25 +397,6 @@ impl PlatformAddressWallet {
         }
         *guard = Some(provider);
         Ok(())
-    }
-
-    /// Records the balances the wait of an address spend proved, at the block of that wait's
-    /// proof ([`Self::reconcile_address_infos`]), and hands back what changed with what the
-    /// wait established. `step` is the spend's transition.
-    pub(super) async fn settle_address_spend(
-        &self,
-        step: WriteStep,
-        waited: TypedWaitResult<AddressInfos>,
-        context: &'static str,
-    ) -> Written<PlatformAddressChangeSet> {
-        let (address_infos, wait) = split_typed_wait(waited);
-        let changed = self
-            .reconcile_address_infos(&address_infos, wait.metadata.height, context)
-            .await;
-        Written {
-            value: changed,
-            evidence: WriteEvidence::waited(step, wait),
-        }
     }
 
     /// Apply proof-attested Platform address balances after a transition. Resolve owned addresses

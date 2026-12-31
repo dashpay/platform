@@ -97,12 +97,22 @@ RCT_EXPORT_MODULE(DashSdkShielded)
   [_impl shieldedUnshield:managerId args:args resolve:resolve reject:reject];
 }
 
+- (void)shieldedUnshieldWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedUnshieldWithWaitResult:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)shieldedWithdraw:(NSString *)managerId
     args:(NSDictionary *)args
     resolve:(RCTPromiseResolveBlock)resolve
     reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldedWithdraw:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldedWithdrawWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedWithdrawWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 - (void)shieldedIdentityTopUpFromPool:(NSString *)managerId
@@ -113,12 +123,22 @@ RCT_EXPORT_MODULE(DashSdkShielded)
   [_impl shieldedIdentityTopUpFromPool:managerId args:args resolve:resolve reject:reject];
 }
 
+- (void)shieldedIdentityTopUpFromPoolWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedIdentityTopUpFromPoolWithWaitResult:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)shieldedIdentityCreateFromPool:(NSString *)managerId
     args:(NSDictionary *)args
     resolve:(RCTPromiseResolveBlock)resolve
     reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldedIdentityCreateFromPool:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldedIdentityCreateFromPoolWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedIdentityCreateFromPoolWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 // MARK: - Identity debit recovery

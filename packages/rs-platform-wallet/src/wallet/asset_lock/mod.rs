@@ -9,6 +9,7 @@ use crate::error::PlatformWalletError;
 
 mod build;
 pub(crate) mod catch_up;
+pub(crate) mod fee_increase;
 #[cfg(test)]
 pub(crate) mod funded_lock_tests;
 pub(crate) mod funding_account;

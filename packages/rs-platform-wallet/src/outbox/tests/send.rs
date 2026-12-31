@@ -859,3 +859,26 @@ async fn should_dispatch_a_further_attempt_no_more_once_the_earlier_one_failed_p
         "{sent:?}"
     );
 }
+
+/// Another request of the wallet, and the same request of another wallet, have turns of their own.
+#[test]
+fn should_admit_a_call_that_does_not_wait_only_while_no_other_holds_the_turn() {
+    let (outbox, _) = engine();
+    let intent = || IntentKey::new("intent");
+    let admit = |wallet_id, intent_key| outbox.try_admit(wallet_id, intent_key).unwrap();
+
+    let first = admit(WALLET, intent()).expect("free");
+    assert!(first.earlier().is_empty());
+    assert!(admit(WALLET, intent()).is_none());
+    assert!(admit(WALLET, IntentKey::new("another")).is_some());
+    assert!(admit(OTHER_WALLET, intent()).is_some());
+
+    let operation = outbox
+        .reserve_admitted(first, probe(Attribution::Unknown), vec![gate(1)])
+        .unwrap();
+    let second = admit(WALLET, intent()).expect("the first is recorded");
+    assert_eq!(second.earlier(), [operation.id()]);
+
+    drop(second);
+    assert!(admit(WALLET, intent()).is_some());
+}

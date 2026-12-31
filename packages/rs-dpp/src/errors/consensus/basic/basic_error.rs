@@ -66,14 +66,15 @@ use crate::consensus::basic::document::{
     BatchDocumentEraseError, BatchMintMissingRecipientError,
     ContestedDocumentsTemporarilyNotAllowedError, DataContractNotPresentError,
     DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError,
-    DocumentGeneratedPropertiesTooLargeError, DocumentPropertyConstraintViolatedError,
-    DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError,
-    DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError,
-    DocumentTransitionsAreAbsentError, DocumentTypePrivateError,
-    DuplicateDocumentTransitionsWithIdsError, DuplicateDocumentTransitionsWithIndicesError,
-    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
-    InconsistentCompoundIndexDataError, InvalidDocumentTransitionActionError,
-    InvalidDocumentTransitionIdError, InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
+    DocumentGeneratedPropertiesTooLargeError, DocumentPatternMatchFeeLimitExceededError,
+    DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError,
+    DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError,
+    DocumentReferencePreimageInvalidError, DocumentTransitionsAreAbsentError,
+    DocumentTypePrivateError, DuplicateDocumentTransitionsWithIdsError,
+    DuplicateDocumentTransitionsWithIndicesError, DuplicatePrivateDocumentEntryError,
+    DuplicatePrivateDocumentTargetError, InconsistentCompoundIndexDataError,
+    InvalidDocumentTransitionActionError, InvalidDocumentTransitionIdError,
+    InvalidDocumentTypeError, InvalidEncryptedPropertyShapeError,
     InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentEntrySizeError,
     InvalidPrivateDocumentTargetCountError, MaxDocumentsTransitionsExceededError,
     MissingDataContractIdBasicError, MissingDocumentTransitionActionError,
@@ -1009,6 +1010,11 @@ pub enum BasicError {
     // A purchase of fee shares from the identity that signs it. From protocol version 16.
     #[error(transparent)]
     FeeSharePurchaseFromOurselfError(FeeSharePurchaseFromOurselfError),
+
+    // The documents of a transition would be charged more for matching their texts against
+    // patterns than one transition may be (protocol version 16).
+    #[error(transparent)]
+    DocumentPatternMatchFeeLimitExceededError(DocumentPatternMatchFeeLimitExceededError),
 }
 
 impl From<BasicError> for ConsensusError {
@@ -1447,6 +1453,13 @@ mod tests {
                 )
             )),
             234
+        );
+        // The charge for matching the texts of a transition's documents against patterns.
+        assert_eq!(
+            discriminant_of(BasicError::DocumentPatternMatchFeeLimitExceededError(
+                DocumentPatternMatchFeeLimitExceededError::new("note".to_string(), 50_000_000)
+            )),
+            235
         );
     }
 

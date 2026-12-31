@@ -26,7 +26,7 @@ mod tests;
 /// as well as its P2PKH ones.
 ///
 /// Wraps
-/// [`PlatformWallet::top_up_identity_from_account_addresses_with_p2pqkh_seed`](platform_wallet::PlatformWallet::top_up_identity_from_account_addresses_with_p2pqkh_seed).
+/// [`BegunAddressTopUp::send_with_p2pqkh_seed`](platform_wallet::wallet::platform_wallet::BegunAddressTopUp::send_with_p2pqkh_seed).
 /// `signer_address_handle` signs for the P2PKH addresses; the P2PQKH
 /// addresses the wallet holds are signed for in Rust, with keys derived from
 /// the wallet's seed, which is read through `mnemonic_resolver_handle` for
@@ -191,15 +191,19 @@ unsafe fn top_up_identity_from_account_addresses(
     let wallet =
         unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
 
+    // The first step, before the seed question and the host's keychain are
+    // waited for: another top-up of this identity that is sent and settled
+    // meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_top_up_from_account_addresses(
+        &identity_id,
+        account_index,
+        amount,
+        Some(fee_reserve),
+    ));
+
     // Before the seed is read: a top-up that needs none, or is
     // refused, leaves the host's keychain alone.
-    let asked = wallet.clone();
-    let needed = block_on_worker(async move {
-        asked
-            .platform()
-            .identity_funding_needs_p2pqkh_seed(account_index)
-            .await
-    });
+    let (needed, begun) = block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
     let seed = if unwrap_result_or_return!(needed) {
         Some(unwrap_result_or_return!(resolve_seed_from_resolver(
             mnemonic_resolver_handle,
@@ -215,16 +219,8 @@ unsafe fn top_up_identity_from_account_addresses(
     let signer_addr = signer_address_handle as usize;
     let result = block_on_worker(async move {
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
-        wallet
-            .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-                &identity_id,
-                account_index,
-                amount,
-                Some(fee_reserve),
-                seed,
-                address_signer,
-                None,
-            )
+        begun
+            .send_with_p2pqkh_seed(seed, address_signer, None)
             .await
     });
     *out_new_balance = keep(evidence, unwrap_result_or_return!(result));

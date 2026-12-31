@@ -113,11 +113,14 @@ class WalletWriteEvidenceTest {
         }
     }
 
-    /** The names `WriteStep::name` writes, in the order of its match. */
+    /**
+     * The names `WriteStep::name` writes, in the order of its match, a name rustfmt put in a block
+     * (`=> { "..." }`) included.
+     */
     private fun rustStepNames(): List<String> {
         val source = locate("packages/rs-platform-wallet/src/write_evidence.rs").readText()
         val impl = source.substringAfter("impl WriteStep {").substringBefore("\n}\n")
-        return Regex("""Self::\w+ => "([a-z_]+)"""").findAll(impl).map { it.groupValues[1] }.toList()
+        return Regex("""Self::\w+ => \{?\s*"([a-z_]+)"""").findAll(impl).map { it.groupValues[1] }.toList()
     }
 
     private fun locate(path: String): java.io.File {

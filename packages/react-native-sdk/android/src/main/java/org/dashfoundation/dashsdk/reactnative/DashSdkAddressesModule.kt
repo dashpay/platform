@@ -287,7 +287,25 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { fundToDestinations(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [fundPlatformAddressesFromAssetLockToDestinations] with
+     * `ManagedPlatformWallet.fundFromAssetLockToDestinationsWithWaitResult`: `WalletWriteResult`.
+     */
+    override fun fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { fundToDestinations(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.fundToDestinations(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val given = Args.of(args, "args")
         val amount = given.decimal("amountDuffs")
         val funding = given.count("fundingAccountIndex")
@@ -296,7 +314,19 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val maxFee = maxFeeDuffs(given)
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val updated = wallet.fundFromAssetLockToDestinations(
+        if (!wantWaitResult) {
+            val updated = wallet.fundFromAssetLockToDestinations(
+                amountDuffs = amount,
+                fundingAccountIndex = funding,
+                platformAccountIndex = platform,
+                destinations = destinations,
+                signerHandle = entry.manager.signerHandle,
+                coreSignerHandle = entry.manager.mnemonicResolverHandle,
+                maxFeeDuffs = maxFee,
+            )
+            return array(AddressesResults.updatedBalances(updated))
+        }
+        val written = wallet.fundFromAssetLockToDestinationsWithWaitResult(
             amountDuffs = amount,
             fundingAccountIndex = funding,
             platformAccountIndex = platform,
@@ -305,7 +335,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
             maxFeeDuffs = maxFee,
         )
-        array(AddressesResults.updatedBalances(updated))
+        return map(BatchMarshal.walletWriteResult(AddressesResults.updatedBalances(written.value), written.evidence))
     }
 
     /** The optional `maxFeeDuffs`, a decimal string; omitted is no ceiling (`null`). */
@@ -343,7 +373,25 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         walletId: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { resumeFundToDestinations(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [resumeFundPlatformAddressesFromAssetLockToDestinations] with
+     * `ManagedPlatformWallet.resumeFundFromAssetLockToDestinationsWithWaitResult`: `WalletWriteResult`.
+     */
+    override fun resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { resumeFundToDestinations(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.resumeFundToDestinations(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val given = Args.of(args, "args")
         val txid = given.txid("outPointTxid")
         val vout = given.count("outPointVout")
@@ -351,7 +399,18 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
         val destinations = AddressesArgs.destinationFundings(args, "args", "destinations")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val updated = wallet.resumeFundFromAssetLockToDestinations(
+        if (!wantWaitResult) {
+            val updated = wallet.resumeFundFromAssetLockToDestinations(
+                outPointTxid = txid,
+                outPointVout = vout,
+                platformAccountIndex = platform,
+                destinations = destinations,
+                signerHandle = entry.manager.signerHandle,
+                coreSignerHandle = entry.manager.mnemonicResolverHandle,
+            )
+            return array(AddressesResults.updatedBalances(updated))
+        }
+        val written = wallet.resumeFundFromAssetLockToDestinationsWithWaitResult(
             outPointTxid = txid,
             outPointVout = vout,
             platformAccountIndex = platform,
@@ -359,7 +418,7 @@ class DashSdkAddressesModule(reactContext: ReactApplicationContext) : NativeDash
             signerHandle = entry.manager.signerHandle,
             coreSignerHandle = entry.manager.mnemonicResolverHandle,
         )
-        array(AddressesResults.updatedBalances(updated))
+        return map(BatchMarshal.walletWriteResult(AddressesResults.updatedBalances(written.value), written.evidence))
     }
 
     /** The wallet's rows of `DashDatabase.assetLockDao().observeByWallet(walletId)`, their current value. */

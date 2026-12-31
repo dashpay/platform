@@ -89,6 +89,7 @@ pub const CONTRACT_VERSIONS_V7: DPPContractVersions = DPPContractVersions {
         validate_document: 2,
         // changed: a contract's schemas hold a bounded number of patterns of bounded size
         validate_schema_patterns: Some(0),
+        document_pattern_match_fee: None,
         validate_no_transient_summed_property: Some(0),
         validate_distinct_index_properties: None,
         validate_added_tokens: None,

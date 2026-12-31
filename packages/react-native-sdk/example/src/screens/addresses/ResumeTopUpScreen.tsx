@@ -9,6 +9,7 @@ import {
   FUNDING_REMAINDER,
   resumeFundPlatformAddressesFromAssetLock,
   resumeFundPlatformAddressesFromAssetLockToDestinations,
+  resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
@@ -103,6 +104,19 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
           onChangeText={setDestination}
         />
       </Action>
+
+      <Action
+        call="resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult"
+        note="The same resume with the fields above, returning the updated balances with the evidence of its wait (one step, address_funding_from_asset_lock). Press one of the two."
+        run={() =>
+          resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(managerId, walletId, {
+            outPointTxid: txid,
+            outPointVout: vout,
+            platformAccountIndex: requiredNumberArg(platformAccountIndex),
+            destinations: [{ destination, credits: FUNDING_REMAINDER }],
+          })
+        }
+      />
     </>
   );
 }

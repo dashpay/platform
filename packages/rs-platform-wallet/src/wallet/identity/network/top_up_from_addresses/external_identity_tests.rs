@@ -101,6 +101,8 @@ const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
+/// The seed of the fixture's wallet.
+const SEED: [u8; 64] = [42; 64];
 
 #[derive(Debug, Default)]
 struct AddressSigner {
@@ -290,7 +292,7 @@ impl Fixture {
             .await
             .unwrap();
         let (manager, wallet) = WalletScenario::on(sdk.clone())
-            .seed([42; 64])
+            .seed(SEED)
             .accounts(WalletAccountCreationOptions::None)
             .pending_operations(pending_operations)
             .managing(identity(OWN_IDENTITY))
@@ -788,6 +790,9 @@ async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
             wallet
                 .top_up_identity_with(
                     &ScriptedReads::answering(still_possible()),
+                    wallet
+                        .arrive_for(top_up_intent_key(&target))
+                        .expect("noted"),
                     &target,
                     &[],
                     async |_| Ok(dispatched_top_up(&wallet, target, ADDRESS)),

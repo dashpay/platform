@@ -133,12 +133,8 @@ impl PlatformWallet {
     ) -> Result<DurablyApplied, ApplyError> {
         let registered = match outcome {
             OperationState::Landed { height, .. } => {
-                let signed = signed_keys(create, record).ok_or_else(|| {
-                    ApplyError::Handler(Box::new(PlatformWalletError::PendingOperationStore(
-                        "the keys an identity registration signed cannot be read from its record"
-                            .to_string(),
-                    )))
-                })?;
+                let signed = signed_keys(create, record)
+                    .ok_or_else(|| ApplyError::Handler(Box::new(signed_keys_unreadable())))?;
                 let (identity, block_time) = self.landed_identity(create, *height).await?;
                 Some((signed, identity, block_time))
             }
@@ -222,6 +218,7 @@ impl PlatformWallet {
             seed_verified: create.seed_verified.clone(),
         };
         let mut holds_a_signed_key = false;
+        let mut without_breadcrumb = Vec::new();
         let manager = &mut info.identity_manager;
         let keys =
             manager
@@ -232,6 +229,9 @@ impl PlatformWallet {
                     holds_a_signed_key |= is_signed;
                     let breadcrumb = (is_signed && key_origin.takes_a_breadcrumb(&key))
                         .then_some((self.wallet_id(), slot, key.id()));
+                    if is_signed && breadcrumb.is_none() {
+                        without_breadcrumb.push(key.id());
+                    }
                     KeyWithBreadcrumb { key, breadcrumb }
                 })
                 .collect();
@@ -247,6 +247,12 @@ impl PlatformWallet {
             ApplyError::Handler(Box::new(PlatformWalletError::IdentityNotFound(identity_id)))
         })?;
         managed.status = IdentityStatus::Active;
+        if !without_breadcrumb.is_empty() {
+            tracing::warn!(outpoint = %create.out_point, %identity_id, slot,
+                key_ids = ?without_breadcrumb,
+                "keys of a registered identity were not checked against the wallet's seed when it \
+                 was signed; they are stored without a derivation breadcrumb");
+        }
         Ok(Some(
             managed.fold_fetched_identity_keys(identity, keys, block_time),
         ))
@@ -281,7 +287,7 @@ fn store_identity_and_lock(
 /// The keys the registration `create` was signed to create, from the bytes `record` stores.
 /// `None` when this build cannot read them, or when they are not a registration paid by the lock of
 /// `create`, which is a bug.
-fn signed_keys(
+pub(super) fn signed_keys(
     create: &AssetLockIdentityCreate,
     record: &PendingOperation,
 ) -> Option<Vec<IdentityPublicKeyInCreation>> {
@@ -298,6 +304,15 @@ fn signed_keys(
             None
         }
     }
+}
+
+/// The error of a registration that executed, when [`signed_keys`] reads none.
+pub(super) fn signed_keys_unreadable() -> PlatformWalletError {
+    PlatformWalletError::PendingOperationStore(
+        "the keys an identity registration signed cannot be read from its record; a scan for \
+         identities finds the one it registered"
+            .to_string(),
+    )
 }
 
 /// Whether `lock` records that every attempt of `record` that may have reached a node failed and
@@ -334,6 +349,16 @@ fn attribute_identity(
         return Attribution::NotLanded;
     }
     Attribution::Landed { height }
+}
+
+/// Whether `identity` holds one of the keys `signed` by a registration at a slot of this wallet: that
+/// shows the slot is the identity's.
+pub(super) fn holds_a_signed_key(
+    identity: &Identity,
+    signed: &[IdentityPublicKeyInCreation],
+) -> bool {
+    let mut keys = identity.public_keys().values();
+    keys.any(|key| signed.iter().any(|signed| is_same_key(signed, key)))
 }
 
 /// Whether `key`, held by an identity, is the key `signed` creates. A later update can disable a

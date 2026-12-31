@@ -13,6 +13,9 @@
  * a `kind` or `type` string, bytes are lowercase hex and 64-bit quantities
  * decimal strings. Every promise rejects with code `NATIVE_ERROR_CODE` and
  * the `DashSdkErrorInfo` fields.
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -116,9 +119,25 @@ export interface Spec extends TurboModule {
 
   // Spends from the pool
   shieldedUnshield(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedUnshieldWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedWithdraw(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedWithdrawWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedIdentityTopUpFromPool(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedIdentityTopUpFromPoolWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   shieldedIdentityCreateFromPool(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  shieldedIdentityCreateFromPoolWithWaitResult(
+    managerId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Identity debit recovery
   shieldedIdentityDebitRecoveryRecords(

@@ -1,186 +1,2334 @@
-//! What a stop during a registration paid by an asset lock leaves of its lock. The refusals and the
-//! delivery classes of a registration are tested with the lock's own manager
-//! (`wallet::asset_lock::funded_lock_tests`).
+//! The registration of an identity paid by an asset lock, as a host asks for it, against a mock SDK.
+//! What tells the outcome of a recorded registration has its own tests
+//! ([`super::super::identity_asset_lock`]).
 
+use std::collections::BTreeSet;
+use std::pin::pin;
 use std::sync::Mutex;
 
+use dash_sdk::dapi_client::transport::BoxFuture;
+use dashcore::{InstantLock, Transaction};
+use dpp::address_funds::AddressWitness;
+use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
+use dpp::consensus::state::identity::duplicated_identity_public_key_state_error::DuplicatedIdentityPublicKeyStateError;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
+use dpp::identity::accessors::IdentitySettersV0;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::identity::PartialIdentity;
+use dpp::platform_value::Bytes32;
+use dpp::serialization::Signable;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_double;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::TransactionType;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use tokio::time::timeout;
 
 use super::*;
 use crate::error::PaymentDelivery;
+use crate::outbox::kind::{Attribution, DurablyApplied, IdentityCreateOrigin, Probe};
+use crate::outbox::now;
+use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
+use crate::outbox::record::{
+    CannotLandReason, DispatchState, LandedBy, NewOperation, OperationId, PendingOperation,
+};
+use crate::outbox::row::{host_outbox_store, MemoryRows};
 use crate::seed_for_mnemonic;
+use crate::test_support::outbox::{refuse_broadcasts_of, still_possible, ScriptedReads};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::MismatchedStoredKeys;
 use crate::test_support::{fund_test_platform_wallet, WalletSigner, TEST_PLATFORM_WALLET_MNEMONIC};
 use crate::wallet::asset_lock::funded_lock_tests::{
-    relaying_to, resume, test_wallet_seed, track_lock_of, CountingSpvChannel,
+    assert_holds, relaying_to, resume, test_wallet_seed, track_lock_of, CountingSpvChannel,
 };
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::identity::network::new_identity_keys;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::unfinished::identity_id_of;
+use crate::wallet::core::WalletGeneration;
+use crate::wallet::identity::network::{new_identity_keys, WaitedResult};
+use crate::write_evidence::test_waits::full_wait;
+use crate::{OperationRowStore, PlatformWalletManager};
 
 const SLOT: u32 = 3;
 const LOCK_DUFFS: u64 = 10_000_000;
+/// The Core height of the ChainLock proof of every tracked lock.
+const PROOF_HEIGHT: u32 = 42;
+/// The height of the block the registration executed in.
+const EXECUTED_AT: u64 = 100;
 
-/// A stage a registration reached, and the status its lock is stored with then.
-type Left = (Stage, Option<AssetLockStatus>);
+type Keys = BTreeMap<KeyID, IdentityPublicKey>;
 
-/// A wallet that has coins and relays through a channel that takes every send, on a network at the
-/// latest protocol version where Platform answers no broadcast.
+fn new_keys(seed: &[u8; 64], slot: u32) -> Keys {
+    let latest = PlatformVersion::latest().protocol_version;
+    new_identity_keys(seed, Network::Testnet, slot, latest)
+        .unwrap()
+        .keys
+        .into_iter()
+        .map(|key| (key.key.id(), key.key))
+        .collect()
+}
+
+/// The keys the wallet derives for a new identity at `slot`.
+fn keys_at(slot: u32) -> Keys {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    new_keys(&seed, slot)
+}
+
+/// A host signer that holds every key, and during whose first signature `meanwhile` runs to its
+/// end.
+struct SigningWhile {
+    signer: MismatchedStoredKeys,
+    meanwhile: Mutex<Option<BoxFuture<'static, ()>>>,
+}
+
+impl SigningWhile {
+    fn new(meanwhile: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self {
+            signer: MismatchedStoredKeys::holding_every_key(),
+            meanwhile: Mutex::new(Some(Box::pin(meanwhile))),
+        }
+    }
+}
+
+impl std::fmt::Debug for SigningWhile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.signer.fmt(f)
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<IdentityPublicKey> for SigningWhile {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile.await;
+        }
+        self.signer.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("an identity operation creates no witness")
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// What the mock SDK's Platform proves.
+#[derive(Clone)]
+struct Platform(dash_sdk::Sdk);
+
+impl Platform {
+    /// The lock at `out_point` is proved in `state` from here on, and every answer comes from the
+    /// block [`EXECUTED_AT`]: the SDK takes none from an older one after that.
+    async fn proves_lock(&self, out_point: OutPoint, state: StoredAssetLockInfo) {
+        let mut sdk = self.0.clone();
+        let mut mock = sdk.mock();
+        mock.remove_fetch_expectation::<StoredAssetLockInfo, _>(out_point)
+            .await;
+        mock.expect_fetch(out_point, Some(state)).await.unwrap();
+        mock.set_response_height(EXECUTED_AT);
+    }
+
+    /// The lock at `out_point` registered an identity with `keys`.
+    async fn executes_registration(&self, out_point: OutPoint, keys: Keys) {
+        self.proves_lock(out_point, StoredAssetLockInfo::FullyConsumed)
+            .await;
+        let identity = fixtures::identity(identity_id_of(&out_point), keys);
+        let mut sdk = self.0.clone();
+        let mut mock = sdk.mock();
+        mock.expect_fetch(identity.id(), Some(identity))
+            .await
+            .unwrap();
+    }
+
+    /// Reads of the lock at `out_point` fail from here on.
+    async fn stops_proving_lock(&self, out_point: OutPoint) {
+        self.0
+            .clone()
+            .mock()
+            .remove_fetch_expectation::<StoredAssetLockInfo, _>(out_point)
+            .await;
+    }
+
+    /// No identity is registered from the lock at `out_point`.
+    async fn proves_no_identity_of(&self, out_point: OutPoint) {
+        self.0
+            .clone()
+            .mock()
+            .expect_fetch(identity_id_of(&out_point), None::<Identity>)
+            .await
+            .unwrap();
+    }
+
+    fn knows_core_up_to(&self, height: u32) {
+        self.0
+            .clone()
+            .mock()
+            .set_response_core_chain_locked_height(height);
+    }
+}
+
+/// A funded wallet with a proved registration lock for [`SLOT`], and the host's side of a
+/// registration resumed from it. Platform answers no broadcast and no result wait: what is sent
+/// may have been delivered.
 struct Fixture {
-    wallet: PlatformWallet,
+    wallet: Arc<PlatformWallet>,
+    persister: Arc<RecordingPersister>,
+    rows: Arc<MemoryRows>,
+    platform: Platform,
     core_signer: WalletSigner,
-    left: Arc<Mutex<Vec<Left>>>,
+    out_point: OutPoint,
+    keys: Keys,
 }
 
 impl Fixture {
     async fn new() -> Self {
+        Self::over(Arc::new(MemoryRows::default())).await
+    }
+
+    /// A wallet whose host already holds `rows`, as after a restart. The wallet and its lock are
+    /// the same every time.
+    async fn over(rows: Arc<MemoryRows>) -> Self {
+        Self::with_manager(rows).await.0
+    }
+
+    /// [`Self::over`], with the manager of the wallet, which settles pending operations by itself
+    /// for as long as it is kept.
+    async fn with_manager(
+        rows: Arc<MemoryRows>,
+    ) -> (Self, Arc<PlatformWalletManager<RecordingPersister>>) {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .with_version(PlatformVersion::latest())
             .build()
             .unwrap();
         fixtures::network_at_the_latest_protocol_version(&sdk).await;
-        let persister = Arc::new(RecordingPersister::new());
-        let wallet = WalletScenario::on(sdk)
+        let persister = Arc::new(
+            RecordingPersister::new().attesting(PersistenceCapabilities::ATOMIC_CHANGESETS),
+        );
+        let (manager, wallet) = WalletScenario::on(sdk.clone())
             .seed(*seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap())
             .persisting_to(Arc::clone(&persister))
-            .wallet()
+            .pending_operations(host_outbox_store(
+                Arc::clone(&rows) as Arc<dyn OperationRowStore>
+            ))
+            .build()
             .await;
         let core_signer =
             fund_test_platform_wallet(wallet.wallet_manager(), &wallet.wallet_id(), 50_000_000)
                 .await;
-        let wallet = relaying_to(&wallet, &Arc::new(CountingSpvChannel::accepting()));
-        let left: Arc<Mutex<Vec<Left>>> = Arc::default();
-        let (seen, wallet_id) = (Arc::clone(&left), wallet.wallet_id());
-        wallet.outbox().on_stage(move |stage| {
-            let stored = persister
-                .committed(&wallet_id)
-                .into_iter()
-                .filter_map(|changes| changes.asset_locks)
-                .flat_map(|locks| locks.asset_locks.into_values())
-                .map(|lock| lock.status)
-                .next_back();
-            seen.lock().unwrap().push((stage, stored));
-        });
-        Self {
+        let out_point = lock_for(
+            &wallet,
+            &core_signer,
+            AssetLockFundingType::IdentityRegistration,
+            SLOT,
+        )
+        .await;
+        let fixture = Self {
             wallet,
+            persister,
+            rows,
+            platform: Platform(sdk),
             core_signer,
-            left,
+            out_point,
+            keys: keys_at(SLOT),
+        };
+        (fixture, manager)
+    }
+
+    /// A wallet whose one lock is an invitation's, so that no slot is taken.
+    async fn with_an_invitation() -> Self {
+        let mut fixture = Self::new().await;
+        {
+            let mut info = fixture.wallet.core().write_info().await.unwrap();
+            info.tracked_asset_locks.remove(&fixture.out_point);
+        }
+        fixture.out_point = fixture
+            .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+            .await;
+        fixture
+    }
+
+    /// Give the wallet coins besides the ones its lock spent.
+    async fn fund(&self) {
+        fund_test_platform_wallet(
+            self.wallet.wallet_manager(),
+            &self.wallet.wallet_id(),
+            40_000_000,
+        )
+        .await;
+    }
+
+    /// Track another proved lock, for the identity slot `slot`, paid from coins of its own.
+    async fn track_another_lock(&self, funding_type: AssetLockFundingType, slot: u32) -> OutPoint {
+        self.fund().await;
+        lock_for(&self.wallet, &self.core_signer, funding_type, slot).await
+    }
+
+    /// A signer during whose first signature Platform executes the registration of `keys` paid by
+    /// the fixture's lock, as if the bytes signed had been sent at once.
+    fn signing_while_platform_registers(&self, keys: Keys) -> SigningWhile {
+        let (platform, out_point) = (self.platform.clone(), self.out_point);
+        SigningWhile::new(async move { platform.executes_registration(out_point, keys).await })
+    }
+
+    async fn register_from<S: Signer<IdentityPublicKey> + Send + Sync>(
+        &self,
+        source: &impl OutcomeSource,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Written<RegisteredAtSlot>> {
+        self.wallet
+            .register_identity_with_funding_from(
+                source,
+                resume(self.out_point),
+                SLOT,
+                self.keys.clone(),
+                signer,
+                &self.core_signer,
+                test_wallet_seed(),
+                settings,
+            )
+            .await
+    }
+
+    async fn register<S: Signer<IdentityPublicKey> + Send + Sync>(
+        &self,
+        signer: &S,
+    ) -> WalletResult<Written<RegisteredAtSlot>> {
+        self.register_from(&ScriptedReads::left_to_the_handler(), signer, None)
+            .await
+    }
+
+    /// The fixture's lock, an invitation's, as a payment that takes the voucher back.
+    fn taken_back(&self) -> AssetLockFunding {
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: self.out_point,
+            consume_invitation_voucher: true,
         }
     }
 
-    /// Register at [`SLOT`] from `funding`. Nobody tells whether Platform got the registration.
-    async fn register(&self, funding: AssetLockFunding) -> Vec<Left> {
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
-        let latest = PlatformVersion::latest().protocol_version;
-        let keys = new_identity_keys(&seed, Network::Testnet, SLOT, latest)
-            .unwrap()
-            .keys
-            .into_iter()
-            .map(|key| (key.key.id(), key.key))
-            .collect();
-        let error = self
-            .wallet
-            .register_identity_with_funding(
-                funding,
-                SLOT,
-                keys,
+    /// Take the invitation of the fixture's lock back into a new identity at `slot`.
+    async fn reclaim_at(&self, slot: u32) -> WalletResult<Written<RegisteredAtSlot>> {
+        self.wallet
+            .register_identity_with_funding_from(
+                &ScriptedReads::left_to_the_handler(),
+                self.taken_back(),
+                slot,
+                keys_at(slot),
                 &MismatchedStoredKeys::holding_every_key(),
                 &self.core_signer,
                 test_wallet_seed(),
                 None,
             )
             .await
-            .unwrap_err();
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::MaybeSent,
-            "{error:?}"
-        );
-        std::mem::take(&mut *self.left.lock().unwrap())
     }
 
-    /// The lock's transaction is in a chain-locked block once it is sent.
-    async fn chain_lock_what_is_sent(&self) {
+    /// Register at `slot` from a new lock.
+    async fn register_from_a_new_lock_at(
+        &self,
+        slot: u32,
+    ) -> WalletResult<Written<RegisteredAtSlot>> {
+        self.wallet
+            .register_identity_with_funding_from(
+                &ScriptedReads::left_to_the_handler(),
+                a_new_lock(),
+                slot,
+                keys_at(slot),
+                &MismatchedStoredKeys::holding_every_key(),
+                &self.core_signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+    }
+
+    /// Platform does not know the Core height of the lock's proof yet, so a registration from the
+    /// lock waits before it is recorded.
+    async fn keep_platform_behind_the_proof(&self) {
+        self.platform
+            .proves_lock(self.out_point, StoredAssetLockInfo::NotPresent)
+            .await;
+        self.platform.knows_core_up_to(PROOF_HEIGHT - 1);
+    }
+
+    async fn tracked_locks(&self) -> usize {
+        let info = self.wallet.core().read_info().await.unwrap();
+        info.tracked_asset_locks.len()
+    }
+
+    /// Register and return the record of a registration that was sent, with no proof of its
+    /// outcome.
+    async fn sent(&self) -> PendingOperation {
+        let error = self
+            .register(&MismatchedStoredKeys::holding_every_key())
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_matches!(&error, PlatformWalletError::Sdk(error)
+            if error.is_state_transition_result_unconfirmed(), "{error:?}");
+        self.wallet.pending_operation()
+    }
+
+    /// One look of the resume loop at the wallet's open operations.
+    async fn look(&self) {
+        self.wallet
+            .settle_due_operations_from(
+                &ScriptedReads::left_to_the_handler(),
+                &ResumePolicy::DEFAULT,
+                &ResumeSchedule::looking_at_once(),
+                now(),
+            )
+            .await
+            .expect("listed");
+    }
+
+    /// The lock has an InstantSend proof, and its transaction, which is returned, is in no block
+    /// yet.
+    async fn instant_send_lock(&self) -> Transaction {
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        let lock = info.tracked_asset_locks.get_mut(&self.out_point).unwrap();
+        lock.status = AssetLockStatus::InstantSendLocked;
+        lock.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock {
+                inputs: InstantLock::lock_inputs(&lock.transaction),
+                txid: self.out_point.txid,
+                ..Default::default()
+            },
+            lock.transaction.clone(),
+            self.out_point.vout,
+        )));
+        lock.transaction.clone()
+    }
+
+    async fn lock_status(&self) -> AssetLockStatus {
+        let info = self.wallet.core().read_info().await.unwrap();
+        info.tracked_asset_locks[&self.out_point].status.clone()
+    }
+
+    async fn identity_at_the_slot(&self) -> Option<Identifier> {
+        let info = self.wallet.core().read_info().await.unwrap();
+        info.identity_manager
+            .identity_id_at_index(&self.wallet.wallet_id(), SLOT)
+    }
+
+    fn identity_id(&self) -> Identifier {
+        identity_id_of(&self.out_point)
+    }
+
+    /// Every registration the host holds a row of, open or closed, oldest first.
+    fn recorded(&self) -> Vec<PendingOperation> {
+        self.wallet
+            .outbox()
+            .summaries(self.wallet.wallet_id())
+            .unwrap()
+            .iter()
+            .map(|summary| self.wallet.stored_operation(summary.id))
+            .collect()
+    }
+}
+
+/// Track a proved lock of `wallet` for the identity slot `slot`.
+async fn lock_for(
+    wallet: &PlatformWallet,
+    signer: &WalletSigner,
+    funding_type: AssetLockFundingType,
+    slot: u32,
+) -> OutPoint {
+    track_lock_of(
+        wallet,
+        signer,
+        funding_type,
+        slot,
+        LOCK_DUFFS,
+        AssetLockStatus::ChainLocked,
+    )
+    .await
+    .0
+}
+
+/// A payment that builds a lock from the wallet's coins.
+fn a_new_lock() -> AssetLockFunding {
+    AssetLockFunding::FromWalletBalance {
+        amount_duffs: LOCK_DUFFS,
+        account_index: 0,
+        max_fee_duffs: None,
+    }
+}
+
+/// Record, as sent, the registration of an identity with an invitation of `wallet` taken back.
+fn record_a_reclaim_as_sent(wallet: &PlatformWallet) -> OperationId {
+    let out_point = OutPoint::new(Txid::from([9; 32]), 0);
+    wallet.outbox().dispatched_for_test(
+        wallet.wallet_id(),
+        OperationKind::IdentityCreateFromAssetLock(AssetLockIdentityCreate {
+            out_point,
+            identity_index: 0,
+            origin: IdentityCreateOrigin::InvitationReclaim,
+            seed_verified: BTreeSet::new(),
+        }),
+        identity_create_intent_key(),
+        vec![Gate::AssetLockOutPoint(out_point)],
+        vec![1, 2, 3],
+    )
+}
+
+/// Changes the stored row of an operation.
+type Spoil = fn(&MemoryRows, [u8; 16]);
+
+/// The refusal of a registration while another one of the wallet has no record yet.
+fn assert_being_prepared(error: &PlatformWalletError) {
+    assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+        if reason.contains("is being prepared"), "{error:?}");
+}
+
+/// What leaves an open row this build cannot read, which still says which operation it is.
+const SPOILED: [(&str, Spoil); 4] = [
+    ("a damaged attempt", MemoryRows::damage_attempt),
+    ("an unknown gate", MemoryRows::set_unknown_gate_kind),
+    ("an unknown kind", MemoryRows::make_unreadable),
+    ("an unknown layout", MemoryRows::set_unknown_version),
+];
+
+/// The wallet of `info` sees `transaction` in a chain-locked block from here on.
+fn chain_lock(info: &mut PlatformWalletInfo, transaction: Transaction) {
+    let txid = transaction.txid();
+    let record = TransactionRecord::new(
+        transaction,
+        fixtures::BIP44,
+        TransactionContext::InChainLockedBlock(BlockInfo::new(
+            120,
+            dashcore::BlockHash::all_zeros(),
+            0,
+        )),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        vec![],
+        vec![],
+        0,
+    );
+    info.core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .transactions_mut()
+        .insert(txid, record);
+}
+
+fn signed(record: &PendingOperation) -> StateTransition {
+    let attempt = record.attempts.last().expect("an attempt");
+    attempt.transition().expect("a transition")
+}
+
+/// The tag Platform keeps of `transition` in a lock that was charged for it.
+fn usage_tag(transition: &StateTransition) -> Bytes32 {
+    Bytes32::new(hash_double(transition.signable_bytes().unwrap()))
+}
+
+/// A lock that was charged for failed transitions with `tags` and holds the rest of its value.
+fn charged_for(tags: Vec<Bytes32>) -> StoredAssetLockInfo {
+    let credits = LOCK_DUFFS * 1_000;
+    StoredAssetLockInfo::PartiallyConsumed(
+        AssetLockValue::new(
+            credits,
+            Vec::new(),
+            credits / 2,
+            tags,
+            PlatformVersion::latest(),
+        )
+        .unwrap(),
+    )
+}
+
+/// The evidence of a registration whose own wait established nothing, for `reason`.
+fn no_wait(reason: AbsentWait) -> WriteEvidence {
+    WriteEvidence::absent(WriteStep::IdentityCreate, reason)
+}
+
+fn duplicate_key_refusal() -> ConsensusError {
+    ConsensusError::StateError(StateError::DuplicatedIdentityPublicKeyStateError(
+        DuplicatedIdentityPublicKeyStateError::new(vec![0]),
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_identity_once_it_is_proved_and_store_it_with_its_used_lock() {
+    let fixture = Fixture::new().await;
+    fixture.persister.clear_stored();
+    let signer = fixture.signing_while_platform_registers(fixture.keys.clone());
+
+    let registered = fixture.register(&signer).await.unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert_eq!(registered.value.identity_index, SLOT);
+    // The mock answers no result wait: reads made after it proved the registration.
+    assert_eq!(registered.evidence, no_wait(AbsentWait::ProvedByLaterRead));
+    assert_eq!(
+        fixture.identity_at_the_slot().await,
+        Some(fixture.identity_id())
+    );
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
+    let [record] = &fixture.recorded()[..] else {
+        panic!("one registration: {:?}", fixture.recorded());
+    };
+    assert_matches!(
+        record.state,
+        OperationState::Landed {
+            height: EXECUTED_AT,
+            ..
+        }
+    );
+    assert!(!record.is_open());
+    assert_eq!(record.attempts.len(), 1);
+    // The identity, its keys and the used lock came in one changeset.
+    let stored = fixture.persister.committed(&fixture.wallet.wallet_id());
+    let with_identity: Vec<_> = stored
+        .iter()
+        .filter(|changes| changes.identities.is_some())
+        .collect();
+    let [changes] = with_identity[..] else {
+        panic!("the identity is stored once: {with_identity:?}");
+    };
+    assert_eq!(
+        changes.asset_locks.as_ref().unwrap().asset_locks[&fixture.out_point].status,
+        AssetLockStatus::Consumed
+    );
+    assert!(changes
+        .identity_keys
+        .as_ref()
+        .unwrap()
+        .upserts
+        .values()
+        .all(|key| key.derivation_indices.is_some()));
+}
+
+/// The node's answer to the result wait is not enough: without a proof the call says the outcome
+/// is not known, and the wallet finds it on its own later.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_take_in_the_identity_of_an_unconfirmed_registration_with_no_new_request() {
+    let fixture = Fixture::new().await;
+
+    let record = fixture.sent().await;
+
+    assert_eq!(record.intent_key, identity_create_intent_key());
+    assert_eq!(record.gates, [Gate::AssetLockOutPoint(fixture.out_point)]);
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+    assert_eq!(fixture.identity_at_the_slot().await, None);
+
+    fixture
+        .platform
+        .executes_registration(fixture.out_point, fixture.keys.clone())
+        .await;
+    fixture.look().await;
+
+    assert!(fixture.wallet.open_operations().is_empty());
+    assert_eq!(
+        fixture.identity_at_the_slot().await,
+        Some(fixture.identity_id())
+    );
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
+
+    // The host that saw an unconfirmed result resumes the lock: it gets the identity, and signs
+    // nothing.
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let registered = fixture.register(&signer).await.unwrap();
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert_eq!(registered.value.identity_index, SLOT);
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EarlierResultAdopted)
+    );
+    assert!(signer.asked().is_empty());
+    assert_eq!(fixture.recorded().len(), 1);
+}
+
+/// The outcome is known by the time the lock is resumed, and nothing looked in between: the resume
+/// itself settles the earlier registration.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_identity_of_an_open_registration_when_its_lock_is_resumed() {
+    let fixture = Fixture::new().await;
+    let sent = fixture.sent().await;
+    fixture
+        .platform
+        .executes_registration(fixture.out_point, fixture.keys.clone())
+        .await;
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let registered = fixture.register(&signer).await.unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert_eq!(
+        registered.evidence,
+        no_wait(AbsentWait::EarlierResultAdopted)
+    );
+    assert!(signer.asked().is_empty());
+    assert!(!fixture.wallet.stored_operation(sent.id).is_open());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_resume_while_the_registration_it_would_repeat_may_still_execute() {
+    let fixture = Fixture::new().await;
+    let sent = fixture.sent().await;
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let error = fixture
+        .register_from(
+            &ScriptedReads::answering(still_possible()).of(&sent),
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(error.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == sent.id.to_string());
+    assert_holds(&error, fixture.out_point);
+    assert!(signer.asked().is_empty());
+    let kept = fixture.wallet.pending_operation();
+    assert_eq!((kept.id, kept.attempts.len()), (sent.id, 1));
+}
+
+/// Another registration, paid by another lock, holds the wallet's one place for a registration,
+/// and turns out to have executed: the host is told once, and the lock it paid for stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_once_that_a_registration_from_another_lock_executed() {
+    let fixture = Fixture::new().await;
+    fixture.sent().await;
+    let earlier = fixture.out_point;
+    fixture
+        .platform
+        .executes_registration(earlier, fixture.keys.clone())
+        .await;
+    let other_lock = fixture
+        .track_another_lock(AssetLockFundingType::IdentityRegistration, SLOT + 1)
+        .await;
+    assert_ne!(other_lock, earlier);
+    let register_the_other = async |signer: &MismatchedStoredKeys| {
+        fixture
+            .wallet
+            .register_identity_with_funding_from(
+                &ScriptedReads::left_to_the_handler(),
+                resume(other_lock),
+                SLOT + 1,
+                keys_at(SLOT + 1),
+                signer,
+                &fixture.core_signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+            .unwrap_err()
+    };
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let told = register_the_other(&signer).await;
+
+    assert_matches!(
+        told.dispatched_source(),
+        PlatformWalletError::EarlierOperationExecuted { .. }
+    );
+    assert_holds(&told, other_lock);
+    assert!(signer.asked().is_empty());
+    assert_eq!(
+        fixture.identity_at_the_slot().await,
+        Some(identity_id_of(&earlier))
+    );
+
+    let sent = register_the_other(&signer).await;
+
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!signer.asked().is_empty());
+    assert_eq!(
+        fixture.wallet.pending_operation().gates,
+        [Gate::AssetLockOutPoint(other_lock)]
+    );
+}
+
+/// The caller asked while the earlier registration was open, so the call is told of it, although
+/// that one is closed before the call gets to read the wallet.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_of_a_registration_that_was_open_when_the_call_began() {
+    let mut fixture = Fixture::new().await;
+    let earlier = fixture.sent().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityRegistration, SLOT + 1)
+        .await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let source = ScriptedReads::left_to_the_handler();
+    let mut call = pin!(fixture.wallet.register_identity_with_funding_from(
+        &source,
+        resume(fixture.out_point),
+        SLOT + 1,
+        keys_at(SLOT + 1),
+        &signer,
+        &fixture.core_signer,
+        test_wallet_seed(),
+        None,
+    ));
+
+    let storing_the_outcome = fixture.wallet.core().write_info().await.unwrap();
+    timeout(Duration::from_millis(50), call.as_mut())
+        .await
+        .expect_err("waits for the wallet");
+    let landed = OperationState::Landed {
+        height: EXECUTED_AT,
+        by: LandedBy::Handler,
+    };
+    fixture
+        .wallet
+        .outbox()
+        .close_applied(earlier.id, landed, DurablyApplied::nothing_to_store())
+        .unwrap();
+    drop(storing_the_outcome);
+    let told = call.await.unwrap_err();
+
+    assert_matches!(
+        told.dispatched_source(),
+        PlatformWalletError::EarlierOperationExecuted { .. }
+    );
+    assert_holds(&told, fixture.out_point);
+    assert!(signer.asked().is_empty());
+}
+
+/// A registration recorded while this one waited for its lock's proof: nothing is signed, and the
+/// lock stays for a resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_the_lock_to_resume_when_another_registration_was_recorded_meanwhile() {
+    let fixture = Fixture::new().await;
+    let other_lock = OutPoint::new(Txid::from([9; 32]), 0);
+    let store = Arc::clone(fixture.wallet.outbox().store());
+    let wallet_id = fixture.wallet.wallet_id();
+    fixture.wallet.outbox().on_stage(move |stage| {
+        assert_eq!(
+            stage,
+            Stage::LockProved,
+            "nothing of this registration is recorded"
+        );
+        store
+            .insert(NewOperation {
+                wallet_id,
+                kind: OperationKind::IdentityCreateFromAssetLock(AssetLockIdentityCreate {
+                    out_point: other_lock,
+                    identity_index: 0,
+                    origin: IdentityCreateOrigin::Registration,
+                    seed_verified: BTreeSet::new(),
+                }),
+                intent_key: identity_create_intent_key(),
+                gates: vec![Gate::AssetLockOutPoint(other_lock)],
+                created_at: now(),
+            })
+            .unwrap();
+    });
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert_holds(&error, fixture.out_point);
+    assert!(signer.asked().is_empty());
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_no_record_when_the_user_declines_to_sign() {
+    let fixture = Fixture::new().await;
+
+    let signer = MismatchedStoredKeys::new(&[0]);
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_holds(&error, fixture.out_point);
+    assert_eq!(signer.asked(), [0]);
+    assert!(fixture.recorded().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_send_nothing_for_a_wallet_removed_while_its_user_signs() {
+    let fixture = Fixture::new().await;
+    let wallet = Arc::clone(&fixture.wallet);
+    let signer = SigningWhile::new(async move {
+        let mut wallets = wallet.wallet_manager().write().await;
+        wallets.info_mut(&wallet.wallet_id()).generation = Arc::new(WalletGeneration::new());
+    });
+
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletRemovedBeforeSend(_)
+    );
+    assert!(!signer.signer.asked().is_empty());
+    assert!(fixture.recorded().is_empty());
+}
+
+/// The record goes with the wallet, so nothing looks for the outcome any more. Whether the
+/// registration executed is still not known, and that is what the call says.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_a_registration_may_have_gone_through_when_its_wallet_is_deleted_meanwhile() {
+    let (fixture, manager) = Fixture::with_manager(Arc::default()).await;
+    let wallet_id = fixture.wallet.wallet_id();
+    let outbox = Arc::clone(fixture.wallet.outbox());
+    let deleting = Arc::clone(&manager);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage != Stage::Dispatched {
+            return;
+        }
+        let sent = outbox.summaries(wallet_id).unwrap()[0].id;
+        // The outcome is looked for only once the wallet is gone.
+        let looking = outbox.resolving_lock(sent).try_lock_owned().unwrap();
+        let manager = Arc::clone(&deleting);
+        tokio::spawn(async move {
+            manager.remove_wallet(&wallet_id).await.unwrap();
+            drop(looking);
+        });
+    });
+
+    let error = fixture
+        .register(&MismatchedStoredKeys::holding_every_key())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_matches!(&error, PlatformWalletError::Sdk(error)
+        if error.is_state_transition_result_unconfirmed(), "{error:?}");
+    assert!(manager.get_wallet(&wallet_id).await.is_none());
+    assert!(fixture.recorded().is_empty());
+}
+
+/// The wallet is deleted once its registration is proved executed, and before the identity is in
+/// the wallet's state. The identity exists, so the call returns it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_a_registered_identity_whose_wallet_is_deleted_before_it_is_stored() {
+    let (fixture, manager) = Fixture::with_manager(Arc::default()).await;
+    let wallet_id = fixture.wallet.wallet_id();
+    let deleting = Arc::clone(&manager);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::OutcomeKnown {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(deleting.remove_wallet(&wallet_id))
+            })
+            .unwrap();
+        }
+    });
+    let signer = fixture.signing_while_platform_registers(fixture.keys.clone());
+
+    let registered = fixture.register(&signer).await.unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert_eq!(registered.value.identity_index, SLOT);
+    assert!(manager.get_wallet(&wallet_id).await.is_none());
+    assert!(fixture.recorded().is_empty());
+}
+
+/// A node's own word that it will not take the transition is no proof: the same bytes may be in
+/// the pool of another node.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_a_registration_a_node_refused_recorded() {
+    let fixture = Fixture::new().await;
+    let (store, sdk) = (
+        Arc::clone(fixture.wallet.outbox().store()),
+        fixture.platform.0.clone(),
+    );
+    let wallet_id = fixture.wallet.wallet_id();
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::BytesStored {
+            let id = store.summaries(wallet_id).unwrap()[0].id;
+            let record = store.get(id).unwrap().unwrap();
+            refuse_broadcasts_of(&mut sdk.clone(), &record, &duplicate_key_refusal());
+        }
+    });
+
+    let error = fixture
+        .register(&MismatchedStoredKeys::holding_every_key())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_matches!(&error, PlatformWalletError::Sdk(refusal)
+        if carries_consensus_rejection(refusal), "{error:?}");
+    let kept = fixture.wallet.pending_operation();
+    assert_eq!(kept.state, OperationState::Dispatched);
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+}
+
+/// The registration failed in a block and its lock was charged. The next one is signed over a
+/// higher fee increase: the same content again would be refused as a replay.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_report_a_paid_failure_and_resume_its_lock_with_a_higher_fee_increase() {
+    let fixture = Fixture::new().await;
+    let settings = Some(PutSettings {
+        user_fee_increase: Some(4),
+        ..Default::default()
+    });
+
+    let error = fixture
+        .register_from(
+            &ScriptedReads::in_block(40207, EXECUTED_AT),
+            &MismatchedStoredKeys::holding_every_key(),
+            settings,
+        )
+        .await
+        .unwrap_err();
+
+    assert_holds(&error, fixture.out_point);
+    assert!(error.to_string().contains("error code 40207"), "{error}");
+    assert!(fixture.wallet.open_operations().is_empty());
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+    let failed = fixture.recorded().remove(0);
+    assert_eq!(
+        failed.state,
+        OperationState::FailedPaid {
+            height: EXECUTED_AT,
+            code: 40207
+        }
+    );
+    assert_eq!(signed(&failed).user_fee_increase(), 4);
+
+    let again = fixture.sent().await;
+
+    assert_ne!(again.id, failed.id);
+    assert_eq!(signed(&again).user_fee_increase(), 5);
+}
+
+/// The lock was charged for a registration this installation knows nothing of: the tag Platform
+/// keeps in the lock says which content is used up.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_sign_again_what_the_lock_was_already_charged_for_elsewhere() {
+    let elsewhere = Fixture::new().await;
+    let charged = usage_tag(&signed(&elsewhere.sent().await));
+
+    let fixture = Fixture::new().await;
+    assert_eq!(fixture.out_point, elsewhere.out_point);
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, charged_for(vec![charged]))
+        .await;
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+
+    assert_eq!(signed(&fixture.sent().await).user_fee_increase(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_wait_until_platform_knows_the_core_height_of_the_chain_lock_proof() {
+    let fixture = Fixture::new().await;
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, StoredAssetLockInfo::NotPresent)
+        .await;
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT - 1);
+
+    let ((), record) = tokio::join!(
+        async {
+            tokio::time::sleep(CORE_HEIGHT_CHECK_INTERVAL * 2 + Duration::from_secs(1)).await;
+            assert!(fixture.recorded().is_empty());
+            fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+        },
+        fixture.sent()
+    );
+
+    assert_eq!(record.state, OperationState::Dispatched);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_hold_the_lock_when_platform_stays_behind_its_chain_lock_proof() {
+    let fixture = Fixture::new().await;
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, StoredAssetLockInfo::NotPresent)
+        .await;
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT - 1);
+    let started = tokio::time::Instant::now();
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockProofWait(_)
+    );
+    assert_holds(&error, fixture.out_point);
+    assert!(signer.asked().is_empty());
+    assert!(fixture.recorded().is_empty());
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(210)..Duration::from_secs(240)).contains(&waited),
+        "{waited:?}"
+    );
+}
+
+/// Only a proof shows that Platform is behind: a read that fails, or that the network does not
+/// serve, stops no registration.
+#[tokio::test(start_paused = true)]
+async fn should_not_wait_for_a_platform_nothing_proves_to_be_behind() {
+    let fixture = Fixture::new().await;
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: PROOF_HEIGHT,
+        out_point: fixture.out_point,
+    });
+    let started = tokio::time::Instant::now();
+
+    for read in [OutpointRead::NotServed, OutpointRead::Failed] {
+        let shown = format!("{read:?}");
+        let known = fixture
+            .wallet
+            .wait_for_platform_to_know(&proof, &fixture.out_point, read)
+            .await
+            .unwrap();
+        assert_eq!(format!("{known:?}"), shown);
+    }
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+/// A voucher the wallet took back is claimed by its invitee first: the identity exists, and it is
+/// not this wallet's.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_report_the_invitees_identity_as_the_one_registered() {
+    let fixture = Fixture::with_an_invitation().await;
+    let signer = fixture.signing_while_platform_registers(new_keys(&[0x33; 64], SLOT));
+
+    let error = fixture
+        .wallet
+        .register_identity_with_funding_from(
+            &ScriptedReads::left_to_the_handler(),
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: fixture.out_point,
+                consume_invitation_voucher: true,
+            },
+            SLOT,
+            fixture.keys.clone(),
+            &signer,
+            &fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(error.dispatched_source(),
+        PlatformWalletError::AssetLockAlreadyConsumed(used) if *used == fixture.out_point);
+    assert_eq!(error.held_asset_lock(), None);
+    assert_eq!(
+        fixture.recorded().remove(0).state,
+        OperationState::CannotLand {
+            reason: CannotLandReason::EffectAbsent
+        }
+    );
+    assert_eq!(fixture.identity_at_the_slot().await, None);
+}
+
+/// Another installation of the wallet resumed the same lock with keys of another slot. Its identity
+/// is this wallet's, and nothing shows at which slot: a discovery scan finds that.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_name_a_slot_for_an_identity_another_installation_registered() {
+    let fixture = Fixture::new().await;
+    let signer = fixture.signing_while_platform_registers(keys_at(SLOT + 1));
+
+    let sent = fixture.register(&signer).await.unwrap_err();
+    let resumed = fixture
+        .register(&MismatchedStoredKeys::holding_every_key())
+        .await
+        .unwrap_err();
+
+    for error in [sent, resumed] {
+        assert_matches!(error.dispatched_source(),
+            PlatformWalletError::AssetLockAlreadyConsumed(used) if *used == fixture.out_point);
+        assert_eq!(error.held_asset_lock(), None);
+    }
+    assert_eq!(fixture.recorded().len(), 1);
+    assert_eq!(fixture.identity_at_the_slot().await, None);
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
+}
+
+/// A damaged row, and one a later build signed, tell none of the keys. That says nothing of who
+/// registered the identity: it is this wallet's, and never reported as another installation's.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_take_an_unreadable_record_for_a_registration_of_another_installation() {
+    for spoil in [
+        MemoryRows::damage_attempt,
+        MemoryRows::set_unknown_protocol_version,
+    ] {
+        let fixture = Fixture::new().await;
+        let signer = fixture.signing_while_platform_registers(fixture.keys.clone());
+        fixture.register(&signer).await.unwrap();
+        let [record] = &fixture.recorded()[..] else {
+            panic!("one registration was sent");
+        };
+        spoil(&fixture.rows, record.id.0);
+        let resume = || async {
+            let signer = MismatchedStoredKeys::holding_every_key();
+            let resumed = fixture.register(&signer).await;
+            assert!(signer.asked().is_empty());
+            resumed
+        };
+
+        let held = resume().await.unwrap();
+        fixture
+            .wallet
+            .core()
+            .write_info()
+            .await
+            .unwrap()
+            .identity_manager
+            .remove_for_apply(&fixture.identity_id());
+        let not_held = resume().await.unwrap_err();
+
+        assert_eq!(held.value.identity.id(), fixture.identity_id());
+        assert_eq!(held.value.identity_index, SLOT);
+        assert_matches!(not_held, PlatformWalletError::PendingOperationStore(_));
+    }
+}
+
+/// The host provisions a slot for every try to take an invitation back, and each try but the first
+/// registers nothing at its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_back_the_slot_of_every_repeated_reclaim() {
+    let mut fixture = Fixture::new().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    let identity = fixture.wallet.identity();
+    let provision = || async { identity.reserve_next_identity_slot().await.unwrap().keep() };
+    let first = provision().await;
+
+    let unconfirmed = fixture.reclaim_at(first).await.unwrap_err();
+
+    assert_eq!(unconfirmed.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(identity.held_identity_slots(), vec![first]);
+    let next = provision().await;
+    assert_ne!(next, first);
+    let refused = fixture.reclaim_at(next).await.unwrap_err();
+    assert_holds(&refused, fixture.out_point);
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert_eq!(identity.held_identity_slots(), vec![first]);
+
+    assert_eq!(provision().await, next);
+    fixture
+        .platform
+        .executes_registration(fixture.out_point, keys_at(first))
+        .await;
+    let adopted = fixture.reclaim_at(next).await.unwrap();
+    assert_eq!(adopted.value.identity_index, first);
+    assert_eq!(adopted.evidence, no_wait(AbsentWait::EarlierResultAdopted));
+    assert_eq!(identity.held_identity_slots(), vec![first]);
+}
+
+/// Both would register the same keys: Platform refuses the later one and charges its lock. A host
+/// that provisions its slots is never given this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_nothing_else_where_a_reclaim_given_up_on_may_still_register() {
+    let mut fixture = Fixture::with_an_invitation().await;
+    let give_up = |fixture: &Fixture| {
+        let open = fixture.wallet.pending_operation();
+        fixture
+            .wallet
+            .outbox()
+            .abandon(fixture.wallet.wallet_id(), open.id)
+            .unwrap();
+    };
+    let first = fixture.out_point;
+    let sent = fixture.reclaim_at(SLOT).await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    give_up(&fixture);
+
+    // Another invitation taken back.
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    let refused = fixture.reclaim_at(SLOT).await.unwrap_err();
+    assert_holds(&refused, fixture.out_point);
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::InvalidParameter(_)
+    );
+
+    // A new lock.
+    let locks = fixture.tracked_locks().await;
+    let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(refused, PlatformWalletError::InvalidParameter(_));
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert_eq!(fixture.recorded().len(), 1);
+
+    // The same invitation again, the other one at a free slot, and a registration lock, which
+    // registers at its own slot or nowhere.
+    let other = std::mem::replace(&mut fixture.out_point, first);
+    let again = fixture.reclaim_at(SLOT).await.unwrap_err();
+    assert_eq!(again.payment_delivery(), PaymentDelivery::MaybeSent);
+    give_up(&fixture);
+    fixture.out_point = other;
+    let elsewhere = fixture.reclaim_at(SLOT + 1).await.unwrap_err();
+    assert_eq!(elsewhere.payment_delivery(), PaymentDelivery::MaybeSent);
+    give_up(&fixture);
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityRegistration, SLOT)
+        .await;
+    fixture.sent().await;
+}
+
+/// The keys of the slot are registered already, or are the only ones that the other lock can
+/// register.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_take_no_invitation_back_at_a_slot_of_an_identity_or_of_a_registration_lock() {
+    let mut fixture = Fixture::new().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    {
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        let held = fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new());
+        info.identity_manager
+            .add_identity_unstored(held, SLOT + 1, fixture.wallet.wallet_id())
+            .unwrap();
+    }
+
+    for used in [SLOT, SLOT + 1] {
+        let refused = fixture.reclaim_at(used).await.unwrap_err();
+
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::InvalidParameter(_),
+            "{used}"
+        );
+        assert_ne!(refused.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(fixture.recorded().is_empty());
+    }
+
+    let sent = fixture.reclaim_at(SLOT + 2).await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+/// Both read the lock before either has a record, and both would be signed for.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_a_second_resume_of_a_lock_until_the_first_is_recorded() {
+    let fixture = Fixture::new().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let mut first = pin!(fixture.register(&signer));
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, first.as_mut())
+        .await
+        .expect_err("waits for Platform");
+
+    let second_signer = MismatchedStoredKeys::holding_every_key();
+    let refused = fixture.register(&second_signer).await.unwrap_err();
+
+    assert_being_prepared(&refused);
+    assert_holds(&refused, fixture.out_point);
+    assert!(second_signer.asked().is_empty());
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+    let sent = first.await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(fixture.recorded().len(), 1);
+
+    let refused = fixture.register(&second_signer).await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert!(second_signer.asked().is_empty());
+}
+
+/// Whichever registered second would be refused by Platform, and its lock would be charged for it,
+/// or left at a slot that is taken.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_no_lock_while_an_invitation_is_being_taken_back() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let mut reclaim = pin!(fixture.reclaim_at(SLOT));
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, reclaim.as_mut())
+        .await
+        .expect_err("waits for Platform");
+
+    for slot in [SLOT, SLOT + 1] {
+        let refused = fixture.register_from_a_new_lock_at(slot).await.unwrap_err();
+
+        assert_being_prepared(&refused);
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(fixture.tracked_locks().await, 1);
+    }
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+    let sent = reclaim.await.unwrap_err();
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_let_the_next_registration_in_once_the_one_before_it_ended_with_no_record() {
+    let fixture = Fixture::new().await;
+    fixture.keep_platform_behind_the_proof().await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    // One that fails.
+    let failed = fixture.register(&signer).await.unwrap_err();
+    assert_matches!(
+        failed.dispatched_source(),
+        PlatformWalletError::AssetLockProofWait(_)
+    );
+
+    // One that is cancelled.
+    timeout(CORE_HEIGHT_CHECK_INTERVAL, fixture.register(&signer))
+        .await
+        .expect_err("waits for Platform");
+    assert!(fixture.recorded().is_empty());
+
+    fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+    fixture.sent().await;
+}
+
+/// Both would spend the one voucher, and whichever Platform saw first would decide where it went.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_top_up_from_an_invitation_whose_reclaim_may_still_register() {
+    let fixture = Fixture::with_an_invitation().await;
+    let topped_up = fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new());
+    {
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        info.identity_manager
+            .add_identity_unstored(topped_up.clone(), 0, fixture.wallet.wallet_id())
+            .unwrap();
+    }
+    let top_up = || async {
+        fixture
+            .wallet
+            .identity()
+            .top_up_identity_with_funding(
+                &topped_up.id(),
+                fixture.taken_back(),
+                &fixture.core_signer,
+                None,
+            )
+            .await
+            .unwrap_err()
+    };
+    fixture
+        .platform
+        .proves_no_identity_of(fixture.out_point)
+        .await;
+    let unconfirmed = fixture.reclaim_at(SLOT).await.unwrap_err();
+    assert_eq!(unconfirmed.payment_delivery(), PaymentDelivery::MaybeSent);
+    let reclaim = fixture.wallet.pending_operation();
+
+    let refused = top_up().await;
+
+    assert_holds(&refused, fixture.out_point);
+    assert_matches!(refused.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == reclaim.id.to_string());
+
+    // Given up on, it holds the voucher no more.
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .abandon(fixture.wallet.wallet_id(), reclaim.id, now())
+        .unwrap();
+    assert_eq!(
+        top_up().await.payment_delivery(),
+        PaymentDelivery::MaybeSent
+    );
+}
+
+/// Nothing was signed, so the lock is there to be resumed, though the reason is one that elsewhere
+/// ends a payment already sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hold_the_lock_when_the_content_of_a_registration_cannot_be_settled() {
+    let fixture = Fixture::new().await;
+    let highest = Some(PutSettings {
+        user_fee_increase: Some(UserFeeIncrease::MAX),
+        ..Default::default()
+    });
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let failed = fixture
+        .register_from(
+            &ScriptedReads::in_block(40207, EXECUTED_AT),
+            &signer,
+            highest,
+        )
+        .await
+        .unwrap_err();
+    assert_holds(&failed, fixture.out_point);
+
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_holds(&error, fixture.out_point);
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(_)
+    );
+    assert_eq!(fixture.recorded().len(), 1);
+}
+
+#[tokio::test]
+async fn should_keep_what_platform_proved_of_the_lock_until_a_newer_block_shows_it() {
+    let fixture = Fixture::new().await;
+    let charged = charged_for(vec![Bytes32::new([7; 32])]);
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, charged)
+        .await;
+    let assets = fixture.wallet.asset_locks();
+    let proved = assets.read_outpoint(&fixture.out_point).await;
+    assert_matches!(proved, OutpointRead::Proved { .. });
+    let read_again = async |last: &OutpointRead| {
+        fixture
+            .wallet
+            .read_lock_again(&fixture.out_point, last.clone())
+            .await
+    };
+
+    fixture.platform.stops_proving_lock(fixture.out_point).await;
+    assert_eq!(read_again(&proved).await, proved);
+
+    // The SDK takes an answer from one block behind the newest it has seen.
+    let charged_twice = charged_for(vec![Bytes32::new([7; 32]), Bytes32::new([8; 32])]);
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, charged_twice.clone())
+        .await;
+    let answers_from = |height| {
+        fixture
+            .platform
+            .0
+            .clone()
+            .mock()
+            .set_response_height(height);
+    };
+    answers_from(EXECUTED_AT - 1);
+    assert_matches!(
+        assets.read_outpoint(&fixture.out_point).await,
+        OutpointRead::Proved { height, .. } if height == EXECUTED_AT - 1
+    );
+    assert_eq!(read_again(&proved).await, proved);
+    answers_from(EXECUTED_AT);
+    assert_matches!(
+        read_again(&proved).await,
+        OutpointRead::Proved { state, .. } if state == charged_twice
+    );
+}
+
+/// It is registered whatever the wallet's own store does: the call returns it, and the record
+/// stays open until the store holds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_a_registered_identity_the_store_refused_and_store_it_later() {
+    let fixture = Fixture::new().await;
+    let (platform, persister) = (fixture.platform.clone(), Arc::clone(&fixture.persister));
+    let (out_point, keys) = (fixture.out_point, fixture.keys.clone());
+    let signer = SigningWhile::new(async move {
+        platform.executes_registration(out_point, keys).await;
+        persister.refuse_stores(Some(PersistenceErrorKind::Transient));
+    });
+
+    let registered = fixture.register(&signer).await.unwrap();
+
+    assert_eq!(registered.value.identity.id(), fixture.identity_id());
+    assert!(fixture.wallet.pending_operation().is_open());
+
+    fixture.persister.refuse_stores(None);
+    fixture.persister.clear_stored();
+    fixture.look().await;
+
+    assert!(fixture.wallet.open_operations().is_empty());
+    assert!(fixture
+        .persister
+        .committed(&fixture.wallet.wallet_id())
+        .iter()
+        .any(|changes| changes.identities.is_some()));
+}
+
+/// What a process that stopped at a stage leaves behind: the state of the stored lock, and the
+/// registration's recorded attempts.
+#[derive(Debug, PartialEq)]
+struct Left {
+    stage: Stage,
+    lock: Option<AssetLockStatus>,
+    /// The dispatch of each attempt of the one record, when there is a record.
+    attempts: Option<Vec<DispatchState>>,
+}
+
+/// A wallet with coins and no lock, which relays through a channel that takes every send, looked at
+/// from the host's stores at every stage of its registrations.
+struct Watched {
+    fixture: Fixture,
+    wallet: PlatformWallet,
+    left: Arc<Mutex<Vec<Left>>>,
+}
+
+impl Watched {
+    async fn new() -> Self {
+        let fixture = Fixture::new().await;
+        {
+            let mut info = fixture.wallet.core().write_info().await.unwrap();
+            info.tracked_asset_locks.remove(&fixture.out_point);
+        }
+        fixture.fund().await;
+        fixture.persister.clear_stored();
+        let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+        let left: Arc<Mutex<Vec<Left>>> = Arc::default();
+        let (seen, store) = (Arc::clone(&left), Arc::clone(wallet.outbox().store()));
+        let (persister, wallet_id) = (Arc::clone(&fixture.persister), wallet.wallet_id());
+        wallet.outbox().on_stage(move |stage| {
+            let mut locks = BTreeMap::new();
+            for changes in persister.committed(&wallet_id) {
+                let Some(changes) = changes.asset_locks else {
+                    continue;
+                };
+                locks.extend(changes.asset_locks);
+                locks.retain(|out_point, _| !changes.removed.contains(out_point));
+            }
+            let attempts = store.summaries(wallet_id).unwrap().first().map(|summary| {
+                let record = store.get(summary.id).unwrap().unwrap();
+                record
+                    .attempts
+                    .iter()
+                    .map(|attempt| attempt.dispatch)
+                    .collect()
+            });
+            seen.lock().unwrap().push(Left {
+                stage,
+                lock: locks.into_values().map(|lock| lock.status).next_back(),
+                attempts,
+            });
+        });
+        Self {
+            fixture,
+            wallet,
+            left,
+        }
+    }
+
+    /// Register at [`SLOT`] from `funding`, with no proof of the outcome: the error, and what each
+    /// stage left.
+    async fn register(
+        &self,
+        funding: AssetLockFunding,
+        signer: &MismatchedStoredKeys,
+    ) -> (PlatformWalletError, Vec<Left>) {
+        let registered = self.wallet.register_identity_with_funding(
+            funding,
+            SLOT,
+            self.fixture.keys.clone(),
+            signer,
+            &self.fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        );
+        // A lock that nothing puts in a block is waited for without a bound.
+        let error = tokio::time::timeout(Duration::from_secs(3600), registered)
+            .await
+            .expect("no lock is left waiting for its proof")
+            .unwrap_err();
+        (error, std::mem::take(&mut *self.left.lock().unwrap()))
+    }
+
+    /// [`Self::register`] from a new lock, whose transaction is in a chain-locked block once it is
+    /// sent. The lock comes first.
+    async fn register_from_a_new_lock(
+        &self,
+        signer: &MismatchedStoredKeys,
+    ) -> (OutPoint, PlatformWalletError, Vec<Left>) {
+        let (out_point, (error, left)) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(60), self.chain_lock_what_is_sent()),
+            self.register(a_new_lock(), signer)
+        );
+        (out_point.expect("the lock is sent"), error, left)
+    }
+
+    async fn chain_lock_what_is_sent(&self) -> OutPoint {
+        let sent = self.what_is_sent().await;
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, sent.transaction);
+        sent.out_point
+    }
+
+    /// The lock that waits for its proof, once one does.
+    async fn what_is_sent(&self) -> TrackedAssetLock {
         loop {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            let mut info = self.wallet.core().write_info().await.unwrap();
+            let info = self.wallet.core().read_info().await.unwrap();
             let sent = info
                 .tracked_asset_locks
                 .values()
                 .find(|lock| lock.status == AssetLockStatus::Broadcast)
                 .cloned();
-            let Some(sent) = sent else { continue };
-            let record = TransactionRecord::new(
-                sent.transaction,
-                fixtures::BIP44,
-                TransactionContext::InChainLockedBlock(BlockInfo::new(
-                    120,
-                    dashcore::BlockHash::all_zeros(),
-                    0,
-                )),
-                TransactionType::Standard,
-                TransactionDirection::Outgoing,
-                vec![],
-                vec![],
-                0,
-            );
-            info.core_wallet
-                .accounts
-                .standard_bip44_accounts
-                .get_mut(&ChildIndex::ZERO)
-                .unwrap()
-                .transactions_mut()
-                .insert(sent.out_point.txid, record);
-            return;
+            if let Some(sent) = sent {
+                return sent;
+            }
         }
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn should_reach_each_stage_of_a_new_lock_with_its_row_already_stored() {
-    let fixture = Fixture::new().await;
-    let new_lock = AssetLockFunding::FromWalletBalance {
-        amount_duffs: LOCK_DUFFS,
-        account_index: 0,
-        max_fee_duffs: None,
-    };
-
-    let (_, left) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(60), fixture.chain_lock_what_is_sent()),
-        fixture.register(new_lock)
-    );
-
-    assert_eq!(
-        left,
-        [
-            (Stage::LockRowStored, Some(AssetLockStatus::Built)),
-            (Stage::LockBroadcast, Some(AssetLockStatus::Built)),
-            (Stage::LockProved, Some(AssetLockStatus::ChainLocked)),
-        ]
-    );
+/// What the stages from the lock's proof to the dispatch leave: the bytes are in the store before
+/// they are first sent.
+fn left_from_the_proof_on() -> Vec<Left> {
+    [
+        (Stage::LockProved, None),
+        (Stage::Reserved, Some(vec![])),
+        (Stage::BytesStored, Some(vec![DispatchState::NotYet])),
+        (Stage::DispatchClaimed, Some(vec![DispatchState::MaybeSent])),
+        (Stage::Dispatched, Some(vec![DispatchState::MaybeSent])),
+    ]
+    .map(|(stage, attempts)| Left {
+        stage,
+        lock: Some(AssetLockStatus::ChainLocked),
+        attempts,
+    })
+    .into()
 }
 
 #[tokio::test(start_paused = true)]
-async fn should_reach_only_the_proof_stage_with_a_resumed_lock_that_is_proved() {
+async fn should_store_the_lock_first_and_record_the_registration_only_once_the_lock_is_proved() {
+    let watched = Watched::new().await;
+
+    let (out_point, error, left) = watched
+        .register_from_a_new_lock(&MismatchedStoredKeys::holding_every_key())
+        .await;
+
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{error:?}"
+    );
+    let mut expected: Vec<_> = [Stage::LockRowStored, Stage::LockBroadcast]
+        .map(|stage| Left {
+            stage,
+            lock: Some(AssetLockStatus::Built),
+            attempts: None,
+        })
+        .into();
+    expected.extend(left_from_the_proof_on());
+    assert_eq!(left, expected);
+    let record = watched.fixture.wallet.pending_operation();
+    assert_eq!(record.gates, [Gate::AssetLockOutPoint(out_point)]);
+}
+
+/// A lock may wait for its ChainLock for hours. What another registration did meanwhile, the one
+/// that waits would only find once its own lock is paid for: at its slot, the lock would be charged
+/// or left with no slot to register at.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_every_other_registration_while_a_new_lock_waits_for_its_proof() {
+    let mut watched = Watched::new().await;
+    watched.fixture.out_point = watched
+        .fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    watched.fixture.fund().await;
+    let (watched, fixture) = (&watched, &watched.fixture);
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    let meanwhile = async {
+        let paid = watched.what_is_sent().await.out_point;
+        let locks = fixture.tracked_locks().await;
+        for slot in [SLOT, SLOT + 1] {
+            let reclaim = fixture.reclaim_at(slot).await.unwrap_err();
+            assert_being_prepared(&reclaim);
+            assert_holds(&reclaim, fixture.out_point);
+        }
+        let resume = fixture
+            .wallet
+            .register_identity_with_funding(
+                resume(paid),
+                SLOT,
+                keys_at(SLOT),
+                &MismatchedStoredKeys::holding_every_key(),
+                &fixture.core_signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_being_prepared(&resume);
+        assert_holds(&resume, paid);
+
+        // The user is told of the lock that waits, and cannot pay beside it anyway.
+        let beside = fixture
+            .register_from_a_new_lock_at(SLOT + 1)
+            .await
+            .unwrap_err();
+        assert_matches!(&beside, PlatformWalletError::UnfinishedAssetLocks { out_points, .. }
+            if *out_points == [paid], "{beside:?}");
+        fixture
+            .wallet
+            .identity()
+            .acknowledge_unfinished_lock(&paid)
+            .await
+            .unwrap();
+        let acknowledged = fixture
+            .register_from_a_new_lock_at(SLOT + 1)
+            .await
+            .unwrap_err();
+        assert_being_prepared(&acknowledged);
+        assert_eq!(acknowledged.payment_delivery(), PaymentDelivery::NotSent);
+
+        assert_eq!(fixture.tracked_locks().await, locks);
+        assert!(fixture.recorded().is_empty());
+        watched.chain_lock_what_is_sent().await
+    };
+    let (paid, (sent, _)) = tokio::join!(meanwhile, watched.register(a_new_lock(), &signer));
+
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(
+        fixture.wallet.pending_operation().gates,
+        [Gate::AssetLockOutPoint(paid)]
+    );
+}
+
+/// Such a registration still holds the wallet's one place for one, so a lock paid for beside it
+/// would only wait.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_no_lock_beside_an_unreadable_registration_until_the_user_gives_up_on_it() {
+    for (spoiled, spoil) in SPOILED {
+        let watched = Watched::new().await;
+        let earlier = record_a_reclaim_as_sent(&watched.wallet);
+        spoil(&watched.fixture.rows, earlier.0);
+        let stages: Arc<Mutex<Vec<Stage>>> = Arc::default();
+        let seen = Arc::clone(&stages);
+        let outbox = watched.wallet.outbox();
+        outbox.on_stage(move |stage| seen.lock().unwrap().push(stage));
+        let signer = MismatchedStoredKeys::holding_every_key();
+
+        let (refused, _) = watched.register(a_new_lock(), &signer).await;
+
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{spoiled}: {refused:?}"
+        );
+        assert_matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == earlier.to_string(), "{spoiled}");
+        assert!(stages.lock().unwrap().is_empty(), "{spoiled}");
+        assert!(signer.asked().is_empty());
+
+        outbox.abandon(watched.wallet.wallet_id(), earlier).unwrap();
+        let (_, sent, _) = watched.register_from_a_new_lock(&signer).await;
+
+        assert_eq!(
+            sent.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{spoiled}: {sent:?}"
+        );
+        assert_eq!(
+            stages.lock().unwrap().last(),
+            Some(&Stage::Dispatched),
+            "{spoiled}"
+        );
+    }
+}
+
+/// The host names the operation to give up on from the refusal alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_resume_no_lock_beside_an_unreadable_registration_until_the_host_gives_up_on_it() {
+    for (spoiled, spoil) in SPOILED {
+        let (fixture, manager) = Fixture::with_manager(Arc::default()).await;
+        let wallet_id = fixture.wallet.wallet_id();
+        let earlier = record_a_reclaim_as_sent(&fixture.wallet);
+        spoil(&fixture.rows, earlier.0);
+        let signer = MismatchedStoredKeys::holding_every_key();
+
+        let refused = fixture.register(&signer).await.unwrap_err();
+
+        assert_holds(&refused, fixture.out_point);
+        assert!(signer.asked().is_empty());
+        let PlatformWalletError::PendingOperationInProgress { operation } =
+            refused.dispatched_source()
+        else {
+            panic!("{spoiled}: {refused:?}");
+        };
+        let listed = manager.pending_operations(&wallet_id).unwrap();
+        let named: Vec<_> = listed
+            .iter()
+            .filter(|listed| OperationId(listed.id).to_string() == *operation)
+            .collect();
+        let [named] = named[..] else {
+            panic!("{spoiled}: {listed:?}");
+        };
+        assert!(named.can_abandon, "{spoiled}");
+
+        manager
+            .abandon_pending_operation(&wallet_id, named.id, true)
+            .unwrap();
+
+        let sent = fixture.register(&signer).await.unwrap_err();
+        assert_eq!(
+            sent.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{spoiled}: {sent:?}"
+        );
+    }
+}
+
+/// The lock of the registration given up on pays for the next one. Not when what was signed over
+/// it is damaged: the same content could be signed again, so nothing is until the store drops the
+/// closed record.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_resume_the_lock_of_an_unreadable_registration_once_the_user_gave_up_on_it() {
+    let resumed_after = async |spoil: Spoil| {
+        let fixture = Fixture::new().await;
+        let earlier = fixture.sent().await.id;
+        spoil(&fixture.rows, earlier.0);
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let open = fixture.register(&signer).await.unwrap_err();
+        assert_matches!(open.dispatched_source(),
+            PlatformWalletError::PendingOperationInProgress { operation }
+                if *operation == earlier.to_string());
+        let outbox = fixture.wallet.outbox();
+        outbox.abandon(fixture.wallet.wallet_id(), earlier).unwrap();
+        fixture.register(&signer).await.unwrap_err()
+    };
+
+    for (spoiled, spoil) in &SPOILED[1..] {
+        let sent = resumed_after(*spoil).await;
+        assert_eq!(
+            sent.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{spoiled}: {sent:?}"
+        );
+    }
+    let refused = resumed_after(MemoryRows::damage_attempt).await;
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::PendingOperationStore(_)
+    );
+    assert_matches!(refused.payment_delivery(), PaymentDelivery::LockHeld(_));
+}
+
+/// An open operation this build cannot read, of a kind that it knows and that is no registration,
+/// holds no place of one.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_beside_an_unreadable_operation_of_another_kind() {
     let fixture = Fixture::new().await;
-    let (out_point, _) = track_lock_of(
-        &fixture.wallet,
-        &fixture.core_signer,
-        AssetLockFundingType::IdentityRegistration,
-        SLOT,
-        LOCK_DUFFS,
-        AssetLockStatus::ChainLocked,
-    )
-    .await;
-    fixture.left.lock().unwrap().clear();
+    let other = fixture.wallet.outbox().dispatched_for_test(
+        fixture.wallet.wallet_id(),
+        OperationKind::Probe(Probe {
+            attribution: Attribution::Unknown,
+            stores: false,
+            further_attempts: false,
+        }),
+        IntentKey::new("another request"),
+        vec![],
+        vec![1, 2, 3],
+    );
+    fixture.rows.damage_attempt(other.0);
 
-    let left = fixture.register(resume(out_point)).await;
+    let sent = fixture
+        .register(&MismatchedStoredKeys::holding_every_key())
+        .await
+        .unwrap_err();
 
-    let stages: Vec<_> = left.into_iter().map(|(stage, _)| stage).collect();
-    assert_eq!(stages, [Stage::LockProved]);
+    assert_eq!(
+        sent.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{sent:?}"
+    );
+}
+
+/// Such a row cannot be given up on, as nothing tells which one it is. It goes with the wallet.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_no_lock_beside_an_open_row_that_does_not_say_which_operation_it_is() {
+    let watched = Watched::new().await;
+    let wallet_id = watched.wallet.wallet_id();
+    let earlier = record_a_reclaim_as_sent(&watched.wallet);
+    watched.fixture.rows.truncate_body(earlier.0);
+    let outbox = watched.wallet.outbox();
+    let stages: Arc<Mutex<Vec<Stage>>> = Arc::default();
+    let seen = Arc::clone(&stages);
+    outbox.on_stage(move |stage| seen.lock().unwrap().push(stage));
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    let (refused, _) = watched.register(a_new_lock(), &signer).await;
+
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(refused, PlatformWalletError::PendingOperationStore(_));
+    assert!(stages.lock().unwrap().is_empty());
+    outbox.operations(wallet_id).unwrap_err();
+    outbox.abandon(wallet_id, earlier).unwrap_err();
+
+    outbox.store().purge_wallet(wallet_id).unwrap();
+    let (_, sent, _) = watched.register_from_a_new_lock(&signer).await;
+    assert_eq!(sent.payment_delivery(), PaymentDelivery::MaybeSent);
+}
+
+/// The lock of a registration its user declined to sign is resumed: nothing of the lock is made
+/// again, and the registration is recorded over the proof the host already holds.
+#[tokio::test(start_paused = true)]
+async fn should_resume_an_interrupted_registration_from_the_proof_already_stored() {
+    let watched = Watched::new().await;
+    let (out_point, declined, left) = watched
+        .register_from_a_new_lock(&MismatchedStoredKeys::new(&[0]))
+        .await;
+    assert_holds(&declined, out_point);
+    assert_eq!(left.last().unwrap().stage, Stage::Reserved);
+
+    let (error, left) = watched
+        .register(
+            resume(out_point),
+            &MismatchedStoredKeys::holding_every_key(),
+        )
+        .await;
+
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{error:?}"
+    );
+    assert_eq!(left, left_from_the_proof_on());
+}
+
+/// The process stops at each stage of a recorded registration and starts again over the rows the
+/// host holds then.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_finish_by_itself_a_registration_stopped_at_any_stage_once_it_was_dispatched() {
+    let killed: Arc<Mutex<Vec<(Stage, MemoryRows)>>> = Arc::default();
+    let out_point = {
+        let fixture = Fixture::new().await;
+        let (rows, copies) = (Arc::clone(&fixture.rows), Arc::clone(&killed));
+        fixture.wallet.outbox().on_stage(move |stage| {
+            copies.lock().unwrap().push((stage, rows.snapshot()));
+        });
+        let signer = fixture.signing_while_platform_registers(fixture.keys.clone());
+        fixture.register(&signer).await.unwrap();
+        fixture.out_point
+    };
+    let killed = std::mem::take(&mut *killed.lock().unwrap());
+    let mut resumed = Vec::new();
+
+    for (stage, rows) in killed {
+        let restarted = Fixture::over(Arc::new(rows)).await;
+        assert_eq!(restarted.out_point, out_point);
+        let sent = matches!(
+            stage,
+            Stage::DispatchClaimed | Stage::Dispatched | Stage::OutcomeKnown | Stage::Applied
+        );
+        resumed.push(stage);
+        if !sent {
+            // Nothing was handed to the network: no record is left, and the lock can be resumed.
+            assert!(restarted.recorded().is_empty(), "{stage:?}");
+            let signer = restarted.signing_while_platform_registers(restarted.keys.clone());
+            let registered = restarted.register(&signer).await.unwrap();
+            assert_eq!(registered.value.identity.id(), restarted.identity_id());
+            continue;
+        }
+        restarted
+            .platform
+            .executes_registration(out_point, restarted.keys.clone())
+            .await;
+
+        restarted.look().await;
+
+        assert!(restarted.wallet.open_operations().is_empty(), "{stage:?}");
+        assert_eq!(
+            restarted.identity_at_the_slot().await,
+            Some(restarted.identity_id()),
+            "{stage:?}"
+        );
+        assert_eq!(
+            restarted.lock_status().await,
+            AssetLockStatus::Consumed,
+            "{stage:?}"
+        );
+        assert_eq!(restarted.recorded().len(), 1, "{stage:?}");
+    }
+    assert_eq!(resumed.first(), Some(&Stage::LockProved));
+    assert_eq!(resumed[1..], Stage::OF_THE_ENGINE);
+}
+
+/// Giving up frees the lock for a registration that signs something else: the bytes given up on
+/// may still execute.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_from_the_lock_again_after_the_user_gave_up_on_the_first_try() {
+    let fixture = Fixture::new().await;
+    let given_up = fixture.sent().await;
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .abandon(fixture.wallet.wallet_id(), given_up.id, now())
+        .unwrap();
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+
+    let again = fixture.sent().await;
+
+    assert_ne!(again.id, given_up.id);
+    assert_eq!(signed(&again).user_fee_increase(), 1);
+}
+
+/// Platform refuses an InstantSend proof for good once the quorum that signed it is gone. A lock
+/// charged for a failed registration shows that the proof was taken, so the lock keeps it; once the
+/// user gave up on a registration with no outcome, the next one waits for a ChainLock proof.
+#[tokio::test(start_paused = true)]
+async fn should_not_sign_over_an_instant_send_proof_again_once_the_user_gave_up_on_it() {
+    let has_instant_send_proof = |record: &PendingOperation| {
+        matches!(
+            signed(record).optional_asset_lock_proof(),
+            Some(AssetLockProof::Instant(_))
+        )
+    };
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    let failed = fixture
+        .register_from(
+            &ScriptedReads::in_block(40207, EXECUTED_AT),
+            &MismatchedStoredKeys::holding_every_key(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_holds(&failed, fixture.out_point);
+
+    let given_up = fixture.sent().await;
+
+    assert!(has_instant_send_proof(&given_up));
+    fixture
+        .wallet
+        .outbox()
+        .store()
+        .abandon(fixture.wallet.wallet_id(), given_up.id, now())
+        .unwrap();
+
+    let (again, ()) = tokio::join!(fixture.sent(), async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(fixture.wallet.open_operations().is_empty());
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, transaction);
+    });
+
+    assert!(!has_instant_send_proof(&again));
+    assert_eq!(signed(&again).user_fee_increase(), 2);
+    assert_eq!(fixture.lock_status().await, AssetLockStatus::ChainLocked);
+}
+
+#[test]
+fn should_take_a_chain_lock_proof_for_a_lock_transaction_too_large_to_be_carried() {
+    let version = PlatformVersion::latest();
+    let max_inputs = usize::from(
+        version
+            .dpp
+            .state_transitions
+            .identities
+            .asset_locks
+            .max_asset_lock_transaction_inputs,
+    );
+    let keys = keys_at(SLOT);
+    let fits = |inputs: usize, script_bytes: usize| {
+        let input = dashcore::TxIn {
+            script_sig: vec![0; script_bytes].into(),
+            ..Default::default()
+        };
+        let output = dashcore::TxOut {
+            value: LOCK_DUFFS,
+            script_pubkey: Default::default(),
+        };
+        let mut transaction = fixtures::transaction(3, vec![input; inputs], vec![output.clone()]);
+        transaction.special_transaction_payload = Some(
+            dashcore::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(
+                dashcore::transaction::special_transaction::asset_lock::AssetLockPayload {
+                    version: 1,
+                    credit_outputs: vec![output],
+                },
+            ),
+        );
+        let proof = AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock::default(),
+            transaction,
+            0,
+        ));
+        fits_in_a_transition(&proof, &keys, 0, version).unwrap()
+    };
+    let max_bytes = version.system_limits.max_state_transition_size as usize;
+
+    assert!(fits(1, 107));
+    assert!(!fits(max_inputs + 1, 0), "too many inputs");
+    assert!(!fits(1, max_bytes), "too large");
+}
+
+/// A consensus refusal as the SDK reports one a node answered on arrival, and as it reports one the
+/// result wait answered.
+fn refusal_on_arrival() -> dash_sdk::Error {
+    dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(
+        duplicate_key_refusal(),
+    )))
+}
+
+fn refusal_of_the_wait() -> dash_sdk::Error {
+    dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(refusal_on_arrival()))
+}
+
+/// Only the first node the bytes reached can answer for them. Whoever answers the wait may not hold
+/// what another node does.
+#[test]
+fn should_return_an_unproved_refusal_as_it_is_only_when_it_was_met_on_arrival() {
+    let on_arrival = outcome_not_known(SpendAnswer::RefusedOnArrival(refusal_on_arrival()));
+    assert_matches!(&on_arrival, PlatformWalletError::Sdk(refusal)
+        if carries_consensus_rejection(refusal));
+
+    for reported in [refusal_on_arrival(), refusal_of_the_wait()] {
+        let from_the_wait = outcome_not_known(SpendAnswer::Waited(Err(reported)));
+        assert_matches!(&from_the_wait, PlatformWalletError::Sdk(error)
+            if error.is_state_transition_result_unconfirmed(), "{from_the_wait:?}");
+    }
+}
+
+#[test]
+fn should_name_the_refusal_a_node_answered_once_the_failure_is_proved() {
+    let out_point = OutPoint::new(Txid::from([9; 32]), 0);
+
+    for answered in [refusal_on_arrival(), refusal_of_the_wait()] {
+        let error = paid_failure(&out_point, EXECUTED_AT, 40207, Some(answered));
+        assert_holds(&error, out_point);
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(refusal)
+            if carries_consensus_rejection(refusal), "{error:?}");
+    }
+
+    let no_answer = dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+        dash_sdk::Error::Generic("no answer".to_string()),
+    ));
+    for (answered, code, worded) in [
+        (None, 40207, "error code 40207"),
+        (Some(no_answer), 40207, "error code 40207"),
+        (None, PAID_FAILURE_CODE_NOT_KNOWN, "an unknown error code"),
+    ] {
+        let error = paid_failure(&out_point, EXECUTED_AT, code, answered);
+        assert_holds(&error, out_point);
+        assert!(error.to_string().contains(worded), "{error}");
+    }
+}
+
+/// The mock SDK answers no read, so the identity comes from the proof of the wait alone.
+#[tokio::test]
+async fn should_hand_back_what_the_wait_established_with_no_other_read() {
+    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let identity = fixtures::identity(Identifier::from([0xA1; 32]), keys_at(SLOT));
+    let created = PartialIdentity {
+        id: identity.id(),
+        loaded_public_keys: identity.public_keys().clone(),
+        balance: Some(identity.balance()),
+        revision: Some(0),
+        not_found_public_keys: BTreeSet::new(),
+    };
+    for result in [
+        StateTransitionProofResult::VerifiedIdentity(identity.clone()),
+        StateTransitionProofResult::VerifiedCreatedIdentity(created),
+    ] {
+        let waited = SpendAnswer::Waited(Ok(WaitedResult {
+            result,
+            wait: full_wait(()),
+        }));
+        assert_eq!(
+            proved_by_the_wait(&sdk, waited).await,
+            (
+                Some(identity.clone()),
+                WriteEvidence::waited(WriteStep::IdentityCreate, full_wait(()))
+            )
+        );
+    }
+
+    for answer in [
+        SpendAnswer::RefusedOnArrival(refusal_on_arrival()),
+        SpendAnswer::Waited(Err(refusal_of_the_wait())),
+    ] {
+        assert_eq!(
+            proved_by_the_wait(&sdk, answer).await,
+            (None, no_wait(AbsentWait::ProvedByLaterRead))
+        );
+    }
+}
+
+/// The wait proved the registration, and then no node answers: the identity exists, whatever the
+/// next read says.
+#[tokio::test]
+async fn should_return_the_identity_the_wait_proved_when_no_later_read_answers() {
+    let fixture = Fixture::new().await;
+    let signed = IdentityPublicKeyInCreation::from_enabled_keys(fixture.keys.values()).unwrap();
+    let create = AssetLockIdentityCreate {
+        out_point: fixture.out_point,
+        identity_index: SLOT,
+        origin: IdentityCreateOrigin::Registration,
+        seed_verified: Default::default(),
+    };
+    let identity = fixtures::identity(fixture.identity_id(), fixture.keys.clone());
+
+    let registered = fixture
+        .wallet
+        .landed_registration(
+            &create,
+            || Ok(signed.clone()),
+            EXECUTED_AT,
+            Some(identity.clone()),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(registered.identity, identity);
+    assert_eq!(registered.identity_index, SLOT);
+    let unread = fixture
+        .wallet
+        .landed_registration(&create, || Ok(signed), EXECUTED_AT, None)
+        .await
+        .unwrap_err();
+    assert_matches!(unread, PlatformWalletError::IdentityLookupFailed { .. });
+}
+
+/// Another installation of the wallet can have updated the identity before the wait's proof, and
+/// after this one stored it.
+#[tokio::test]
+async fn should_return_the_newer_of_the_identity_the_wallet_holds_and_the_one_the_wait_proved() {
+    const HELD: u64 = 1;
+    let fixture = Fixture::new().await;
+    let at_revision = |revision| {
+        let mut identity = fixtures::identity(fixture.identity_id(), fixture.keys.clone());
+        identity.set_revision(revision);
+        identity
+    };
+    {
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        info.identity_manager
+            .add_identity_unstored(at_revision(HELD), SLOT, fixture.wallet.wallet_id())
+            .unwrap();
+    }
+    let create = AssetLockIdentityCreate {
+        out_point: fixture.out_point,
+        identity_index: SLOT + 1,
+        origin: IdentityCreateOrigin::Registration,
+        seed_verified: Default::default(),
+    };
+    for (proved, returned) in [
+        (Some(HELD + 1), HELD + 1),
+        (Some(HELD - 1), HELD),
+        (None, HELD),
+    ] {
+        let registered = fixture
+            .wallet
+            .landed_registration(
+                &create,
+                || panic!("the wallet holds it"),
+                EXECUTED_AT,
+                proved.map(at_revision),
+            )
+            .await
+            .unwrap();
+        assert_eq!(registered.identity, at_revision(returned), "{proved:?}");
+        assert_eq!(registered.identity_index, SLOT);
+    }
 }

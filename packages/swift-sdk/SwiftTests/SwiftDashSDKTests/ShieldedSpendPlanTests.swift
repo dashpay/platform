@@ -491,7 +491,7 @@ final class ShieldedSpendPlanTests: XCTestCase {
             identityTopUpFromPoolWithPlan: { _, _, _, _, _, _, d, _ in
                 log.record("topUpWithPlan", d); return ok()
             },
-            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _ in
+            tokenPurchaseFromPool: { _, _, _, _, _, _, _, _, _ in
                 log.record("tokenPurchaseFromPool", nil); return ok()
             },
             withdraw: { _, _, _, _, _, _, rate, _ in log.record("withdraw", nil, rate: rate); return ok() },

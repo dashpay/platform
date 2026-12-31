@@ -374,6 +374,7 @@ fn should_include_the_retained_history_root_when_estimating_processing_paths() {
         &vec![false; writes.len()],
         Scenarios::default(),
         0,
+        0,
         &assumptions,
         version,
     )
@@ -529,6 +530,230 @@ fn should_price_transient_fields_in_archive_without_storing_them() {
         long.archive_credits.expect("long archive quote"),
         short.archive_credits.expect("short archive quote") + 10 * 6_750
     );
+}
+
+/// A create pays for matching its texts against patterns from protocol version 16, whether
+/// the text is stored or transient: two quotes that store the same bytes differ by the bytes
+/// matched, and a fee increase raises that part with the rest.
+#[test]
+fn should_price_matching_texts_against_patterns_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": {
+                    "type": "string", "pattern": "^[a-z]*$", "maxLength": 60, "position": 1
+                }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |length, user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let matching = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "patternMatching")
+            .cloned()
+    };
+    let latest = PlatformVersion::latest();
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(matching(&quote(10, 0, version_15)), None);
+
+    // The estimate without the archive fee samples the transient text too
+    let choices = BTreeMap::from([(
+        "hint".to_string(),
+        FieldChoice {
+            length: Some(10),
+            ..Default::default()
+        },
+    )]);
+    let without_archive = document_type_create_cost(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(latest),
+        latest,
+    )
+    .expect("document create quote");
+    assert_eq!(
+        matching(&without_archive).expect("the matching").credits,
+        Scenarios {
+            new_values: 11 * 132,
+            known_values: 11 * 132,
+        }
+    );
+    // It lists the fields that are stored
+    let paths: Vec<_> = without_archive.fields.iter().map(|f| &f.path).collect();
+    assert_eq!(paths, vec!["text"]);
+
+    // 3 steps and a class: 100 + 4 * 8 credits a byte, the end of the text counted as one
+    let short = quote(10, 0, latest);
+    let long = quote(20, 0, latest);
+    assert_eq!(short.storage_bytes, long.storage_bytes);
+    let part = matching(&short).expect("the matching");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, 11 * 132);
+    assert_eq!(part.credits.known_values, 11 * 132);
+    assert_eq!(
+        matching(&long).expect("the matching").credits.new_values,
+        21 * 132
+    );
+
+    let doubled = quote(10, 100, latest);
+    let increase = doubled
+        .processing
+        .iter()
+        .find(|part| part.code == "feeIncrease")
+        .expect("the fee increase");
+    assert_eq!(
+        increase.credits.new_values,
+        short.processing_credits().new_values
+    );
+}
+
+/// A create carries what a `generatedFrom` text is generated to, so that is what both
+/// estimates price, store and report, not a text of the property's own middle size.
+#[test]
+fn should_price_a_generated_text_as_what_it_is_generated_to() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 60, "position": 0 },
+                "lowerLabel": {
+                    "type": "string",
+                    "pattern": "^[a-z]*$",
+                    "maxLength": 60,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.lowercase",
+                        "params": ["label"]
+                    },
+                    "position": 1
+                }
+            },
+            "required": ["label", "lowerLabel"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    for length in [7, 41] {
+        let choice = |length| FieldChoice {
+            length: Some(length),
+            ..Default::default()
+        };
+        // A length named for the generated text itself changes nothing
+        let choices = BTreeMap::from([
+            ("label".to_string(), choice(length)),
+            ("lowerLabel".to_string(), choice(3)),
+        ]);
+        let with_archive = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &choices,
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost;
+        let without =
+            document_type_create_cost(&contract, note, &choices, &assumptions, platform_version)
+                .expect("document create quote");
+        for cost in [with_archive, without] {
+            let matching = cost
+                .processing
+                .iter()
+                .find(|part| part.code == "patternMatching")
+                .expect("the matching");
+            assert_eq!(matching.credits.new_values, u64::from(length + 1) * 132);
+            let generated = cost
+                .fields
+                .iter()
+                .find(|field| field.path == "lowerLabel")
+                .expect("the generated field");
+            assert_eq!(generated.length, Some(length));
+        }
+    }
+}
+
+/// The platform stores a token's decimals beside every token id a document holds, so an
+/// estimate prices them exactly where the document holds the id, whatever was asked for the
+/// generated field itself.
+#[test]
+fn should_price_a_state_generated_value_where_its_parameter_is_present() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "price": {
+            "type": "object",
+            "properties": {
+                "tokenId": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "position": 0
+                },
+                "decimals": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255,
+                    "generatedFrom": {
+                        "function": "sys.tokens.decimals",
+                        "params": ["tokenId"]
+                    },
+                    "position": 1
+                }
+            },
+            "additionalProperties": false
+        }
+    }));
+    let price = contract.document_type_for_name("price").expect("price");
+    let sized = |token_id, decimals| {
+        let choice = |present| FieldChoice {
+            present: Some(present),
+            ..Default::default()
+        };
+        let choices = BTreeMap::from([
+            ("tokenId".to_string(), choice(token_id)),
+            ("decimals".to_string(), choice(decimals)),
+        ]);
+        let (document, fields) =
+            sized_document(&contract, price, &choices, platform_version).expect("sized document");
+        let listed = fields
+            .iter()
+            .find(|field| field.path == "decimals")
+            .expect("the generated field")
+            .present;
+        (document.properties().contains_key("decimals"), listed)
+    };
+    for decimals in [false, true] {
+        assert_eq!(sized(true, decimals), (true, true));
+        assert_eq!(sized(false, decimals), (false, false));
+    }
 }
 
 #[test]
@@ -1747,6 +1972,76 @@ fn should_price_every_window_of_an_integer_range_and_match_what_drive_charges() 
     )
     .expect("expected a cost");
     let fee = insert(&drive, &contract, listing, &document).expect("expected to insert");
+    assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
+}
+
+/// An integer-range source the platform generates from its state is priced in every window
+/// too: the stand-in for a token's decimals is sampled clear of the bottom of the grid, and
+/// the estimate is what Drive charges for such a document.
+#[test]
+fn should_price_every_window_of_an_integer_range_over_a_state_generated_value() {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let contract = contract_with(platform_value!({ "price": {
+        "type": "object",
+        "properties": {
+            "tokenId": {
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": 0
+            },
+            "decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255,
+                "generatedFrom": {
+                    "function": "sys.tokens.decimals",
+                    "params": ["tokenId"]
+                },
+                "position": 1
+            },
+            "category": { "type": "string", "maxLength": 20, "position": 2 }
+        },
+        "indices": [{
+            "name": "byDecimals",
+            "properties": [{ "decimals": "asc" }, { "category": "asc" }],
+            "integerRange": { "on": "decimals", "range": 6, "step": 2 },
+        }],
+        "required": ["tokenId", "decimals", "category"],
+        "additionalProperties": false,
+    }}));
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            StorageFlags::optional_default_as_cow(),
+            None,
+            platform_version,
+        )
+        .expect("expected to apply the contract");
+    let price = contract.document_type_for_name("price").expect("price");
+    let (document, _) = sized_document(&contract, price, &Default::default(), platform_version)
+        .expect("expected a sized document");
+    let references = writes_of(&contract, price, &document)
+        .into_iter()
+        .filter(|write| write.role == LayoutRole::Member)
+        .count();
+    assert_eq!(references, 3, "one reference per window");
+
+    let assumptions = CostAssumptions::new(platform_version);
+    let cost = document_type_create_cost(
+        &contract,
+        price,
+        &Default::default(),
+        &assumptions,
+        platform_version,
+    )
+    .expect("expected a cost");
+    let fee = insert(&drive, &contract, price, &document).expect("expected to insert");
     assert_eq!(fee.storage_fee, cost.storage_credits.new_values);
 }
 
