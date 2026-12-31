@@ -1327,8 +1327,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// earlier operation executed.
     case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
     /// A pending operation was not given up on (code 104): the wallet holds
-    /// no such open operation, it is not one that can be given up on, or
-    /// the possible execution was not acknowledged. Nothing was changed.
+    /// no such open operation, it is not one that can be given up on, the
+    /// possible execution was not acknowledged, or the wallet could not
+    /// write what giving up leaves in its state. The operation is as it was.
     case pendingOperationNotAbandoned(String, payment: PlatformPaymentClass? = nil)
     /// A new identity's keys carry the classical DashPay pair (an ENCRYPTION
     /// or a DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
@@ -2005,8 +2006,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// wallet failed. Carries no retry classification: it wraps a wallet
     /// error rather than a store error.
     case persisterRestore(String, payment: PlatformPaymentClass? = nil)
-    /// An earlier identity-funded shield is unresolved. This request was not
-    /// built or broadcast; wait for shielded sync before starting another.
+    /// An earlier identity-funded shield is unresolved: of credits, one an older
+    /// build of the app sent (one this build sent is `pendingOperationInProgress`).
+    /// This request was not built or broadcast; wait for shielded sync before
+    /// starting another.
     case shieldedIdentityDebitPending(String, payment: PlatformPaymentClass? = nil)
     /// A durable recovery record is malformed or invalid; retain it for diagnosis.
     case shieldedRecoveryCorrupted(String, payment: PlatformPaymentClass? = nil)

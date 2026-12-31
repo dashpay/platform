@@ -7253,7 +7253,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit wrap the FFI. The Send flow offers an Identity source for the wallet's own shielded address, reports a returned shield as submitted and one that may have gone through as not confirmed, and Shielded Activity lists In-Progress Identity Shields with Check Now and Stop Retrying (TEST_PLAN SH-21, SH-23), pinned by SendViewModelIdentityShieldTests and ShieldedIdentityFlowsPresentationTests. Partial because no host test or recorded run kills the app with a record pending; that the records survive is covered only by the shared Rust store test."
+          "reason": "PlatformWalletManager.shieldedShieldFromIdentity, shieldedIdentityDebitRecoveryRecords and abandonShieldedIdentityDebit wrap the FFI. The Send flow offers an Identity source for the wallet's own shielded address, reports a returned shield as complete and one that may have gone through as not confirmed, and the shield is a pending operation (wallet.pending_operations) listed under Pending Operations until its outcome is proved. Shielded Activity still lists the records an older build left as In-Progress Identity Shields with Check Now and Stop Retrying (TEST_PLAN SH-21, SH-23), pinned by SendViewModelIdentityShieldTests, ResolvedPendingOperationNoticeTests and ShieldedIdentityFlowsPresentationTests. Partial because no host test or recorded run kills the app with a shield pending; that its record survives is covered only by the shared Rust tests."
         },
         "kotlin": {
           "sdk": "supported",

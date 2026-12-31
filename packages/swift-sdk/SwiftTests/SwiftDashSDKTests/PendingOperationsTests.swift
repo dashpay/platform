@@ -77,6 +77,14 @@ final class PendingOperationsTests: XCTestCase {
         XCTAssertEqual(withdrawal.status, .dispatched)
     }
 
+    func testShouldCarryTheIdentityOfAShield() throws {
+        let operation = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_SHIELD_FROM_IDENTITY)))
+
+        XCTAssertEqual(
+            operation.kind, .shieldFromIdentity(identityId: Data(repeating: 5, count: 32)))
+    }
+
     func testShouldCarryTheHeightAndCodeOfEachKnownOutcome() throws {
         func status(_ status: PendingOperationStatusFFI) throws -> PendingOperationStatus {
             var ffi = row(status: status)
