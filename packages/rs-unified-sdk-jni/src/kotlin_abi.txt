@@ -2,9 +2,11 @@
 # org/dashfoundation/dashsdk/ffi), one line each: `Class.name(Type, ...): Return`.
 # `kotlin_abi.rs` holds the sources to these lines.
 #
-# Nullability is kept on a primitive and on `Unit` (Boolean, Byte, Char, Short, Int, Long,
-# Float, Double, Unit), whose nullable form is a boxed reference with another JVM descriptor,
-# and left out on every other type, where `T` and `T?` have one descriptor.
+# An entry point's types are written unqualified (`Long`, not `kotlin.Long`), and unsigned
+# types are not used at the native boundary: the test refuses both. Nullability is kept on a
+# primitive and on `Unit` (Boolean, Byte, Char, Short, Int, Long, Float, Double, Unit), whose
+# nullable form is a boxed reference with another JVM descriptor, and left out on every other
+# type and inside type arguments, where `T` and `T?` have one descriptor.
 #
 # JNI binds an export by its short name, without the descriptor, so a stale native library
 # would still bind an entry point whose arguments changed and pass it the wrong ones. A changed

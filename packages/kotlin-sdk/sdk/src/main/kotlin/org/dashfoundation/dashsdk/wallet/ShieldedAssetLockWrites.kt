@@ -232,20 +232,39 @@ internal fun runWalletDrain(
 }
 
 /**
- * A wallet drain's [outcome] with the evidence its native call put into [waitResultOut]: null
- * when the outcome carries an error, since the wallet writes evidence only for a drain that
- * succeeded, and otherwise the evidence as [walletWriteEvidenceOf] reads it. Never throws: a
- * drain returns its outcome, and a heap that cannot hold the evidence of a drain that succeeded
- * leaves it [WalletWriteEvidenceResult.NotWritten].
+ * A wallet drain's [outcome] with the evidence its native call put into [waitResultOut], as the
+ * drain's twin returns it. Which case returns which:
+ *  - an outcome that carries an error: that outcome with no evidence, as the wallet writes
+ *    evidence only for a drain that succeeded;
+ *  - an outcome with no error: that outcome with its evidence as [walletWriteEvidenceOf] reads
+ *    it, or with [WalletWriteEvidenceResult.NotWritten] (an object, so nothing is allocated for
+ *    it) when the heap cannot hold the evidence;
+ *  - when the heap cannot hold the pair itself: [prepared], the pair built before dispatch, a
+ *    pending outcome carrying Rust's prepared handback failure and no evidence. The operation id
+ *    is stored, so the host recovers the drain through its status read, as for the plain form.
+ *    With none prepared, the [OutOfMemoryError] propagates.
+ *
+ * [pair] and [read] are replaced by tests to raise the [OutOfMemoryError]. Inline, so nothing is
+ * allocated for them.
  */
-internal fun walletDrainWithEvidence(
+internal inline fun walletDrainWithEvidence(
     outcome: WalletDrainOutcome,
     waitResultOut: Array<String?>,
-): WalletDrainWithEvidence {
-    if (outcome.error != null) return WalletDrainWithEvidence(outcome, null)
-    return try {
-        WalletDrainWithEvidence(outcome, walletWriteEvidenceOf(waitResultOut[0]))
+    prepared: WalletDrainWithEvidence?,
+    pair: (WalletDrainOutcome, WalletWriteEvidenceResult?) -> WalletDrainWithEvidence = ::WalletDrainWithEvidence,
+    read: (String?) -> WalletWriteEvidenceResult = ::walletWriteEvidenceOf,
+): WalletDrainWithEvidence =
+    try {
+        if (outcome.error != null) {
+            pair(outcome, null)
+        } else {
+            val evidence = try {
+                read(waitResultOut[0])
+            } catch (oom: OutOfMemoryError) {
+                WalletWriteEvidenceResult.NotWritten
+            }
+            pair(outcome, evidence)
+        }
     } catch (oom: OutOfMemoryError) {
-        WalletDrainWithEvidence(outcome, WalletWriteEvidenceResult.NotWritten)
+        prepared ?: throw oom
     }
-}

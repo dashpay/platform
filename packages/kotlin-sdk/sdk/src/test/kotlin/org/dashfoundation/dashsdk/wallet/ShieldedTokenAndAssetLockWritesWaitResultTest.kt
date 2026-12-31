@@ -22,12 +22,14 @@ import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.batch.waitResultSlot
 import org.dashfoundation.dashsdk.batch.walletWriteEvidenceOf
 import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.SeedPoolProgressBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
@@ -356,6 +358,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
             val twin = walletDrainWithEvidence(
                 runWalletDrain(7, { 8 }, walletId, operationId, 0, recipient, null, null, out, native),
                 out,
+                null,
             )
             assertEquals(WalletDrainOutcome.State.Completed, twin.outcome.state)
             assertEquals(plain.outpoint, twin.outcome.outpoint)
@@ -370,6 +373,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
         val twin = walletDrainWithEvidence(
             runWalletDrain(7, { 8 }, walletId, operationId, 0, recipient, null, null, out, failed),
             out,
+            null,
         )
         assertEquals(WalletDrainOutcome.State.Pending, twin.outcome.state)
         assertNotNull(twin.outcome.error)
@@ -472,7 +476,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
                     val outcome = gate.opReturningCompletedResult {
                         runWalletDrain(7, { 8 }, walletId, operationId, 0, recipient, null, null, out, drains)
                     }
-                    if (out != null) walletDrainWithEvidence(outcome, out) else outcome
+                    if (out != null) walletDrainWithEvidence(outcome, out, null) else outcome
                 }
                 if (twin) {
                     drained as WalletDrainWithEvidence
@@ -486,11 +490,42 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
         }
     }
 
+    /**
+     * The drain's twin never trades a decoded outcome for an [OutOfMemoryError]: evidence the heap
+     * cannot hold leaves the real outcome with `NotWritten`; a pair it cannot hold falls back to the
+     * one built before dispatch (pending, Rust's prepared handback failure, no evidence), for a
+     * drain that succeeded and for one that failed alike; with none prepared, the OOM propagates,
+     * as `unresolvedOrPrepared` does for the plain form.
+     */
+    @Test
+    fun `should fall back to the prepared pair when the heap cannot hold the drain's`() {
+        val completed = WalletDrainOutcome.decode(completedDrain())
+        val failed = WalletDrainOutcome.decode(failedDrain())
+        val prepared = WalletDrainWithEvidence(
+            WalletDrainOutcome.unresolved(DashSdkError.InternalError("prepared")),
+            null,
+        )
+        val text = arrayOf<String?>(WalletWriteEvidenceFixtures.WAITED)
+        val noPair: (WalletDrainOutcome, WalletWriteEvidenceResult?) -> WalletDrainWithEvidence =
+            { _, _ -> throw OutOfMemoryError("heap") }
+        val noEvidence: (String?) -> WalletWriteEvidenceResult = { throw OutOfMemoryError("heap") }
+
+        val unheld = walletDrainWithEvidence(completed, text, prepared, read = noEvidence)
+        assertSame(completed, unheld.outcome)
+        assertEquals(WalletWriteEvidenceResult.NotWritten, unheld.evidence)
+        assertSame(prepared, walletDrainWithEvidence(completed, text, prepared, pair = noPair))
+        assertSame(prepared, walletDrainWithEvidence(failed, text, prepared, pair = noPair))
+        assertNull(walletDrainWithEvidence(failed, text, prepared).evidence)
+        assertThrows(OutOfMemoryError::class.java) {
+            walletDrainWithEvidence(completed, text, null, pair = noPair)
+        }
+    }
+
     /** The twin's result is an ordinary [WalletWriteResult]; the drain's is its own pair. */
     @Test
     fun `should give the drain twin the plain outcome itself`() {
         val outcome = WalletDrainOutcome.decode(completedDrain())
-        val paired = walletDrainWithEvidence(outcome, arrayOf(WalletWriteEvidenceFixtures.WAITED))
+        val paired = walletDrainWithEvidence(outcome, arrayOf(WalletWriteEvidenceFixtures.WAITED), null)
         assertSame(outcome, paired.outcome)
         assertEquals(WalletWriteEvidenceFixtures.waited, paired.evidence)
         val (same, evidence) = paired

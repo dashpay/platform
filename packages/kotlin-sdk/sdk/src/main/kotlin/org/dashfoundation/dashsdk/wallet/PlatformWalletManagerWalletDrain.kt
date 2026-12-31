@@ -135,6 +135,13 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
  * [WalletWriteResult][org.dashfoundation.dashsdk.batch.WalletWriteResult]: that type means the
  * write succeeded, and a drain's outcome does not.
  *
+ * It never trades a drain that ran for an [OutOfMemoryError]: evidence the heap cannot hold
+ * leaves the outcome with
+ * [WalletWriteEvidenceResult.NotWritten][org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult.NotWritten],
+ * and when the pair itself cannot be held it returns the one built before dispatch, a pending
+ * outcome carrying Rust's prepared handback failure and no evidence, as the plain form falls
+ * back; read the operation's status by its stored id.
+ *
  * The drain is one state transition, so its evidence has one step,
  * [WriteStep.ShieldFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromAssetLock],
  * with what its wait established: the state the transition affects (the lock, consumed), which
@@ -169,11 +176,17 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrainWithWaitResult(
     minimumLockDuffs: Long? = null,
     minimumRecipientCredits: Long? = null,
 ): WalletDrainWithEvidence {
+    // Built before dispatch: the pair returned when, after the drain ran, the heap cannot hold
+    // one built for its outcome. Pending, with Rust's prepared handback failure (MAYBE_SENT) and
+    // no evidence: no second drain is offered, and the status read finds the operation by its id.
+    val prepared = DashSdkError.preparedHandbackFailure?.let {
+        WalletDrainWithEvidence(WalletDrainOutcome.unresolved(it), null)
+    }
     val out = waitResultSlot()
     val outcome = walletDrain(
         walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits, out,
     )
-    return walletDrainWithEvidence(outcome, out)
+    return walletDrainWithEvidence(outcome, out, prepared)
 }
 
 /**
