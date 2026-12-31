@@ -323,6 +323,7 @@ nothing):
 | Form | Later-read reasons | What the effect read shows | Also `EarlierResultAdopted` |
 |---|---|---|---|
 | `IdentityCredits.transferWithWaitResult` | `ProvedByLaterRead` only | | no |
+| `IdentityCredits.transferToDestinationsWithWaitResult` (to Platform addresses) | `ProvedByLaterRead` only | | no |
 | `withdrawWithP2pqkhWithWaitResult` (Platform addresses) | `ProvedByLaterRead` only | | no |
 | `IdentityCredits.withdrawWithWaitResult` | both | the nonce used and the withdrawal document stored | no |
 | `shieldedShieldFromIdentityWithWaitResult` | both | the nonce used and the bundle's nullifiers spent | no |

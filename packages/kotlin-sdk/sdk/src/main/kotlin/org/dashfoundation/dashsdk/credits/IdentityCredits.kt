@@ -866,8 +866,12 @@ class IdentityCredits internal constructor(
     /**
      * [transferToDestinations] with the evidence of its waits beside the sender's new
      * balance: the same call, refusing, failing and succeeding exactly as it does, and
-     * returned to a cancelled caller as it is. Its one step is
-     * [WriteStep.IdentityCreditTransferToAddresses][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditTransferToAddresses].
+     * returned to a cancelled caller as it is. Its one step,
+     * [WriteStep.IdentityCreditTransferToAddresses][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditTransferToAddresses],
+     * holds what the wait established, or, when the wait returned no verified result,
+     * [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+     * a proved block made afterwards holds this call's own transfer, with result code 0. Only such
+     * a block shows a transfer executed, so this write gives no other absent reason.
      * Port of Swift's `ManagedPlatformWallet.transferCreditsToAddressesWithWaitResult(destinations:)`.
      * See [IdentityCredits] for what a returned result and a thrown error mean.
      */

@@ -149,14 +149,16 @@ pending preorder about to expire was deleted first), `dpnsPreorder` and
 position. A Platform address transfer, withdrawal or funding has one step,
 `addressFundsTransfer`, `addressCreditWithdrawal` or
 `addressFundingFromAssetLock`, and a funding submitted again with a ChainLock
-proof holds the wait of that submission. A shielded write has one step too:
-`shield` (to the wallet or to a recipient), `shieldFromIdentity`,
-`shieldedTransfer` (a tip included), `unshield`, `shieldedWithdrawal`,
-`identityCreateFromShieldedPool` or `identityTopUpFromShieldedPool`. Each holds
-what its wait established, except that a shield (`shield` and
-`shieldFromIdentity`) and an identity create from the pool can succeed though
-the wait returned nothing. The step then carries a reason a later read gave
-instead of a wait, as the table below lists for each write.
+proof holds the wait of that submission. A transfer or a withdrawal can succeed
+though the wait returned nothing: its step then carries `.provedByLaterRead`
+instead of a wait. A shielded write has one step too: `shield` (to the wallet
+or to a recipient), `shieldFromIdentity`, `shieldedTransfer` (a tip included),
+`unshield`, `shieldedWithdrawal`, `identityCreateFromShieldedPool` or
+`identityTopUpFromShieldedPool`. Each holds what its wait established, except
+that a shield (`shield` and `shieldFromIdentity`) and an identity create from
+the pool can succeed though the wait returned nothing. The step then carries a
+reason a later read gave instead of a wait. The table below lists the reasons
+for each write.
 
 A token pool write has one step too (`tokenPurchaseFromShieldedPool`,
 `tokenShieldedTransferWithShieldedFee`, `tokenUnshieldWithShieldedFee`,
@@ -237,7 +239,7 @@ those reads showed and not by which write it is:
 
 | Write | Reasons it can carry | What the read shows |
 | --- | --- | --- |
-| Submit of an app transition, identity credit transfer, transfer and withdrawal from Platform addresses (P2PQKH ones included) | `.provedByLaterRead` only | A proved block holds its transition with result code 0; no read of state stands in for it |
+| Submit of an app transition, identity credit transfer (to an identity or to Platform addresses), transfer and withdrawal from Platform addresses (P2PQKH ones included) | `.provedByLaterRead` only | A proved block holds its transition with result code 0; no read of state stands in for it |
 | Identity credit withdrawal | `.provedByLaterRead` or `.effectProvedByLaterRead` | The block, or the nonce it signed used and a withdrawal document with its amount and script stored |
 | Shield from an identity, shield from Platform addresses (P2PQKH ones included), to the wallet or to a recipient | `.provedByLaterRead` or `.effectProvedByLaterRead` | The block, or the nonces it signed used and the nullifiers of its bundle recorded as spent |
 | Registration paid by an asset lock, and its resume | `.provedByLaterRead` or `.effectProvedByLaterRead`; the resume (an invitation taken back through it included) also `.earlierResultAdopted`, where an earlier attempt registered the identity and this call sent nothing, and the fresh registration never does | The block, or an identity at the lock's id that holds a key this call signed |
