@@ -134,6 +134,7 @@ impl IdentityWallet {
                 match self
                     .check_a_resumed_registration(
                         &out_point,
+                        origin,
                         identity_index,
                         keys,
                         key_seed,
@@ -168,6 +169,9 @@ impl IdentityWallet {
                     network_version,
                     user_fee_increase,
                 )?;
+                self.refuse_slot_of_a_sent_registration(identity_index, None)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 // Last of the checks: a host warns its user about this refusal, so the payment
                 // has to be one that can go through.
                 admission =
@@ -227,11 +231,12 @@ impl IdentityWallet {
         }))
     }
 
-    /// The checks a registration resumed from the tracked lock at `out_point` passes before the
-    /// lock is relayed or anything is signed.
+    /// The checks a registration resumed from the tracked lock at `out_point`, which was made for
+    /// `origin`, passes before the lock is relayed or anything is signed.
     async fn check_a_resumed_registration(
         &self,
         out_point: &OutPoint,
+        origin: IdentityCreateOrigin,
         identity_index: u32,
         keys: &BTreeMap<KeyID, IdentityPublicKey>,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
@@ -283,8 +288,16 @@ impl IdentityWallet {
             )?;
         }
         // Last of the checks, so that a refused resume leaves the lock for any slot.
-        self.take_slot_for_lock(out_point, identity_index, &seed)
-            .await?;
+        match origin {
+            IdentityCreateOrigin::Registration => {
+                self.take_slot_for_lock(out_point, identity_index, &seed)
+                    .await?;
+            }
+            IdentityCreateOrigin::InvitationReclaim | IdentityCreateOrigin::InvitationClaim => {
+                self.refuse_slot_of_a_sent_registration(identity_index, Some(out_point))
+                    .await?;
+            }
+        }
         Ok(ResumedLock::Unused { seed_verified })
     }
 

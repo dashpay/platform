@@ -35,7 +35,9 @@ use super::identity_asset_lock::{holds_a_signed_key, signed_keys, signed_keys_un
 use super::*;
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::outbox::kind::{AssetLockIdentityCreate, OperationKind};
-use crate::outbox::record::{IntentKey, OperationState, PAID_FAILURE_CODE_NOT_KNOWN};
+use crate::outbox::record::{
+    IntentKey, OperationState, OperationSummary, PAID_FAILURE_CODE_NOT_KNOWN,
+};
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
 use crate::outbox::Reservation;
 use crate::wallet::asset_lock::fee_increase::unused_fee_increase;
@@ -94,7 +96,10 @@ impl PlatformWallet {
     ///    discovery scan finds it. A registration still open refuses the call
     ///    ([`PlatformWalletError::PendingOperationInProgress`]), and one paid by another lock that
     ///    turns out to have executed refuses it once
-    ///    ([`PlatformWalletError::EarlierOperationExecuted`]).
+    ///    ([`PlatformWalletError::EarlierOperationExecuted`]). An open operation this build cannot
+    ///    read refuses the call too, until the user gives up on it, when it is a registration or
+    ///    its kind is not known: a later build may have recorded a registration this one cannot
+    ///    tell from another operation.
     /// 3. A resumed lock must be one this registration can use. It is refused, with nothing
     ///    relayed or signed, at another slot than the one it was built for
     ///    ([`PlatformWalletError::AssetLockRegistrationSlotMismatch`]). An invitation lock taken
@@ -107,7 +112,9 @@ impl PlatformWallet {
     ///    A read that fails, or that the network does not serve, changes nothing. Last, every key
     ///    must be the one the wallet derives at `identity_index` for its key id and type
     ///    ([`PlatformWalletError::IdentityKeysNotDerivedAtSlot`]), so a resume is refused without
-    ///    `key_seed`.
+    ///    `key_seed`. A new lock, and an invitation taken back, are refused at a slot where a
+    ///    registration sent from another lock may still register
+    ///    ([`PlatformWalletError::InvalidParameter`]): both would register the same keys.
     /// 4. The keys are checked at the protocol version the network proves now and at the SDK's. A
     ///    new lock, and a resumed one that has no proof yet and would be relayed, must hold what
     ///    registering these keys is estimated to take
@@ -313,9 +320,8 @@ impl PlatformWallet {
         source: &impl OutcomeSource,
         resumed: Option<OutPoint>,
     ) -> WalletResult<Option<RegisteredAtSlot>> {
-        let intent = identity_create_intent_key();
         let Some(out_point) = resumed else {
-            self.settle_earlier_operations_from(source, Some(&intent), &[])
+            self.settle_other_registrations(source, &[])
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
             return Ok(None);
@@ -337,12 +343,8 @@ impl PlatformWallet {
                     .await
                     .map(Some);
             }
-            self.settle_earlier_operations_from(
-                source,
-                Some(&intent),
-                &[Gate::AssetLockOutPoint(out_point)],
-            )
-            .await?;
+            self.settle_other_registrations(source, &[Gate::AssetLockOutPoint(out_point)])
+                .await?;
             Ok(None)
         }
         .await;
@@ -351,6 +353,39 @@ impl PlatformWallet {
             // The lock was paid for before this call, so while it can be resumed it is named.
             Err(error) => Err(self.asset_locks().resume_error(error, &out_point).await),
         }
+    }
+
+    /// Settle every open registration of this wallet and every open operation that holds one of
+    /// `gates` ([`Self::settle_earlier_operations_from`]), and refuse the call while one stays
+    /// open, before anything is built or paid for it.
+    ///
+    /// One this build cannot read is not among those that can be settled, and still holds the
+    /// wallet's one place for a registration. The store does not tell the intent it holds, so one
+    /// of an unknown kind is taken for a registration.
+    async fn settle_other_registrations(
+        &self,
+        source: &impl OutcomeSource,
+        gates: &[Gate],
+    ) -> WalletResult<()> {
+        let is_unreadable_registration = |operation: &OperationSummary| {
+            operation.open
+                && !operation.readable
+                && operation
+                    .kind
+                    .as_ref()
+                    .is_none_or(|kind| kind.asset_lock_identity_create().is_some())
+        };
+        let recorded = self
+            .outbox()
+            .summaries(self.wallet_id())
+            .map_err(store_error)?;
+        if let Some(unreadable) = recorded.into_iter().find(is_unreadable_registration) {
+            return Err(PlatformWalletError::PendingOperationInProgress {
+                operation: unreadable.id.to_string(),
+            });
+        }
+        self.settle_earlier_operations_from(source, Some(&identity_create_intent_key()), gates)
+            .await
     }
 
     /// Sign the registration that the lock of `funded` pays for, send it as a pending operation,
@@ -638,12 +673,19 @@ impl PlatformWallet {
     }
 
     /// Platform's record of the lock at `out_point`, read again after it gave `last`. A read that
-    /// fails takes nothing back of what `last` proved: how far Platform's Core chain is, and which
-    /// registrations the lock was charged for.
+    /// fails, or is answered from an older block, takes nothing back of what `last` proved: how far
+    /// Platform's Core chain is, and which registrations the lock was charged for.
     async fn read_lock_again(&self, out_point: &OutPoint, last: OutpointRead) -> OutpointRead {
-        match self.asset_locks().read_outpoint(out_point).await {
-            proved @ OutpointRead::Proved { .. } => proved,
-            OutpointRead::Failed | OutpointRead::NotServed => last,
+        let proved_at = |read: &OutpointRead| match read {
+            OutpointRead::Proved { height, .. } => Some(*height),
+            OutpointRead::Failed | OutpointRead::NotServed => None,
+        };
+        let read = self.asset_locks().read_outpoint(out_point).await;
+        // A read that proved nothing comes before every height.
+        if proved_at(&read) < proved_at(&last) {
+            last
+        } else {
+            read
         }
     }
 
@@ -672,7 +714,8 @@ impl PlatformWallet {
 
     /// The identity the registration `create`, which executed by `height`, created, and its slot:
     /// as the wallet holds it, or else as `proved`, the wait's own proof, or a read made now shows
-    /// it.
+    /// it. `proved` is returned for one the wallet holds too when its revision is higher: another
+    /// installation of the wallet can have updated the identity since the wallet stored it.
     ///
     /// The wallet may not hold it: its state is not written yet, the slot has another identity, or
     /// the wallet was deleted meanwhile. It exists all the same, so it is returned.
@@ -693,6 +736,7 @@ impl PlatformWallet {
         proved: Option<Identity>,
     ) -> WalletResult<RegisteredAtSlot> {
         let identity_id = create.identity_id();
+        let proved = proved.filter(|identity| identity.id() == identity_id);
         let held = self.core().read_info().await.ok().and_then(|info| {
             let held = info
                 .identity_manager
@@ -703,12 +747,16 @@ impl PlatformWallet {
             })
         });
         if let Some(held) = held {
-            return Ok(held);
+            let newer = proved.filter(|proved| proved.revision() > held.identity.revision());
+            return Ok(RegisteredAtSlot {
+                identity: newer.unwrap_or(held.identity),
+                identity_index: held.identity_index,
+            });
         }
         let signed = signed()?;
         let read = match proved {
-            Some(identity) if identity.id() == identity_id => Ok(identity),
-            Some(_) | None => match self
+            Some(identity) => Ok(identity),
+            None => match self
                 .identity()
                 .registered_identity(&create.out_point, height)
                 .await

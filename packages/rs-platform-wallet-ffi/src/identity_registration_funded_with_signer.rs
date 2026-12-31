@@ -35,12 +35,19 @@
 //!
 //! - `ErrorPendingOperationInProgress` (101): an earlier registration from
 //!   an asset lock was sent and its outcome is not known yet. Nothing was
-//!   signed for this one.
+//!   signed for this one. An open operation this version cannot read, which
+//!   may be such a registration, is answered the same way. That one never
+//!   settles by itself: the user has to give up on it
+//!   (`platform_wallet_manager_abandon_pending_operation`).
 //! - `ErrorEarlierOperationExecuted` (102): an earlier registration, paid
 //!   by another lock, turns out to have executed. Nothing was signed;
 //!   calling again registers this one.
 //! - `ErrorPendingOperationStore` (103): the operation could not be
-//!   recorded, so nothing was sent to Platform.
+//!   recorded, or the earlier ones could not be read, so nothing was sent
+//!   to Platform.
+//! - `ErrorInvalidParameter`: a registration sent from another lock may
+//!   still register at `identity_index`. A slot the wallet provisioned is
+//!   never refused for that.
 //! - `ErrorUnknown` (99), classed as not sent and not retryable, with a
 //!   message that says to check: an earlier registration was closed by this
 //!   call with nothing to show whether it executed. The refusal is made

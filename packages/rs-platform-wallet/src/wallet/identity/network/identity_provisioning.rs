@@ -32,6 +32,7 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use crate::error::PlatformWalletError;
+use crate::outbox::kind::AssetLockIdentityCreate;
 use crate::outbox::record::OperationState;
 use crate::wallet::asset_lock::registration_slot::{
     is_open_registration, refuse_a_used_slot, registration_slot, used_identity_slots,
@@ -378,10 +379,13 @@ impl IdentityWallet {
     /// picks it too. A slot a provisioning holds stays held until it is released, so a stored
     /// identity or a tracked lock that appears between the two steps is at a slot already held.
     pub(crate) async fn reserve_next_identity_slot(&self) -> WalletResult<SlotReservation> {
-        let mut used = self
-            .slots_of_sent_registrations()
+        let mut used: BTreeSet<u32> = self
+            .registrations_that_may_still_land()
             .await
-            .map_err(PlatformWalletError::before_dispatch)?;
+            .map_err(PlatformWalletError::before_dispatch)?
+            .iter()
+            .map(|sent| sent.identity_index)
+            .collect();
         {
             let info = self
                 .core
@@ -394,15 +398,17 @@ impl IdentityWallet {
         self.operations.identity_slots.reserve(&used)
     }
 
-    /// The slots at which a registration this wallet sent may still register an identity: those of
-    /// its open registrations, and of the ones that were closed with no outcome, because the user
-    /// gave up on them, while their lock is not used up.
+    /// The registrations this wallet sent that may still register an identity: its open ones, and
+    /// the ones that were closed with no outcome, because the user gave up on them, while their
+    /// lock is not used up. No other registration may take the slot of one.
     ///
     /// A lock's row does not always give the slot: an invitation taken back registers at a slot
     /// its lock was not made for, and after a restart no hold is left to keep it. Another identity
     /// registered there has the same keys, so Platform would refuse the later of the two and
     /// charge its lock.
-    async fn slots_of_sent_registrations(&self) -> WalletResult<BTreeSet<u32>> {
+    async fn registrations_that_may_still_land(
+        &self,
+    ) -> WalletResult<Vec<AssetLockIdentityCreate>> {
         // Read before the ledger is locked: a store may be the host's.
         let operations = self
             .core
@@ -424,9 +430,34 @@ impl IdentityWallet {
                     }
                     _ => operation.open,
                 };
-                may_still_register.then_some(create.identity_index)
+                may_still_register.then(|| create.clone())
             })
             .collect())
+    }
+
+    /// Refuses `identity_index` for a registration that may go to any slot, when one this wallet
+    /// sent from another lock may still register there
+    /// ([`Self::registrations_that_may_still_land`]). `resumed` is the lock that pays, `None` for a
+    /// new one: what was sent from that lock registers the same identity.
+    ///
+    /// Not for a registration lock: it registers only at its own slot
+    /// ([`Self::take_slot_for_lock`]), so a refusal there would leave it with none.
+    pub(crate) async fn refuse_slot_of_a_sent_registration(
+        &self,
+        identity_index: u32,
+        resumed: Option<&OutPoint>,
+    ) -> WalletResult<()> {
+        let sent = self.registrations_that_may_still_land().await?;
+        let other = sent
+            .iter()
+            .find(|sent| sent.identity_index == identity_index && Some(&sent.out_point) != resumed);
+        other.map_or(Ok(()), |other| {
+            Err(PlatformWalletError::InvalidParameter(format!(
+                "an earlier registration, paid by asset lock {}, may still register at identity \
+                 slot {identity_index}: resume that lock, or use another slot",
+                other.out_point
+            )))
+        })
     }
 
     /// The slot the next provisioning would try first. Holds nothing: it is where a host is offered
@@ -481,9 +512,10 @@ impl IdentityWallet {
             )));
         };
         let is_free = !self
-            .slots_of_sent_registrations()
+            .registrations_that_may_still_land()
             .await?
-            .contains(&identity_index)
+            .iter()
+            .any(|sent| sent.identity_index == identity_index)
             // Only a read: a failure of it sent nothing.
             && self
                 .slot_is_free_on_platform(seed, identity_index)
@@ -550,7 +582,7 @@ impl IdentityWallet {
     /// - its lock turned out to be used already.
     ///
     /// A registration sent earlier keeps its own slot without a hold
-    /// ([`Self::slots_of_sent_registrations`]).
+    /// ([`Self::registrations_that_may_still_land`]).
     pub(crate) async fn settle_registration_slot(
         &self,
         identity_index: u32,

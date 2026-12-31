@@ -1416,7 +1416,9 @@ pub enum PlatformWalletError {
     /// request is the same operation or spends from a resource the earlier one holds (a Platform
     /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
     /// looked for the earlier operation's outcome, and sent its bytes again if it may still
-    /// execute, before refusing: the request goes through once the earlier one has settled.
+    /// execute, before refusing: the request goes through once the earlier one has settled. One
+    /// this build cannot read never settles, and the request goes through once the user gives up
+    /// on it.
     #[error(
         "an earlier operation ({operation}) is still in progress and its outcome is not known \
          yet; nothing was sent for this request. Try again once it has settled"

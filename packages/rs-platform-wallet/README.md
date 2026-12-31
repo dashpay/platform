@@ -40,7 +40,8 @@ The contracts are on the types they bind. These rules span more than one type:
   that slot ends it only when it left nothing there, and a host that registers
   nothing calls `release_provisioned_identity_slot`, so the next provisioning
   takes the slot again. A host that registers at a slot it chose itself gets
-  no hold.
+  no hold, and is refused at one where a registration sent from another asset
+  lock may still register.
 - **One call finds a wallet's post-quantum addresses.** `P2pqkh` addresses
   derive from the seed alone, which the wallet does not keep, so a balance pass
   can mark one used and cannot derive the ones past it. When a wallet is
