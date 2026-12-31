@@ -37,6 +37,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 
 const PROFILE_DOCUMENT_TYPE: &str = "profile";
@@ -275,10 +276,8 @@ impl Sdk {
             profile_document(id, owner_id, properties, None),
             entropy,
         );
-        let state_transition = builder
-            .sign(self, signing_key, signer, self.version())
-            .await?;
-        self.put_profile_write(state_transition).await
+        self.sign_and_put_profile(|| builder.sign(self, signing_key, signer, self.version()))
+            .await
     }
 
     /// Update the existing profile document of `owner_id`: read it, overlay the
@@ -365,10 +364,24 @@ impl Sdk {
             PROFILE_DOCUMENT_TYPE.to_string(),
             replacement_document(&existing, fields, dashpay_contract, self.version())?,
         );
-        let state_transition = builder
-            .sign(self, signing_key, signer, self.version())
-            .await?;
-        self.put_profile_write(state_transition).await
+        self.sign_and_put_profile(|| builder.sign(self, signing_key, signer, self.version()))
+            .await
+    }
+
+    /// Sign a profile write with `sign` and put it ([`Self::put_profile_write`]).
+    async fn sign_and_put_profile<Signing>(
+        &self,
+        sign: impl Fn() -> Signing,
+    ) -> Result<TypedWaitResult<Document>, Error>
+    where
+        Signing: Future<Output = Result<StateTransition, Error>>,
+    {
+        self.sign_and_send(None, sign, |state_transition: StateTransition| async move {
+            let waited = self.put_profile_write(&state_transition).await;
+            (state_transition, waited)
+        })
+        .await
+        .map(|(_, waited)| waited)
     }
 
     /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with
@@ -377,10 +390,10 @@ impl Sdk {
     /// proof must show that this write executed.
     async fn put_profile_write(
         &self,
-        state_transition: StateTransition,
+        state_transition: &StateTransition,
     ) -> Result<TypedWaitResult<Document>, Error> {
         let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, self, None).await?;
+            TransitionSubmission::submit(state_transition, self, None).await?;
         broadcast?;
         submission
             .wait_for_document_with_wait_result(

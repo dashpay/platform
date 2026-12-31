@@ -1,5 +1,4 @@
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
@@ -12,7 +11,6 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -65,20 +63,19 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_transfer_state_transition(
-            self,
-            recipient_id,
-            sdk,
-            document_type,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-        transition.broadcast(sdk, settings).await?;
-
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_transfer_state_transition(
+                self,
+                recipient_id,
+                sdk,
+                document_type.clone(),
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn transfer_document_to_identity_and_wait_for_response(
@@ -139,32 +136,19 @@ impl<S: Signer<IdentityPublicKey>> TransferDocumentWithWaitResult<S> for Documen
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Document>, Error> {
-        let state_transition = prepare_transfer_state_transition(
-            self,
-            recipient_id,
-            sdk,
-            document_type,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_transfer_state_transition(
+                self,
+                recipient_id,
                 sdk,
+                document_type.clone(),
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
                 settings,
-                broadcast,
-                submission.wait_for_document_with_wait_result(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
             )
-            .await
+        })
+        .await
     }
 }
 

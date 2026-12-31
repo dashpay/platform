@@ -45,6 +45,7 @@ use dpp::identity::identity_nonce::{
     MergeIdentityNonceResult,
 };
 use dpp::prelude::IdentityNonce;
+use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::{
@@ -655,6 +656,86 @@ async fn read_anchor_deadline<R: PoolReads + ?Sized>(
 /// network's own merge rule decides, with the stored value the nonce validator reads. A nonce
 /// that was never stored has taken nothing, and one too far in the future may still become
 /// usable.
+/// The one identity nonce a transition takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SignedNonce {
+    pub identity_id: Identifier,
+    /// The contract, when the nonce is the identity's on that contract.
+    pub contract_id: Option<Identifier>,
+    pub nonce: IdentityNonce,
+    /// Whether a batch takes it, whose rule for a used nonce depends on the protocol version.
+    in_batch: bool,
+}
+
+impl SignedNonce {
+    /// The nonce `transition` was signed with, when it takes exactly one and that is an
+    /// identity's. For a masternode vote it is the voter identity's, as the SDK signs it.
+    pub(super) fn of(transition: &StateTransition) -> Option<Self> {
+        if let StateTransition::MasternodeVote(vote) = transition {
+            return Some(Self {
+                identity_id: vote.voter_identity_id(),
+                contract_id: None,
+                nonce: vote.nonce(),
+                in_batch: false,
+            });
+        }
+        let Ok(TransitionInputs::Nonces(nonces)) = TransitionInputs::of(transition) else {
+            return None;
+        };
+        let (identity_id, contract_id, nonce) = match *nonces.as_slice() {
+            [NonceInput::Identity { identity_id, nonce }] => (identity_id, None, nonce),
+            [NonceInput::IdentityContract {
+                identity_id,
+                contract_id,
+                nonce,
+            }] => (identity_id, Some(contract_id), nonce),
+            _ => return None,
+        };
+        Some(Self {
+            identity_id,
+            contract_id,
+            nonce,
+            in_batch: matches!(transition, StateTransition::Batch(_)),
+        })
+    }
+
+    /// Whether `error` refuses this very nonce because it was used already, or is too old ever
+    /// to be ([`says_nonce_taken`]).
+    pub(super) fn is_refused_as_taken(&self, error: &ConsensusError) -> bool {
+        says_nonce_taken(error)
+            && matches!(
+                error,
+                ConsensusError::StateError(StateError::InvalidIdentityNonceError(refused))
+                    if *refused.identity_id() == self.identity_id
+                        && *refused.setting_identity_contract_nonce() == self.nonce
+            )
+    }
+
+    /// Whether a proved read shows the nonce taken, so that no transition holding it can
+    /// execute after it.
+    pub(super) async fn is_proved_taken(&self, sdk: &Sdk) -> Result<bool, Error> {
+        if !sdk.prove() {
+            return Err(Error::Config(
+                "a proved nonce needs an SDK that verifies proofs".to_string(),
+            ));
+        }
+        let (identity_id, nonce) = (self.identity_id, self.nonce);
+        let input = match self.contract_id {
+            None => NonceInput::Identity { identity_id, nonce },
+            Some(contract_id) => NonceInput::IdentityContract {
+                identity_id,
+                contract_id,
+                nonce,
+            },
+        };
+        let reads = sdk.read_nonces(&[input], self.in_batch).await?;
+        Ok(matches!(
+            reads.verdict,
+            InputsVerdict::ConsumedUnattributed { .. }
+        ))
+    }
+}
+
 fn identity_nonce_taken(
     stored: Option<IdentityNonce>,
     nonce: IdentityNonce,
@@ -689,7 +770,13 @@ pub(crate) fn batch_nonce_taken(
 }
 
 fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
-    errors.iter().any(|error| match error {
+    errors.iter().any(says_nonce_taken)
+}
+
+/// Whether `error` says that a nonce was used already, or is too old ever to be: no later
+/// block accepts it. One too far ahead may still be accepted.
+fn says_nonce_taken(error: &ConsensusError) -> bool {
+    match error {
         ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
             error.error(),
             MergeIdentityNonceResult::NonceAlreadyPresentAtTip
@@ -697,7 +784,7 @@ fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
                 | MergeIdentityNonceResult::NonceTooFarInPast
         ),
         _ => false,
-    })
+    }
 }
 
 #[cfg(test)]

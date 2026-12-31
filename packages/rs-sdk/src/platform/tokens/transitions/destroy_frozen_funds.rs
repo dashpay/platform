@@ -4,13 +4,15 @@
 //! removing them from circulation entirely.
 
 use crate::platform::tokens::builders::destroy::TokenDestroyFrozenFundsTransitionBuilder;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 
 /// Result types returned from destroying frozen funds operations.
 ///
@@ -74,14 +76,15 @@ impl Sdk {
 
         let put_settings = destroy_frozen_funds_transition_builder.settings;
 
-        let state_transition = destroy_frozen_funds_transition_builder
-            .sign(self, signing_key, signer, platform_version)
-            .await?;
-
-        state_transition
-            .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(
-                self,
+        self
+            .sign_and_wait::<StateTransitionProofResult, _, _>(
+                StateTransitionProofGuarantee::ExecutionProved,
                 put_settings,
+                || {
+                    destroy_frozen_funds_transition_builder
+                    .clone()
+                    .sign(self, signing_key, signer, platform_version)
+                },
             )
             .await?
             .try_map(|proof_result| match proof_result {

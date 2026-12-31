@@ -51,7 +51,9 @@ use dpp::platform_value::Identifier;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::{
@@ -62,7 +64,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::platform::transition::batch::VerifiedTransactionReceipt;
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::contract_user_moderation::{
     ensure_provider_resolves_contract, signing_key_for_moderation,
 };
@@ -629,8 +631,8 @@ impl ClaimContractFeesWithWaitResult for Identity {
 
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let signer = &signer;
-        let state_transition = sdk
-            .sign_with_identity_contract_nonce(
+        let sign = || {
+            sdk.sign_with_identity_contract_nonce(
                 self.id(),
                 contract_id,
                 settings,
@@ -652,11 +654,13 @@ impl ClaimContractFeesWithWaitResult for Identity {
                     Ok(state_transition)
                 },
             )
-            .await?;
+        };
 
-        let waited = state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<ContractFeeClaimResult>(
-                sdk, settings,
+        let waited = sdk
+            .sign_and_wait::<ContractFeeClaimResult, _, _>(
+                StateTransitionProofGuarantee::AffectedState,
+                settings,
+                sign,
             )
             .await?;
         Ok(with_wait_evidence(waited))

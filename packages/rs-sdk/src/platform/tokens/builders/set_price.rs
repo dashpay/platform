@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A builder to configure and broadcast token change direct purchase price transitions
+#[derive(Clone)]
 pub struct TokenChangeDirectPurchasePriceTransitionBuilder {
     pub data_contract: Arc<DataContract>,
     pub token_position: TokenContractPosition,

@@ -4001,7 +4001,7 @@ mod nonce_give_back_tests {
     /// * `sdk.rs`, twice: the public `Sdk::get_identity_nonce` and
     ///   `Sdk::get_identity_contract_nonce`, for callers outside the SDK's builders, which the
     ///   window recovery covers.
-    /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
+    /// * `platform/transition/vote.rs`, once: masternode votes, kept on their own path, which
     ///   refreshes the nonce when a send fails.
     ///
     /// A builder added later that reads the cache directly fails this test: route it through
@@ -4016,7 +4016,10 @@ mod nonce_give_back_tests {
                 let path = entry.expect("a directory entry").path();
                 if path.is_dir() {
                     rust_files(&path, files);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if path.extension().is_some_and(|extension| extension == "rs")
+                    // A module of tests alone.
+                    && path.file_name().is_some_and(|name| name != "tests.rs")
+                {
                     files.push(path);
                 }
             }
@@ -4061,7 +4064,7 @@ mod nonce_give_back_tests {
         assert_eq!(
             readers,
             BTreeMap::from([
-                ("platform/transition/vote.rs".to_string(), 2),
+                ("platform/transition/vote.rs".to_string(), 1),
                 ("sdk.rs".to_string(), 2),
             ])
         );

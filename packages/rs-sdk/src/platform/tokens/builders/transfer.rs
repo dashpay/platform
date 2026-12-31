@@ -16,6 +16,7 @@ use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// A builder to configure and broadcast token transfer transitions
+#[derive(Clone)]
 pub struct TokenTransferTransitionBuilder {
     pub data_contract: Arc<DataContract>,
     pub token_position: TokenContractPosition,

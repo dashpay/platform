@@ -879,27 +879,25 @@ impl Sdk {
                 ))
             })?;
 
-        let SignedContactRequest {
-            state_transition,
-            recipient_id,
-            account_reference,
-        } = self
-            .sign_prepared_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
+        let request = self
+            .build_contact_request_write(prepared, input, ecdh_provider, get_extended_public_key)
             .await?;
 
-        // Submit the document to the platform, and wait for the proof of the
-        // same signed transition.
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, self, None).await?;
-        let waited = wait_after_broadcast(
-            broadcast,
-            submission.wait_for_document_with_wait_result(
-                self,
+        let (_, waited) = self
+            .sign_and_send(
                 None,
-                StateTransitionProofGuarantee::ExecutionProved,
-            ),
-        )
-        .await?;
+                || request.sign(self),
+                |state_transition: StateTransition| async move {
+                    let waited = self.put_contact_request(&state_transition).await;
+                    (state_transition, waited)
+                },
+            )
+            .await?;
+        let ContactRequestWrite {
+            recipient_id,
+            account_reference,
+            ..
+        } = request;
 
         // Return the result with recipient ID and account reference we saved earlier
         Ok(waited.map(|platform_document| SendContactRequestResult {
@@ -907,6 +905,25 @@ impl Sdk {
             recipient_id,
             account_reference,
         }))
+    }
+
+    /// Submit a signed contact request to the platform, and wait for the proof of the same
+    /// signed transition.
+    async fn put_contact_request(
+        &self,
+        state_transition: &StateTransition,
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        let (submission, broadcast) =
+            TransitionSubmission::submit(state_transition, self, None).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_wait_result(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            ),
+        )
+        .await
     }
 
     /// Sign a contact request without broadcasting it: what
@@ -969,6 +986,33 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
+        let request = self
+            .build_contact_request_write(prepared, input, ecdh_provider, get_extended_public_key)
+            .await?;
+        Ok(SignedContactRequest {
+            state_transition: request.sign(self).await?,
+            recipient_id: request.recipient_id,
+            account_reference: request.account_reference,
+        })
+    }
+
+    /// Build the document of a contact request, encrypted for its recipient, with what signs
+    /// its create.
+    async fn build_contact_request_write<S: Signer<IdentityPublicKey>, F, Fut, G, Gut, H, Hut>(
+        &self,
+        prepared: PreparedContactRequest,
+        input: SendContactRequestInput<S>,
+        ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
+        get_extended_public_key: H,
+    ) -> Result<ContactRequestWrite<S>, Error>
+    where
+        F: FnOnce(&IdentityPublicKey, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<SecretKey, Error>>,
+        G: FnOnce(&PublicKey) -> Gut,
+        Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
+        H: FnOnce(u32) -> Hut,
+        Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
+    {
         // Save values we need before moving contact_request
         let recipient_id = input.contact_request.recipient.id();
         let account_reference = input.contact_request.account_reference;
@@ -1011,23 +1055,43 @@ impl Sdk {
             editor_id: None,
         });
 
-        let state_transition = prepare_document_state_transition(
-            &document,
-            self,
-            prepared.contact_request_document_type,
-            Some(entropy.0),
-            input.identity_public_key,
-            None, // token payment info
-            &input.signer,
-            None, // settings
-        )
-        .await?;
-
-        Ok(SignedContactRequest {
-            state_transition,
+        Ok(ContactRequestWrite {
+            document,
+            document_type: prepared.contact_request_document_type,
+            entropy: entropy.0,
+            identity_public_key: input.identity_public_key,
+            signer: input.signer,
             recipient_id,
             account_reference,
         })
+    }
+}
+
+/// A contact request ready to be signed: signing it again gives the same document on another
+/// nonce.
+struct ContactRequestWrite<S> {
+    document: Document,
+    document_type: DocumentType,
+    entropy: [u8; 32],
+    identity_public_key: IdentityPublicKey,
+    signer: S,
+    recipient_id: Identifier,
+    account_reference: u32,
+}
+
+impl<S: Signer<IdentityPublicKey>> ContactRequestWrite<S> {
+    async fn sign(&self, sdk: &Sdk) -> Result<StateTransition, Error> {
+        prepare_document_state_transition(
+            &self.document,
+            sdk,
+            self.document_type.clone(),
+            Some(self.entropy),
+            self.identity_public_key.clone(),
+            None, // token payment info
+            &self.signer,
+            None, // settings
+        )
+        .await
     }
 }
 

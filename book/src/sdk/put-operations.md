@@ -91,6 +91,21 @@ The SDK's nonce management is sophisticated:
 - A filter mask (`IDENTITY_NONCE_VALUE_FILTER`) is applied to keep the nonce in
   the valid range.
 
+A remembered nonce goes stale when another client writes for the same identity.
+Platform then refuses the next write on arrival, with nothing applied or charged.
+Writes that build, sign and send in one call go through `Sdk::sign_and_send`,
+which signs such a write again with a new nonce and sends it once more. It does so
+only when all of this holds:
+
+- every node that was sent the transition refused it, for a nonce used already;
+- the nonce came from the cache and went to no other transition;
+- a proof shows the nonce used, and the node asked does not know the refused bytes;
+- the document it changes, if any, is still at the revision the write was built on,
+  as Platform charges for refusing a write made from an older one.
+
+In every other case, and for a transition the caller signed, the refusal is
+returned as it is.
+
 ### Step 2: Build the Transition
 
 The SDK decides whether to create a new document or replace an existing one based
@@ -480,7 +495,9 @@ impl Waitable for Identity {
 Errors during put operations fall into several categories:
 
 - **Nonce errors**: The cached nonce was stale. The SDK refreshes nonces on broadcast
-  failure: `sdk.refresh_identity_nonce(&owner_id).await`
+  failure: `sdk.refresh_identity_nonce(&owner_id).await`. A write that signs and sends
+  in one call is then signed and sent once more when that is safe (see
+  [Step 1](#step-1-get-the-nonce)), so the error that remains is one to handle
 - **Broadcast errors**: The network rejected the transition. Returned as
   `StateTransitionBroadcastError`.
 - **Proof errors**: The proof verification failed. Returned as `DriveProofError` with

@@ -84,6 +84,12 @@ pub(crate) struct NonceCacheEntry {
     /// when the cache last handed out a usable nonce, which a release must not
     /// undo.
     pub(crate) releasable: u64,
+    /// Every nonce handed out above this one came from memory and was handed out for the
+    /// first time ([`NonceCache::is_from_memory`]). At or below it are the nonces Platform's
+    /// was read for, one that was asked back, and those a full window that started again may
+    /// hand out a second time. After a read that handed out none it is one above what was
+    /// read: a transition signed before a restart may hold that next nonce.
+    pub(crate) from_memory_above: IdentityNonce,
 }
 
 /// One nonce the cache handed out for one transition, which a builder that
@@ -462,13 +468,14 @@ impl NonceCache {
             }
             return Ok(AskedBack::NotHandedOut { stored });
         };
+        let current_nonce = cached
+            .map_or(platform_nonce, |entry| entry.current_nonce)
+            .max(platform_nonce)
+            .max(nonce);
         entries.put(
             identity_id,
             NonceCacheEntry {
-                current_nonce: cached
-                    .map_or(platform_nonce, |entry| entry.current_nonce)
-                    .max(platform_nonce)
-                    .max(nonce),
+                current_nonce,
                 last_fetch_timestamp: current_time_s,
                 // Not below the one seen before: the response does not lag.
                 last_fetched_platform_nonce: platform_nonce,
@@ -477,6 +484,9 @@ impl NonceCache {
                 // This reconciliation ends what earlier reservations may give
                 // back.
                 releasable: 0,
+                from_memory_above: cached
+                    .map_or(0, |entry| entry.from_memory_above)
+                    .max(current_nonce),
             },
         );
         tracing::debug!(identity_id = %identity_id, nonce, "nonce cache: handed out a nonce that was asked back");
@@ -542,8 +552,18 @@ impl NonceCache {
         // nothing of the identity. It is the same hand-out, so the nonce does
         // not go to a second transition as one asked back.
         if let (nonce, Some(reservation)) = &handed_out {
-            if let Some(waiting @ None) = self.asked_back().get_mut(&(identity_id, *nonce)) {
-                *waiting = Some((Instant::now(), reservation.id));
+            let was_asked_back = match self.asked_back().get_mut(&(identity_id, *nonce)) {
+                Some(waiting @ None) => {
+                    *waiting = Some((Instant::now(), reservation.id));
+                    true
+                }
+                _ => false,
+            };
+            // Its holder relies on at most one of the two executing.
+            if was_asked_back {
+                if let Some(entry) = self.identity_nonces.lock().await.peek_mut(&identity_id) {
+                    entry.from_memory_above = entry.from_memory_above.max(*nonce);
+                }
             }
         }
         Ok(handed_out)
@@ -696,6 +716,45 @@ impl NonceCache {
         }
     }
 
+    /// Whether the cache handed out `nonce`, an identity nonce of `identity_id` or, with a
+    /// `contract_id`, its nonce on that contract, from memory and for the first time.
+    ///
+    /// Only then does another client explain a refusal of it as already used: the cache
+    /// counted on from a nonce it remembered, and gave this one to no other single transition. `false` for a nonce Platform's was read for, for one that was asked back,
+    /// whose holder relies on the refusal ("Nonces asked back" on [`NonceCache`]), and for one
+    /// a full window that started again may have handed out twice ("Accepted window" there). A
+    /// batch that may still execute keeps its nonces, so none of them is handed out here. One a
+    /// settled batch used can be: the refusal is then explained by that batch, whose outcome is
+    /// known, and says as little about this transition as another client's would.
+    /// Also `false` when the cache no longer knows: the entry was evicted, or Platform's nonce
+    /// was read for a later one since.
+    pub(crate) async fn is_from_memory(
+        &self,
+        identity_id: Identifier,
+        contract_id: Option<Identifier>,
+        nonce: IdentityNonce,
+    ) -> bool {
+        let entry = match contract_id {
+            None if self.asked_back().contains_key(&(identity_id, nonce)) => return false,
+            None => self
+                .identity_nonces
+                .lock()
+                .await
+                .peek(&identity_id)
+                .copied(),
+            Some(contract_id) => self
+                .contract_nonces
+                .lock()
+                .await
+                .peek(&IdentityContractPair {
+                    identity_id,
+                    contract_id,
+                })
+                .copied(),
+        };
+        entry.is_some_and(|entry| nonce > entry.from_memory_above && nonce <= entry.current_nonce)
+    }
+
     /// Give back `reservation`, a nonce the cache handed out for `key` whose
     /// transition was never sent, when it is still the newest the cache
     /// handed out for `key`: the cache's nonce steps back by one, so the next
@@ -809,12 +868,14 @@ impl NonceCache {
             let mut cache_guard = cache.lock().await;
 
             if let Some(entry) = cache_guard.get_mut(&key) {
-                let stale_by_time = entry.last_fetch_timestamp
-                    < current_time_s.saturating_sub(
-                        settings
-                            .identity_nonce_stale_time_s
-                            .unwrap_or(default_stale_time_s),
-                    );
+                // An entry marked stale is, whatever the settings say.
+                let stale_by_time = entry.last_fetch_timestamp == STALE_TIMESTAMP
+                    || entry.last_fetch_timestamp
+                        < current_time_s.saturating_sub(
+                            settings
+                                .identity_nonce_stale_time_s
+                                .unwrap_or(default_stale_time_s),
+                        );
                 // Platform would refuse the next nonce: ask whether it caught up.
                 let drifted = entry.current_nonce
                     >= highest_accepted_nonce(entry.last_fetched_platform_nonce);
@@ -868,6 +929,11 @@ impl NonceCache {
         let current_time_s = get_current_time_seconds()?;
         let mut cache_guard = cache.lock().await;
 
+        // What the entry says of nonces handed out before, which a window that starts again
+        // may hand out a second time.
+        let mut from_memory_above = cache_guard
+            .peek(&key)
+            .map_or(0, |entry| entry.from_memory_above);
         let (base_nonce, effective_platform_nonce, last_reservation) = match cache_guard.peek(&key)
         {
             Some(entry) if entry.current_nonce > platform_nonce => {
@@ -892,6 +958,7 @@ impl NonceCache {
                     last_reservation.is_none_or(|at| at.elapsed() >= RESERVATION_SETTLE_TIME);
                 let base_nonce = if window_full && settled {
                     tracing::debug!(key = ?key, "nonce cache: reusing nonces platform has not seen");
+                    from_memory_above = from_memory_above.max(entry.current_nonce);
                     confirmed_nonce
                 } else {
                     tracing::trace!(key = ?key, "nonce cache: preserved higher cached nonce over platform");
@@ -936,6 +1003,8 @@ impl NonceCache {
                 // This reconciliation ends what earlier reservations may give
                 // back.
                 releasable: reservation.map_or(0, |reservation| reservation.id),
+                // Platform's nonce was read for this one, or for the one after it.
+                from_memory_above: from_memory_above.max(insert_nonce + u64::from(!bump_first)),
             },
         );
         drop(held);
@@ -1023,6 +1092,7 @@ mod nonce_cache_tests {
                 // Settled unless a test says otherwise.
                 last_reservation: None,
                 releasable: 0,
+                from_memory_above: last_platform_nonce,
             },
         );
         Mutex::new(map)
@@ -2381,5 +2451,134 @@ mod nonce_cache_tests {
 
         assert!(!NonceCache::release(&cache, 1u32, past_the_window).await);
         assert_eq!(reserve(&cache, platform + 1).await.nonce, full + 2);
+    }
+
+    async fn is_from_memory(sdk: &crate::Sdk, identity_id: Identifier, nonce: u64) -> bool {
+        sdk.nonce_cache
+            .is_from_memory(identity_id, None, nonce)
+            .await
+    }
+
+    /// Only a nonce the cache counted on to is one no other transition of this SDK took: not
+    /// the one Platform's was read for, and none it did not hand out.
+    #[tokio::test]
+    async fn should_know_the_nonces_it_handed_out_from_memory() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        assert!(!is_from_memory(&sdk, identity_id, 5).await, "never read");
+        for nonce in 5..=7 {
+            assert_eq!(next_identity_nonce(&sdk, identity_id).await, nonce);
+        }
+        for (nonce, expected) in [(4, false), (5, false), (6, true), (7, true), (8, false)] {
+            assert_eq!(
+                is_from_memory(&sdk, identity_id, nonce).await,
+                expected,
+                "{nonce}"
+            );
+        }
+        assert!(!is_from_memory(&sdk, Identifier::from([8; 32]), 6).await);
+
+        // Read again for the next one, and counted on from there.
+        store_identity_nonce(&mut sdk, identity_id, 9).await;
+        sdk.refresh_identity_nonce(&identity_id).await;
+        assert!(
+            is_from_memory(&sdk, identity_id, 7).await,
+            "a refusal marks the entry stale and forgets nothing"
+        );
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 10);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        for (nonce, expected) in [(7, false), (10, false), (11, true)] {
+            assert_eq!(
+                is_from_memory(&sdk, identity_id, nonce).await,
+                expected,
+                "{nonce}"
+            );
+        }
+    }
+
+    /// A read without a bump hands out nothing, so the nonce after it may be one a transition
+    /// signed before a restart holds.
+    #[tokio::test]
+    async fn should_not_call_the_nonce_after_a_plain_read_one_from_memory() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        sdk.get_identity_nonce(identity_id, false, None)
+            .await
+            .unwrap();
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+        assert!(!is_from_memory(&sdk, identity_id, 5).await);
+        assert!(is_from_memory(&sdk, identity_id, 6).await);
+    }
+
+    /// The holder of a nonce asked back relies on at most one of two transitions executing, so
+    /// the refusal of the other must stand.
+    #[tokio::test]
+    async fn should_not_call_a_nonce_asked_back_one_from_memory() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+        assert!(is_from_memory(&sdk, identity_id, 6).await);
+
+        sdk.reuse_identity_nonce(identity_id, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        assert!(!is_from_memory(&sdk, identity_id, 1).await);
+        // Asked back after it was handed out from memory.
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 7);
+        assert!(is_from_memory(&sdk, identity_id, 7).await);
+        sdk.reuse_identity_nonce(identity_id, 7);
+        assert!(!is_from_memory(&sdk, identity_id, 7).await);
+    }
+
+    /// A full window that starts again hands out numbers it handed out before: until it is
+    /// past them, an earlier transition of this SDK may be what used one.
+    #[tokio::test]
+    async fn should_not_call_a_nonce_handed_out_twice_one_from_memory() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        let full = highest_accepted_nonce(4);
+        for nonce in 5..=full {
+            assert_eq!(next_identity_nonce(&sdk, identity_id).await, nonce);
+        }
+        let_reservations_settle(&sdk.nonce_cache).await;
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+
+        assert!(!is_from_memory(&sdk, identity_id, 6).await);
+    }
+
+    /// A nonce given back unsigned was never sent, so its next holder is the first.
+    #[tokio::test]
+    async fn should_call_a_nonce_given_back_one_from_memory() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        let reservation = sdk
+            .nonce_cache
+            .reserve_identity_nonce(&sdk, identity_id, &PutSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(reservation.nonce, 6);
+        assert!(
+            sdk.nonce_cache
+                .release_identity_nonce(identity_id, reservation)
+                .await
+        );
+        assert!(!is_from_memory(&sdk, identity_id, 6).await);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+        assert!(is_from_memory(&sdk, identity_id, 6).await);
+    }
+
+    /// An entry marked stale is read again even with settings under which none goes stale by
+    /// time: a write signed again after a refusal must not count on from the refused nonce.
+    #[tokio::test]
+    async fn should_read_an_entry_marked_stale_whatever_the_settings() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        store_identity_nonce(&mut sdk, identity_id, 9).await;
+        sdk.refresh_identity_nonce(&identity_id).await;
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, true, Some(never_stale()))
+                .await
+                .unwrap(),
+            10
+        );
     }
 }

@@ -52,9 +52,7 @@
 //! println!("the buyer holds {:?}", state.buyer_holding);
 //! ```
 
-use crate::platform::transition::broadcast::{
-    BroadcastStateTransition, TypedWaitResult, BROADCAST_STATE_TRANSITION_METHOD,
-};
+use crate::platform::transition::broadcast::{TypedWaitResult, BROADCAST_STATE_TRANSITION_METHOD};
 use crate::platform::transition::contract_user_moderation::ensure_provider_resolves_contract;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
@@ -79,9 +77,12 @@ use dpp::state_transition::batch_transition::methods::StateTransitionCreationOpt
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION;
+use std::future::Future;
 
 /// What fee shares need of the network: every node takes a batch carrying a fee share item,
 /// and a contract create or update whose config declares fee shares, from protocol version
@@ -567,9 +568,10 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeShareTransferState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder.sign(self, signing_key, signer).await?;
-        self.fee_share_item_state(&state_transition, settings, fee_share_transfer_state)
-            .await
+        self.fee_share_item_state(settings, fee_share_transfer_state, || {
+            builder.clone().sign(self, signing_key, signer)
+        })
+        .await
     }
 
     /// Offers some of the signer's fee shares of a contract for sale, or withdraws its offer,
@@ -596,9 +598,10 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeShareOfferState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder.sign(self, signing_key, signer).await?;
-        self.fee_share_item_state(&state_transition, settings, fee_share_offer_state)
-            .await
+        self.fee_share_item_state(settings, fee_share_offer_state, || {
+            builder.clone().sign(self, signing_key, signer)
+        })
+        .await
     }
 
     /// Buys fee shares of a contract from another identity's offer, for no more than the
@@ -628,28 +631,33 @@ impl Sdk {
         signer: &S,
     ) -> Result<TypedWaitResult<ContractFeeSharePurchaseState>, Error> {
         let settings = builder.settings();
-        let state_transition = builder.sign(self, signing_key, signer).await?;
-        self.fee_share_item_state(&state_transition, settings, fee_share_purchase_state)
-            .await
+        self.fee_share_item_state(settings, fee_share_purchase_state, || {
+            builder.clone().sign(self, signing_key, signer)
+        })
+        .await
     }
 
-    /// Sends a signed batch of one fee share item and waits for the state it affects. The
+    /// Signs a batch of one fee share item, sends it and waits for the state it affects. The
     /// proof of such a batch shows state alone, so the wait accepts that, and the receipt
     /// beside it says whether the item executed.
-    async fn fee_share_item_state<T>(
+    async fn fee_share_item_state<T, Signing>(
         &self,
-        state_transition: &StateTransition,
         settings: Option<PutSettings>,
         read: fn(StateTransitionProofResult) -> Result<T, Error>,
-    ) -> Result<TypedWaitResult<T>, Error> {
-        state_transition
-            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
-                self, settings,
-            )
-            .await?
-            .try_map(read)
-            // The item was sent: a proof of another kind leaves its result unconfirmed.
-            .map_err(Error::into_unconfirmed)
+        sign: impl Fn() -> Signing,
+    ) -> Result<TypedWaitResult<T>, Error>
+    where
+        Signing: Future<Output = Result<StateTransition, Error>>,
+    {
+        self.sign_and_wait::<StateTransitionProofResult, _, _>(
+            StateTransitionProofGuarantee::AffectedState,
+            settings,
+            sign,
+        )
+        .await?
+        .try_map(read)
+        // The item was sent: a proof of another kind leaves its result unconfirmed.
+        .map_err(Error::into_unconfirmed)
     }
 }
 

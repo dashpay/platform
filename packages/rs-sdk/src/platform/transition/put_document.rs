@@ -1,5 +1,4 @@
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
@@ -24,7 +23,6 @@ use dpp::state_transition::batch_transition::methods::{
     DocumentWriteKind, StateTransitionCreationOptions,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -157,20 +155,20 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_document_state_transition(
-            self,
-            sdk,
-            document_type,
-            document_state_transition_entropy,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-        transition.broadcast(sdk, settings).await?;
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_document_state_transition(
+                self,
+                sdk,
+                document_type.clone(),
+                document_state_transition_entropy,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn put_to_platform_and_wait_for_response(
@@ -278,32 +276,19 @@ impl<S: Signer<IdentityPublicKey>> PutDocumentWithWaitResult<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Document>, Error> {
-        let state_transition = prepare_document_state_transition(
-            self,
-            sdk,
-            document_type,
-            document_state_transition_entropy,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_document_state_transition(
+                self,
                 sdk,
+                document_type.clone(),
+                document_state_transition_entropy,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
                 settings,
-                broadcast,
-                submission.wait_for_document_with_wait_result(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
             )
-            .await
+        })
+        .await
     }
 }
 
