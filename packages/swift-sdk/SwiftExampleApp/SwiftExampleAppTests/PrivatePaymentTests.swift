@@ -150,7 +150,8 @@ final class PrivatePaymentTests: XCTestCase {
     private func openForm() throws -> SendViewModel {
         let recipient = FixedShieldedRecipient(name: "bob", address: try XCTUnwrap(latest()), latest: { try self.latest() })
         let form = SendViewModel(
-            network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers(), recipient: recipient)
+            network: network, walletId: walletId, shieldedTransferHolds: ShieldedTransferHolds(),
+            recipient: recipient)
         form.reconcileSource(available: form.availableSources(SendSourceBalances(
             core: 1, shielded: 1, platformAddresses: 1, largestIdentity: 1)))
         form.amountString = "0.001"
@@ -211,39 +212,31 @@ final class PrivatePaymentTests: XCTestCase {
         XCTAssertEqual(try openForm().recipientAddress, try text(newerAddress), "opened again")
     }
 
-    /// After an uncertain payment the page was left and opened again. The notes are
-    /// spoken for, so there may be no balance left to pay from.
-    func testShouldSayOnAFormOpenedAgainThatAPaymentMayHaveGoneThrough() async throws {
+    /// After an uncertain payment the page was left and opened again. The wallet holds
+    /// itself, and the form shows that. The notes are spoken for, so there may be no
+    /// balance left to pay from.
+    func testShouldSayOnAFormOpenedAgainThatAnEarlierPaymentIsNotSettled() async throws {
         said = .success(address)
-        let transfers = ShieldedTransfers()
-        let record = ShieldedTransferRecord(credits: 1, recipient: "x", address: "x", startedAt: Date())
-        _ = try? await transfers.run(record, from: walletId) {
-            throw PlatformWalletError.shieldedSpendUnconfirmed("x", payment: .maybeSent)
-        }
+        let holds = ShieldedTransferHolds()
+        let unsettled = UnresolvedShieldedTransfer(
+            accountIndex: 0, activityId: Data(repeating: 7, count: 32), recipient: address, amount: 1,
+            fee: nil, startedAtMs: nil, rebroadcasts: 0)
+        await holds.read(walletId) { ShieldedTransferHold(transfers: [unsettled], unreadable: false) }
         let recipient = FixedShieldedRecipient(
             name: "bob", address: try text(address), latest: { try self.latest() })
         let form = SendViewModel(
-            network: network, walletId: walletId, shieldedTransfers: transfers, recipient: recipient)
+            network: network, walletId: walletId, shieldedTransferHolds: holds, recipient: recipient)
         form.amountString = "0.001"
         for sources in [[FundSource.shielded], []] {
             form.reconcileSource(available: sources)
             XCTAssertTrue(form.isShieldedTransferHeld)
+            XCTAssertTrue(form.showsShieldedTransfer)
             XCTAssertFalse(form.canSend)
         }
-        transfers.release(walletId)
+        // A sync settled it, or the user released it
+        await holds.read(walletId) { ShieldedTransferHold(transfers: [], unreadable: false) }
         form.reconcileSource(available: [.shielded])
         XCTAssertTrue(form.canSend)
-    }
-
-    /// By which a form for somebody else says later which payment it holds.
-    func testShouldNameAPaymentByItsAmountAndRecipient() throws {
-        said = .success(address)
-        let amount = formatCreditsAsDash(200_000_000)
-        let toBob = try openForm().recordOfShieldedTransfer(of: 200_000_000, to: "tdash1x")
-        XCTAssertEqual(toBob.title, "\(amount) to bob")
-        XCTAssertTrue(toBob.details.hasSuffix(" Address: tdash1x"), "the history knows no name")
-        let typed = SendViewModel(network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers())
-        XCTAssertEqual(typed.recordOfShieldedTransfer(of: 200_000_000, to: "tdash1x").title, "\(amount) to tdash1x")
     }
 
     /// Spending what arrives costs the contact the same fee. It is a hint: the
@@ -268,7 +261,8 @@ final class PrivatePaymentTests: XCTestCase {
     }
 
     func testShouldAskNoContactForARecipientTheUserTyped() throws {
-        let form = SendViewModel(network: network, walletId: walletId, shieldedTransfers: ShieldedTransfers())
+        let form = SendViewModel(
+            network: network, walletId: walletId, shieldedTransferHolds: ShieldedTransferHolds())
         XCTAssertNil(form.fixedRecipient)
         XCTAssertEqual(form.recipientAddress, "")
         XCTAssertFalse(form.isShieldedTransfer)

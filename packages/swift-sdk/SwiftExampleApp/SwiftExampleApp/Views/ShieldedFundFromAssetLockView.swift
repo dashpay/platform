@@ -61,6 +61,8 @@ struct ShieldedFundFromAssetLockView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
+    /// Followed so that the form shows the wallet's hold as soon as it is read.
+    @ObservedObject private var shieldedTransferHolds = ShieldedTransferHolds.shared
 
     /// Wallet to shield from / to. Drives both the picker scope
     /// (Core BIP44 accounts on this wallet only) and the managed-
@@ -190,6 +192,7 @@ struct ShieldedFundFromAssetLockView: View {
                 } else if resumeFromLock != nil {
                     // Resume is Core-only and never shows the Source
                     // picker — the lock already exists.
+                    shieldedTransferHoldSection
                     walletSection
                     resumeFromAssetLockSection
                     recipientSection
@@ -199,6 +202,7 @@ struct ShieldedFundFromAssetLockView: View {
                 } else {
                     // Fresh build: the user first picks a Source, then
                     // sees the matching funding/amount sections.
+                    shieldedTransferHoldSection
                     walletSection
                     sourcePickerSection
                     switch source {
@@ -245,6 +249,26 @@ struct ShieldedFundFromAssetLockView: View {
             .onAppear(perform: autoSelectDefaults)
             .onChange(of: platformState.currentNetwork, initial: true) { _, network in
                 if !Self.isNewMaxAllowed(on: network) { drainMax = false }
+            }
+            .readsShieldedTransferHold(of: wallet.walletId)
+            // A funding the wallet refused for an unsettled transfer says so
+            // in its failure; the hold it met is read for the form behind it.
+            .onChange(of: activePhase) { _, phase in
+                guard case .failed = phase else { return }
+                Task { await ShieldedTransferHolds.shared.read(wallet.walletId, from: walletManager) }
+            }
+        }
+    }
+
+    /// What holds the wallet's shielded transfers, as the wallet reports it.
+    /// Shielding stays on: the wallet refuses it only when it pays the
+    /// recipient of the unsettled transfer, and says so then.
+    @ViewBuilder
+    private var shieldedTransferHoldSection: some View {
+        if shieldedTransferHolds.hold(of: wallet.walletId).isOn {
+            Section {
+                ShieldedTransferHoldRows(
+                    walletId: wallet.walletId, network: wallet.network ?? platformState.currentNetwork)
             }
         }
     }
