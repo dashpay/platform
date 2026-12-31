@@ -17,6 +17,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.util.PaymentFailure
 import org.junit.Test
 
@@ -92,6 +93,27 @@ class ShieldedFundFromAssetLockCoordinatorTest {
         assertEquals("proof build failed", (phase as Phase.Failed).failure.detail)
         assertEquals(PaymentFailure.Action.Wait, phase.failure.action)
         assertFalse(phase.isActive)
+    }
+
+    /**
+     * The wallet refuses a shield for the recipient of a shielded transfer whose outcome is not
+     * known (code 133), with nothing built or sent. It is not sent, and never "may have gone through".
+     */
+    @Test
+    fun `should report a shield the wallet refused for an unsettled transfer as not sent`() = runTest {
+        val coordinator = coordinator()
+        val controller = coordinator.startFunding(walletA, recipientX, "shield") {
+            throw DashSdkError.fromNative(
+                DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 133, "held", 0, 0, 1, false, null),
+            )
+        }.controller()
+        advanceUntilIdle()
+
+        val failure = (controller.phase.value as Phase.Failed).failure
+        assertEquals("Not sent", failure.title)
+        assertEquals(ShieldedTransferHoldText.POOL_PAYMENT_REFUSED, failure.detail)
+        assertFalse(failure.message.contains("may have gone through"))
+        assertFalse("nothing left the wallet, so the slot is free", failure.holdsSlot)
     }
 
     @Test

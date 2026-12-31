@@ -9915,7 +9915,7 @@
     },
     {
       "id": "shielded.transfer_hold",
-      "title": "The wallet's own hold after a shielded transfer of unknown outcome: its read, the refusal it causes (code 133) and the user's release",
+      "title": "The wallet's own hold after a shielded transfer of unknown outcome: its read, the refusal it causes (code 133), its end by the wallet's proof or the user's release, and what the example apps show of it",
       "area": "recovery",
       "shared_apis": [
         "platform_wallet_manager_shielded_transfer_hold",
@@ -9933,9 +9933,9 @@
         },
         "kotlin": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold bridge the exports through FundingNative, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as DashSdkError.PlatformWallet.ShieldedTransferUnresolved. KotlinExampleApp does not show the wallet's hold yet: it still keeps a record of its own (ShieldedTransferCoordinator with ShieldedTransferStore), which part 3 of https://github.com/dashpay/platform/issues/8115 replaces, mirroring SwiftExampleApp's ShieldedTransferHoldRows and its send.shieldedTransfer.* identifiers as testTags. The wallet refuses a held payment on Android all the same. The restart is tested in Rust only."
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold bridge the FFI through JNI (FfiSmokeTest and ShieldedIdentityFlowsFfiTest bind them), and code 133 maps to DashSdkError.PlatformWallet.ShieldedTransferUnresolved. KotlinExampleApp keeps no record of its own: the Send form, an identity's private balance and the Fund Shielded screen read the wallet's hold on open, on resume, after every shielded sync and after every send, show each open transfer with its amount, recipient and start, keep Send off for another shielded transfer, and release it through the wallet after a warning that says to sync first and that a release cancels nothing; a shield the wallet refused for the held recipient is reported as not sent; Delete Wallet says that the transfer may still go through and that the wallet stays held when added again (TEST_PLAN SH-05, CORE-17, DP-68). A transfer of the running session is held in memory only, so a rotation cannot start a second one. A record that an earlier version of the app left in its preferences holds its wallet until the wallet's own hold was read once, and is then removed (LegacyShieldedTransferHolds, to be removed one release later). Partial because no emulator, network or process-death run is recorded with the wallet's own hold; the host tests start the app again on a stand-in for the wallet, and the record's survival of a restart and of the wallet's removal is covered by the shared Rust tests."
         }
       },
       "verification": [
@@ -10056,6 +10056,53 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedTransferHoldTest.kt",
           "id": "shouldPreserveUnsignedValuesAndTheRecipient",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ShieldedTransferHoldTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "SH-05",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldModelTest.kt",
+          "id": "should be held again after the app was started, as long as the wallet says so",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldModelTest.kt",
+          "id": "should end the hold when a sync settles the transfer, with nothing released",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/shielded/LegacyShieldedTransferHoldsTest.kt",
+          "id": "should remove the record once the wallet's own hold was read, for that wallet only",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/ShieldedTransferHoldTextTest.kt",
+          "id": "should report a payment into the pool that the wallet refused for the hold as not sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ShieldedIdentityFlowsFfiTest.kt",
+          "id": "shouldListNoRecordsAndRefuseAnUnmanagedIdentityWithoutARecord",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]

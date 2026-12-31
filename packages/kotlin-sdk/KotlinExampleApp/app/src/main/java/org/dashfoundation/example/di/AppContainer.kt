@@ -168,15 +168,19 @@ class AppContainer(private val context: Context) {
         )
 
     /**
-     * The shielded transfers of the Send form, and each one that may have been
-     * sent until the user releases it, held past the form that started them and
-     * past the app's process.
+     * The shielded transfer a form started, held in memory past that form.
+     * What holds a wallet after one that may have been sent is the wallet's
+     * own (`PlatformWalletManager.shieldedTransferHold`), not kept here.
      */
     val shieldedTransferCoordinator =
-        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(
-            applicationScope,
-            org.dashfoundation.example.services.shielded.ShieldedTransferStore(dataStore),
-        )
+        org.dashfoundation.example.services.shielded.ShieldedTransferCoordinator(applicationScope)
+
+    /**
+     * MIGRATION, to be removed one release later: the records by which
+     * earlier versions of the app held a wallet after a shielded transfer.
+     */
+    val legacyShieldedTransferHolds =
+        org.dashfoundation.example.services.shielded.LegacyShieldedTransferHolds(applicationScope, dataStore)
 
     /**
      * The contact requests being sent, replies and rotations included. Some are

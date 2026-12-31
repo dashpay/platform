@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryStatus
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
@@ -86,6 +87,8 @@ internal object IdentityShieldMessages {
      */
     fun refusal(error: Throwable): String? = when (error) {
         is DashSdkError.PlatformWallet.ShieldedIdentityDebitPending -> DEBIT_PENDING
+        // The wallet's hold after a shielded transfer of unknown outcome to this recipient.
+        is DashSdkError.PlatformWallet.ShieldedTransferUnresolved -> ShieldedTransferHoldText.POOL_PAYMENT_REFUSED
         is DashSdkError.PlatformWallet.InsufficientIdentityCredits ->
             "The identity's balance on Platform is too low for this shield: it needs " +
                 "${formatCreditsExact(error.requiredCredits)} including the fee and has " +
