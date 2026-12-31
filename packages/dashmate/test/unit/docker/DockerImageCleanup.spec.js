@@ -149,6 +149,22 @@ describe('DockerImageCleanup', () => {
     expect(deleted).to.deep.equal(['oldest']);
   });
 
+  ['used by another node', 'configured but not used'].forEach((state) => {
+    it(`should keep the version that ran when the one after it is ${state}`, async () => {
+      addImage('ran', 10);
+      addImage('other', 20);
+      addImage('current', 30);
+      const others = state === 'used by another node' ? [{ ImageID: 'other' }] : [];
+      if (others.length === 0) { configured.add('dashpay/drive:other'); }
+      containers = [{ ImageID: 'ran' }, ...others];
+
+      await run(() => { containers = [{ ImageID: 'current' }, ...others]; });
+      await run();
+
+      expect(removed).to.deep.equal([]);
+    });
+  });
+
   it('should keep images of stopped and unrelated containers on either image store', async () => {
     addImage('classic', 10);
     addImage('containerd', 11);

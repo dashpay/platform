@@ -89,10 +89,13 @@ function findSupersededImages(images, { configuredIds, usedIds, usedBeforeIds })
   // What this update's restart replaced is known, and is kept below. For the
   // rest it is the image before the running one: every update removes the
   // images that were pulled and never started, so none of them is in between.
+  // One that is current itself is skipped: it stays anyway, and can belong to
+  // another node or configuration.
   const isReplaced = sorted.some(({ id }) => usedBeforeIds.has(id) && !usedIds.has(id));
   const previousIds = new Set((used.length > 0 ? used : current)
     .filter(({ id }) => !isReplaced || usedBeforeIds.has(id))
-    .map(({ created }) => sorted.findLast((image) => image.created < created)?.id));
+    .map(({ created }) => sorted.findLast((image) => (
+      image.created < created && !current.includes(image)))?.id));
 
   const keptIds = new Set([...current.map(({ id }) => id), ...usedBeforeIds, ...previousIds]);
   const newest = current.at(-1).created;
