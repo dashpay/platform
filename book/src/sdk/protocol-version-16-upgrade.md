@@ -197,6 +197,12 @@ withdrawal depends on how its amount is given:
   version 15 is not refused for its fee. Version 16 takes its own fee out of the signed amount
   and pays out the rest, unless the rest is below the least a withdrawal may pay out.
 
+An identity must hold 340,000,000 credits (0.0034 Dash) beside the amount of a withdrawal,
+400,000,000 on version 15, so a user can withdraw a little more of a balance. It is a check and not
+the fee ([Minimum Fees](../fees/overview.md#minimum-fees)). The wallet SDKs offer the largest amount by
+the rules of the version the network runs; an app that computes it itself keeps 400,000,000 until
+version 16 is active.
+
 ### Documents
 
 - **A cost in another contract's token needs a `CRITICAL` key.** When a document type charges a
