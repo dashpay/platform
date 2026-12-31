@@ -67,12 +67,16 @@ final class DeleteWalletMessageTests: XCTestCase {
         }
     }
 
-    /// During the update alone: the file an earlier version of the app left stays on the
-    /// device through a deletion, as it did in that version.
+    /// During the update alone, and only where the wallet could not be read: the file an
+    /// earlier version of the app left stays on the device through a deletion.
     func testShouldSayThatTheRecordOfAnEarlierVersionStays() {
-        let message = WalletInfoView.deleteWalletMessage(openPendingOperations: 0, heldByEarlierVersion: true)
+        let message = WalletInfoView.deleteWalletMessage(
+            openPendingOperations: 0, shieldedTransferHold: nil, heldByEarlierVersion: true)
         XCTAssertTrue(message.contains("An earlier version of this app recorded a shielded transfer"), message)
-        XCTAssertTrue(message.hasSuffix("it sends no other shielded transfer until you release it."), message)
+        XCTAssertTrue(
+            message.contains("it sends no other shielded transfer until the wallet's own record of it has "
+                + "been read."), message)
+        XCTAssertTrue(message.contains("could not be read"), message)
         XCTAssertFalse(
             WalletInfoView.deleteWalletMessage(openPendingOperations: 0).contains("earlier version"))
     }

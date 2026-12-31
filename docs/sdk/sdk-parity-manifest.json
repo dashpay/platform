@@ -9928,7 +9928,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold (PlatformWalletManagerShieldedTransferHold.swift) bridge the read and the two releases as admitted native operations, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as PlatformWalletError.shieldedTransferUnresolved. The hold needs no host storage: Rust reads it from the recovery records in the shielded store file, so it outlives the process and the wallet's removal. SwiftExampleApp shows what the wallet reports (ShieldedTransferHoldRows, read on appear, after every shielded sync and after every send) on the Send form, the private balance section, the Move private balance sheet and the asset lock shielding screen, keeps Send off for a shielded transfer meanwhile, passes the user's confirmed release on, and states the hold in the Delete Wallet confirmation; it keeps no record of its own, except that a file an earlier version left under Application Support/ShieldedTransfers still holds its wallet until the wallet lists the transfer or the user releases it (EarlierShieldedTransferFiles, to be removed one release later). Partial because TEST_PLAN SH-05, CORE-17, DP-66 step 7 and DP-68 have not been run on a device or simulator since the hold moved into the wallet; the restart is tested in Rust only."
+          "reason": "PlatformWalletManager.shieldedTransferHold, releaseShieldedTransferHold and releaseUnreadableShieldedTransferHold (PlatformWalletManagerShieldedTransferHold.swift) bridge the read and the two releases as admitted native operations, with ShieldedTransferHold and UnresolvedShieldedTransfer as their values; code 133 is typed as PlatformWalletError.shieldedTransferUnresolved. The hold needs no host storage: Rust reads it from the recovery records in the shielded store file, so it outlives the process and the wallet's removal. SwiftExampleApp shows what the wallet reports (ShieldedTransferHoldRows, read on appear, after every shielded sync and after every send) on the Send form, the private balance section, the Move private balance sheet and the asset lock shielding screen, keeps Send off for a shielded transfer meanwhile, passes the user's confirmed release on, and states the hold in the Delete Wallet confirmation; it keeps no record of its own, except that a file an earlier version left under Application Support/ShieldedTransfers still holds its wallet until the wallet's hold has been read once (EarlierShieldedTransferFiles, to be removed one release later). Partial because TEST_PLAN SH-05, CORE-17, DP-66 step 7 and DP-68 have not been run on a device or simulator since the hold moved into the wallet; the restart is tested in Rust only."
         },
         "kotlin": {
           "sdk": "supported",
@@ -10006,7 +10006,7 @@
           "host": "swift",
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ShieldedTransferHoldsTests.swift",
-          "id": "testShouldHoldByAFileOfTheEarlierVersionUntilTheUserReleasesIt",
+          "id": "testShouldHoldByAFileOfTheEarlierVersionUntilTheWalletWasRead",
           "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/ShieldedTransferHoldsTests",
           "covers_restart": false
         },
