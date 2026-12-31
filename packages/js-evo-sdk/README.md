@@ -1155,20 +1155,18 @@ const next = await sdk.documents.composite({
 
 `limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
 
-Every documents sub-query walks in the page's direction. Leave a lookup's `orderBy` out and it inherits that direction; an ordering that disagrees is refused. The direction is the one the page's outermost index level is walked in, which is not always the page's `orderBy`:
+Each documents sub-query walks in its own order, on every page alike:
 
-| The page's `where` | Direction |
-|---|---|
-| equality clauses only | ascending, whatever the page's `orderBy` |
-| equality clauses only, on an `indexOnly` type ordered by the index's terminal property | as the terminal is ordered |
-| an `in` or range clause | as that clause's field is ordered (with several, the first in the index) |
-| nothing | as the first `orderBy` field is ordered |
+- one with an `orderBy` is read as it is ordered, whatever the page's order;
+- a lookup that leaves its bound field unordered follows the page's `orderBy`. That decides what a `limit` keeps: under a page ordered newest first, the documents with the highest bound values;
+- a sibling is a query of its own, so its `orderBy` is all that counts.
 
-So the first page above counts as ascending and its next page, which adds `['$createdAt', '<', cursor]`, as descending. For sub-queries that must work the same on every page, give the first page a range clause too, for example `['$createdAt', '>', 0]`. That matters for:
+Two combinations are refused, and need separate requests:
 
-- a lookup with an `orderBy`: `['postId', 'asc']` is accepted on the first page above and refused on the next;
-- a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
-- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
+- two lookups that read the same index path in opposite orders, for example the profiles of the authors `asc` and those of the quoted authors `desc`. An unordered lookup counts with the order it takes from the page;
+- a lookup that reads an index below a key another one returns the documents of, for example one by `postId` and one by `$ownerId` with a fixed `postId`, both on indexes that start with `postId`.
+
+This holds from protocol version 16. On a network at version 14 or 15 every sub-query is held to the direction of the page's outermost index level instead, which for a page with equality clauses only is ascending, whatever its `orderBy`: a sub-query ordered the other way is refused there. An app that has to give the same answers on both leaves its lookups unordered and gives the first page a range clause too, for example `['$createdAt', '>', 0]`.
 
 ## Keys bound to a contract (`contractKeys`)
 

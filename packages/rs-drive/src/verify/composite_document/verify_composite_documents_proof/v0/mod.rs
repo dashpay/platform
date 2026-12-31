@@ -57,7 +57,7 @@ impl DriveDocumentQuery<'_> {
         // is the form the merged proof was budgeted in, and a global
         // limit would truncate an ordered page's index level differently.
         let page_path_query = self.page_path_query(platform_version)?;
-        let direction = page_path_query.query.query.left_to_right;
+        let directions = self.composite_directions(&page_path_query, platform_version)?;
         let (bootstrap_root, page_trios) =
             GroveDb::verify_subset_query(proof, &page_path_query, grove_version)?;
         let bootstrap_page = Self::decode_document_trios(
@@ -94,7 +94,7 @@ impl DriveDocumentQuery<'_> {
                     let path_query = self.sub_query_proof_path_query(
                         sub_query,
                         &values,
-                        direction,
+                        directions,
                         platform_version,
                     )?;
                     let (sub_root, trios) =
@@ -110,7 +110,7 @@ impl DriveDocumentQuery<'_> {
                         .decode_sub_query_document_trios(
                             sub_query,
                             &values,
-                            direction,
+                            directions,
                             present(trios),
                             CompositeDecodeMode::Bounded,
                             platform_version,
