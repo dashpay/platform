@@ -613,11 +613,11 @@ saved before sending. Keep no record of it in the app.
 - While it is on, the wallet refuses another shielded transfer, whoever it
   pays, the wallet itself included. It also refuses a payment into the
   shielded pool (from Platform addresses, an identity or a Core asset lock)
-  that pays the same recipient. Both fail with
-  `DashSdkError.PlatformWallet.ShieldedTransferUnresolved` (code 133), with
-  nothing sent. Only a payment into the pool goes through for an address of
-  the wallet itself: a shielded transfer to its own address is refused as any
-  other.
+  that pays the same recipient, unless that is the wallet itself. Both fail
+  with `DashSdkError.PlatformWallet.ShieldedTransferUnresolved` (code 133),
+  with nothing sent. Only a payment into the pool goes through for an address
+  of the wallet itself: a shielded transfer to its own address is refused as
+  any other.
 - Read it with `manager.shieldedTransferHold(walletId)`: each open transfer
   with its account, history id, recipient, amount, fee and start time, as far
   as the wallet knows them, and `unreadable` when a saved spend does not read

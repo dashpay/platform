@@ -48,8 +48,9 @@ internal fun shieldedTransferOffered(
  * ← Swift `ShieldedTransferHoldRows`.
  *
  * With [forPoolPayment], on a form that only pays into the pool: the wallet
- * refuses such a payment for the recipient of a listed transfer alone, so
- * this is a notice there, without the release.
+ * refuses such a payment for the recipient of a listed transfer alone, and
+ * never one to this wallet itself, so this is a notice there, without the
+ * release.
  *
  * Why the hold could not be read is said only where it matters now
  * ([tellsReadFailure]): the wallet refuses a held payment all the same, and

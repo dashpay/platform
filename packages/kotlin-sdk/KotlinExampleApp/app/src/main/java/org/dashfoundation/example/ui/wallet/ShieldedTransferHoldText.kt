@@ -29,7 +29,7 @@ internal object ShieldedTransferHoldText {
     const val HELD_NOTE =
         "It may have gone through, or may still. The wallet holds itself until a shielded sync settles it: " +
             "meanwhile it sends no other shielded transfer, and no payment into the shielded pool for the " +
-            "same recipient. Check it in Shielded Activity."
+            "same recipient, unless that is this wallet itself. Check it in Shielded Activity."
 
     /** Under each transfer on a form that only pays into the pool, which has no release. */
     const val POOL_NOTICE =
@@ -81,9 +81,9 @@ internal object ShieldedTransferHoldText {
     const val POOL_PAYMENT_REFUSED =
         "An earlier shielded transfer from this wallet is not settled, so this payment was not sent. Until " +
             "a shielded sync settles that transfer or you release it, the wallet sends no payment into the " +
-            "shielded pool for its recipient, and where it cannot read the recipient, or a saved spend of " +
-            "its own, none for anyone but itself. A spend that cannot be read ends only by its release. The " +
-            "Send form shows what holds the wallet."
+            "shielded pool for its recipient, unless that is this wallet itself, and where it cannot read " +
+            "the recipient, or a saved spend of its own, none for anyone but itself. A spend that cannot be " +
+            "read ends only by its release. The Send form shows what holds the wallet."
 
     /** Migration: the record of an earlier version of the app, while the wallet's own hold is not read. */
     const val EARLIER_VERSION_RECORD =
@@ -118,9 +118,10 @@ internal object ShieldedTransferHoldText {
     }
 
     /**
-     * When it was started, its fee and whether a shielded sync sent it again, as far as the
-     * wallet knows them. `rebroadcasts` is not a number of sends: the wallet's counter can jump
-     * to its whole allowance in one claim, so only that it is above zero is said.
+     * When it was started, its fee and whether a shielded sync tried to send it again, as far as
+     * the wallet knows them. `rebroadcasts` is not a number of sends: the wallet's counter can
+     * jump to its whole allowance in one claim, and the wallet saves a claim before the send, so
+     * an interrupted sync may not have sent it. Only that it is above zero is said.
      */
     fun details(transfer: UnresolvedShieldedTransfer): String = listOfNotNull(
         transfer.startedAtMs?.let {
@@ -128,7 +129,7 @@ internal object ShieldedTransferHoldText {
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it.toLong())) + "."
         },
         transfer.fee?.let { "Fee ${formatCreditsExact(it)}." },
-        "A shielded sync has sent it again.".takeIf { transfer.rebroadcasts > 0u },
+        "A shielded sync has tried to send it again.".takeIf { transfer.rebroadcasts > 0u },
     ).joinToString(" ")
 
     /**

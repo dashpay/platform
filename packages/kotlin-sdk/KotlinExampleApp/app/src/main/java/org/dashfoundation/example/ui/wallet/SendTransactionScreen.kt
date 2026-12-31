@@ -198,7 +198,8 @@ private const val PLATFORM_SHIELD_ACCOUNT = 0
  * ([ShieldedTransferHoldSection]) with its confirmed release, keeps Send off
  * for another shielded transfer while it is on, and keeps no record. The
  * wallet also refuses a payment into the pool for the recipient of such a
- * transfer, which the shield routes report as not sent.
+ * transfer, unless that is this wallet itself, which the shield routes
+ * report as not sent.
  *
  * With [contact], from the contact's page, the form pays that contact at the
  * private address its latest request carries, from the shielded balance.

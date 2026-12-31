@@ -49,13 +49,26 @@ class ShieldedTransferHoldTextTest {
     fun `should say when it was started, its fee and that it was sent again, where known`() {
         val started = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(1_798_000_000_000))
         // The wallet's counter is no number of sends: it can jump to its whole allowance in one claim.
+        // And a claim is saved before the send, so a sync that was interrupted may not have sent it.
         for (counter in listOf(1u, 2u, 12u)) {
             val details = ShieldedTransferHoldText.details(unresolvedTransfer(rebroadcasts = counter))
-            assertEquals("Started $started. Fee 0.0015 DASH. A shielded sync has sent it again.", details)
+            assertEquals("Started $started. Fee 0.0015 DASH. A shielded sync has tried to send it again.", details)
             assertFalse("no count is shown", details.contains("time(s)"))
         }
         assertEquals("Started $started. Fee 0.0015 DASH.", ShieldedTransferHoldText.details(unresolvedTransfer()))
         assertEquals("", ShieldedTransferHoldText.details(unresolvedTransfer(fee = null, startedAtMs = null)))
+    }
+
+    /** A private balance move pays the wallet itself, and a payment into the pool for an own address is never refused. */
+    @Test
+    fun `should say that the wallet itself is no recipient the hold refuses a payment into the pool for`() {
+        assertTrue(
+            ShieldedTransferHoldText.HELD_NOTE.contains(
+                "no payment into the shielded pool for the same recipient, unless that is this wallet itself.",
+            ),
+        )
+        assertTrue(ShieldedTransferHoldText.POOL_NOTICE.contains("One to this wallet's own address goes through"))
+        assertTrue(ShieldedTransferHoldText.HELD_NOTE.contains("it sends no other shielded transfer"))
     }
 
     @Test
@@ -161,7 +174,7 @@ class ShieldedTransferHoldTextTest {
         val text = ShieldedTransferHoldText.POOL_PAYMENT_REFUSED
         assertTrue(text, text.startsWith("An earlier shielded transfer from this wallet is not settled, so this payment was not sent."))
         assertFalse(text, text.contains("to this recipient"))
-        assertTrue(text, text.contains("for its recipient"))
+        assertTrue(text, text.contains("for its recipient, unless that is this wallet itself,"))
         assertTrue(text, text.contains("where it cannot read the recipient, or a saved spend of its own, none for anyone but itself"))
         assertTrue("no sync settles it", text.contains("A spend that cannot be read ends only by its release."))
     }
