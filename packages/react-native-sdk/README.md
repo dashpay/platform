@@ -1131,7 +1131,8 @@ Some writes can give evidence with no steps, `{ kind: 'available', steps:
 [] }`, never `notWritten` or `unreadable`:
 
 - When the erase submits nothing, its value (`DocumentEraseOutcome`,
-  `notSubmitted`) says why.
+  `notSubmitted`) says why, and there no steps do mean that nothing was
+  sent.
 - A seed pool run that found the pool at its target, and a contact info save
   that stored the edit and published nothing (`deferredUntilTwoContacts`,
   `skippedWatchOnly`): there no steps do mean that nothing was sent.

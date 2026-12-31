@@ -2263,9 +2263,9 @@ export interface WalletWriteStepEvidence {
  *   published nothing (`setContactInfoWithWaitResult`), and a DashPay send
  *   or accept whose request or reply the wallet tracked already (the public
  *   and private sends and accepts, the sends through a key exchange and
- *   their accept). The seed run and the contact info save are the writes
- *   where empty steps do mean that nothing was sent; a private document
- *   entry never has empty steps.
+ *   their accept). The erase, the seed run and the contact info save are
+ *   the writes where empty steps do mean that nothing was sent; a private
+ *   document entry never has empty steps.
  * - `notWritten`: the call succeeded and wrote no evidence. Rust writes it
  *   for every successful write, so this is a bug on the Rust side.
  * - `unreadable`: the call succeeded and wrote evidence this version of the
