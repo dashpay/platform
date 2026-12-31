@@ -24,7 +24,10 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         try DashSdkArguments.string(managerId, "managerId")
     }
 
-    /// The manager's signer for a signing call.
+    /// The manager's signer for a wallet write that signs. Rust holds an
+    /// unretained pointer to it for the whole SDK call, so every call site
+    /// binds it to a name and ends with `defer { withExtendedLifetime(signer) {} }`,
+    /// which keeps it until the awaited call has returned.
     @MainActor
     private static func signer(_ entry: DashSdkManagerEntry) -> KeychainSigner {
         KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
@@ -152,10 +155,12 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return try await wallet.registerDpnsName(
                 identityId: input.identity,
                 name: input.name,
-                signer: Self.signer(entry),
+                signer: signer,
                 maxContestFund: input.maxContestFund)
         }
     }
@@ -173,10 +178,12 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.registerDpnsNameWithWaitResult(
                 identityId: input.identity,
                 name: input.name,
-                signer: Self.signer(entry),
+                signer: signer,
                 maxContestFund: input.maxContestFund)
             return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
         }
@@ -284,12 +291,14 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let result = try await wallet.giveUpDpnsName(
                 ownerIdentityId: input.owner,
                 name: input.name,
                 expectedDocumentId: input.document,
                 method: input.method,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkNamesMarshal.givenUp(result)
         }
     }
@@ -305,12 +314,14 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.giveUpDpnsNameWithWaitResult(
                 ownerIdentityId: input.owner,
                 name: input.name,
                 expectedDocumentId: input.document,
                 method: input.method,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkNamesMarshal.givenUp(written.value), evidence: written.evidence)
         }
@@ -442,9 +453,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let state = try await wallet.setDpnsNamePrice(
                 ownerIdentityId: input.owner, name: input.name, priceCredits: input.price,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkNamesMarshal.marketplaceName(state)
         }
     }
@@ -460,9 +473,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.setDpnsNamePriceWithWaitResult(
                 ownerIdentityId: input.owner, name: input.name, priceCredits: input.price,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
         }
@@ -490,8 +505,10 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let state = try await wallet.delistDpnsName(
-                ownerIdentityId: input.owner, name: input.name, signer: Self.signer(entry))
+                ownerIdentityId: input.owner, name: input.name, signer: signer)
             return DashSdkNamesMarshal.marketplaceName(state)
         }
     }
@@ -507,8 +524,10 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.delistDpnsNameWithWaitResult(
-                ownerIdentityId: input.owner, name: input.name, signer: Self.signer(entry))
+                ownerIdentityId: input.owner, name: input.name, signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
         }
@@ -537,9 +556,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let state = try await wallet.transferDpnsName(
                 ownerIdentityId: input.owner, name: input.name, recipientId: input.recipient,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkNamesMarshal.marketplaceName(state)
         }
     }
@@ -555,9 +576,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.transferDpnsNameWithWaitResult(
                 ownerIdentityId: input.owner, name: input.name, recipientId: input.recipient,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
         }
@@ -588,9 +611,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let state = try await wallet.purchaseDpnsName(
                 purchaserIdentityId: input.purchaser, name: input.name, expectedPriceCredits: input.price,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkNamesMarshal.marketplaceName(state)
         }
     }
@@ -606,9 +631,11 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await wallet.purchaseDpnsNameWithWaitResult(
                 purchaserIdentityId: input.purchaser, name: input.name, expectedPriceCredits: input.price,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
         }

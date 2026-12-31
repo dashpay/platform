@@ -1022,8 +1022,8 @@ if (evidence.kind === 'available') {
 | `setDocumentPriceWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_set_price` | never |
 | `purchaseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_purchase` | never |
 | `claimContractFeesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ClaimedContractFees>` | `contract_fee_claim` | never |
-| `updateIdentityWithWaitResult` | `WalletWriteEvidenceResult` | `identity_update` | never |
-| `updateIdentityKeyLimitsAsReviewedWithWaitResult` | `WalletWriteEvidenceResult` | `identity_key_limits_update` | never |
+| `updateIdentityWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_update` | never |
+| `updateIdentityKeyLimitsAsReviewedWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_key_limits_update` | never |
 | `registerDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<string>` | up to three, in this order: `dpns_expiring_preorder_delete` (only when it deleted a pending preorder about to expire), `dpns_preorder`, `dpns_domain` | `dpns_preorder`: `earlierResultAdopted` when it revealed a pending preorder an earlier registration left; the others never |
 | `giveUpDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsNameGivenUp>` | `dpns_name_delete` or `dpns_name_tombstone`, by `method` | never |
 | `setDpnsNamePriceWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_set_price` | never |

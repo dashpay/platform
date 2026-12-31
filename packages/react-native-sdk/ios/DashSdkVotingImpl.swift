@@ -21,6 +21,15 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     /// The module is going away. It holds nothing per manager or instance.
     @objc public func invalidate() {}
 
+    /// The manager's signer for a wallet write that signs. Rust holds an
+    /// unretained pointer to it for the whole SDK call, so every call site
+    /// binds it to a name and ends with `defer { withExtendedLifetime(signer) {} }`,
+    /// which keeps it until the awaited call has returned.
+    @MainActor
+    private static func signer(_ entry: DashSdkManagerEntry) -> KeychainSigner {
+        KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+    }
+
     // MARK: - Emergency switches
 
     @objc(fetchEmergencySwitches:resolve:reject:)
@@ -203,10 +212,12 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).createDecisionProposal(
                 ownerIdentityId: input.owner,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
         }
     }
@@ -221,10 +232,12 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.wallet).createDecisionProposalWithWaitResult(
                 ownerIdentityId: input.owner,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
                 evidence: written.evidence)
@@ -259,11 +272,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return try await DashSdkCalls.wallet(entry, input.wallet).editDecisionProposal(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
         }
     }
 
@@ -277,11 +292,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.wallet).editDecisionProposalWithWaitResult(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
         }
     }
@@ -500,10 +517,12 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).createMultipleChoiceProposal(
                 ownerIdentityId: input.owner,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
         }
     }
@@ -518,11 +537,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.wallet)
                 .createMultipleChoiceProposalWithWaitResult(
                     ownerIdentityId: input.owner,
                     params: input.params,
-                    signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                    signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
                 evidence: written.evidence)
@@ -559,11 +580,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             return try await DashSdkCalls.wallet(entry, input.wallet).editMultipleChoiceProposal(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
         }
     }
 
@@ -577,11 +600,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.wallet).editMultipleChoiceProposalWithWaitResult(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 edit: input.edit,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
         }
     }
@@ -613,11 +638,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (id, documentJson) = try await DashSdkCalls.wallet(entry, input.wallet).enterMultipleChoiceProposalChoice(
                 ownerIdentityId: input.owner,
                 proposalId: input.proposal,
                 params: input.params,
-                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                signer: signer)
             return DashSdkVotingMarshal.createdDocument(id, documentJson)
         }
     }
@@ -632,12 +659,14 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let written = try await DashSdkCalls.wallet(entry, input.wallet)
                 .enterMultipleChoiceProposalChoiceWithWaitResult(
                     ownerIdentityId: input.owner,
                     proposalId: input.proposal,
                     params: input.params,
-                    signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                    signer: signer)
             return DashSdkBatchMarshal.walletWriteResult(
                 value: DashSdkVotingMarshal.createdDocument(written.value.0, written.value.1),
                 evidence: written.evidence)
