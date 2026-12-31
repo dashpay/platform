@@ -19,16 +19,17 @@ internal object ShieldedTokenPurchaseNative {
     /**
      * Buy [tokenCount] tokens of the token at [tokenPosition] of
      * [dataContractId] from the notes of [account] (bridges
-     * `platform_wallet_manager_shielded_token_purchase_from_pool`).
+     * `platform_wallet_manager_shielded_token_purchase_from_pool_with_wait_result`).
      * [tokenCount] and [totalAgreedPrice] are unsigned 64-bit values passed
      * as their two's-complement `Long`. [resolverHandle] supplies the
      * transient spend authority as for the other note-spending calls.
      *
-     * Returning means SUBMITTED, not confirmed: Platform accepted the
-     * purchase, but its result proof does not show that it executed, so it
-     * stays pending until a shielded sync finds it. Throws as the other
-     * note-spending calls do; the spend-unconfirmed error means the purchase
-     * may have reached a node and must not be retried.
+     * Returning means SUBMITTED: Platform accepted the purchase, and it
+     * stays pending, its notes reserved, until a shielded sync finds it.
+     * Throws as the other note-spending calls do; the spend-unconfirmed error
+     * means the purchase may have reached a node and must not be retried.
+     * Returns the write's evidence text when [wantWaitResult] is set and the
+     * wallet wrote it, null otherwise (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     @Suppress("LongParameterList")
     external fun purchaseFromPool(
@@ -40,7 +41,8 @@ internal object ShieldedTokenPurchaseNative {
         tokenPosition: Int,
         tokenCount: Long,
         totalAgreedPrice: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Whether the token at [tokenPosition] of [dataContractId] can be bought

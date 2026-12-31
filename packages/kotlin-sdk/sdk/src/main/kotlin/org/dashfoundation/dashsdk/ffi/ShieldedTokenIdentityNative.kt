@@ -19,12 +19,18 @@ package org.dashfoundation.dashsdk.ffi
  * [identitySignerHandle] is a native `SignerHandle` for the identity's key;
  * [resolverHandle] the manager's `MnemonicResolverHandle` (the spend
  * authority over the notes).
+ *
+ * Each calls the `_with_wait_result` form. The ones that return nothing take
+ * `wantWaitResult` and return the write's evidence text when it is set and
+ * the wallet wrote it, null otherwise; [shieldFromIdentity] keeps its balance
+ * and takes `waitResultOut`, null for no evidence or a one-element array that
+ * receives the text on success (`rs-unified-sdk-jni/src/wait_result.rs`).
  */
 internal object ShieldedTokenIdentityNative {
 
     /**
      * Type 26 batch with an identity-paid fee (bridges
-     * `platform_wallet_manager_shielded_token_transfer_from_identity`).
+     * `platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result`).
      */
     @Suppress("LongParameterList")
     external fun transferFromIdentity(
@@ -38,11 +44,13 @@ internal object ShieldedTokenIdentityNative {
         recipientRaw43: ByteArray,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Unshield to an identity's token balance, the fee paid by an identity
-     * (bridges `platform_wallet_manager_shielded_token_unshield_from_identity`).
+     * (bridges
+     * `platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result`).
      */
     @Suppress("LongParameterList")
     external fun unshieldFromIdentity(
@@ -56,11 +64,12 @@ internal object ShieldedTokenIdentityNative {
         recipientIdentityId: ByteArray,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Burn tokens from the pool, the fee paid by an identity (bridges
-     * `platform_wallet_manager_shielded_token_burn_from_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result`).
      */
     @Suppress("LongParameterList")
     external fun burnFromPoolFromIdentity(
@@ -73,11 +82,12 @@ internal object ShieldedTokenIdentityNative {
         tokenPosition: Int,
         amount: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * An identity's token balance into the pool (bridges
-     * `platform_wallet_manager_shielded_token_shield_from_identity`).
+     * `platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result`).
      * Returns the identity's proved token balance as the two's-complement
      * `Long` of the unsigned value.
      */
@@ -91,11 +101,12 @@ internal object ShieldedTokenIdentityNative {
         tokenPosition: Int,
         amount: Long,
         identitySignerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /**
      * An identity's credits buy tokens into the pool (bridges
-     * `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result`).
      */
     @Suppress("LongParameterList")
     external fun purchaseToPoolFromIdentity(
@@ -108,11 +119,12 @@ internal object ShieldedTokenIdentityNative {
         tokenCount: Long,
         totalAgreedPrice: Long,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * An identity mints tokens into the pool (bridges
-     * `platform_wallet_manager_shielded_token_mint_to_pool_from_identity`).
+     * `platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result`).
      * [publicNote] is null for none.
      */
     @Suppress("LongParameterList")
@@ -126,5 +138,6 @@ internal object ShieldedTokenIdentityNative {
         amount: Long,
         publicNote: String?,
         identitySignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

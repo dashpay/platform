@@ -95,31 +95,36 @@ class ContractAndShieldedTokenIdentityFfiTest {
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.transferFromIdentity(1L, id, 1L, -1, id, id, 0, recipient, 1L, 1L)
+                ShieldedTokenIdentityNative.transferFromIdentity(1L, id, 1L, -1, id, id, 0, recipient, 1L, 1L, false)
             },
         )
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.unshieldFromIdentity(1L, id, 1L, 0, id, id, 65_536, id, 1L, 1L)
+                ShieldedTokenIdentityNative.unshieldFromIdentity(1L, id, 1L, 0, id, id, 65_536, id, 1L, 1L, false)
             },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.burnFromPoolFromIdentity(1L, id, 1L, 0, shortId, id, 0, 1L, 1L) },
+            code { ShieldedTokenIdentityNative.burnFromPoolFromIdentity(1L, id, 1L, 0, shortId, id, 0, 1L, 1L, false) },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.shieldFromIdentity(1L, id, 0, id, id, 0, 1L, 0L) },
+            code { ShieldedTokenIdentityNative.shieldFromIdentity(1L, id, 0, id, id, 0, 1L, 0L, null) },
+        )
+        // An evidence slot that is not one element is refused before anything is signed.
+        assertEquals(
+            1,
+            code { ShieldedTokenIdentityNative.shieldFromIdentity(1L, id, 0, id, id, 0, 1L, 1L, arrayOfNulls(2)) },
         )
         assertEquals(
             1,
-            code { ShieldedTokenIdentityNative.purchaseToPoolFromIdentity(1L, id, -1, id, id, 0, 1L, 1L, 1L) },
+            code { ShieldedTokenIdentityNative.purchaseToPoolFromIdentity(1L, id, -1, id, id, 0, 1L, 1L, 1L, false) },
         )
         assertEquals(
             1,
             code {
-                ShieldedTokenIdentityNative.mintToPoolFromIdentity(1L, id, 0, id, id, 0, 1L, "a\u0000b", 1L)
+                ShieldedTokenIdentityNative.mintToPoolFromIdentity(1L, id, 0, id, id, 0, 1L, "a\u0000b", 1L, false)
             },
         )
     }
@@ -131,11 +136,11 @@ class ContractAndShieldedTokenIdentityFfiTest {
         val bridge = AssetLockBuiltBridge { }
         assertEquals(
             1,
-            code { FundingNative.shieldedFundFromAssetLock(1L, id, 0, 0L, recipient, null, 1L, bridge) },
+            code { FundingNative.shieldedFundFromAssetLock(1L, id, 0, 0L, recipient, null, 1L, bridge, false) },
         )
         assertEquals(
             1,
-            code { FundingNative.shieldedFundFromAssetLock(1L, id, -1, 1L, recipient, null, 1L, null) },
+            code { FundingNative.shieldedFundFromAssetLock(1L, id, -1, 1L, recipient, null, 1L, null, false) },
         )
     }
 }

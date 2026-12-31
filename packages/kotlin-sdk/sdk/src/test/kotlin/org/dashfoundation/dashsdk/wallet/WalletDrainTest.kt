@@ -165,10 +165,10 @@ class WalletDrainTest {
      * The packed-outcome layout and the drain's arguments are named by the
      * JNI entry points: a native library that still packs an older header
      * (the 50-byte one, or the 92-byte one without the Platform refusal
-     * flag), or whose drain lacks the recipient minimum, exports no `fundFromWalletDrainV5`, so
-     * this SDK fails to link it before a drain runs instead of misreading its
-     * arguments or decoding the old bytes after funds moved. Change the suffix
-     * with the layout or the arguments.
+     * flag), or whose drain lacks the recipient minimum or the evidence slot,
+     * exports no `fundFromWalletDrainV6`, so this SDK fails to link it before a
+     * drain runs instead of misreading its arguments or decoding the old bytes
+     * after funds moved. Change the suffix with the layout or the arguments.
      */
     @Test
     fun shouldReachTheDrainThroughTheEntryPointsThatNameItsLayout() {
@@ -176,8 +176,9 @@ class WalletDrainTest {
             .filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
             .map { it.name }
             .toSet()
-        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV5", "statusV3")))
+        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV6", "statusV3")))
         assertFalse("fundFromWalletDrain" in natives)
+        assertFalse("fundFromWalletDrainV5" in natives)
         assertFalse("fundFromWalletDrainV4" in natives)
         assertFalse("fundFromWalletDrainV3" in natives)
         assertFalse("fundFromWalletDrainV2" in natives)

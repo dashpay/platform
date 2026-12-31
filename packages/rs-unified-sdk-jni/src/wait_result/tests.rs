@@ -284,6 +284,18 @@ const SHIELD_P2PQKH_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ShieldP2pqkhNative.kt"
 ));
+const SHIELDED_TOKEN_PURCHASE_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ShieldedTokenPurchaseNative.kt"
+));
+const SHIELDED_TOKEN_POOL_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/ShieldedTokenPoolNative.kt"
+));
+const WALLET_DRAIN_NATIVE_KT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletDrainNative.kt"
+));
 const WALLET_MANAGER_NATIVE_KT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/WalletManagerNative.kt"
@@ -1716,4 +1728,144 @@ fn should_leave_the_shielded_writes_that_wait_on_the_bridging_rule_as_they_were(
             "{name}"
         );
     }
+}
+
+/// The token pool writes paid from the credit pool and the writes that hold an asset lock, whose
+/// evidence form SwiftExampleApp reaches. The ones that return nothing take the flag and return
+/// the evidence; the wallet drain keeps its packed outcome and takes the evidence's slot last,
+/// under a new name, so a library that does not match fails at link time. The identity-signed
+/// token writes are pinned in `shielded_token_identity.rs`.
+#[test]
+fn should_declare_the_token_pool_and_asset_lock_writes_as_the_exports_take_them() {
+    for (kotlin, name, parameters, returns) in [
+        (
+            SHIELDED_TOKEN_PURCHASE_NATIVE_KT,
+            "purchaseFromPool",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            SHIELDED_TOKEN_POOL_NATIVE_KT,
+            "transfer",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            SHIELDED_TOKEN_POOL_NATIVE_KT,
+            "unshield",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Long",
+                "Int",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedFundFromAssetLock",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Long",
+                "ByteArray",
+                "ByteArray?",
+                "Long",
+                "AssetLockBuiltBridge?",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedResumeFundFromAssetLock",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "ByteArray?",
+                "Long",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            FUNDING_NATIVE_KT,
+            "shieldedSeedPoolNotes",
+            types(&[
+                "Long",
+                "ByteArray",
+                "Int",
+                "Long",
+                "Int",
+                "Long",
+                "SeedPoolProgressBridge?",
+                "Boolean",
+            ]),
+            "String?",
+        ),
+        (
+            WALLET_DRAIN_NATIVE_KT,
+            "fundFromWalletDrainV6",
+            types(&[
+                "Long",
+                "ByteArray",
+                "ByteArray",
+                "Int",
+                "ByteArray",
+                "Long",
+                "Long",
+                "Long",
+                "Array<String?>?",
+            ]),
+            "ByteArray",
+        ),
+    ] {
+        assert_eq!(
+            kotlin_signature_in(kotlin, name),
+            (parameters, returns.to_string()),
+            "{name}"
+        );
+    }
+}
+
+/// The CoinJoin drain shield, whose evidence form no SwiftExampleApp caller reaches, keeps its
+/// declaration, no flag, and its JNI export calls the plain C form.
+#[test]
+fn should_leave_the_coinjoin_drain_shield_as_it_was() {
+    assert_eq!(
+        kotlin_signature_in(FUNDING_NATIVE_KT, "shieldedFundFromCoinJoinDrain"),
+        (
+            types(&["Long", "ByteArray", "Int", "ByteArray", "Long"]),
+            "Unit".to_string()
+        )
+    );
 }

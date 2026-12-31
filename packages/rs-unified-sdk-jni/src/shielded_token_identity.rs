@@ -19,6 +19,12 @@
 //! code 1 (`InvalidParameter`) before any call; the unsigned 64-bit amounts
 //! cross as their two's-complement `long`.
 //!
+//! Each export calls the `_with_wait_result` form. The ones that return
+//! nothing take `wantWaitResult` and return the write's evidence JSON when it
+//! is set and the wallet wrote it, null otherwise; the shield keeps its
+//! balance and takes `waitResultOut`, null or a `String?[1]` that receives the
+//! evidence on success.
+//!
 //! The whole module compiles only under the `shielded` cargo feature.
 
 #![allow(clippy::missing_safety_doc)]
@@ -28,21 +34,23 @@ use crate::decision_proposals::{c_ptr, read_optional_cstring};
 use crate::shielded_token_pools::{read_account, read_raw_43};
 use crate::shielded_token_purchase::{read_id32, read_token_position};
 use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
-use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jint, jlong};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_token_deposit::{
-    platform_wallet_manager_shielded_token_mint_to_pool_from_identity,
-    platform_wallet_manager_shielded_token_purchase_to_pool_from_identity,
-    platform_wallet_manager_shielded_token_shield_from_identity,
+    platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result,
+    platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result,
+    platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result,
 };
 use platform_wallet_ffi::shielded_token_identity_spend::{
-    platform_wallet_manager_shielded_token_burn_from_pool_from_identity,
-    platform_wallet_manager_shielded_token_transfer_from_identity,
-    platform_wallet_manager_shielded_token_unshield_from_identity,
+    platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result,
+    platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result,
+    platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result,
 };
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
+use std::ptr;
 
 /// Returned by the shield export after it threw. Not a balance: Kotlin never
 /// reads it, as the pending exception is thrown first.
@@ -61,7 +69,7 @@ fn read_signer(env: &mut JNIEnv, signer_handle: jlong) -> Option<*const SignerHa
 /// Send `amount` of the token at `tokenPosition` of `dataContractId` from
 /// the notes of `account` to the Orchard address `recipientRaw43` in that
 /// token's shielded pool, the fee paid in credits by `identityId`: bridges
-/// `platform_wallet_manager_shielded_token_transfer_from_identity`.
+/// `platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result`.
 ///
 /// `resolverHandle` supplies the spend authority over the notes;
 /// `identitySignerHandle` signs the batch with the identity's key.
@@ -83,31 +91,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     recipient_raw_43: JByteArray,
     amount: jlong,
     identity_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_raw_43(env, &recipient_raw_43, "recipientRaw43") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, identity_signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_transfer_from_identity(
+            platform_wallet_manager_shielded_token_transfer_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -118,16 +128,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 recipient.as_ptr(),
                 amount as u64,
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
 /// Move `amount` of the token at `tokenPosition` of `dataContractId` from
 /// the notes of `account` into the token balance of `recipientIdentityId`,
 /// the fee paid in credits by `identityId`: bridges
-/// `platform_wallet_manager_shielded_token_unshield_from_identity`. Results
+/// `platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result`. Results
 /// and errors as for `transferFromIdentity`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -144,31 +158,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     recipient_identity_id: JByteArray,
     amount: jlong,
     identity_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, identity_signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_unshield_from_identity(
+            platform_wallet_manager_shielded_token_unshield_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -179,16 +195,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 recipient.as_ptr(),
                 amount as u64,
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
 /// Burn `amount` of the token at `tokenPosition` of `dataContractId` from
 /// the notes of `account` in that token's shielded pool, the fee paid in
 /// credits by `identityId`: bridges
-/// `platform_wallet_manager_shielded_token_burn_from_pool_from_identity`.
+/// `platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result`.
 /// Results and errors as for `transferFromIdentity`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -204,28 +224,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     token_position: jint,
     amount: jlong,
     identity_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, identity_signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
+            platform_wallet_manager_shielded_token_burn_from_pool_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -235,18 +257,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 position,
                 amount as u64,
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
 /// Move `amount` of the token at `tokenPosition` of `dataContractId` from
 /// `identityId`'s token balance into one note for `shieldedAccount`'s
 /// default Orchard address in the token's shielded pool: bridges
-/// `platform_wallet_manager_shielded_token_shield_from_identity`. Returns the
-/// identity's token balance the result proof shows, as the two's-complement
-/// `long` of the unsigned value.
+/// `platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result`.
+/// Returns the identity's token balance the result proof shows, as the
+/// two's-complement `long` of the unsigned value, and puts the write's evidence
+/// into `waitResultOut` on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_shieldFromIdentity(
@@ -260,8 +287,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     token_position: jint,
     amount: jlong,
     identity_signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, BALANCE_ON_ERROR, |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return BALANCE_ON_ERROR;
+        };
         let Some(account) = read_account(env, shielded_account) else {
             return BALANCE_ON_ERROR;
         };
@@ -281,8 +312,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
             return BALANCE_ON_ERROR;
         };
         let mut new_token_balance: u64 = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_shield_from_identity(
+            platform_wallet_manager_shielded_token_shield_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 account,
@@ -292,11 +324,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 amount as u64,
                 signer,
                 &mut new_token_balance,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return BALANCE_ON_ERROR;
         }
+        evidence.deliver(env, &wait_result_out);
         new_token_balance as jlong
     })
 }
@@ -304,7 +338,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
 /// Buy `tokenCount` of the token at `tokenPosition` of `dataContractId` with
 /// `identityId`'s credits, at most `totalAgreedPrice`, into one note for
 /// `shieldedAccount`'s default Orchard address in the token's shielded pool:
-/// bridges `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity`.
+/// bridges `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentityNative_purchaseToPoolFromIdentity(
@@ -319,28 +353,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     token_count: jlong,
     total_agreed_price: jlong,
     identity_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, shielded_account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, identity_signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_purchase_to_pool_from_identity(
+            platform_wallet_manager_shielded_token_purchase_to_pool_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 account,
@@ -350,16 +386,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 token_count as u64,
                 total_agreed_price as u64,
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
 /// Mint `amount` of the token at `tokenPosition` of `dataContractId`, signed
 /// by `identityId`, into one note for `shieldedAccount`'s default Orchard
 /// address in the token's shielded pool: bridges
-/// `platform_wallet_manager_shielded_token_mint_to_pool_from_identity`.
+/// `platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result`.
 /// `publicNote` is null for none.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -375,31 +415,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
     amount: jlong,
     public_note: JString,
     identity_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, shielded_account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(identity) = read_id32(env, &identity_id, "identityId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(note) = read_optional_cstring(env, &public_note, "publicNote") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(signer) = read_signer(env, identity_signer_handle) else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_mint_to_pool_from_identity(
+            platform_wallet_manager_shielded_token_mint_to_pool_from_identity_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 account,
@@ -409,9 +451,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenIdentity
                 amount as u64,
                 c_ptr(&note),
                 signer,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -447,22 +493,24 @@ mod tests {
             "Int",       // token_position
         ];
         let mut transfer = spend_head.to_vec();
-        transfer.extend(["ByteArray", "Long", "Long"]); // recipient, amount, signer
+        // recipient, amount, signer, the evidence flag
+        transfer.extend(["ByteArray", "Long", "Long", "Boolean"]);
         assert_eq!(
             kotlin_signature("transferFromIdentity"),
-            (types(&transfer), "Unit".to_string())
+            (types(&transfer), "String?".to_string())
         );
         let mut unshield = spend_head.to_vec();
-        unshield.extend(["ByteArray", "Long", "Long"]); // recipient identity, amount, signer
+        // recipient identity, amount, signer, the evidence flag
+        unshield.extend(["ByteArray", "Long", "Long", "Boolean"]);
         assert_eq!(
             kotlin_signature("unshieldFromIdentity"),
-            (types(&unshield), "Unit".to_string())
+            (types(&unshield), "String?".to_string())
         );
         let mut burn = spend_head.to_vec();
-        burn.extend(["Long", "Long"]); // amount, signer
+        burn.extend(["Long", "Long", "Boolean"]); // amount, signer, the evidence flag
         assert_eq!(
             kotlin_signature("burnFromPoolFromIdentity"),
-            (types(&burn), "Unit".to_string())
+            (types(&burn), "String?".to_string())
         );
     }
 
@@ -477,22 +525,24 @@ mod tests {
             "Int",       // token_position
         ];
         let mut shield = deposit_head.to_vec();
-        shield.extend(["Long", "Long"]); // amount, signer
+        shield.extend(["Long", "Long", "Array<String?>?"]); // amount, signer, the evidence slot
         assert_eq!(
             kotlin_signature("shieldFromIdentity"),
             (types(&shield), "Long".to_string())
         );
         let mut purchase = deposit_head.to_vec();
-        purchase.extend(["Long", "Long", "Long"]); // count, price, signer
+        // count, price, signer, the evidence flag
+        purchase.extend(["Long", "Long", "Long", "Boolean"]);
         assert_eq!(
             kotlin_signature("purchaseToPoolFromIdentity"),
-            (types(&purchase), "Unit".to_string())
+            (types(&purchase), "String?".to_string())
         );
         let mut mint = deposit_head.to_vec();
-        mint.extend(["Long", "String?", "Long"]); // amount, note, signer
+        // amount, note, signer, the evidence flag
+        mint.extend(["Long", "String?", "Long", "Boolean"]);
         assert_eq!(
             kotlin_signature("mintToPoolFromIdentity"),
-            (types(&mint), "Unit".to_string())
+            (types(&mint), "String?".to_string())
         );
     }
 }

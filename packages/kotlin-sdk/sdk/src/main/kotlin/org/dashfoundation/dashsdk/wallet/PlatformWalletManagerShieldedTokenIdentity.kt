@@ -1,7 +1,9 @@
 package org.dashfoundation.dashsdk.wallet
 
-import org.dashfoundation.dashsdk.errors.mapNativeErrors
-import org.dashfoundation.dashsdk.ffi.ShieldedTokenIdentityNative
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 
 // Token shielded pool operations an identity signs and pays for: the deposits
 // into a token's pool (shield, purchase, mint) and the spends of the wallet's
@@ -19,31 +21,32 @@ import org.dashfoundation.dashsdk.ffi.ShieldedTokenIdentityNative
 // identity signer ([PlatformWalletManager.signerHandle]), as its other token
 // transitions do; the spends also take this manager's mnemonic resolver
 // ([PlatformWalletManager.mnemonicResolverHandle]) for the spend authority
-// over the notes.
+// over the notes. The bodies are in `ShieldedTokenPoolWrites.kt`.
 //
 // Each call broadcasts, so it runs through [opReturningCompletedResult]: a
 // caller cancelled while the native call runs still gets the completed
 // result. Errors are read as for [PlatformWalletManager.shieldedTokenTransfer]:
 // [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
 // (and the other "result not known" errors) mean the operation may have
-// gone through, so do not repeat it before a shielded sync has settled it.
+// gone through, so do not repeat it before a shielded sync has settled it. A
+// panic in the native call comes back as that error. The spends keep their
+// token notes reserved until then; the deposits spend no notes.
 // [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]
 // means an earlier deposit of this token from this identity is still
-// unsettled and this one was never sent. Any other error was raised before
-// anything was sent and carries Rust's reason.
-
-/** A token position is a u16 on the Rust side: refuse one that does not fit before the native call. */
-private fun requireShieldedTokenPosition(tokenPosition: Int) {
-    require(tokenPosition in 0..0xFFFF) {
-        "tokenPosition must be in 0..65535, got $tokenPosition"
-    }
-}
-
-private fun requireShieldedTokenIds(walletId: ByteArray, identityId: ByteArray, contractId: ByteArray) {
-    require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
-    require(identityId.size == 32) { "identityId must be exactly 32 bytes, got ${identityId.size}" }
-    require(contractId.size == 32) { "contractId must be exactly 32 bytes, got ${contractId.size}" }
-}
+// unsettled and this one was never sent. Any other error carries Rust's reason
+// and its payment class
+// ([org.dashfoundation.dashsdk.errors.DashSdkError.delivery]): read it before
+// repeating the operation.
+//
+// Each has a `...WithWaitResult` twin, the same call with the evidence of its
+// wait: a returned result means the write succeeded, and a thrown error is the
+// plain form's. The write is one state transition, and its step carries the
+// wait as it came. The proof in that wait shows the state the transition
+// affects, which alone does not prove that this transition executed; a
+// verified receipt of its success, when the node sent one, does
+// ([org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved] says which).
+// The wallet keeps the write pending until a shielded sync confirms it either
+// way, as the plain form's return says.
 
 /**
  * Send [amount] of the token at [tokenPosition] of [contractId] from the
@@ -78,26 +81,43 @@ suspend fun PlatformWalletManager.shieldedTokenTransferFromIdentity(
     amount: ULong,
     account: Int = 0,
 ): Unit = teardownGate.opReturningCompletedResult {
-    require(account >= 0) { "account must be non-negative, got $account" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    require(recipientRaw43.size == 43) {
-        "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
-    }
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.transferFromIdentity(
-            managerHandle,
-            walletId,
-            mnemonicResolverHandle,
-            account,
-            identityId,
-            contractId,
-            tokenPosition,
-            recipientRaw43,
-            amount.toLong(),
-            signerHandle,
-        )
-    }
+    sendShieldedTokenTransferFromIdentity(
+        managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+        tokenPosition, recipientRaw43, amount, account, false, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenTransferFromIdentity] with the evidence of its wait: the same call, refusing,
+ * failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenShieldedTransfer][org.dashfoundation.dashsdk.batch.WriteStep.TokenShieldedTransfer],
+ * carries the wait as it came (see this file's notes). The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenTransferFromIdentity`.
+ *
+ * A returned result means the transfer succeeded. A thrown error is the plain form's, and does
+ * not by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means the transfer may have executed and must not be sent again: its token notes stay reserved
+ * until a shielded sync resolves it. A panic in the native call comes back as that error.
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenTransferFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    recipientRaw43: ByteArray,
+    amount: ULong,
+    account: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldedTokenTransferFromIdentity(
+            managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+            tokenPosition, recipientRaw43, amount, account, true, ShieldedTokenPoolWritesNative.Jni,
+        ),
+    )
 }
 
 /**
@@ -125,26 +145,43 @@ suspend fun PlatformWalletManager.shieldedTokenUnshieldFromIdentity(
     amount: ULong,
     account: Int = 0,
 ): Unit = teardownGate.opReturningCompletedResult {
-    require(account >= 0) { "account must be non-negative, got $account" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    require(recipientIdentityId.size == 32) {
-        "recipientIdentityId must be exactly 32 bytes, got ${recipientIdentityId.size}"
-    }
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.unshieldFromIdentity(
-            managerHandle,
-            walletId,
-            mnemonicResolverHandle,
-            account,
-            identityId,
-            contractId,
-            tokenPosition,
-            recipientIdentityId,
-            amount.toLong(),
-            signerHandle,
-        )
-    }
+    sendShieldedTokenUnshieldFromIdentity(
+        managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+        tokenPosition, recipientIdentityId, amount, account, false, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenUnshieldFromIdentity] with the evidence of its wait: the same call, refusing,
+ * failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenUnshield][org.dashfoundation.dashsdk.batch.WriteStep.TokenUnshield], carries the
+ * wait as it came (see this file's notes). The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenUnshieldFromIdentity`.
+ *
+ * A returned result means the unshield succeeded. A thrown error is the plain form's, and does
+ * not by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means the unshield may have executed and must not be sent again: its token notes stay reserved
+ * until a shielded sync resolves it. A panic in the native call comes back as that error.
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenUnshieldFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    recipientIdentityId: ByteArray,
+    amount: ULong,
+    account: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldedTokenUnshieldFromIdentity(
+            managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+            tokenPosition, recipientIdentityId, amount, account, true, ShieldedTokenPoolWritesNative.Jni,
+        ),
+    )
 }
 
 /**
@@ -170,22 +207,42 @@ suspend fun PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity(
     amount: ULong,
     account: Int = 0,
 ): Unit = teardownGate.opReturningCompletedResult {
-    require(account >= 0) { "account must be non-negative, got $account" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.burnFromPoolFromIdentity(
-            managerHandle,
-            walletId,
-            mnemonicResolverHandle,
-            account,
-            identityId,
-            contractId,
-            tokenPosition,
-            amount.toLong(),
-            signerHandle,
-        )
-    }
+    sendShieldedTokenBurnFromPoolFromIdentity(
+        managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+        tokenPosition, amount, account, false, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenBurnFromPoolFromIdentity] with the evidence of its wait: the same call, refusing,
+ * failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenBurnFromPool][org.dashfoundation.dashsdk.batch.WriteStep.TokenBurnFromPool],
+ * carries the wait as it came (see this file's notes). The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity`.
+ *
+ * A returned result means the burn succeeded. A thrown error is the plain form's, and does not by
+ * itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means the burn may have executed and must not be sent again: its token notes stay reserved until
+ * a shielded sync resolves it. A panic in the native call comes back as that error.
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    amount: ULong,
+    account: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldedTokenBurnFromPoolFromIdentity(
+            managerHandle, { mnemonicResolverHandle }, { signerHandle }, walletId, identityId, contractId,
+            tokenPosition, amount, account, true, ShieldedTokenPoolWritesNative.Jni,
+        ),
+    )
 }
 
 /**
@@ -213,21 +270,47 @@ suspend fun PlatformWalletManager.shieldedTokenShieldFromIdentity(
     amount: ULong,
     shieldedAccount: Int = 0,
 ): ULong = teardownGate.opReturningCompletedResult {
-    require(shieldedAccount >= 0) { "shieldedAccount must be non-negative, got $shieldedAccount" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.shieldFromIdentity(
-            managerHandle,
-            walletId,
-            shieldedAccount,
-            identityId,
-            contractId,
-            tokenPosition,
-            amount.toLong(),
-            signerHandle,
+    sendShieldedTokenShieldFromIdentity(
+        managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, amount,
+        shieldedAccount, null, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenShieldFromIdentity] with the evidence of its wait beside the identity's token
+ * balance: the same call, refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenShield][org.dashfoundation.dashsdk.batch.WriteStep.TokenShield], carries the
+ * wait as it came (see this file's notes). The value is the balance
+ * [shieldedTokenShieldFromIdentity] returns. The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenShieldFromIdentity`.
+ *
+ * A returned result means the shield succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * The shield spends no notes.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means it may have executed and must not be sent again; while it is unsettled, a later deposit of
+ * this token from this identity is refused with
+ * [ShieldedIdentityDebitPending][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]
+ * and never sent. A panic in the native call comes back as
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed].
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenShieldFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    amount: ULong,
+    shieldedAccount: Int = 0,
+): WalletWriteResult<ULong> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        sendShieldedTokenShieldFromIdentity(
+            managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, amount,
+            shieldedAccount, out, ShieldedTokenPoolWritesNative.Jni,
         )
-    }.toULong()
+    }
 }
 
 /**
@@ -259,22 +342,47 @@ suspend fun PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity(
     totalAgreedPrice: ULong,
     shieldedAccount: Int = 0,
 ): Unit = teardownGate.opReturningCompletedResult {
-    require(shieldedAccount >= 0) { "shieldedAccount must be non-negative, got $shieldedAccount" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.purchaseToPoolFromIdentity(
-            managerHandle,
-            walletId,
-            shieldedAccount,
-            identityId,
-            contractId,
-            tokenPosition,
-            tokenCount.toLong(),
-            totalAgreedPrice.toLong(),
-            signerHandle,
-        )
-    }
+    sendShieldedTokenPurchaseToPoolFromIdentity(
+        managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, tokenCount,
+        totalAgreedPrice, shieldedAccount, false, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenPurchaseToPoolFromIdentity] with the evidence of its wait: the same call,
+ * refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenDirectPurchaseToPool][org.dashfoundation.dashsdk.batch.WriteStep.TokenDirectPurchaseToPool],
+ * carries the wait as it came (see this file's notes). The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentity`.
+ *
+ * A returned result means the purchase succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * The purchase spends no notes.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means it may have executed and must not be sent again; while it is unsettled, a later deposit of
+ * this token from this identity is refused with
+ * [ShieldedIdentityDebitPending][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]
+ * and never sent. A panic in the native call comes back as
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed].
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenPurchaseToPoolFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    tokenCount: ULong,
+    totalAgreedPrice: ULong,
+    shieldedAccount: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldedTokenPurchaseToPoolFromIdentity(
+            managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, tokenCount,
+            totalAgreedPrice, shieldedAccount, true, ShieldedTokenPoolWritesNative.Jni,
+        ),
+    )
 }
 
 /**
@@ -305,20 +413,45 @@ suspend fun PlatformWalletManager.shieldedTokenMintToPoolFromIdentity(
     publicNote: String? = null,
     shieldedAccount: Int = 0,
 ): Unit = teardownGate.opReturningCompletedResult {
-    require(shieldedAccount >= 0) { "shieldedAccount must be non-negative, got $shieldedAccount" }
-    requireShieldedTokenIds(walletId, identityId, contractId)
-    requireShieldedTokenPosition(tokenPosition)
-    mapNativeErrors {
-        ShieldedTokenIdentityNative.mintToPoolFromIdentity(
-            managerHandle,
-            walletId,
-            shieldedAccount,
-            identityId,
-            contractId,
-            tokenPosition,
-            amount.toLong(),
-            publicNote,
-            signerHandle,
-        )
-    }
+    sendShieldedTokenMintToPoolFromIdentity(
+        managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, amount, publicNote,
+        shieldedAccount, false, ShieldedTokenPoolWritesNative.Jni,
+    )
+}
+
+/**
+ * [shieldedTokenMintToPoolFromIdentity] with the evidence of its wait: the same call, refusing,
+ * failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.TokenMintToPool][org.dashfoundation.dashsdk.batch.WriteStep.TokenMintToPool], carries
+ * the wait as it came (see this file's notes). The evidence form of Swift's
+ * `PlatformWalletManager.shieldedTokenMintToPoolFromIdentity`.
+ *
+ * A returned result means the mint succeeded. A thrown error is the plain form's, and does not by
+ * itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before sending again.
+ * The mint spends no notes.
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]
+ * means it may have executed and must not be sent again; while it is unsettled, a later deposit of
+ * this token from this identity is refused with
+ * [ShieldedIdentityDebitPending][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]
+ * and never sent. A panic in the native call comes back as
+ * [ShieldedSpendUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed].
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.shieldedTokenMintToPoolFromIdentityWithWaitResult(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contractId: ByteArray,
+    tokenPosition: Int,
+    amount: ULong,
+    publicNote: String? = null,
+    shieldedAccount: Int = 0,
+): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendShieldedTokenMintToPoolFromIdentity(
+            managerHandle, { signerHandle }, walletId, identityId, contractId, tokenPosition, amount,
+            publicNote, shieldedAccount, true, ShieldedTokenPoolWritesNative.Jni,
+        ),
+    )
 }

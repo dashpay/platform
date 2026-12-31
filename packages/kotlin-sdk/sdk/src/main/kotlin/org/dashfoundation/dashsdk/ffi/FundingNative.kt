@@ -67,14 +67,16 @@ internal object FundingNative {
     /**
      * Fund the wallet's shielded pool from a fresh Core L1 asset lock
      * built from the wallet balance (bridges
-     * `platform_wallet_manager_shielded_fund_from_asset_lock`).
+     * `platform_wallet_manager_shielded_fund_from_asset_lock_with_wait_result`).
      * [recipientRaw43] is the 43-byte raw Orchard address; [surplusOutput]
      * is the optional remainder platform address as its storage bytes (21 or
      * 33, decoded by Rust; null = none);
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle`;
      * [onAssetLockBuilt] (or null) receives the new lock's outpoint once, as
      * [AssetLockBuiltBridge] describes. Blocks for the ~30s Halo 2 proof;
-     * the note arrives on the next shielded sync.
+     * the note arrives on the next shielded sync. Returns the write's evidence
+     * text when [wantWaitResult] is set and the wallet wrote it, null otherwise
+     * (`rs-unified-sdk-jni/src/wait_result.rs`).
      */
     @Suppress("LongParameterList")
     external fun shieldedFundFromAssetLock(
@@ -86,7 +88,8 @@ internal object FundingNative {
         surplusOutput: ByteArray?,
         coreSignerHandle: Long,
         onAssetLockBuilt: AssetLockBuiltBridge?,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Fund the shielded pool by DRAINING the wallet's CoinJoin account into a
@@ -110,8 +113,9 @@ internal object FundingNative {
 
     /**
      * Resume a stuck shielded fund-from-asset-lock by outpoint (bridges
-     * `platform_wallet_manager_shielded_resume_fund_from_asset_lock`).
+     * `platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result`).
      * [outPointTxid] is the 32-byte raw txid (little-endian wire order).
+     * Returns the write's evidence text as [shieldedFundFromAssetLock] does.
      */
     external fun shieldedResumeFundFromAssetLock(
         managerHandle: Long,
@@ -121,16 +125,20 @@ internal object FundingNative {
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray?,
         coreSignerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Seed the wallet's shielded note pool toward [targetTotalNotes] in
-     * batches (bridges `platform_wallet_manager_shielded_seed_pool_notes`).
+     * batches (bridges
+     * `platform_wallet_manager_shielded_seed_pool_notes_with_wait_result`).
      * [account] is the shielded account (usually 0); [fundingAccountIndex]
      * the Core account funding the asset locks; [coreSignerHandle] the
      * manager's `MnemonicResolverHandle`. [progressBridge] is an optional
      * [SeedPoolProgressBridge] fired per batch on a worker thread (null = no
-     * progress). Blocks for one ~30s Halo 2 proof per batch.
+     * progress). Blocks for one ~30s Halo 2 proof per batch. Returns the
+     * run's evidence text as [shieldedFundFromAssetLock] does: one step per
+     * batch, in the order the batches were sent.
      */
     external fun shieldedSeedPoolNotes(
         managerHandle: Long,
@@ -140,7 +148,8 @@ internal object FundingNative {
         fundingAccountIndex: Int,
         coreSignerHandle: Long,
         progressBridge: SeedPoolProgressBridge?,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Shield from Platform balance, Type 15 (bridges

@@ -338,7 +338,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
 /// Fund the wallet's shielded (Orchard) pool from a fresh Core L1 asset lock
 /// built from the wallet's balance — bridges
-/// `platform_wallet_manager_shielded_fund_from_asset_lock`.
+/// `platform_wallet_manager_shielded_fund_from_asset_lock_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.shieldedFundFromAssetLock`:
 /// the manager resolves the wallet + shielded coordinator from `walletId`
@@ -348,7 +348,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `MnemonicResolverHandle` (asset-lock outer ST signature); `surplusOutput`
 /// is the optional remainder platform address as its storage bytes (21 or
 /// 33 bytes; null = none), passed with its length and decoded by the FFI. The
-/// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
+/// ~30s Halo 2 proof runs inside the call. Returns the write's evidence JSON
+/// when `wantWaitResult` is set and the wallet wrote it, null otherwise.
 ///
 /// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
 /// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
@@ -368,28 +369,29 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     surplus_output: JByteArray,
     core_signer_handle: jlong,
     on_asset_lock_built: JObject,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         // Reject sign errors at the boundary: negatives would otherwise
         // bit-cast to huge unsigned values (and a clamped 0 amount would
         // build a meaningless 0-duff asset lock).
         if amount_duffs <= 0 {
             throw_sdk_exception(env, 1, "amountDuffs must be positive");
-            return;
+            return ptr::null_mut();
         }
         if funding_account_index < 0 {
             throw_sdk_exception(env, 1, "fundingAccountIndex must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_recipient43(env, &recipient_raw43) else {
-            return;
+            return ptr::null_mut();
         };
         let surplus = match read_opt_bytes(env, &surplus_output) {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let (surplus_ptr, surplus_len) = surplus
             .as_ref()
@@ -406,7 +408,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 _ => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
-                    return;
+                    return ptr::null_mut();
                 }
             }
         };
@@ -418,8 +420,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 ),
                 None => (None, ptr::null_mut()),
             };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_fund_from_asset_lock(
+            platform_wallet_ffi::platform_wallet_manager_shielded_fund_from_asset_lock_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 funding_account_index as u32,
@@ -432,10 +435,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 core_signer_handle as *mut MnemonicResolverHandle,
                 built_fn,
                 built_ctx,
+                evidence.slot(want_wait_result),
             )
         };
         drop(built_global);
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -504,11 +511,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 
 /// Resume a shielded fund-from-asset-lock from an already-tracked lock by
 /// outpoint — bridges
-/// `platform_wallet_manager_shielded_resume_fund_from_asset_lock`. Sibling
-/// of [`Java_..._shieldedFundFromAssetLock`]: instead of a fresh amount, it
-/// picks up the lock at `(outPointTxid, outPointVout)` and drives the
-/// remaining stages. `outPointTxid` is the 32-byte raw txid (little-endian
-/// wire order).
+/// `platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result`.
+/// Sibling of [`Java_..._shieldedFundFromAssetLock`]: instead of a fresh
+/// amount, it picks up the lock at `(outPointTxid, outPointVout)` and drives
+/// the remaining stages. `outPointTxid` is the 32-byte raw txid (little-endian
+/// wire order). Returns the write's evidence JSON when `wantWaitResult` is set
+/// and the wallet wrote it, null otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedResumeFundFromAssetLock(
@@ -521,26 +529,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     recipient_raw43: JByteArray,
     surplus_output: JByteArray,
     core_signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         // Reject a negative vout at the boundary — it would otherwise
         // bit-cast to a huge u32 on the FFI call.
         if out_point_vout < 0 {
             throw_sdk_exception(env, 1, "outPointVout must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(txid) = read_id32(env, &out_point_txid, "outPointTxid") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_recipient43(env, &recipient_raw43) else {
-            return;
+            return ptr::null_mut();
         };
         let surplus = match read_opt_bytes(env, &surplus_output) {
             Ok(v) => v,
-            Err(()) => return,
+            Err(()) => return ptr::null_mut(),
         };
         let (surplus_ptr, surplus_len) = surplus
             .as_ref()
@@ -549,8 +558,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             txid,
             vout: out_point_vout as u32,
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_resume_fund_from_asset_lock(
+            platform_wallet_ffi::platform_wallet_manager_shielded_resume_fund_from_asset_lock_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 &out_point as *const platform_wallet_ffi::OutPointFFI,
@@ -558,9 +568,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 surplus_ptr,
                 surplus_len,
                 core_signer_handle as *mut MnemonicResolverHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
@@ -613,7 +627,7 @@ unsafe extern "C" fn seed_pool_progress_trampoline(
 
 /// Seed the wallet's shielded (Orchard) note pool with real + zero-value
 /// filler notes in batches — bridges
-/// `platform_wallet_manager_shielded_seed_pool_notes`.
+/// `platform_wallet_manager_shielded_seed_pool_notes_with_wait_result`.
 ///
 /// Mirrors Swift's `PlatformWalletManager.seedShieldedPoolNotes`: the manager
 /// resolves the wallet + coordinator from `walletId`, builds notes toward
@@ -622,7 +636,10 @@ unsafe extern "C" fn seed_pool_progress_trampoline(
 /// `coreSignerHandle` is the manager's `MnemonicResolverHandle`.
 /// `progressBridge` is an optional Kotlin `SeedPoolProgressBridge` (null =
 /// no progress); it is held as a local `GlobalRef` for the (blocking) call
-/// duration and released before returning. Nothing is returned on success.
+/// duration and released before returning. Returns the run's evidence JSON
+/// when `wantWaitResult` is set and the wallet wrote it, null otherwise: one
+/// `shield_from_asset_lock` step per batch, in the order the batches were
+/// sent, and `{"steps": []}` for a run that found the pool at its target.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedSeedPoolNotes(
@@ -635,25 +652,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     funding_account_index: jint,
     core_signer_handle: jlong,
     progress_bridge: JObject,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         // Reject sign errors at the boundary: negatives would otherwise
         // bit-cast to huge unsigned values. A target of 0 is legal (the
         // Rust side treats an already-met target as a no-op success).
         if account < 0 {
             throw_sdk_exception(env, 1, "account must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         if target_total_notes < 0 {
             throw_sdk_exception(env, 1, "targetTotalNotes must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         if funding_account_index < 0 {
             throw_sdk_exception(env, 1, "fundingAccountIndex must be non-negative");
-            return;
+            return ptr::null_mut();
         }
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
 
         // Hold the optional progress bridge as a GlobalRef for the call
@@ -666,7 +684,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 Err(_) => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 99, "NewGlobalRef(seed-pool progress bridge) failed");
-                    return;
+                    return ptr::null_mut();
                 }
             }
         };
@@ -681,8 +699,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
             None => (None, ptr::null_mut()),
         };
 
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_shielded_seed_pool_notes(
+            platform_wallet_ffi::platform_wallet_manager_shielded_seed_pool_notes_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 account as u32,
@@ -691,13 +710,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 core_signer_handle as *mut MnemonicResolverHandle,
                 progress_fn,
                 progress_ctx,
+                evidence.slot(want_wait_result),
             )
         };
         // `progress_global` (and the boxed GlobalRef the trampoline
         // dereferenced) stays alive through the blocking call above; it is
         // dropped here, after the FFI can no longer fire the callback.
         drop(progress_global);
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
