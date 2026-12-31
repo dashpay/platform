@@ -248,14 +248,28 @@ from protocol version 16, the state before the block.
   the wallet writes evidence only for a drain that succeeded, so it is the one
   twin that returns no `WalletWriteResult`. `shieldedFundFromCoinJoinDrain` has
   no twin yet.
+- The DashPay writes that publish a document or claim an invitation:
+  `sendContactRequest`, `sendContactRequestFromQr`, `acceptContactRequest`,
+  `acceptIncomingRequest`, `setContactInfo` and `createOrUpdateProfile` on
+  `wallet.dashpay`, and `claimInvitation` on `manager.identityRegistration`,
+  return `WalletWriteResult` with what the plain call returns: the request, the
+  contact (null from `acceptIncomingRequestWithWaitResult` where the plain call
+  gives null), the contact info outcome, the profile or the new identity's id.
+  The reason a request or a reply carries no shielded address comes back as the
+  plain call gives it. The private contact requests and their accepts, the key
+  exchanges, the private documents and the accept that replies in kind have no
+  twin yet.
 
 A wallet write's evidence has one step per state transition, in the order they
 were sent, each with its `WaitEvidence` or the reason this call has none. An
 evidence with no steps is evidence too: this call holds no result of a wait (an
 erase that submitted nothing). It never means by itself that nothing was sent,
-and the write's value, not its evidence, decides whether to try again. The one
-exception is a seed of the shielded pool that found the pool at its target: it
-sent nothing, and its evidence has no steps.
+and the write's value, not its evidence, decides whether to try again. Some
+values say that this call sent nothing: a seed of the shielded pool that found
+the pool at its target and a contact info write whose outcome is
+`DEFERRED_UNTIL_TWO_CONTACTS` or `SKIPPED_WATCH_ONLY` (the edit is stored and
+not published), whose evidence has no steps, and a contact request whose outcome
+is `ALREADY_SENT`, whose evidence is described below.
 
 Look a step up by its name (`WalletWriteEvidence.waitEvidenceFor`, which returns
 the first step of that name), never by its position. A DPNS registration is made of up to three steps: `dpns_expiring_preorder_delete`,
@@ -312,6 +326,35 @@ it does not say which submission consumed it, this call's or an earlier
 attempt's. It is under the same open question
 ([#8218](https://github.com/dashpay/platform/issues/8218)).
 
+A DashPay contact request, sent by id or from a contact code, is one
+`dashpay_contact_request` step, and so is the reply an accept sends. A request
+this call sent (`ContactRequestOutcome.SENT`) holds its wait. With
+`ALREADY_SENT` this call sent nothing: the step is absent with
+`EarlierResultAdopted` where a proved read of this call returned the very
+request handed back (the same sender, recipient, account reference and kind),
+and the evidence has no steps where the wallet only tracked that request as sent
+already. A send that read one request and is handed a newer one the wallet
+tracked meanwhile returns the newer one with no step. An accept reads the same
+way: a reply it sent holds its wait, a reply a proved read of this call found is
+`EarlierResultAdopted`, and an accept whose reply the wallet tracked already has
+no steps. Those empty steps say that this call holds no result of a wait, never
+that nothing was sent, and not that any call waited for the request. A contact
+info write that publishes is one `dashpay_contact_info_create` step (the contact
+had no document yet) or `dashpay_contact_info_replace` step. A profile write is
+one `dashpay_profile_create` or `dashpay_profile_replace` step, and its steps are
+never empty.
+
+An invitation claim is one `identity_create` step. It holds the wait where a
+submission of this call created the identity. Where the wallet adopted a claim
+that had landed already (Platform refused this one because the voucher is spent,
+and a proved read found, at the invitation's id, an identity with exactly the
+keys submitted), the step is absent: `EarlierResultAdopted` where this call's one
+submission was refused outright, `ProvedByLaterRead` where the refusal came after
+a submission of this call whose result is not known. Either read shows that such
+an identity exists, not which transition created it, so in the second case it
+may still be an earlier call's. That case is under the same open question
+([#8218](https://github.com/dashpay/platform/issues/8218)).
+
 ```kotlin
 val topUp = manager.identityCredits.topUpFromCoreWithWaitResult(
     walletHandle, identityId, amountDuffs = 500_000, accountIndex = 0, manager.mnemonicResolverHandle,
@@ -352,6 +395,13 @@ retryable, no lock named): reconcile the lock before sending a replacement, and
 under `LOCK_HELD` finish the named lock with `shieldedResumeFundFromAssetLock`,
 never by funding again. A wallet drain throws none of these: its outcome
 carries the error, and its status and recovery are read by its operation id.
+The DashPay sends, the accept, the contact info write and the invitation claim
+report a panic as `TransactionBroadcastUnconfirmed` (`MAYBE_SENT`, not
+retryable): sync the contact requests, read the contact's details again, or read
+the invitation's claim status (the identity it names is there once a claim went
+through) before writing again. The profile write reports one as
+`WalletOperation` (`MAYBE_SENT`, not retryable): sync profiles before writing it
+again.
 
 These writes cannot see a coroutine's cancellation while the native call runs,
 so one can complete after its caller was cancelled. Each of them, plain call and
