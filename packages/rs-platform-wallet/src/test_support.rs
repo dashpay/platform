@@ -349,6 +349,8 @@ pub mod core_fixtures {
         Address, BlockHash, Network, OutPoint, PubkeyHash, Transaction, TxIn, TxOut, Txid,
     };
     use key_wallet::bip32::ChildIndex;
+    use key_wallet::managed_account::address_pool::PublicKeyType;
+    use key_wallet::managed_account::managed_account_ref::ManagedAccountRef;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::{
         BlockInfo, TransactionCheckResult, TransactionContext, WalletTransactionChecker,
@@ -406,6 +408,28 @@ pub mod core_fixtures {
         let mut utxo = Utxo::new(outpoint, output, address, 100, false);
         utxo.is_confirmed = true;
         utxo
+    }
+
+    /// `tx` with input `index` redeemed the P2PKH way, `<sig> <pubkey>`.
+    pub fn signed_by(mut tx: Transaction, index: usize, pubkey: &[u8]) -> Transaction {
+        let signature = [0x30; 71];
+        tx.input[index].script_sig = dashcore::script::Builder::new()
+            .push_slice(<&dashcore::script::PushBytes>::try_from(&signature[..]).unwrap())
+            .push_slice(<&dashcore::script::PushBytes>::try_from(pubkey).unwrap())
+            .into_script();
+        tx
+    }
+
+    /// The compressed public key behind one of the wallet's own addresses.
+    pub fn owned_pubkey(info: &ManagedWalletInfo, address: &Address) -> Vec<u8> {
+        let account = &info.accounts.standard_bip44_accounts[&ChildIndex::ZERO];
+        match ManagedAccountRef::Funds(account)
+            .get_address_info(address)
+            .and_then(|info| info.public_key)
+        {
+            Some(PublicKeyType::ECDSA(bytes)) => bytes,
+            other => panic!("the wallet derived {address} from an ECDSA key, got {other:?}"),
+        }
     }
 
     /// A fresh random testnet wallet and its first BIP44 receive address.
