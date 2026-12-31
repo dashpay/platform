@@ -63,7 +63,8 @@ impl IdentityTopUpStateTransitionTransformIntoActionV1 for IdentityTopUpTransiti
         // There was an issue in protocol version 11 and before where we were not multiplying by 1000
         // However it should be caught later on at "if tx_out_credit_value < required_balance"
         // in this function as that was correct.
-        let required_balance = self.calculate_min_required_fee(platform_version)?;
+        let required_balance =
+            self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
 
         let (mut signable_bytes_hasher, fee_length) = message.into_hasher_and_fee_length();
 

@@ -45,13 +45,28 @@ impl StateTransitionEstimatedFeeValidation for BatchTransition {
 }
 
 impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
-    fn validate_estimated_fee(
+    fn validate_estimated_fee_v0(
         &self,
         identity_known_balance: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         let base_fees = self.calculate_min_required_fee(platform_version)?;
         // Edited in place: the proposal fee is 0 before protocol version 15
+        self.validate_estimated_principal_and_fees(
+            identity_known_balance,
+            base_fees.saturating_add(self.multiple_choice_proposal_fees(platform_version)?),
+        )
+    }
+
+    /// The flat minimum of the batch, raised. The batch's own pre-check
+    /// ([`BatchTransition::validate_batch_fee_floor_v2`]) asks for more, such as the compute fee
+    /// of the bundles it carries.
+    fn validate_estimated_fee_v1(
+        &self,
+        identity_known_balance: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let base_fees = self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
         self.validate_estimated_principal_and_fees(
             identity_known_balance,
             base_fees.saturating_add(self.multiple_choice_proposal_fees(platform_version)?),

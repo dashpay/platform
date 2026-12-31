@@ -1510,7 +1510,8 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 30_000_000_000, // 0.3 Dash
+            // The minimum counts the registration fee, and the fee increase doubles it
+            balance: 60_000_000_000, // 0.6 Dash
             revision: 0,
         }
         .into();

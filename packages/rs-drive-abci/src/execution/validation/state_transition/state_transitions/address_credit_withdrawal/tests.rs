@@ -3630,7 +3630,7 @@ mod tests {
         #[tokio::test]
         async fn test_fee_increase_with_sufficient_balance_succeeds() {
             // Test that reasonable fee increases work with sufficient balance
-            // Fee base ~400M credits, even with 100% increase is ~800M credits
+            // The minimum of ~400M credits is ~800M credits with a 100% increase
             // 0.05 DASH = 5B credits remaining >> 800M required
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
@@ -3663,7 +3663,7 @@ mod tests {
                 None,
                 vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
                 create_random_output_script(&mut rng),
-                10000, // 100% fee increase
+                100, // 100% fee increase
             )
             .await;
 
