@@ -1312,9 +1312,9 @@
         {
           "host": "swift",
           "kind": "unit",
-          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactRequestOutcomesTests.swift",
-          "id": "testShouldHoldAPublicAcceptThatMayHaveGoneThroughThroughAReloadAndARetryUntilTheWalletSettlesIt",
-          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/ContactRequestOutcomesTests",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/ContactStandingTests.swift",
+          "id": "testShouldSayWhatTheContactWaitsForWithTheSyncThatSettlesIt",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/ContactStandingTests",
           "covers_restart": false
         },
         {
