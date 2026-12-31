@@ -19,7 +19,9 @@ public struct UnresolvedShieldedTransfer: Sendable, Hashable {
     public let fee: UInt64?
     /// When the wallet recorded it, in milliseconds since the epoch.
     public let startedAtMs: UInt64?
-    /// How many times a shielded sync claimed a re-broadcast of it.
+    /// How far the re-broadcasts of it have come: 0 until a shielded sync
+    /// claimed the first one. Not a number of sendings: a sync after a long
+    /// absence sends once and moves this past every sending it missed.
     public let rebroadcasts: UInt32
 
     public init(

@@ -330,10 +330,14 @@ saved before sending, so an app shows it and keeps no record of its own.
 - **Read it** with `PlatformWalletManager.shieldedTransferHold(walletId:)`. It
   returns a `ShieldedTransferHold`: each open transfer
   (`UnresolvedShieldedTransfer`) with its account, history id, recipient,
-  amount, fee, start time and re-broadcast count, each `nil` where the wallet
-  cannot read it, and `unreadable`, which is true when a saved shielded spend
-  does not read back. Read it when a screen appears, after every shielded sync
-  (`lastShieldedSyncEvent`) and after every send.
+  amount, fee and start time, each `nil` where the wallet cannot read it, and
+  `unreadable`, which is true when a saved shielded spend does not read back.
+  A transfer's `rebroadcasts` says how far its re-broadcasts have come: 0
+  until a shielded sync claimed the first one. It is not a number of sendings:
+  a sync after a long absence sends once and moves it past every sending it
+  missed, so show whether it is above 0, not the number. Read the hold when a
+  screen appears, after every shielded sync (`lastShieldedSyncEvent`) and
+  after every send.
 - **What is refused** while it lists a transfer or `unreadable` is true:
   another shielded transfer, whoever it pays, and a shield to a recipient or a
   funding from an asset lock that pays the recipient of a listed transfer.

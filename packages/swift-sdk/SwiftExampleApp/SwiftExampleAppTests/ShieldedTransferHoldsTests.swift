@@ -104,7 +104,14 @@ final class ShieldedTransferHoldsTests: XCTestCase {
             startedAtMs: nil, rebroadcasts: 2)
         XCTAssertEqual(
             bare.title(network: network), "An amount the wallet cannot read to a recipient the wallet cannot read")
-        XCTAssertEqual(bare.details, "A shielded sync sent it again 2 times.")
+        // `rebroadcasts` is not a number of sendings, so the row names none
+        for rebroadcasts in [1, 2, 12] as [UInt32] {
+            let sentAgain = UnresolvedShieldedTransfer(
+                accountIndex: 0, activityId: Data(repeating: 7, count: 32), recipient: nil, amount: nil,
+                fee: nil, startedAtMs: nil, rebroadcasts: rebroadcasts)
+            XCTAssertEqual(sentAgain.details, "A shielded sync has sent it again.")
+        }
+        XCTAssertFalse(transfer.details.contains("sent it again"), "none was claimed yet")
         XCTAssertTrue(bare.refusals.hasSuffix("for anyone but itself."), "it counts as paying anyone")
     }
 

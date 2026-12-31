@@ -122,7 +122,8 @@ extension UnresolvedShieldedTransfer {
         return "\(amount) to \(address ?? "a recipient the wallet cannot read")"
     }
 
-    /// When it started, its fee and how often a sync sent it again, where known.
+    /// When it started and its fee, where known, and whether a sync has sent it
+    /// again. No number of sendings: `rebroadcasts` is not one.
     var details: String {
         var parts: [String] = []
         if let startedAtMs {
@@ -130,7 +131,7 @@ extension UnresolvedShieldedTransfer {
         }
         if let fee { parts.append("Fee \(formatCreditsAsDash(fee)).") }
         if rebroadcasts > 0 {
-            parts.append("A shielded sync sent it again \(rebroadcasts == 1 ? "once" : "\(rebroadcasts) times").")
+            parts.append("A shielded sync has sent it again.")
         }
         return parts.joined(separator: " ")
     }
