@@ -25,14 +25,15 @@ use std::ptr;
 
 use crate::shielded_token_purchase::{read_id32, read_token_position};
 use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JObject, JValue};
-use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jlongArray, jobjectArray};
+use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jlongArray, jobjectArray, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_send::{
     platform_wallet_manager_shielded_token_spend_preview,
-    platform_wallet_manager_shielded_token_transfer,
-    platform_wallet_manager_shielded_token_unshield,
+    platform_wallet_manager_shielded_token_transfer_with_wait_result,
+    platform_wallet_manager_shielded_token_unshield_with_wait_result,
 };
 use platform_wallet_ffi::shielded_token_pools::{
     platform_wallet_manager_shielded_token_pool_balances,
@@ -323,16 +324,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
 /// Send `amount` of the token at `tokenPosition` of `dataContractId` from the
 /// notes of `account` to the Orchard address `recipientRaw43` in that token's
 /// shielded pool, the fee paid from the account's credit pool notes: bridges
-/// `platform_wallet_manager_shielded_token_transfer` (Type 26).
+/// `platform_wallet_manager_shielded_token_transfer_with_wait_result` (Type 26).
 ///
 /// `amount` is an unsigned 64-bit value in the token's smallest unit crossing
 /// as its two's-complement `long`. Returning without an exception means
 /// SUBMITTED, not confirmed: the transfer stays pending, its notes reserved,
 /// until a shielded sync confirms it. The spend-unconfirmed error means it
-/// may have reached a node and must not be retried.
+/// may have reached a node and must not be retried. Returns the write's
+/// evidence JSON when `wantWaitResult` is set and the wallet wrote it, null
+/// otherwise.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_transfer(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_transferV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -343,25 +346,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
     token_position: jint,
     recipient_raw_43: JByteArray,
     amount: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_raw_43(env, &recipient_raw_43, "recipientRaw43") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_transfer(
+            platform_wallet_manager_shielded_token_transfer_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -370,20 +375,25 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
                 position,
                 recipient.as_ptr(),
                 amount as u64,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
 /// Move `amount` of the token at `tokenPosition` of `dataContractId` from the
 /// notes of `account` into the token balance of `recipientIdentityId`, the
 /// fee paid from the account's credit pool notes: bridges
-/// `platform_wallet_manager_shielded_token_unshield` (Type 27). Submitted,
-/// never confirmed, exactly as for `transfer`.
+/// `platform_wallet_manager_shielded_token_unshield_with_wait_result` (Type 27).
+/// Submitted, never confirmed, and the evidence handed back, exactly as for
+/// `transfer`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_unshield(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNative_unshieldV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -394,25 +404,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
     token_position: jint,
     recipient_identity_id: JByteArray,
     amount: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(account) = read_account(env, account) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(position) = read_token_position(env, token_position) else {
-            return;
+            return ptr::null_mut();
         };
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(contract) = read_id32(env, &data_contract_id, "dataContractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_shielded_token_unshield(
+            platform_wallet_manager_shielded_token_unshield_with_wait_result(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -421,9 +433,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_ShieldedTokenPoolNati
                 position,
                 recipient.as_ptr(),
                 amount as u64,
+                evidence.slot(want_wait_result),
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        evidence.to_wallet_jstring(env)
     })
 }
 
