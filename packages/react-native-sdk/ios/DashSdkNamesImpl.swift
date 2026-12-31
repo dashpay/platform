@@ -128,19 +128,26 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `registerDpnsName` and its `...WithWaitResult` sibling.
+    private static func registerInput(
+        _ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ name: Any?, _ maxContestFund: Any?
+    ) throws -> (manager: String, wallet: Data, identity: Data, name: String, maxContestFund: UInt64?) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            identity: try DashSdkCalls.id(identityId, "identityId"),
+            name: try DashSdkNamesMarshal.text(name, "name"),
+            maxContestFund: try DashSdkArguments.optionalString(maxContestFund, "maxContestFund")
+                .map { try DashSdkNamesMarshal.maxContestFund(try DashSdkArguments.uint64($0, "maxContestFund")) })
+    }
+
     @objc(registerDpnsName:walletId:identityId:name:maxContestFund:resolve:reject:)
     public func registerDpnsName(
         _ managerId: Any?, walletId: Any?, identityId: Any?, name: Any?, maxContestFund: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                identity: try DashSdkCalls.id(identityId, "identityId"),
-                name: try DashSdkNamesMarshal.text(name, "name"),
-                maxContestFund: try DashSdkArguments.optionalString(maxContestFund, "maxContestFund")
-                    .map { try DashSdkNamesMarshal.maxContestFund(try DashSdkArguments.uint64($0, "maxContestFund")) })
+            try Self.registerInput(managerId, walletId, identityId, name, maxContestFund)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -150,6 +157,28 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
                 name: input.name,
                 signer: Self.signer(entry),
                 maxContestFund: input.maxContestFund)
+        }
+    }
+
+    /// Resolves with the full name and the evidence of the registration's
+    /// waits, up to three steps in the order they were sent.
+    @objc(registerDpnsNameWithWaitResult:walletId:identityId:name:maxContestFund:resolve:reject:)
+    public func registerDpnsNameWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, name: Any?, maxContestFund: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.registerInput(managerId, walletId, identityId, name, maxContestFund)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.registerDpnsNameWithWaitResult(
+                identityId: input.identity,
+                name: input.name,
+                signer: Self.signer(entry),
+                maxContestFund: input.maxContestFund)
+            return DashSdkBatchMarshal.walletWriteResult(value: written.value, evidence: written.evidence)
         }
     }
 
@@ -230,21 +259,28 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `giveUpDpnsName` and its `...WithWaitResult` sibling.
+    private static func giveUpInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (manager: String, wallet: Data, owner: Data, name: String, document: Data, method: DpnsNameGiveUpMethod)
+    {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try given.id("ownerIdentityId"),
+            name: try DashSdkNamesMarshal.noNul(try given.string("name"), "args.name"),
+            document: try given.id("expectedDocumentId"),
+            method: try DashSdkNamesMarshal.giveUpMethod(try given.string("method"), "args.method"))
+    }
+
     @objc(giveUpDpnsName:walletId:args:resolve:reject:)
     public func giveUpDpnsName(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try given.id("ownerIdentityId"),
-                name: try DashSdkNamesMarshal.noNul(try given.string("name"), "args.name"),
-                document: try given.id("expectedDocumentId"),
-                method: try DashSdkNamesMarshal.giveUpMethod(try given.string("method"), "args.method"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.giveUpInput(managerId, walletId, args) }) else {
+            return
+        }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
@@ -255,6 +291,28 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
                 method: input.method,
                 signer: Self.signer(entry))
             return DashSdkNamesMarshal.givenUp(result)
+        }
+    }
+
+    @objc(giveUpDpnsNameWithWaitResult:walletId:args:resolve:reject:)
+    public func giveUpDpnsNameWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.giveUpInput(managerId, walletId, args) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.giveUpDpnsNameWithWaitResult(
+                ownerIdentityId: input.owner,
+                name: input.name,
+                expectedDocumentId: input.document,
+                method: input.method,
+                signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkNamesMarshal.givenUp(written.value), evidence: written.evidence)
         }
     }
 
@@ -360,19 +418,26 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `setDpnsNamePrice` and its `...WithWaitResult` sibling.
+    private static func setPriceInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ name: Any?, _ priceCredits: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, name: String, price: UInt64) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            name: try DashSdkNamesMarshal.text(name, "name"),
+            price: try DashSdkArguments.uint64(
+                try DashSdkArguments.string(priceCredits, "priceCredits"), "priceCredits"))
+    }
+
     @objc(setDpnsNamePrice:walletId:ownerIdentityId:name:priceCredits:resolve:reject:)
     public func setDpnsNamePrice(
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?, priceCredits: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkNamesMarshal.text(name, "name"),
-                price: try DashSdkArguments.uint64(
-                    try DashSdkArguments.string(priceCredits, "priceCredits"), "priceCredits"))
+            try Self.setPriceInput(managerId, walletId, ownerIdentityId, name, priceCredits)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -384,17 +449,43 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(setDpnsNamePriceWithWaitResult:walletId:ownerIdentityId:name:priceCredits:resolve:reject:)
+    public func setDpnsNamePriceWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?, priceCredits: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.setPriceInput(managerId, walletId, ownerIdentityId, name, priceCredits)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.setDpnsNamePriceWithWaitResult(
+                ownerIdentityId: input.owner, name: input.name, priceCredits: input.price,
+                signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `delistDpnsName` and its `...WithWaitResult` sibling.
+    private static func delistInput(_ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ name: Any?)
+        throws -> (manager: String, wallet: Data, owner: Data, name: String)
+    {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            name: try DashSdkNamesMarshal.text(name, "name"))
+    }
+
     @objc(delistDpnsName:walletId:ownerIdentityId:name:resolve:reject:)
     public func delistDpnsName(
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkNamesMarshal.text(name, "name"))
+            try Self.delistInput(managerId, walletId, ownerIdentityId, name)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -405,18 +496,43 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(delistDpnsNameWithWaitResult:walletId:ownerIdentityId:name:resolve:reject:)
+    public func delistDpnsNameWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.delistInput(managerId, walletId, ownerIdentityId, name)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.delistDpnsNameWithWaitResult(
+                ownerIdentityId: input.owner, name: input.name, signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `transferDpnsName` and its `...WithWaitResult` sibling.
+    private static func transferInput(
+        _ managerId: Any?, _ walletId: Any?, _ ownerIdentityId: Any?, _ name: Any?, _ recipientIdentityId: Any?
+    ) throws -> (manager: String, wallet: Data, owner: Data, name: String, recipient: Data) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+            name: try DashSdkNamesMarshal.text(name, "name"),
+            recipient: try DashSdkCalls.id(recipientIdentityId, "recipientIdentityId"))
+    }
+
     @objc(transferDpnsName:walletId:ownerIdentityId:name:recipientIdentityId:resolve:reject:)
     public func transferDpnsName(
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?, recipientIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkNamesMarshal.text(name, "name"),
-                recipient: try DashSdkCalls.id(recipientIdentityId, "recipientIdentityId"))
+            try Self.transferInput(managerId, walletId, ownerIdentityId, name, recipientIdentityId)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -428,20 +544,46 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(transferDpnsNameWithWaitResult:walletId:ownerIdentityId:name:recipientIdentityId:resolve:reject:)
+    public func transferDpnsNameWithWaitResult(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, name: Any?, recipientIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.transferInput(managerId, walletId, ownerIdentityId, name, recipientIdentityId)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.transferDpnsNameWithWaitResult(
+                ownerIdentityId: input.owner, name: input.name, recipientId: input.recipient,
+                signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `purchaseDpnsName` and its `...WithWaitResult` sibling.
+    private static func purchaseInput(
+        _ managerId: Any?, _ walletId: Any?, _ purchaserIdentityId: Any?, _ name: Any?, _ expectedPriceCredits: Any?
+    ) throws -> (manager: String, wallet: Data, purchaser: Data, name: String, price: UInt64) {
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        return (
+            manager: ids.manager, wallet: ids.wallet,
+            purchaser: try DashSdkCalls.id(purchaserIdentityId, "purchaserIdentityId"),
+            name: try DashSdkNamesMarshal.text(name, "name"),
+            price: try DashSdkArguments.uint64(
+                try DashSdkArguments.string(expectedPriceCredits, "expectedPriceCredits"),
+                "expectedPriceCredits"))
+    }
+
     @objc(purchaseDpnsName:walletId:purchaserIdentityId:name:expectedPriceCredits:resolve:reject:)
     public func purchaseDpnsName(
         _ managerId: Any?, walletId: Any?, purchaserIdentityId: Any?, name: Any?, expectedPriceCredits: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (
-                manager: ids.manager, wallet: ids.wallet,
-                purchaser: try DashSdkCalls.id(purchaserIdentityId, "purchaserIdentityId"),
-                name: try DashSdkNamesMarshal.text(name, "name"),
-                price: try DashSdkArguments.uint64(
-                    try DashSdkArguments.string(expectedPriceCredits, "expectedPriceCredits"),
-                    "expectedPriceCredits"))
+            try Self.purchaseInput(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -450,6 +592,25 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
                 purchaserIdentityId: input.purchaser, name: input.name, expectedPriceCredits: input.price,
                 signer: Self.signer(entry))
             return DashSdkNamesMarshal.marketplaceName(state)
+        }
+    }
+
+    @objc(purchaseDpnsNameWithWaitResult:walletId:purchaserIdentityId:name:expectedPriceCredits:resolve:reject:)
+    public func purchaseDpnsNameWithWaitResult(
+        _ managerId: Any?, walletId: Any?, purchaserIdentityId: Any?, name: Any?, expectedPriceCredits: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.purchaseInput(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
+            let written = try await wallet.purchaseDpnsNameWithWaitResult(
+                purchaserIdentityId: input.purchaser, name: input.name, expectedPriceCredits: input.price,
+                signer: Self.signer(entry))
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkNamesMarshal.marketplaceName(written.value), evidence: written.evidence)
         }
     }
 

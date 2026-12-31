@@ -2090,11 +2090,13 @@ export interface WaitEvidence {
  *
  * - `earlierResultAdopted`: an earlier call sent the step's transition. This
  *   call found its result with a proved read and took it over: it sent
- *   nothing and waited for nothing. Of the identity credit writes, only a
- *   resumed registration gives it today (`resumeIdentityWithAssetLock` and
+ *   nothing and waited for nothing. Two writes give it today: a resumed
+ *   registration (`resumeIdentityWithAssetLock` and
  *   `reclaimInvitationAsNewIdentity`, when an earlier attempt with the same
- *   lock registered the identity). A resumed top-up never does: the wallet
- *   refuses a lock that was already used.
+ *   lock registered the identity), and a DPNS registration for its
+ *   `dpns_preorder` step (`registerDpnsNameWithWaitResult`, when it revealed
+ *   a pending preorder an earlier registration left). A resumed top-up never
+ *   does: the wallet refuses a lock that was already used.
  * - `provedByLaterRead`: this call sent the transition and its wait returned
  *   no verified result (it failed, or the node that refused the transition
  *   was not waited on). Proved reads made afterwards showed that the
@@ -2104,8 +2106,9 @@ export interface WaitEvidence {
  *   came (see {@link BatchOtherValue}).
  *
  * Every other identity credit write, and every document, token, data
- * contract and contract fee claim write, gives `waited` steps only today; a
- * later version of the wallet may give any step a reason, so a host handles
+ * contract, contract fee claim, identity key, DPNS, proposal, moderation,
+ * masternode and fee share write, gives `waited` steps only today; a later
+ * version of the wallet may give any step a reason, so a host handles
  * `absent` for every step.
  */
 export type WalletWriteAbsentWait =
@@ -2143,10 +2146,26 @@ export interface WalletWriteStepEvidence {
    *   `token_resume`, `token_claim`, `token_set_price` (one price and price
    *   tiers), `token_direct_purchase`, `token_config_update`;
    * - contracts: `data_contract_create`, `data_contract_update`,
-   *   `contract_fee_claim`.
+   *   `contract_fee_claim`;
+   * - identity keys: `identity_update`, `identity_key_limits_update`;
+   * - DPNS: `dpns_expiring_preorder_delete`, `dpns_preorder`, `dpns_domain`
+   *   (a registration, up to three steps), `dpns_name_delete`,
+   *   `dpns_name_tombstone` (a give-up); a name's sale, delist, transfer and
+   *   purchase are document writes and name `document_set_price`,
+   *   `document_transfer` or `document_purchase`;
+   * - proposals: `document_create` (a proposal or a choice entered),
+   *   `document_replace` (an edit);
+   * - moderation: `contract_user_moderation`, for all six moderation writes;
+   * - masternodes: `masternode_vote`, `identity_credit_withdrawal` (both
+   *   withdrawals);
+   * - fee shares: `fee_share_transfer`, `fee_share_offer`,
+   *   `fee_share_offer_withdrawal`, `fee_share_purchase`.
    *
-   * The wallet names more steps than these, for writes this package has no
-   * such form of yet.
+   * Find a step by this name, never by its position in `steps`: a write may
+   * send more than one transition, and how many can differ between calls (a
+   * DPNS registration sends the expiring-preorder delete only when it had
+   * one to delete). The wallet names more steps than these, for writes this
+   * package has no such form of yet.
    */
   step: string;
   wait: WalletWriteStepWait;
@@ -2195,7 +2214,9 @@ export type WalletWriteEvidenceResult =
  * `retryable` (see `DashSdkError`) first. Both SDKs keep a credit transfer
  * or withdrawal whose outcome is not known as a pending operation
  * (`PlatformWalletManager.pendingOperations`), which this package does not
- * bridge yet.
+ * bridge yet. On Android a panic in the native code of one of these writes,
+ * plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
+ * iOS library is built to abort on a panic, which ends the app.
  */
 export interface WalletWriteResult<T> {
   value: T;

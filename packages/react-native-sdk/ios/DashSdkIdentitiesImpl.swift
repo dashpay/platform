@@ -966,19 +966,29 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `updateIdentity` and its `...WithWaitResult` sibling.
+    private static func updateInput(_ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ args: Any?) throws
+        -> (
+            ids: Ids, identity: Data, add: [ManagedPlatformWallet.IdentityPubkey], external: [UInt32],
+            disable: [UInt32]
+        )
+    {
+        let given = try Arguments.Object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            identity: try DashSdkCalls.id(identityId, "identityId"),
+            add: try given.identityKeys("addPublicKeys"),
+            external: try given.optionalNumbers("externalKeyIds"),
+            disable: try given.numbers("disablePublicKeyIds"))
+    }
+
     @objc(updateIdentity:walletId:identityId:args:resolve:reject:)
     public func updateIdentity(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                identity: try DashSdkCalls.id(identityId, "identityId"),
-                add: try given.identityKeys("addPublicKeys"),
-                external: try given.optionalNumbers("externalKeyIds"),
-                disable: try given.numbers("disablePublicKeyIds"))
+            try Self.updateInput(managerId, walletId, identityId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
@@ -986,6 +996,24 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
                 disablePublicKeyIds: input.disable, signer: Self.signer(found.entry))
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(updateIdentityWithWaitResult:walletId:identityId:args:resolve:reject:)
+    public func updateIdentityWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.updateInput(managerId, walletId, identityId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let evidence = try await found.wallet.updateIdentityWithWaitResult(
+                identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
+                disablePublicKeyIds: input.disable, signer: Self.signer(found.entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -1012,19 +1040,44 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `updateIdentityKeyLimitsAsReviewed` and its
+    /// `...WithWaitResult` sibling.
+    private static func keyLimitsAsReviewedInput(_ managerId: Any?, _ walletId: Any?, _ preview: Any?) throws
+        -> (ids: Ids, preview: ManagedPlatformWallet.IdentityKeyLimitsUpdatePreview)
+    {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         preview: try Arguments.keyLimitsPreview(preview, "preview"))
+    }
+
     @objc(updateIdentityKeyLimitsAsReviewed:walletId:preview:resolve:reject:)
     public func updateIdentityKeyLimitsAsReviewed(
         _ managerId: Any?, walletId: Any?, preview: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             preview: try Arguments.keyLimitsPreview(preview, "preview"))
+            try Self.keyLimitsAsReviewedInput(managerId, walletId, preview)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
             try await found.wallet.updateIdentityKeyLimits(asReviewed: input.preview, signer: Self.signer(found.entry))
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(updateIdentityKeyLimitsAsReviewedWithWaitResult:walletId:preview:resolve:reject:)
+    public func updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        _ managerId: Any?, walletId: Any?, preview: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.keyLimitsAsReviewedInput(managerId, walletId, preview)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let evidence = try await found.wallet.updateIdentityKeyLimitsWithWaitResult(
+                asReviewed: input.preview, signer: Self.signer(found.entry))
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 

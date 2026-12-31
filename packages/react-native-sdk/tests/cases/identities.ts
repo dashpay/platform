@@ -444,6 +444,13 @@ export const cases = [
     undefined,
   ),
   forward(
+    'updateIdentityWithWaitResult',
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
+    'updateIdentityWithWaitResult',
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
+    writeEvidence('identity_update'),
+  ),
+  forward(
     'previewIdentityKeyLimitsUpdate',
     [M, W, { identityId: I, keyId: 2, addBudget: '1000' }],
     'previewIdentityKeyLimitsUpdate',
@@ -451,6 +458,13 @@ export const cases = [
     preview,
   ),
   forward('updateIdentityKeyLimitsAsReviewed', [M, W, preview], 'updateIdentityKeyLimitsAsReviewed', [M, W, preview], undefined),
+  forward(
+    'updateIdentityKeyLimitsAsReviewedWithWaitResult',
+    [M, W, preview],
+    'updateIdentityKeyLimitsAsReviewedWithWaitResult',
+    [M, W, preview],
+    writeEvidence('identity_key_limits_update'),
+  ),
   forward(
     'fetchKeysRemainingBudgets',
     [M, B58, [1, 2]],
