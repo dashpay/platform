@@ -1935,6 +1935,19 @@ fn append_entry(
     }
 }
 
+/// The wait [`append_entry`] and [`keep_entry`] hand back for a payment.
+fn paid_wait() -> WaitResult {
+    waited_at(ResponseMetadata {
+        time_ms: BLOCK_TIME_MS,
+        ..Default::default()
+    })
+}
+
+/// The evidence of a private request, or reply, that [`append_entry`] paid for.
+fn private_request_evidence() -> WriteEvidence {
+    WriteEvidence::waited(WriteStep::DashPayPrivateContactRequest, paid_wait())
+}
+
 fn keep_entry(
     kept: &Arc<Mutex<Vec<BinaryData>>>,
 ) -> impl FnOnce(BinaryData, PaymentStarted) -> std::future::Ready<WalletResult<WaitResult>> + Send
@@ -1991,9 +2004,16 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .unwrap()
-        .value;
+        .unwrap();
     drop(given);
+    // The payment's wait comes back whole, under the private request's step.
+    assert_eq!(
+        sent.evidence
+            .wait_of(WriteStep::DashPayPrivateContactRequest),
+        Some(&paid_wait())
+    );
+    assert_eq!(sent.evidence, private_request_evidence());
+    let sent = sent.value;
     let ContactRequestOutcome::Sent {
         request: sent,
         missing_shielded_address: None,
@@ -2101,8 +2121,10 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&bob_wallet, 1, vec![], &reply),
         )
         .await
-        .unwrap()
-        .value;
+        .unwrap();
+    // The accept's evidence is that of the reply it paid for.
+    assert_eq!(accepted.evidence, private_request_evidence());
+    let accepted = accepted.value;
     assert_eq!(accepted.missing_shielded_address, Some(NO_ADDRESS));
     let established = accepted.contact;
     assert_eq!(established.contact_identity_id, alice.id());
@@ -15322,4 +15344,38 @@ async fn should_hold_no_step_for_an_accept_that_sent_no_reply() {
     assert_eq!(accepted.value.contact.contact_identity_id, alice.id());
     assert_eq!(accepted.value.missing_shielded_address, None);
     assert_eq!(accepted.evidence, WriteEvidence::none());
+}
+
+/// A private request the wallet tracks as sent is answered without a payment: the evidence has
+/// no step, and the value says that the request was sent before.
+#[tokio::test]
+async fn should_hold_no_step_for_a_private_request_the_wallet_tracked_as_sent() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
+    let request = public_request(&alice, &bob, 7);
+    track_sent(&wallet, request.clone()).await;
+
+    let answer = wallet
+        .test_dashpay()
+        .send_private_contact_request(
+            &alice.id(),
+            &bob.id(),
+            ContactRequestIntent::First,
+            ShieldedAddressChoice::Give,
+            None,
+            AutoAcceptProofSource::None,
+            &alice_signer,
+            &alice_crypto,
+            no_payment,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        answer,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(request),
+            evidence: WriteEvidence::none(),
+        }
+    );
 }

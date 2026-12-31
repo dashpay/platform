@@ -48,7 +48,7 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::dashpay::{
-    hand_out_accepted_contact, resolver_contact_crypto_provider, shielded_address_choice,
+    kept_accepted_contact, resolver_contact_crypto_provider, shielded_address_choice,
     ContactRequestHandleArray, MissingShieldedAddressFFI,
 };
 use crate::error::*;
@@ -58,7 +58,7 @@ use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
 #[cfg(not(feature = "shielded"))]
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use platform_wallet::WaitResult;
 
 #[cfg(feature = "shielded")]
 use std::ffi::CStr;
@@ -73,16 +73,45 @@ use platform_wallet::{AutoAcceptProofSource, PrivateReplyPayment};
 use zeroize::Zeroizing;
 
 #[cfg(feature = "shielded")]
-use crate::dashpay::{
-    hand_out_contact_request, read_auto_accept_proof, read_contact_request_intent,
-};
+use crate::dashpay::{kept_contact_request, read_auto_accept_proof, read_contact_request_intent};
 #[cfg(feature = "shielded")]
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 #[cfg(feature = "shielded")]
 use crate::shielded_send::{
-    catch_spend_panic, map_spend_result, poke_sync_on_unconfirmed, resolve_shielded_coordinator,
-    resolve_wallet_and_coordinator,
+    map_spend_result, poke_sync_on_unconfirmed, resolve_shielded_coordinator,
+    resolve_wallet_and_coordinator, spend_panic,
 };
+#[cfg(not(feature = "shielded"))]
+use crate::wait_result::WRITE_PANIC_GUIDANCE;
+use crate::wait_result::{guarded_write, WritePanic};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
+
+/// What a panic in [`platform_wallet_manager_send_private_contact_request`], in either of its
+/// forms, and a refusal of its spend are reported under: the name the export had before its
+/// forms shared one guard.
+#[cfg(feature = "shielded")]
+pub(crate) const SEND_PRIVATE_CONTACT_REQUEST_OPERATION: &str = "private contact request";
+/// The same for [`platform_wallet_manager_accept_private_contact_request`].
+#[cfg(feature = "shielded")]
+pub(crate) const ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION: &str = "private contact request accept";
+/// The same for [`platform_wallet_manager_accept_contact_request_replying_in_kind`].
+pub(crate) const ACCEPT_IN_KIND_OPERATION: &str = "contact request accept";
+
+/// How a panic in an accept that replies in kind is reported. With shielded support the reply
+/// may be private, whose notes may be spent when the panic strikes: the report of a spend whose
+/// outcome is not known, as the export's own guard gave it. A build without it can only reply
+/// publicly, and reports as the public accept does.
+fn in_kind_accept_panic() -> WritePanic {
+    #[cfg(feature = "shielded")]
+    {
+        spend_panic()
+    }
+    #[cfg(not(feature = "shielded"))]
+    {
+        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE)
+    }
+}
 
 /// The bytes of an Orchard payment address: an 11-byte diversifier and a
 /// 32-byte transmission key.
@@ -529,32 +558,99 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
     out_outcome: *mut u8,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
-    // A panic in the proving task must not reach this `extern "C"` frame; the
-    // notes may already be spent when it strikes, so the ambiguous
-    // spend-unconfirmed contract applies (see `catch_spend_panic`).
-    catch_spend_panic("private contact request", || {
-        send_private_contact_request_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            sender_identity_id,
-            recipient_identity_id,
-            intent,
-            leave_out_shielded_address,
-            account_label,
-            auto_accept_proof,
-            auto_accept_proof_len,
-            signer_handle,
-            out_request_handle,
-            out_outcome,
-            out_missing_address,
-        )
-    })
+    guarded_write(
+        SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_private_contact_request_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                sender_identity_id,
+                recipient_identity_id,
+                intent,
+                leave_out_shielded_address,
+                account_label,
+                auto_accept_proof,
+                auto_accept_proof_len,
+                signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_send_private_contact_request`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// The request is one state transition, the private document create that appends it, paid from
+/// the shielded pool, `dashpay_private_contact_request`. With `CONTACT_REQUEST_OUTCOME_SENT` the
+/// evidence is what the wait for that payment established. With
+/// `CONTACT_REQUEST_OUTCOME_ALREADY_SENT` the wallet tracked the request as sent and nothing was
+/// paid: the evidence is `{"steps": []}`, which says that this call holds no result of a wait,
+/// never that nothing was sent.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    sender_identity_id: *const u8,
+    recipient_identity_id: *const u8,
+    intent: u8,
+    leave_out_shielded_address: bool,
+    account_label: *const c_char,
+    auto_accept_proof: *const u8,
+    auto_accept_proof_len: usize,
+    signer_handle: *mut SignerHandle,
+    out_request_handle: *mut Handle,
+    out_outcome: *mut u8,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_private_contact_request_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                sender_identity_id,
+                recipient_identity_id,
+                intent,
+                leave_out_shielded_address,
+                account_label,
+                auto_accept_proof,
+                auto_accept_proof_len,
+                signer_handle,
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of [`platform_wallet_manager_send_private_contact_request`], as an
-/// ordinary Rust function so a panic unwinds into [`catch_spend_panic`].
+/// ordinary Rust function so a panic unwinds into the guard both forms share ([`guarded_write`]).
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -576,6 +672,7 @@ unsafe fn send_private_contact_request_inner(
     out_request_handle: *mut Handle,
     out_outcome: *mut u8,
     out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_request_handle);
     unsafe { *out_request_handle = NULL_HANDLE };
@@ -658,19 +755,18 @@ unsafe fn send_private_contact_request_inner(
         result
     });
     match result {
-        Ok(outcome) => {
-            unsafe {
-                hand_out_contact_request(
-                    outcome,
-                    out_request_handle,
-                    out_outcome,
-                    out_missing_address,
-                )
-            };
-            PlatformWalletFFIResult::ok()
-        }
-        Err(error) => seed_mismatch_result(error)
-            .unwrap_or_else(|error| map_spend_result(Err(error), "private contact request")),
+        Ok(sent) => unsafe {
+            kept_contact_request(
+                evidence,
+                Ok(sent),
+                out_request_handle,
+                out_outcome,
+                out_missing_address,
+            )
+        },
+        Err(error) => seed_mismatch_result(error).unwrap_or_else(|error| {
+            map_spend_result(Err(error), SEND_PRIVATE_CONTACT_REQUEST_OPERATION)
+        }),
     }
 }
 
@@ -711,24 +807,78 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
-    // Same panic contract as the send: the reply's notes may be spent.
-    catch_spend_panic("private contact request accept", || {
-        accept_private_contact_request_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            request_handle,
-            leave_out_shielded_address,
-            signer_handle,
-            out_established_handle,
-            out_missing_address,
-        )
-    })
+    guarded_write(
+        ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            accept_private_contact_request_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_accept_private_contact_request`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// An accept sends one state transition at most, its private reply,
+/// `dashpay_private_contact_request`: the evidence is what the wait for its payment established,
+/// or `{"steps": []}` where the wallet tracked a reply already and nothing was paid.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    request_handle: Handle,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            accept_private_contact_request_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Body of [`platform_wallet_manager_accept_private_contact_request`], as an
-/// ordinary Rust function so a panic unwinds into [`catch_spend_panic`].
+/// ordinary Rust function so a panic unwinds into the guard both forms share ([`guarded_write`]).
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -744,6 +894,7 @@ unsafe fn accept_private_contact_request_inner(
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -793,14 +944,17 @@ unsafe fn accept_private_contact_request_inner(
         result
     });
     match result {
-        Ok(accepted) => {
-            unsafe {
-                hand_out_accepted_contact(accepted, out_established_handle, out_missing_address)
-            };
-            PlatformWalletFFIResult::ok()
-        }
-        Err(error) => seed_mismatch_result(error)
-            .unwrap_or_else(|error| map_spend_result(Err(error), "private contact request accept")),
+        Ok(accepted) => unsafe {
+            kept_accepted_contact(
+                evidence,
+                accepted,
+                out_established_handle,
+                out_missing_address,
+            )
+        },
+        Err(error) => seed_mismatch_result(error).unwrap_or_else(|error| {
+            map_spend_result(Err(error), ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION)
+        }),
     }
 }
 
@@ -853,26 +1007,75 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
 ) -> PlatformWalletFFIResult {
-    let accept = || {
-        accept_contact_request_replying_in_kind_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            account,
-            request_handle,
-            leave_out_shielded_address,
-            signer_handle,
-            out_established_handle,
-            out_missing_address,
-        )
-    };
-    // Same panic contract as the private accept: a private reply's notes may
-    // be spent when it strikes. A build without shielded support spends none.
-    #[cfg(feature = "shielded")]
-    let result = catch_spend_panic("contact request accept", accept);
-    #[cfg(not(feature = "shielded"))]
-    let result = accept();
-    result
+    guarded_write(
+        ACCEPT_IN_KIND_OPERATION,
+        in_kind_accept_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            accept_contact_request_replying_in_kind_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_accept_contact_request_replying_in_kind`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// An accept sends one state transition at most, its reply, and the step says which reply it
+/// was: `dashpay_private_contact_request` for a private one, with what the wait for its payment
+/// established, and `dashpay_contact_request` for a public one, as
+/// `platform_wallet_accept_contact_request_with_signer_with_wait_result` gives it. An accept
+/// that sent no reply, because the wallet tracked one already, hands out `{"steps": []}`.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying_in_kind_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    request_handle: Handle,
+    leave_out_shielded_address: bool,
+    signer_handle: *mut SignerHandle,
+    out_established_handle: *mut Handle,
+    out_missing_address: *mut MissingShieldedAddressFFI,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        ACCEPT_IN_KIND_OPERATION,
+        in_kind_accept_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            accept_contact_request_replying_in_kind_inner(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                account,
+                request_handle,
+                leave_out_shielded_address,
+                signer_handle,
+                out_established_handle,
+                out_missing_address,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Why a private reply could not be paid for, as the FFI reports it: the
@@ -962,7 +1165,7 @@ unsafe fn private_reply_payment_parts(
 }
 
 /// Body of [`platform_wallet_manager_accept_contact_request_replying_in_kind`],
-/// as an ordinary Rust function so a panic unwinds into `catch_spend_panic`
+/// as an ordinary Rust function so a panic unwinds into the guard both forms share ([`guarded_write`])
 /// in a shielded build.
 ///
 /// # Safety
@@ -978,6 +1181,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
     signer_handle: *mut SignerHandle,
     out_established_handle: *mut Handle,
     out_missing_address: *mut MissingShieldedAddressFFI,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -1073,7 +1277,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
                     // Refused before any payment could reach the network,
                     // so the payment is never marked as started.
                     |_entry, _started| async move {
-                        Err::<ResponseMetadata, _>(record_payment_failure(
+                        Err::<WaitResult, _>(record_payment_failure(
                             &failure_slot,
                             (
                                 PlatformWalletFFIResultCode::ErrorShieldedBuildRequired,
@@ -1089,12 +1293,14 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
     };
 
     match result {
-        Ok(accepted) => {
-            unsafe {
-                hand_out_accepted_contact(accepted, out_established_handle, out_missing_address)
-            };
-            PlatformWalletFFIResult::ok()
-        }
+        Ok(accepted) => unsafe {
+            kept_accepted_contact(
+                evidence,
+                accepted,
+                out_established_handle,
+                out_missing_address,
+            )
+        },
         Err(error) => {
             if let Some(result) = recorded_payment_failure(&payment_failure_slot) {
                 return result;
@@ -1105,7 +1311,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
             };
             #[cfg(feature = "shielded")]
             if payment_asked.load(Ordering::SeqCst) {
-                return map_spend_result(Err(error), "contact request accept");
+                return map_spend_result(Err(error), ACCEPT_IN_KIND_OPERATION);
             }
             // No payment was asked for, so nothing was spent: report the
             // reply's failure as the public accept does.

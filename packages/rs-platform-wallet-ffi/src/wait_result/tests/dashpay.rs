@@ -80,13 +80,122 @@ const DASHPAY_OPERATIONS: &[DashPayOperation] = &[
     ),
 ];
 
+/// The DashPay exports that are paid from the shielded pool, with the constant each gives the
+/// panic guard, as written, and the name a host has seen in a refusal of its spend and in a
+/// panic's message: the one its own guard gave before the helper.
+///
+/// The source check in `guard` reads every source file as text, whatever features the crate is
+/// built with, so this table is text too, and is compiled without the `shielded` feature. The
+/// constants of all but the accept in kind exist only with the feature;
+/// [`should_report_each_shielded_paid_write_under_the_name_hosts_have_seen`] holds each to the
+/// name here.
+const SHIELDED_PAID_OPERATIONS: &[(&str, &str, &str)] = &[
+    (
+        "platform_wallet_manager_send_private_contact_request",
+        "SEND_PRIVATE_CONTACT_REQUEST_OPERATION",
+        "private contact request",
+    ),
+    (
+        "platform_wallet_manager_accept_private_contact_request",
+        "ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION",
+        "private contact request accept",
+    ),
+    (
+        "platform_wallet_manager_accept_contact_request_replying_in_kind",
+        "ACCEPT_IN_KIND_OPERATION",
+        "contact request accept",
+    ),
+    (
+        "platform_wallet_manager_send_private_contact_request_v2",
+        "SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION",
+        "contact request",
+    ),
+    (
+        "platform_wallet_manager_send_private_contact_request_v2_from_code",
+        "SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION",
+        "contact request",
+    ),
+    (
+        "platform_wallet_manager_accept_contact_request_v2",
+        "ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION",
+        "contact request accept",
+    ),
+    (
+        "platform_wallet_manager_send_key_exchange",
+        "KEY_EXCHANGE_OPERATION",
+        "key exchange",
+    ),
+    (
+        "platform_wallet_manager_create_private_document_entry",
+        "CREATE_OPERATION",
+        "private document create",
+    ),
+];
+
 /// The constant a DashPay export gives the panic guard as its operation, as its source writes
 /// it. `None` for an export that is not one of these.
 pub(super) fn named_operation(plain: &str) -> Option<&'static str> {
     DASHPAY_OPERATIONS
         .iter()
-        .find(|operation| operation.export == plain)
-        .map(|operation| operation.constant)
+        .map(|operation| (operation.export, operation.constant))
+        .chain(
+            SHIELDED_PAID_OPERATIONS
+                .iter()
+                .map(|(export, constant, _)| (*export, *constant)),
+        )
+        .find(|(export, _)| *export == plain)
+        .map(|(_, constant)| constant)
+}
+
+/// The name in a refusal and in a panic's message is read by hosts and by people: each
+/// shielded-paid DashPay export keeps the one it had. The source check holds an export to its
+/// constant, and this holds the constant to the name.
+#[cfg(feature = "shielded")]
+#[test]
+fn should_report_each_shielded_paid_write_under_the_name_hosts_have_seen() {
+    use crate::key_exchange_contact_requests::{
+        ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION, SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION,
+    };
+    use crate::key_exchanges::KEY_EXCHANGE_OPERATION;
+    use crate::private_contact_request::{
+        ACCEPT_IN_KIND_OPERATION, ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION,
+        SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
+    };
+    use crate::private_document_create::CREATE_OPERATION;
+
+    let values = [
+        (
+            stringify!(SEND_PRIVATE_CONTACT_REQUEST_OPERATION),
+            SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
+        ),
+        (
+            stringify!(ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION),
+            ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION,
+        ),
+        (
+            stringify!(ACCEPT_IN_KIND_OPERATION),
+            ACCEPT_IN_KIND_OPERATION,
+        ),
+        (
+            stringify!(SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION),
+            SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION,
+        ),
+        (
+            stringify!(ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION),
+            ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION,
+        ),
+        (stringify!(KEY_EXCHANGE_OPERATION), KEY_EXCHANGE_OPERATION),
+        (stringify!(CREATE_OPERATION), CREATE_OPERATION),
+    ];
+    assert_eq!(SHIELDED_PAID_OPERATIONS.len(), 8);
+    for (export, constant, seen_by_hosts) in SHIELDED_PAID_OPERATIONS {
+        let value = values
+            .iter()
+            .find(|(name, _)| name == constant)
+            .map(|(_, value)| *value)
+            .unwrap_or_else(|| panic!("{constant} is not one of these constants"));
+        assert_eq!(value, *seen_by_hosts, "{export} reports as {constant}");
+    }
 }
 
 /// The name in a panic's message is read by hosts and by people. The source check holds an
@@ -119,6 +228,16 @@ fn should_write_a_step_of_each_dashpay_write_under_its_own_name() {
         ),
         (WriteStep::DashPayProfileCreate, "dashpay_profile_create"),
         (WriteStep::DashPayProfileReplace, "dashpay_profile_replace"),
+        (
+            WriteStep::DashPayPrivateContactRequest,
+            "dashpay_private_contact_request",
+        ),
+        (
+            WriteStep::DashPayKeyExchangeContactRequest,
+            "dashpay_key_exchange_contact_request",
+        ),
+        (WriteStep::KeyExchange, "key_exchange"),
+        (WriteStep::PrivateDocumentCreate, "private_document_create"),
     ] {
         let written = Written {
             value: 7u64,

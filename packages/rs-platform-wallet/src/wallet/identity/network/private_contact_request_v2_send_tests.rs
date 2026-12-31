@@ -35,7 +35,7 @@ use crate::wallet::shielded::{
     shielded_identity_account_index, NetworkShieldedCoordinator, ShieldedStore,
 };
 use crate::write_evidence::test_waits::{metadata, waited_at};
-use crate::write_evidence::Written;
+use crate::write_evidence::{WriteEvidence, WriteStep, Written};
 use crate::KeyExchangeRequestIntent::{First, Rotation};
 use crate::{
     ContactRequest, EstablishedContact, KeyExchangeReadDisposition, KeyExchangeRequestIntent,
@@ -4578,4 +4578,53 @@ async fn should_pay_beside_another_device_only_where_no_count_or_request_shows_i
             "{shown:03b}"
         );
     }
+}
+
+/// A request through a key exchange that this call paid for hands back the wait of its payment,
+/// whole, under its own step. The same request asked for again is answered without a payment,
+/// and its evidence has no step.
+#[tokio::test]
+async fn should_hand_back_the_wait_of_a_paid_request_and_no_step_for_one_sent_before() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    let writes = sender.writes_to(&chain, &bob);
+    let step = WriteStep::DashPayKeyExchangeContactRequest;
+
+    let settled_at = AsyncMutex::new(None);
+    let request = sender.to(&bob, First).await.expect("admitted");
+    let paid = sender
+        .send_admitted(&chain, &writes, request, |targets, started| {
+            let settled_at = &settled_at;
+            let chain = &chain;
+            async move {
+                started.mark();
+                let height = chain.append(targets).await;
+                *settled_at.lock().await = Some(height);
+                Ok(height)
+            }
+        })
+        .await
+        .expect("sent");
+    let settled_at = settled_at.into_inner().expect("the payment ran");
+    assert!(matches!(paid.value, KeyExchangeRequestOutcome::Sent(_)));
+    assert_eq!(
+        paid.evidence.wait_of(step),
+        Some(&waited_at(metadata(settled_at)))
+    );
+    assert_eq!(
+        paid.evidence,
+        WriteEvidence::waited(step, waited_at(metadata(settled_at)))
+    );
+
+    let request = sender.to(&bob, First).await.expect("admitted");
+    let again = sender
+        .send_admitted(&chain, &writes, request, nothing_paid)
+        .await
+        .expect("already sent");
+    assert!(matches!(
+        again.value,
+        KeyExchangeRequestOutcome::AlreadySent(_)
+    ));
+    assert_eq!(again.evidence, WriteEvidence::none());
 }

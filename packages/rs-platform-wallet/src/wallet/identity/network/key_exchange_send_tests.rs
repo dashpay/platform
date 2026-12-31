@@ -17,6 +17,7 @@ use crate::wallet::identity::network::key_exchange_send::{
     KeyExchangeWriterCryptoProvider, KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
 use crate::write_evidence::test_waits::{metadata, waited_at};
+use crate::write_evidence::{WriteEvidence, WriteStep};
 use crate::{BlockTime, PaymentDelivery};
 
 // Sending a contact request under an exchange, with the same parties, signer and bound wallet.
@@ -2686,6 +2687,15 @@ mod whole_send {
         let (bucket, entry) = paid.lock().await.pop().expect("the payment took the entry");
         assert_eq!(bucket, key_exchange_bucket(alice.row(), bob.column()));
         assert_eq!(entry.len(), KEY_EXCHANGE_ENTRY_LEN);
+        // The payment's wait comes back whole, under the key exchange's step.
+        assert_eq!(
+            outcome.evidence,
+            WriteEvidence::waited(WriteStep::KeyExchange, waited_at(metadata(1_000)))
+        );
+        assert_eq!(
+            outcome.evidence.wait_of(WriteStep::KeyExchange),
+            Some(&waited_at(metadata(1_000)))
+        );
         let KeyExchangeSendOutcome::NotYetProved(sent) = outcome.value else {
             panic!("the entry is not in its bucket yet: {outcome:?}");
         };
