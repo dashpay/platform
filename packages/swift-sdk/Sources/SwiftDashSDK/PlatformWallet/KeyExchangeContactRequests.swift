@@ -359,10 +359,10 @@ extension PlatformWalletManager {
     /// It is paid from the shielded pool. A
     /// ``WalletWriteStep/dashpayKeyExchangeContactRequest`` step that holds
     /// a wait means this call paid: the payment was submitted and its wait
-    /// came back. ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps
-    /// mean that this call paid nothing. The proof in that wait shows the
-    /// state the payment affects (its notes spent), which alone does not
-    /// prove that this transition executed; a verified receipt of its
+    /// came back. No steps mean that this call paid nothing. The proof in
+    /// that wait shows the state the payment affects (its notes spent),
+    /// which alone does not prove that this transition executed; a
+    /// verified receipt of its
     /// success, when the node sent one, does: the step's
     /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
     /// the wallet marks the payment's notes spent. They stay reserved until
@@ -507,10 +507,10 @@ extension PlatformWalletManager {
     /// It is paid from the shielded pool. A
     /// ``WalletWriteStep/dashpayKeyExchangeContactRequest`` step that holds
     /// a wait means this call paid: the payment was submitted and its wait
-    /// came back. ``WalletWriteAbsentWait/earlierResultAdopted`` or no steps
-    /// mean that this call paid nothing. The proof in that wait shows the
-    /// state the payment affects (its notes spent), which alone does not
-    /// prove that this transition executed; a verified receipt of its
+    /// came back. No steps mean that this call paid nothing. The proof in
+    /// that wait shows the state the payment affects (its notes spent),
+    /// which alone does not prove that this transition executed; a
+    /// verified receipt of its
     /// success, when the node sent one, does: the step's
     /// ``WaitEvidence/executionProved`` says which. Once the wait came back,
     /// the wallet marks the payment's notes spent. They stay reserved until
