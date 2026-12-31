@@ -15307,6 +15307,57 @@ async fn should_say_a_request_its_own_read_of_the_senders_requests_found_was_ado
     assert_eq!(tracked.evidence, WriteEvidence::none());
 }
 
+/// A send's look for its request finds one on Platform, and a sync beside it tracks a newer
+/// request to the contact before the send records what it found. The send answers with the newer
+/// one, which the wallet keeps, and its evidence has no step: this call read the older request,
+/// not the one it returns. Where nothing came in between, the request found is returned as
+/// adopted.
+#[tokio::test]
+async fn should_not_call_a_newer_request_adopted_when_the_send_read_an_older_one() {
+    use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
+
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let xpub = alice_crypto
+        .receiving_xpub(&"m/9'/1'/15'/0'".parse::<DerivationPath>().unwrap())
+        .await
+        .unwrap();
+    let found = public_request(&alice, &bob, 7);
+    let newer = public_request(&alice, &bob, 7 + (1 << ACCOUNT_REFERENCE_VERSION_SHIFT));
+
+    let manager = manager_on(Arc::new(NoPersistence)).await;
+    let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+    // The sync's record, made after the send's read returned and before the send records
+    track_sent(&wallet, newer.clone()).await;
+    let superseded = wallet
+        .test_dashpay()
+        .adopt_request_found_on_platform(&alice.id(), &bob.id(), found.clone(), 0, xpub)
+        .await
+        .unwrap();
+    assert_eq!(
+        superseded,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(newer),
+            evidence: WriteEvidence::none(),
+        }
+    );
+
+    let manager = manager_on(Arc::new(NoPersistence)).await;
+    let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+    let adopted = wallet
+        .test_dashpay()
+        .adopt_request_found_on_platform(&alice.id(), &bob.id(), found.clone(), 0, xpub)
+        .await
+        .unwrap();
+    assert_eq!(
+        adopted,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(found),
+            evidence: adopted_request_evidence(),
+        }
+    );
+}
+
 /// A send answered from what the wallet tracks as sent holds no result of a wait, and its
 /// evidence has no step. The value still says that the request was sent before.
 #[tokio::test]
