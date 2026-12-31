@@ -7,7 +7,6 @@ use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::outcome::{CannotExecuteReason, TransitionOutcome};
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
-use dpp::identity::core_script::CoreScript;
 use dpp::state_transition::split_form::RawStateTransition;
 
 use super::fixture::*;
@@ -23,12 +22,12 @@ use crate::wallet::platform_addresses::InputSelection;
 use crate::write_evidence::test_waits::full_wait;
 use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
-fn timed_out() -> dash_sdk::Error {
+pub(super) fn timed_out() -> dash_sdk::Error {
     dash_sdk::Error::Generic("the wait timed out".to_string())
 }
 
 /// The bytes and the witness `record` stores of its last attempt.
-fn sent_bytes(record: &PendingOperation) -> RawStateTransition {
+pub(super) fn sent_bytes(record: &PendingOperation) -> RawStateTransition {
     let attempt = record.attempts.last().expect("an attempt");
     RawStateTransition {
         transaction: attempt.bytes.clone(),
@@ -455,7 +454,6 @@ async fn should_store_the_balances_when_a_transfer_closes_with_an_unknown_outcom
 async fn should_hold_its_addresses_and_its_account_while_it_may_execute() {
     let fixture = Fixture::new().await;
     fixture.transfer().await.unwrap_err();
-    let platform = fixture.wallet.platform();
     let held = fixture.inputs[0];
     let signed = fixture.signer.asked();
 
@@ -476,18 +474,7 @@ async fn should_hold_its_addresses_and_its_account_while_it_may_execute() {
         ),
         (
             "a withdrawal from the same address",
-            platform
-                .withdraw(
-                    ACCOUNT,
-                    fixture.first_input(),
-                    CoreScript::new_p2pkh([0x33; 20]),
-                    1,
-                    FEE_STRATEGY.to_vec(),
-                    None,
-                    &fixture.signer,
-                )
-                .await
-                .unwrap_err(),
+            fixture.withdraw().await.unwrap_err(),
         ),
         (
             "an identity top-up from the same address",

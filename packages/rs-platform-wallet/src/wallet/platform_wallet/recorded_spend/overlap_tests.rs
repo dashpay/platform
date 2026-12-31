@@ -217,6 +217,50 @@ async fn should_remove_a_wallet_beside_a_transfer_that_is_not_recorded_yet() {
     assert!(fixture.wallet.open_operations().is_empty());
 }
 
+/// The withdrawal goes through the same step. A transfer of the same account is another request,
+/// and does not wait: from another address, it goes out meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_address_withdrawal_that_began_before_the_first_was_recorded() {
+    let fixture = Fixture::new().await;
+    let reads = ScriptedReads::answering(still_possible());
+    let before_record = Pause::default();
+    let mut first = pin!(fixture.withdraw_paused(
+        &reads,
+        unanswered(),
+        async || {
+            before_record.hold().await;
+            Ok(())
+        },
+        async || (),
+    ));
+    let mut second = pin!(fixture.withdraw());
+
+    before_record.reached_by(first.as_mut()).await;
+    assert_waits(second.as_mut()).await;
+    fixture
+        .transfer_of(ACCOUNT, fixture.second_input())
+        .await
+        .unwrap_err();
+    let transfer = fixture.wallet.pending_operation().id;
+    before_record.release();
+    first.await.unwrap_err();
+    let refusal = second.await.unwrap_err();
+
+    let open = fixture.wallet.open_operations();
+    assert_eq!(open.len(), 2);
+    let withdrawal = open
+        .iter()
+        .find(|record| record.id != transfer)
+        .expect("the first withdrawal");
+    assert_matches!(
+        &refusal,
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == withdrawal.id.to_string()
+    );
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.signer.asked(), 2, "one transfer, one withdrawal");
+}
+
 /// The credit transfer goes through the same step. A withdrawal of the same identity is another
 /// request, and does not wait: each is signed over a nonce of its own.
 #[tokio::test(flavor = "multi_thread")]

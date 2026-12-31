@@ -6,6 +6,7 @@ use std::future::Future;
 use dash_sdk::error::StaleNodeError;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
+use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::address_funds_transfer_transition::accessors::AddressFundsTransferTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
@@ -234,7 +235,7 @@ impl PlatformWallet {
     }
 }
 
-/// The addresses a spend takes from and pays to, from the bytes its record stores.
+/// The Platform addresses a spend takes from and pays to, from the bytes its record stores.
 fn addresses_of(record: &PendingOperation) -> Option<BTreeSet<PlatformAddress>> {
     match latest_transition(record).ok()? {
         (_, StateTransition::AddressFundsTransfer(transfer), _) => Some(
@@ -243,6 +244,14 @@ fn addresses_of(record: &PendingOperation) -> Option<BTreeSet<PlatformAddress>> 
                 .keys()
                 .chain(transfer.outputs().keys())
                 .copied()
+                .collect(),
+        ),
+        (_, StateTransition::AddressCreditWithdrawal(withdrawal), _) => Some(
+            withdrawal
+                .inputs()
+                .keys()
+                .copied()
+                .chain(withdrawal.output().map(|(change, _)| *change))
                 .collect(),
         ),
         _ => None,
@@ -254,3 +263,6 @@ pub(crate) mod fixture;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod withdrawal_tests;

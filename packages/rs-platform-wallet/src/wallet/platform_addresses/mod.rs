@@ -30,8 +30,6 @@ mod registration_tests;
 mod scan_model_tests;
 mod spend;
 pub(crate) use spend::{AddressSpend, SignedAddressSpend};
-#[cfg(test)]
-mod spend_evidence_tests;
 mod sync;
 mod transfer;
 mod wallet;

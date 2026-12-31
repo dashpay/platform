@@ -15,7 +15,7 @@ use super::{InputSelection, PlatformAddressWallet};
 use crate::error::{promote_address_nonce_error_or_sdk, PlatformWalletError};
 use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
-use crate::outbox::kind::{AddressFundsTransfer, OperationKind};
+use crate::outbox::kind::{AddressCreditWithdrawal, AddressFundsTransfer, OperationKind};
 use crate::outbox::record::{Gate, IntentKey};
 use crate::outbox::Reservation;
 use crate::wallet::identity::network::legacy_form;
@@ -27,6 +27,8 @@ use crate::WalletResult;
 pub(crate) enum AddressSpend {
     /// To other Platform addresses.
     Transfer(AddressFundsTransfer),
+    /// To Core.
+    Withdrawal(AddressCreditWithdrawal),
 }
 
 impl AddressSpend {
@@ -38,12 +40,18 @@ impl AddressSpend {
             AddressSpend::Transfer(AddressFundsTransfer { account_index }) => {
                 format!("address-transfer:{account_index}")
             }
+            AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }) => {
+                format!("address-withdrawal:{account_index}")
+            }
         })
     }
 
     fn kind(self) -> OperationKind {
         match self {
             AddressSpend::Transfer(transfer) => OperationKind::AddressFundsTransfer(transfer),
+            AddressSpend::Withdrawal(withdrawal) => {
+                OperationKind::AddressCreditWithdrawal(withdrawal)
+            }
         }
     }
 
@@ -51,6 +59,7 @@ impl AddressSpend {
     pub(crate) fn step(&self) -> WriteStep {
         match self {
             AddressSpend::Transfer(_) => WriteStep::AddressFundsTransfer,
+            AddressSpend::Withdrawal(_) => WriteStep::AddressCreditWithdrawal,
         }
     }
 
@@ -58,6 +67,7 @@ impl AddressSpend {
     pub(crate) fn noun(&self) -> &'static str {
         match self {
             AddressSpend::Transfer(_) => "address transfer",
+            AddressSpend::Withdrawal(_) => "address withdrawal",
         }
     }
 
@@ -65,6 +75,7 @@ impl AddressSpend {
     pub(crate) fn nothing_moved(&self) -> &'static str {
         match self {
             AddressSpend::Transfer(_) => "nothing was transferred",
+            AddressSpend::Withdrawal(_) => "nothing was withdrawn",
         }
     }
 }

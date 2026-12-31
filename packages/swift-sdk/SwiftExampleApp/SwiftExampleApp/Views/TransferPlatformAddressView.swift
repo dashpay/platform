@@ -126,13 +126,6 @@ struct TransferPlatformAddressView: View {
     @State private var paymentFailure: PaymentFailure? = nil
     @State private var isSubmitting = false
     @State private var didSucceed = false
-    /// Non-fatal caveat shown on the success screen when the transfer
-    /// succeeded on-chain but the local SwiftData balance write failed.
-    /// The transfer itself is NOT a failure (the `performSync()` that runs
-    /// right after corrects balances regardless), so this must not be
-    /// surfaced as `submitError` — but it must not be silently swallowed
-    /// either.
-    @State private var saveWarning: String? = nil
 
     /// 1e11 credits per DASH. Matches `CreateIdentityView`. Integer so
     /// the amount→credits conversion is exact — binary floating point
@@ -493,12 +486,6 @@ struct TransferPlatformAddressView: View {
                 Text("The transfer was submitted and your balances are resyncing.")
                     .font(.callout)
                     .foregroundColor(.secondary)
-                if let saveWarning {
-                    Label(saveWarning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                        .accessibilityIdentifier("transferPlatform.saveWarning")
-                }
                 Button {
                     dismiss()
                 } label: {
@@ -930,31 +917,14 @@ struct TransferPlatformAddressView: View {
                 // type the network does not credit, and a fee above the one
                 // shown, before anything is sent, and says so in the error's
                 // payment class.
-                let updated = try await addressWallet.transferWithP2pqkh(
+                try await addressWallet.transferWithP2pqkh(
                     accountIndex: sourceAccount,
                     destinations: destinations,
                     maxFeeCredits: feeLimit,
                     signer: signer
                 )
-                // The transfer has ALREADY succeeded on-chain here.
-                // Persist the post-transfer balances Rust reported BEFORE
-                // the resync so SwiftData doesn't show spent inputs as
-                // spendable in the gap before `performSync()` catches up.
-                // Mirrors the BLAST persister callback's upsert shape.
-                //
-                // A local save failure must NOT mark the transfer as failed
-                // (it succeeded; `performSync()` below corrects balances
-                // regardless) — but it must not be swallowed either. Surface
-                // it as a non-fatal caveat on the success screen rather than
-                // the hard error alert.
-                do {
-                    try persistUpdatedBalances(updated)
-                } catch {
-                    saveWarning = "Submitted successfully, but local balances "
-                        + "couldn't be updated — they'll refresh on the next "
-                        + "sync: \(error.localizedDescription)"
-                }
-                // `updated` never names a P2PQKH address; read those again.
+                // Rust stores the new balances itself. Post-quantum addresses
+                // are not `@Query` rows here; read those again.
                 reloadPostQuantumRecords()
                 // Trigger a DIP-17 resync so balances + the unused-
                 // address pool catch up after the transfer.
@@ -980,40 +950,6 @@ struct TransferPlatformAddressView: View {
         } else {
             submitError = SubmitError(message: PlatformRefusalText.describe(error))
         }
-    }
-
-    /// Apply the per-address `UpdatedBalance`s from a transfer's Rust
-    /// changeset to the matching `PersistentPlatformAddress` rows. Scoped
-    /// to this wallet and matched by 20-byte `addressHash`, mirroring the
-    /// BLAST `persistAddressBalances` callback so the row state is
-    /// consistent whether it lands from here or from the next sync round.
-    ///
-    /// Throws the SwiftData `save()` error to the caller rather than
-    /// swallowing it with `try?`. The caller has already confirmed the
-    /// on-chain transfer succeeded, so it routes this to a non-fatal
-    /// caveat (NOT the failure path) — the transfer stands and the next
-    /// sync reconciles balances regardless.
-    private func persistUpdatedBalances(
-        _ updated: [ManagedPlatformAddressWallet.UpdatedBalance]
-    ) throws {
-        guard !updated.isEmpty else { return }
-        let walletId = wallet.walletId
-        for entry in updated {
-            let hash = entry.hash
-            let descriptor = FetchDescriptor<PersistentPlatformAddress>(
-                predicate: #Predicate {
-                    $0.walletId == walletId && $0.addressHash == hash
-                }
-            )
-            guard let row = try? modelContext.fetch(descriptor).first else { continue }
-            row.balance = entry.balance
-            row.nonce = entry.nonce
-            if entry.balance > 0 || entry.nonce > 0 {
-                row.isUsed = true
-            }
-            row.lastUpdated = Date()
-        }
-        try modelContext.save()
     }
 
     // MARK: - Helpers

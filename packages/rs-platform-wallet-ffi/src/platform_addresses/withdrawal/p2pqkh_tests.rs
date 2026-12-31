@@ -229,13 +229,17 @@ fn input(bytes: &[u8], credits: Credits) -> PlatformAddressDestinationCreditFFI 
     }
 }
 
-/// The mock SDK answers the nonce lookup and no broadcast, so a withdrawal that was signed for
-/// every input fails at the broadcast.
-fn assert_signed_and_broadcast(result: &PlatformWalletFFIResult) {
+/// The mock SDK answers the nonce lookup, and neither the broadcast nor the result wait, so a
+/// withdrawal that was signed for every input is sent and its outcome stays unknown.
+fn assert_signed_and_sent(result: &PlatformWalletFFIResult) {
     let message = message(result);
     assert!(
-        message.contains("BroadcastStateTransitionRequest"),
+        message.contains("WaitForStateTransitionResultRequest"),
         "{message}"
+    );
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
     );
 }
 
@@ -266,9 +270,11 @@ fn should_withdraw_from_p2pqkh_addresses_alone_what_the_preflight_promised() {
     assert!(!too_much.can_withdraw);
     assert_eq!(too_much.max_withdrawable, everything.net_withdrawable);
 
+    // A wallet for each: the outcome of a withdrawal is not known here, which holds the account.
     for take in [Take::Everything, Take::Amount(most.amount)] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 1);
     }
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
@@ -312,9 +318,10 @@ fn should_withdraw_from_addresses_of_both_kinds_what_the_preflight_promised() {
         Take::Amount(amount),
         Take::From(&funded, FUNDED / 2),
     ] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let signer = HostSigner::holding_every_key();
         let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 1);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -337,7 +344,7 @@ fn should_not_promise_credits_the_host_cannot_sign_for() {
     let (_, everything) = preflight(&wallet, &signer);
     assert_leaves_the_fee(&everything, 1, FUNDED);
     let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
-    assert_signed_and_broadcast(&withdraw(&wallet, Take::Everything, &signer, &resolver));
+    assert_signed_and_sent(&withdraw(&wallet, Take::Everything, &signer, &resolver));
     assert!(signer.asked().is_empty());
 }
 
@@ -360,9 +367,10 @@ fn should_read_no_mnemonic_for_a_withdrawal_from_p2pkh_addresses_alone() {
         Take::Amount(FUNDED / 2),
         Take::From(&named, FUNDED / 2),
     ] {
+        let wallet = wallet_over(sdk.clone(), noop_persister());
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(None);
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 0);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -374,7 +382,7 @@ fn should_read_no_mnemonic_for_a_withdrawal_from_p2pkh_addresses_alone() {
     let signer = HostSigner::default();
     let resolver = CountingResolver::new(None);
     let take = Take::From(&named, FUNDED / 2);
-    assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+    assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
     assert_eq!(resolver.asked(), 0);
 }
 
@@ -395,9 +403,10 @@ fn should_leave_p2pqkh_addresses_alone_below_protocol_version_16() {
     assert!(everything.can_withdraw);
     assert_leaves_the_fee(&everything, 1, FUNDED);
     for take in [Take::Everything, Take::Amount(FUNDED / 2)] {
+        let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
         let signer = HostSigner::default();
         let resolver = CountingResolver::new(None);
-        assert_signed_and_broadcast(&withdraw(&wallet, take, &signer, &resolver));
+        assert_signed_and_sent(&withdraw(&wallet, take, &signer, &resolver));
         assert_eq!(resolver.asked(), 0);
         assert_eq!(signer.asked(), vec![hash_of(&classical[0])]);
     }
@@ -409,6 +418,31 @@ fn should_leave_p2pqkh_addresses_alone_below_protocol_version_16() {
     assert_eq!(
         refused.code,
         PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+    );
+    assert_not_sent(&refused, &signer, &resolver);
+}
+
+/// While the outcome of a withdrawal is not known, the next one from the account answers with the
+/// code of a pending operation, as not sent, and the host is not asked to sign it.
+#[test]
+fn should_refuse_a_second_withdrawal_while_the_outcome_of_the_first_is_not_known() {
+    let classical = classical_addresses();
+    let sdk = sdk_at(SINCE);
+    let wallet = wallet_over(sdk.clone(), p2pqkh_storing_persister());
+    fund(&sdk, &classical, &classical[..1], &classical[..1]);
+    let resolver = CountingResolver::new(None);
+    let first = Take::From(&classical[..1], FUNDED / 2);
+    assert_signed_and_sent(&withdraw(&wallet, first, &HostSigner::default(), &resolver));
+
+    let signer = HostSigner::default();
+    let second = Take::From(&classical[1..2], FUNDED / 2);
+    let refused = withdraw(&wallet, second, &signer, &resolver);
+
+    assert_eq!(
+        refused.code,
+        PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+        "{}",
+        message(&refused)
     );
     assert_not_sent(&refused, &signer, &resolver);
 }

@@ -552,7 +552,7 @@ impl PlatformAddressWallet {
     /// `inputs` with the nonce each is spent with next, read from Platform. The proved answer
     /// also brings an SDK that tracks the network up to the network's version. A failure here
     /// is before anything was signed.
-    async fn with_next_nonces(
+    pub(super) async fn with_next_nonces(
         &self,
         inputs: &BTreeMap<PlatformAddress, Credits>,
     ) -> WalletResult<InputsWithNonces> {

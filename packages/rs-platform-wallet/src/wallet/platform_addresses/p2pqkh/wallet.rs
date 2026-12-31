@@ -23,7 +23,6 @@ use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2
 use super::derivation::{
     seed_derives_platform_payment_account, P2pqkhAddressBranch, P2pqkhAddressHash, P2PQKH_KEY_CLASS,
 };
-use super::registered_signer::RegisteredSigner;
 use super::signer::{HeldP2pqkhAddresses, P2pqkhSeedSigner, WithP2pqkhSigner};
 use crate::changeset::{Merge, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
@@ -870,19 +869,6 @@ impl PlatformAddressWallet {
             .await
     }
 
-    fn sent_unless_removed<S>(
-        &self,
-        signer: &RegisteredSigner<'_, S>,
-        sent: Result<Written<PlatformAddressChangeSet>, PlatformWalletError>,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        if signer.removed() {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
-            )));
-        }
-        sent
-    }
-
     /// [`Self::withdraw`], signing for the wallet's `P2pqkh` addresses with keys derived from
     /// its BIP39 `seed` and for every other address with `other`. `seed` is `None` when
     /// [`Self::withdrawal_needs_p2pqkh_seed`] says the withdrawal needs none.
@@ -935,13 +921,14 @@ impl PlatformAddressWallet {
     ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
         let Some(seed) = seed else {
             return self
-                .withdraw_while_registered(
+                .withdraw_within_fee_limit(
                     account_index,
                     inputs,
                     output_script,
                     core_fee_per_byte,
                     fee_strategy,
                     max_fee_credits,
+                    None,
                     other,
                 )
                 .await;
@@ -953,44 +940,17 @@ impl PlatformAddressWallet {
             p2pqkh: &p2pqkh,
             other,
         };
-        self.withdraw_while_registered(
+        self.withdraw_within_fee_limit(
             account_index,
             inputs,
             output_script,
             core_fee_per_byte,
             fee_strategy,
             max_fee_credits,
+            None,
             &signer,
         )
         .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn withdraw_while_registered<S: Signer<PlatformAddress>>(
-        &self,
-        account_index: u32,
-        inputs: InputSelection,
-        output_script: CoreScript,
-        core_fee_per_byte: u32,
-        fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
-        signer: &S,
-    ) -> Result<Written<PlatformAddressChangeSet>, PlatformWalletError> {
-        // Outlives the withdrawal, so its guard covers the recording of the new balances.
-        let signer = RegisteredSigner::new(signer, self);
-        let sent = self
-            .withdraw_within_fee_limit(
-                account_index,
-                inputs,
-                output_script,
-                core_fee_per_byte,
-                fee_strategy,
-                max_fee_credits,
-                None,
-                &signer,
-            )
-            .await;
-        self.sent_unless_removed(&signer, sent)
     }
 
     /// The plan [`Self::withdraw_with_p2pqkh_seed`] makes with `other` when the wallet chooses

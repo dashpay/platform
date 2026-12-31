@@ -640,7 +640,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Scope by walletId + hash: a hash-only predicate can match
                 // another wallet's row in a multi-wallet store (same seed
                 // imported on coin-type-sharing networks, watch-only
-                // duplicates) — the same fix the view-level upserts carry.
+                // duplicates).
                 let descriptor = FetchDescriptor<PersistentPlatformAddress>(
                     predicate: #Predicate {
                         $0.walletId == walletId && $0.addressHash == addressHash
