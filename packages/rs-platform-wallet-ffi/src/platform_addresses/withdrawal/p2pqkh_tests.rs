@@ -501,7 +501,7 @@ fn should_refuse_malformed_arguments_before_the_mnemonic_is_read() {
     let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
     let own = own_addresses(&wallet)[0].to_bytes();
     let core_address = CString::new(TESTNET_ADDRESS).expect("no interior NUL");
-    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
     let host = HostSigner::default();
     let signer = host.handle();
     let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
@@ -635,7 +635,7 @@ fn should_leave_the_preflight_untouched_when_the_call_cannot_be_made() {
 #[test]
 fn should_report_a_panic_in_a_preflight_as_a_failed_read() {
     let wallet = wallet_over(sdk_at(SINCE), p2pqkh_storing_persister());
-    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet);
+    let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.clone());
     let host = HostSigner::default();
     let signer = host.handle();
     let mut everything = WithdrawalPreflightFFI {
