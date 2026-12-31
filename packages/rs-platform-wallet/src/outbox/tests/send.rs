@@ -19,11 +19,13 @@ use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{
     Attempt, DispatchState, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
 };
+use crate::outbox::resolve::Resolution;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
 use crate::outbox::{
     decodes_back, FurtherAttemptError, Outbox, Reservation, ReserveError, SendError, Sent,
     SentDelivery,
 };
+use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -602,6 +604,7 @@ async fn should_keep_the_record_dispatched_when_a_further_attempt_was_never_deli
     assert_eq!(record.state, OperationState::Dispatched);
     assert_eq!(record.attempts.len(), 2);
     assert_eq!(record.attempts[1].hash, asset_lock_attempt(1, 1).hash);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::NotYet);
     assert!(matches!(
         outbox.ensure_gates_free(wallet_id, &[out_point_gate(1)]),
         Err(ReserveError::GateHeld { by, .. }) if by == id
@@ -850,7 +853,8 @@ const ATTEMPT_FAILED_PAID: OperationState = OperationState::AttemptFailedPaid {
 };
 
 /// The earlier attempt can be found to have failed while the further one is
-/// being sent. The further one could pay again, so no dispatch of it follows.
+/// being sent. The further one could pay again, so no dispatch of it follows,
+/// and nothing is left to wait for.
 #[tokio::test]
 async fn should_send_nothing_of_a_further_attempt_once_the_earlier_one_failed_paid() {
     let (outbox, store) = engine();
@@ -878,6 +882,26 @@ async fn should_send_nothing_of_a_further_attempt_once_the_earlier_one_failed_pa
             }))
         ),
         "{sent:?}"
+    );
+    assert_eq!(
+        stored(&*store, id).attempts[1].dispatch,
+        DispatchState::NotYet
+    );
+    let resolution = outbox
+        .resolve(
+            &ScriptedReads::in_block(1_005, 30).of_only(asset_lock_attempt(1, 0).hash),
+            &wallet,
+            id,
+            None,
+        )
+        .await
+        .expect("resolved");
+    assert!(
+        matches!(
+            resolution,
+            Resolution::Closed(OperationState::FailedPaid { .. })
+        ),
+        "{resolution:?}"
     );
 }
 

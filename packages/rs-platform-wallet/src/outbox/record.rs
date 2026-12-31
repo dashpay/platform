@@ -692,9 +692,16 @@ impl PendingOperation {
     }
 
     /// Note what the dispatches of the latest attempt proved. What is known
-    /// only grows: a claimed dispatch is never noted as not sent, and an
-    /// admission gives way to a refusal only. A send that was under way when
-    /// an attempt was found to have failed still notes what it proved.
+    /// only grows: an admission gives way to a refusal only. A send that was
+    /// under way when an attempt was found to have failed still notes what
+    /// it proved.
+    ///
+    /// The send of a further attempt that handed its bytes to no node takes
+    /// its claim back ([`DispatchState::NotYet`]), so that the operation does
+    /// not wait for an attempt that cannot execute. That is refused once the
+    /// bytes were rebroadcast, which that send knows nothing of. A first
+    /// attempt nothing of was sent is withdrawn instead
+    /// ([`Self::check_withdraw`]).
     ///
     /// A refusal stays. An admission that comes after it is taken and changes
     /// nothing: a node that keeps the bytes it refused can answer the next
@@ -706,8 +713,13 @@ impl PendingOperation {
         let refusal = self.refuse("noting a delivery with no attempt recorded");
         let backwards = self.refuse("noting less of a delivery than is known");
         let never_sent = self.refuse("noting a refusal of an attempt that was not sent");
+        // A further attempt starts the count of rebroadcasts over.
+        let sent_by_its_send_only = self.attempts.len() > 1 && self.rebroadcasts == 0;
         let attempt = self.attempts.last_mut().ok_or(refusal)?;
         match (attempt.dispatch, dispatch) {
+            (DispatchState::MaybeSent, DispatchState::NotYet) if sent_by_its_send_only => {
+                attempt.dispatch = dispatch
+            }
             (_, DispatchState::NotYet)
             | (DispatchState::Admitted | DispatchState::Refused, DispatchState::MaybeSent) => {
                 return Err(backwards)

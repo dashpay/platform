@@ -1048,9 +1048,11 @@ impl Outbox {
     /// The exact bytes are stored, and marked as possibly sent, before the
     /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
     /// withdraws the record: an earlier attempt may have reached a node.
-    /// When no dispatch of this attempt was sent it stays the operation's
-    /// latest attempt, and the resume loop sends it. Once an earlier attempt
-    /// is found to have failed and paid for it, no further dispatch is made.
+    /// When no dispatch of this attempt was sent it is noted as not sent and
+    /// stays the operation's latest attempt, and the resume loop sends it.
+    /// Once an earlier attempt is found to have failed and paid for it, no
+    /// further dispatch is made, and one that was not sent by then leaves
+    /// nothing to wait for.
     ///
     /// The attempt is recorded under the lock a resolver of the operation
     /// holds, so a resolution either closed the operation first, and the
@@ -1133,7 +1135,10 @@ impl Outbox {
             DispatchStopped {
                 error,
                 may_have_been_delivered: false,
-            } => Err(FurtherAttemptError::Store(error)),
+            } => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
+                Err(FurtherAttemptError::Store(error))
+            }
             DispatchStopped {
                 error,
                 may_have_been_delivered: true,
@@ -1163,6 +1168,7 @@ impl Outbox {
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
                 Err(FurtherAttemptError::NeverDelivered(never_sent))
             }
         }
