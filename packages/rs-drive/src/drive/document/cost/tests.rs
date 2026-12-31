@@ -581,6 +581,33 @@ fn should_price_matching_texts_against_patterns_from_protocol_version_16() {
     let version_15 = PlatformVersion::get(15).expect("protocol version 15");
     assert_eq!(matching(&quote(10, 0, version_15)), None);
 
+    // The estimate without the archive fee samples the transient text too
+    let choices = BTreeMap::from([(
+        "hint".to_string(),
+        FieldChoice {
+            length: Some(10),
+            ..Default::default()
+        },
+    )]);
+    let without_archive = document_type_create_cost(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(latest),
+        latest,
+    )
+    .expect("document create quote");
+    assert_eq!(
+        matching(&without_archive).expect("the matching").credits,
+        Scenarios {
+            new_values: 11 * 132,
+            known_values: 11 * 132,
+        }
+    );
+    // It lists the fields that are stored
+    let paths: Vec<_> = without_archive.fields.iter().map(|f| &f.path).collect();
+    assert_eq!(paths, vec!["text"]);
+
     // 3 steps and a class: 100 + 4 * 8 credits a byte, the end of the text counted as one
     let short = quote(10, 0, latest);
     let long = quote(20, 0, latest);
@@ -604,6 +631,72 @@ fn should_price_matching_texts_against_patterns_from_protocol_version_16() {
         increase.credits.new_values,
         short.processing_credits().new_values
     );
+}
+
+/// A create carries what a `generatedFrom` text is generated to, so that is what both
+/// estimates price, store and report, not a text of the property's own middle size.
+#[test]
+fn should_price_a_generated_text_as_what_it_is_generated_to() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "label": { "type": "string", "maxLength": 60, "position": 0 },
+                "lowerLabel": {
+                    "type": "string",
+                    "pattern": "^[a-z]*$",
+                    "maxLength": 60,
+                    "generatedFrom": {
+                        "function": "sys.stringTransformations.lowercase",
+                        "params": ["label"]
+                    },
+                    "position": 1
+                }
+            },
+            "required": ["label", "lowerLabel"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    for length in [7, 41] {
+        let choice = |length| FieldChoice {
+            length: Some(length),
+            ..Default::default()
+        };
+        // A length named for the generated text itself changes nothing
+        let choices = BTreeMap::from([
+            ("label".to_string(), choice(length)),
+            ("lowerLabel".to_string(), choice(3)),
+        ]);
+        let with_archive = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &choices,
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost;
+        let without =
+            document_type_create_cost(&contract, note, &choices, &assumptions, platform_version)
+                .expect("document create quote");
+        for cost in [with_archive, without] {
+            let matching = cost
+                .processing
+                .iter()
+                .find(|part| part.code == "patternMatching")
+                .expect("the matching");
+            assert_eq!(matching.credits.new_values, u64::from(length + 1) * 132);
+            let generated = cost
+                .fields
+                .iter()
+                .find(|field| field.path == "lowerLabel")
+                .expect("the generated field");
+            assert_eq!(generated.length, Some(length));
+        }
+    }
 }
 
 #[test]

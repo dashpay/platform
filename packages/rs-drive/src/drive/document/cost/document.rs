@@ -8,16 +8,19 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::{DocumentProperty, DocumentPropertyType, DocumentTypeRef};
 use dpp::data_contract::DataContract;
-use dpp::document::{Document, DocumentV0};
-use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
+use dpp::document::{Document, DocumentV0, DocumentV0Getters};
+use dpp::platform_value::btreemap_extensions::{
+    BTreeValueMapInsertionPathHelper, BTreeValueMapPathHelper,
+};
 use dpp::platform_value::{Identifier, Value};
 use dpp::version::PlatformVersion;
 use indexmap::IndexMap;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 /// The block time the document is created at: its timestamps are 8 bytes
 /// whatever the time.
@@ -29,7 +32,9 @@ pub struct FieldChoice {
     /// Whether an optional field is present; required fields always are.
     pub present: Option<bool>,
     /// The length of a variable-size value: characters of a string, bytes
-    /// of a byte array, elements of an array.
+    /// of a byte array, elements of an array. A string is filled with ASCII,
+    /// a byte for a character, and a `generatedFrom` text ignores this: its
+    /// length follows from the texts it reads.
     pub length: Option<u32>,
 }
 
@@ -239,20 +244,15 @@ fn distinct_element(element: Value, ordinal: u32) -> Value {
 }
 
 /// Fills `properties` into `data`, recording each field in `fields`.
-/// The storage-only estimate skips transient properties by top-level name.
 fn fill(
     properties: &IndexMap<String, DocumentProperty>,
     prefix: &str,
     choices: &BTreeMap<String, FieldChoice>,
-    skipped_fields: &BTreeSet<String>,
     data: &mut BTreeMap<String, Value>,
     fields: &mut Vec<FieldSize>,
     platform_version: &PlatformVersion,
 ) {
     for (name, property) in properties {
-        if prefix.is_empty() && skipped_fields.contains(name) {
-            continue;
-        }
         let path = format!("{prefix}{name}");
         let choice = choices.get(&path).copied().unwrap_or_default();
         let optional = !property.required;
@@ -281,7 +281,6 @@ fn fill(
                     sub_properties,
                     &format!("{path}."),
                     choices,
-                    skipped_fields,
                     &mut sub_data,
                     fields,
                     platform_version,
@@ -303,29 +302,86 @@ fn fill(
     }
 }
 
+/// Sets each `generatedFrom` text of `data` to what the transition builders make a create
+/// carry (`regenerate_generated_properties`), or removes it where a text it reads is absent,
+/// and records the sizes that gives in `fields`. A value the platform generates from its state
+/// keeps the sampled one: the builders leave it out and the platform stores it.
+fn generate_texts(
+    document_type: DocumentTypeRef,
+    data: &mut BTreeMap<String, Value>,
+    fields: &mut [FieldSize],
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    let generated_from_fields = document_type.generated_from_fields();
+    if generated_from_fields.is_empty() {
+        return Ok(());
+    }
+    let sampled = data.clone();
+    document_type.regenerate_generated_properties(data, platform_version)?;
+    for (path, generated_from) in generated_from_fields {
+        if generated_from.function.reads_state() {
+            if let Some(value) = sampled.get_optional_at_path(path)? {
+                data.insert_at_path(path, value.clone())?;
+            }
+            continue;
+        }
+        let text = data.get_optional_at_path(path)?.and_then(Value::as_text);
+        if let Some(field) = fields.iter_mut().find(|field| field.path == *path) {
+            field.present = text.is_some();
+            if let (Some(length), Some(text)) = (&mut field.length, text) {
+                *length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A document of `document_type` of the sizes `choices` name, owned by a
 /// placeholder identity, as a create stores it, with the fields it was
-/// filled with.
+/// filled with. A `generatedFrom` text is what its function gives for the
+/// sampled texts it reads, as a create sends it, whatever `choices` names for it.
 pub fn sized_document(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     choices: &BTreeMap<String, FieldChoice>,
     platform_version: &PlatformVersion,
 ) -> Result<(Document, Vec<FieldSize>), Error> {
-    sized_document_skipping(
-        contract,
-        document_type,
-        choices,
-        document_type.transient_fields(),
-        platform_version,
-    )
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    Ok((as_stored(&sent, document_type).into_owned(), fields))
 }
 
-pub(super) fn sized_document_skipping(
+/// Leaves out of `fields` those of the transient fields, which no stored document holds.
+pub(super) fn keep_stored_fields(fields: &mut Vec<FieldSize>, document_type: DocumentTypeRef) {
+    let transient_fields = document_type.transient_fields();
+    fields.retain(|field| {
+        let top_level = field.path.split('.').next().unwrap_or_default();
+        !transient_fields.contains(top_level)
+    });
+}
+
+/// `sent`, a document a create carries, as it is stored: without its transient fields.
+pub(super) fn as_stored<'d>(
+    sent: &'d Document,
+    document_type: DocumentTypeRef,
+) -> Cow<'d, Document> {
+    let transient_fields = document_type.transient_fields();
+    if transient_fields.is_empty() {
+        return Cow::Borrowed(sent);
+    }
+    let mut stored = sent.clone();
+    stored
+        .properties_mut()
+        .retain(|name, _| !transient_fields.contains(name));
+    Cow::Owned(stored)
+}
+
+/// The same document as its create carries it, transient fields included.
+pub(super) fn sized_sent_document(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     choices: &BTreeMap<String, FieldChoice>,
-    skipped_fields: &BTreeSet<String>,
     platform_version: &PlatformVersion,
 ) -> Result<(Document, Vec<FieldSize>), Error> {
     if let Some(unknown) = choices
@@ -343,7 +399,6 @@ pub(super) fn sized_document_skipping(
         document_type.properties(),
         "",
         choices,
-        skipped_fields,
         &mut data,
         &mut fields,
         platform_version,
@@ -359,6 +414,8 @@ pub(super) fn sized_document_skipping(
             }
         }
     }
+
+    generate_texts(document_type, &mut data, &mut fields, platform_version)?;
 
     let owner_id = Identifier::from([1; 32]);
     let required = document_type.required_fields();

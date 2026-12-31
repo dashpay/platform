@@ -72,8 +72,11 @@ before each insert.
   type with patterns, matching the document's texts, transient ones included,
   against them (`patternMatching`); see
   [Matching a document's texts against patterns](overview.md#matching-a-documents-texts-against-patterns).
-  In Rust the estimate needs Drive's `document-create-cost` feature outside a
-  node, which the SDKs turn on.
+  It is exact for the document priced, whose strings are ASCII, a byte for each
+  character; a text with other characters has more bytes and is charged more. A
+  `generatedFrom` text is priced as what its function gives for the texts it
+  reads. In Rust the estimate needs Drive's `document-create-cost` feature
+  outside a node, which the SDKs turn on.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

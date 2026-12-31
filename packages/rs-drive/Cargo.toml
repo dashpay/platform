@@ -115,7 +115,7 @@ fee-distribution = ["dpp/fee-distribution"]
 # Pricing a document create outside a node (`drive::document::cost`): the refund of its
 # storage, and the document validator, which counts what matching its texts against patterns
 # is charged. `server` has both.
-document-create-cost = ["fee-distribution", "dpp/validation"]
+document-create-cost = ["verify", "fee-distribution", "dpp/validation"]
 fixtures-and-mocks = [
   "full",
   "dpp/fixtures-and-mocks",

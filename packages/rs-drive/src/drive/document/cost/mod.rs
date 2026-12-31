@@ -24,6 +24,7 @@ pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWith
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
+use crate::drive::document::cost::document::{as_stored, keep_stored_fields, sized_sent_document};
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -297,7 +298,9 @@ impl DocumentCreateCost {
 ///
 /// From protocol version 16 it needs this crate's `server` or `document-create-cost`
 /// feature, which build in the document validator the charge for matching a document's
-/// texts against patterns is counted by, and is refused without either.
+/// texts against patterns is counted by, and is refused without either. That charge covers
+/// the texts `document` holds, so for a create that also sends transient texts, which a stored
+/// document does not hold, it is too low: [`document_type_create_cost`] samples those too.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -709,11 +712,15 @@ pub fn document_type_create_cost(
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
-    let (document, fields) = sized_document(contract, document_type, choices, platform_version)?;
-    let mut cost = document_create_cost(
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    let stored = as_stored(&sent, document_type);
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
-        &document,
+        &stored,
+        &sent,
         assumptions,
         platform_version,
     )?;
