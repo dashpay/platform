@@ -208,6 +208,24 @@ mod tests {
         assert_eq!(on, 1);
     }
 
+    /// `.cargo/config.toml` builds the bundled SQLite without its memory
+    /// statistics, because they put one process-wide mutex around every
+    /// allocation in every connection. Losing that setting changes no result,
+    /// so only this test notices.
+    #[test]
+    fn should_build_sqlite_without_its_process_wide_statistics_locks() {
+        let conn = Connection::open_in_memory().expect("in-memory open");
+
+        for option in ["DEFAULT_MEMSTATUS=0", "DISABLE_PAGECACHE_OVERFLOW_STATS"] {
+            let used: bool = conn
+                .query_row("SELECT sqlite_compileoption_used(?1)", [option], |r| {
+                    r.get(0)
+                })
+                .expect("compile option lookup");
+            assert!(used, "SQLite was built without {option}");
+        }
+    }
+
     /// The bundled build can't produce a FK-less SQLite, so assert the
     /// read-back error variant at least renders its intended message.
     #[test]
