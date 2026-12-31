@@ -671,31 +671,72 @@ async fn should_give_the_row_the_fee_the_receipt_of_the_result_wait_proves() {
     assert!(fixture.wallet().open_operations().is_empty());
 }
 
-/// Used nonces do not show that the shield is what used them, whatever the proof of its result
-/// says of the balances: the caller is told that it may have been sent, and the record looks on.
+/// Before protocol version 16 the result wait brings no receipt, and its proof shows the balances
+/// alone. The used nonces and the recorded nullifiers prove that the shield executed, and the call
+/// that sent it returns so, with the whole wait.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_not_call_a_shield_executed_because_its_nonces_are_used() {
-    let fixture = Fixture::new().await;
+async fn should_succeed_in_the_same_call_when_the_wait_brings_no_receipt() {
+    for version in [14, 15] {
+        let version = PlatformVersion::get(version).unwrap();
+        let mut fixture = Fixture::unfunded(version, Arc::new(InMemoryOutboxStore::new())).await;
+        fixture.hold_the_inputs().await;
+        fixture.spend.expect_input_after().await;
+        let answered = || fixture.spend.waited_withdrawal(0);
+        let mut platform = fixture.spend.sdk.clone();
 
-    let error = fixture
-        .shield(
-            None,
-            &ScriptedReads::answering(consumed_by(9)),
-            SpendAnswer::Waited(Ok(fixture.spend.waited_withdrawal(9))),
-        )
-        .await
-        .unwrap_err();
+        let shielded = fixture
+            .shield_awaited(
+                None,
+                &ScriptedReads::answering(consumed_by(0)),
+                SpendAnswer::Waited(Ok(answered())),
+                async || {
+                    let sent = fixture.wallet().pending_operation();
+                    let (actions, _) =
+                        signed_shield(&sent).expect("the stored bytes are the shield");
+                    expect_nullifiers(&mut platform, &actions, [true, true]).await;
+                },
+            )
+            .await
+            .expect("the shield executed");
 
-    assert_matches!(
-        &error,
-        PlatformWalletError::ShieldedSpendUnconfirmed { refusal: None, .. }
-    );
-    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
-    assert_eq!(
-        fixture.wallet().pending_operation().state,
-        OperationState::Dispatched
-    );
-    assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
+        assert_eq!(
+            shielded.evidence,
+            WriteEvidence::waited(WriteStep::Shield, answered().wait)
+        );
+        assert_eq!(fixture.spend.credits().await, FUNDS_AFTER + FUNDS);
+        assert!(fixture.wallet().open_operations().is_empty());
+    }
+}
+
+/// The proof of a result that came without a receipt does not show that the shield executed. While
+/// the nonces do not read used yet, or the nullifiers do not read recorded, the caller is told that
+/// it may have been sent, and the account's next shield is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_call_a_shield_executed_before_its_nonces_and_nullifiers_show_it() {
+    for lagging in [still_possible(), consumed_by(9)] {
+        let fixture = Fixture::new().await;
+        let reads = ScriptedReads::answering(lagging);
+
+        let error = fixture
+            .shield(
+                None,
+                &reads,
+                SpendAnswer::Waited(Ok(fixture.spend.waited_withdrawal(9))),
+            )
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            &error,
+            PlatformWalletError::ShieldedSpendUnconfirmed { refusal: None, .. }
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        let open = fixture.wallet().pending_operation();
+        assert_eq!(open.state, OperationState::Dispatched);
+        assert_eq!(fixture.row_status().await, ShieldedActivityStatus::Pending);
+        let next = fixture.shield(None, &reads, timed_out()).await.unwrap_err();
+        assert_in_progress(&next, &open);
+    }
 }
 
 /// The nonces are used and the bundle's nullifiers are recorded: the shield executed.

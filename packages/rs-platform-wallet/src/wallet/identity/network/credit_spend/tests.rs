@@ -15,6 +15,7 @@ use dpp::ProtocolError;
 
 use super::*;
 use crate::broadcast_outcome::{track_broadcast, BroadcastDelivery};
+use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
 use crate::write_evidence::test_waits::waited_at;
 
 const PAYER: Identifier = Identifier::new([5; 32]);
@@ -62,7 +63,7 @@ fn no_answer_in_time() -> dash_sdk::Error {
 /// The first dispatch times out, and may have been delivered. A later one is refused, which can
 /// be the effect of the first (the nonce it used), so the refusal is not the answer: the result
 /// is waited for, and what it answers stands. Refused by the first node it reaches, the spend is
-/// answered by the refusal, and nothing is waited for.
+/// answered by the refusal, which is logged with its code, and nothing is waited for.
 #[tokio::test]
 async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_have_been_delivered()
 {
@@ -88,6 +89,8 @@ async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_h
             // The last error alone reads as a definite refusal, whatever came before it.
             assert!(last_error.is_definite_consensus_refusal(), "{case}");
 
+            let events = RecordedEvents::default();
+            let _recording = RecordingGuard::install(events.clone());
             let mut waited = false;
             let answer = result_unless_refused(
                 OperationId([1; 16]),
@@ -113,6 +116,13 @@ async fn should_wait_for_the_result_when_a_refusal_follows_a_dispatch_that_may_h
             .await;
 
             assert_eq!(waited, first_times_out, "{case}");
+            let refusal = nonce_used().consensus_error().map(ErrorWithCode::code);
+            let logged: Vec<_> = refusal
+                .filter(|_| !first_times_out)
+                .map(|code| code.to_string())
+                .into_iter()
+                .collect();
+            assert_eq!(events.values_of("code"), logged, "{case}");
             match answer {
                 SpendAnswer::Waited(result) => {
                     assert!(first_times_out, "{case}");

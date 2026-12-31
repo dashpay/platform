@@ -86,7 +86,8 @@ impl PlatformWallet {
     /// since the fee was shown (credits arrived on another address, the network began charging the
     /// archive fee) and keeps more than the limit is refused with
     /// [`PlatformWalletError::AddressFeeAboveLimit`] before anything is fetched, signed, proved or
-    /// sent.
+    /// sent. The limit is checked that once, at the protocol version the shield is signed at, and
+    /// does not bind a later version its bytes may execute at.
     ///
     /// # Errors
     /// All of them are refusals before anything was sent: an amount of zero, bytes that are no
@@ -152,10 +153,12 @@ impl BegunAddressShield {
     ///
     /// The shield is a pending operation. Its signed bytes are stored before they are first sent,
     /// the same bytes are what is sent again after a restart, and its record is closed only once
-    /// proved reads show what became of it and the balances of its addresses are stored. While the
-    /// record is open, a second shield from the account is refused, whoever it pays, and so is
-    /// every other spend from the addresses this one takes from. The activity row is pending until
-    /// the shielded scan sees the note on chain, or the record shows that it never will be.
+    /// proved reads show what became of it and the balances it changed are stored. For one that did
+    /// not execute nothing is stored: another transition used its nonces, and the next address sync
+    /// corrects the balances. While the record is open, a second shield from the account is
+    /// refused, whoever it pays, and so is every other spend from the addresses this one takes
+    /// from. The activity row is pending until the shielded scan sees the note on chain, or the
+    /// record shows that it never will be.
     ///
     /// The wallet must be the current one under its id and bound on `coordinator`, or nothing is
     /// signed or sent. Neither the proof nor the signer runs under the wallet generation's

@@ -2840,8 +2840,10 @@ unsafe fn shield_preflight(
 ///   sent, a block holds it with an error and its fee was paid.
 ///
 /// The wallet writes the balances of the addresses spent from once the
-/// outcome is proved. The activity row stays pending until the shielded scan
-/// observes the note on-chain.
+/// outcome is proved. For a shield proved not to have executed it writes
+/// nothing: another transition used its nonces, and the next Platform address
+/// sync corrects the balances. The activity row stays pending until the
+/// shielded scan observes the note on-chain.
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's

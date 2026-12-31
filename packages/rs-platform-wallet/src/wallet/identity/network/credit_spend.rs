@@ -7,6 +7,7 @@ use std::future::{ready, Future};
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
@@ -526,12 +527,14 @@ pub(crate) async fn result_unless_refused<Fut>(
 where
     Fut: Future<Output = Result<WaitedResult, dash_sdk::Error>>,
 {
-    match delivery {
-        SentDelivery::Admitted => {}
-        SentDelivery::MaybeDelivered(error) if refusal.is_some() => {
-            return SpendAnswer::RefusedOnArrival(error)
+    match (delivery, refusal) {
+        (SentDelivery::Admitted, _) => {}
+        (SentDelivery::MaybeDelivered(error), Some(refusal)) => {
+            tracing::warn!(%operation, code = refusal.code(), error = %refusal,
+                "the node a {noun} was sent to refused it; its result is not waited for");
+            return SpendAnswer::RefusedOnArrival(error);
         }
-        SentDelivery::MaybeDelivered(error) => {
+        (SentDelivery::MaybeDelivered(error), None) => {
             tracing::warn!(%operation, %error,
                 "the broadcast of a {noun} may have been delivered; waiting for its result");
         }
