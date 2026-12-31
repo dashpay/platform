@@ -1621,9 +1621,18 @@ extension PlatformWalletManager {
     /// the plain call does, `.shieldedSpendUnconfirmed` included, after
     /// which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
-    /// established: a shield succeeds only once its wait returned, so this
-    /// write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shield``, holds what the wait
+    /// established. A shield from Platform addresses is a pending operation,
+    /// and it succeeds once it is proved executed, by its wait or by proved
+    /// reads. Where the wait returned no verified result and proved reads
+    /// then showed the shield executed, the step carries no wait and one of
+    /// two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonces it
+    /// signed are used and the pool records the nullifiers of its bundle as
+    /// spent. The second does not tell this call's shield from another that
+    /// leaves the same nullifiers.
     public func shieldedShieldWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1755,9 +1764,15 @@ extension PlatformWalletManager {
     /// included, after which it must not be sent again.
     ///
     /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result and proved reads then showed that
-    /// the shield executed.
+    /// wait established. Where the wait returned no verified result and
+    /// proved reads then showed that the shield executed, it carries no wait
+    /// and one of two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonce it
+    /// signed is used and the pool records the nullifiers of its bundle as
+    /// spent. The second does not tell this call's shield from another that
+    /// leaves the same nullifiers.
     public func shieldedShieldFromIdentityWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1877,9 +1892,15 @@ extension PlatformWalletManager {
     /// included, after which it must not be sent again.
     ///
     /// Its one step, ``WalletWriteStep/shieldFromIdentity``, holds what the
-    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
-    /// the wait returned no verified result and proved reads then showed that
-    /// the shield executed.
+    /// wait established. Where the wait returned no verified result and
+    /// proved reads then showed that the shield executed, it carries no wait
+    /// and one of two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonce it
+    /// signed is used and the pool records the nullifiers of its bundle as
+    /// spent. The second does not tell this call's shield from another that
+    /// leaves the same nullifiers.
     public func shieldedShieldFromIdentityToRecipientWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -2045,9 +2066,18 @@ extension PlatformWalletManager {
     /// the plain call does, `.shieldedSpendUnconfirmed` included, after
     /// which it must not be sent again.
     ///
-    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
-    /// established: a shield succeeds only once its wait returned, so this
-    /// write gives no absent reason.
+    /// Its one step, ``WalletWriteStep/shield``, holds what the wait
+    /// established. A shield from Platform addresses is a pending operation,
+    /// and it succeeds once it is proved executed, by its wait or by proved
+    /// reads. Where the wait returned no verified result and proved reads
+    /// then showed the shield executed, the step carries no wait and one of
+    /// two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonces it
+    /// signed are used and the pool records the nullifiers of its bundle as
+    /// spent. The second does not tell this call's shield from another that
+    /// leaves the same nullifiers.
     public func shieldedShieldToRecipientWithWaitResult(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -4643,11 +4673,12 @@ extension PlatformWalletManager {
     ///
     /// Its one step, ``WalletWriteStep/identityCreateFromShieldedPool``,
     /// holds what the wait established, or
-    /// ``WalletWriteAbsentWait/provedByLaterRead`` when the wait returned
-    /// nothing and proved reads then found an identity with the derived id
-    /// holding every submitted key. That read does not show which transition
-    /// created the identity. Whether this case gets a reason of its own is
-    /// open (#8218); a reason this SDK does not know reads as `.other`.
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` when the wait
+    /// returned nothing and proved reads then found an identity at the id
+    /// the spent notes derive, holding every submitted key. That read does
+    /// not show which transition created the identity: another device
+    /// spending the same notes for the same keys leaves the same identity.
+    /// The step never carries ``WalletWriteAbsentWait/provedByLaterRead``.
     public func shieldedIdentityCreateFromPoolWithWaitResult(
         walletId: Data,
         resolver: MnemonicResolver,

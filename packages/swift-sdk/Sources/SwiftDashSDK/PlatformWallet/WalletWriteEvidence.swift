@@ -146,33 +146,69 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
     case earlierResultAdopted
     /// This call sent the transition, and its wait returned no verified result
     /// (it failed, or the node that refused the transition was not waited on).
-    /// Proved reads made afterwards showed that the transition executed.
+    /// A proved read made afterwards pins this call's own transition: a proved
+    /// block holds exactly the bytes this call sent, with result code 0. It
+    /// executed, and no other transition can be meant.
     ///
-    /// For an identity create from the shielded pool
-    /// (``WalletWriteStep/identityCreateFromShieldedPool``) the reads found an
-    /// identity with the derived id holding every submitted key. That read
-    /// does not show which transition created the identity. For a wallet
-    /// drain, or a resume of a drain's lock
-    /// (``WalletWriteStep/shieldFromAssetLock``), a node refused the
-    /// submission as spending a lock that is already consumed and the read
-    /// showed the lock consumed. That read proves the lock is consumed. It
-    /// does not say which submission consumed it, this call's or an earlier
-    /// attempt's. For an invitation claim (``WalletWriteStep/identityCreate``)
-    /// Platform refused the claim after a submission of this call whose
-    /// result is not known, and the read found an identity at the
-    /// invitation's id with exactly the submitted keys: it does not show
-    /// whether this call's submission or an earlier one created it. Whether
-    /// these cases get a reason of their own is open (#8218).
+    /// A submit of an app transition, an identity credit transfer, and a
+    /// transfer or a withdrawal from Platform addresses are shown executed by
+    /// that block alone, so this is the only reason they carry. An identity
+    /// credit withdrawal, a shield from an identity or from Platform
+    /// addresses, and a registration paid by an asset lock carry it when that
+    /// block showed them, and ``effectProvedByLaterRead`` when only their
+    /// effect was read.
     case provedByLaterRead
+    /// This call sent the transition, and its wait returned no verified result.
+    /// Proved reads made afterwards show the state the transition writes, and
+    /// cannot tell this call's transition from another that writes the same
+    /// state: another device with the same seed, or an earlier attempt. The
+    /// effect is proved; which transition caused it is not.
+    ///
+    /// A write takes this reason or ``provedByLaterRead`` by what its read
+    /// showed, not by which write it is. What each read shows:
+    ///
+    /// - An identity create from the shielded pool
+    ///   (``WalletWriteStep/identityCreateFromShieldedPool``), always this
+    ///   reason: an identity at the id the spent notes derive, holding every
+    ///   submitted key.
+    /// - A wallet drain, or a resume of a drain's lock
+    ///   (``WalletWriteStep/shieldFromAssetLock``), always this reason: a node
+    ///   refused the submission as spending a lock that is already consumed,
+    ///   and the read showed the lock consumed, by this call's submission or
+    ///   by an earlier attempt's.
+    /// - An invitation claim (``WalletWriteStep/identityCreate``), always this
+    ///   reason: Platform refused the claim after a submission of this call
+    ///   whose result is not known, and the read found an identity at the
+    ///   invitation's id with exactly the submitted keys, which an earlier
+    ///   claim leaves as well.
+    /// - An identity credit withdrawal
+    ///   (``WalletWriteStep/identityCreditWithdrawal``): the nonce it signed is
+    ///   used and Platform stores a withdrawal document with its amount and
+    ///   script.
+    /// - A shield from an identity (``WalletWriteStep/shieldFromIdentity``) or
+    ///   from Platform addresses (``WalletWriteStep/shield``): the nonces it
+    ///   signed are used and the pool records the nullifiers of its bundle as
+    ///   spent.
+    /// - A registration paid by an asset lock
+    ///   (``WalletWriteStep/identityCreate``): an identity at the lock's id that
+    ///   holds a key this call signed, which another registration paid by the
+    ///   same lock would leave as well.
+    case effectProvedByLaterRead
     /// A reason this SDK version does not know, with the name, the tag and the
     /// other fields it came with.
     case other(BatchOtherValue)
 
-    private static let names: [UInt16: String] = [0: "earlier_result_adopted", 1: "proved_by_later_read"]
+    private static let names: [UInt16: String] = [
+        0: "earlier_result_adopted", 1: "proved_by_later_read", 2: "effect_proved_by_later_read",
+    ]
 
     init(json value: BatchJSONValue, path: String) throws {
         self = try readTagged(value, path: path, known: Self.names, typed: { tag, _ in
-            tag == 0 ? .earlierResultAdopted : .provedByLaterRead
+            switch tag {
+            case 0: return .earlierResultAdopted
+            case 1: return .provedByLaterRead
+            default: return .effectProvedByLaterRead
+            }
         }, other: { .other($0) })
     }
 }

@@ -4512,11 +4512,11 @@ extension ManagedPlatformWallet {
     /// keys submitted), nothing was waited for and the step carries the
     /// reason instead: ``WalletWriteAbsentWait/earlierResultAdopted`` where
     /// this call's one submission was refused outright, and
-    /// ``WalletWriteAbsentWait/provedByLaterRead`` where the refusal came
-    /// after a submission of this call whose result is not known. Either
-    /// read shows that such an identity exists, and not which state
-    /// transition created it. Whether the second case gets a reason of its
-    /// own is open (#8218).
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the refusal
+    /// came after a submission of this call whose result is not known.
+    /// Either read shows that such an identity exists, and not which state
+    /// transition created it. A claim never carries
+    /// ``WalletWriteAbsentWait/provedByLaterRead``.
     public func claimInvitationWithWaitResult(
         uri: String,
         identityIndex: UInt32,
@@ -5759,8 +5759,10 @@ extension ManagedPlatformWallet {
     /// Its one step, ``WalletWriteStep/identityCreditTransfer``, holds what
     /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
     /// when the wait returned no verified result (it failed, or the node
-    /// refused the transition on arrival) and proved reads then showed that
-    /// the transfer executed.
+    /// refused the transition on arrival) and a proved block then held this
+    /// call's own transition with result code 0. Only that block shows that
+    /// the transfer executed, so the step never carries
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``.
     public func transferCreditsWithWaitResult(
         fromIdentityId: Identifier,
         toIdentityId: Identifier,
@@ -6038,10 +6040,16 @@ extension ManagedPlatformWallet {
     /// withdrawal succeeded. Refuses, fails and succeeds exactly as the plain
     /// call does, pending operation included.
     ///
-    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds what
-    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
-    /// when the wait returned no verified result and proved reads then showed
-    /// that the withdrawal executed.
+    /// Its one step, ``WalletWriteStep/identityCreditWithdrawal``, holds
+    /// what the wait established. Where the wait returned no verified result
+    /// and proved reads then showed that the withdrawal executed, it carries
+    /// no wait and one of two reasons, by what those reads showed:
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the nonce it
+    /// signed is used and Platform stores a withdrawal document with its
+    /// amount and script. The second does not tell this call's withdrawal
+    /// from another that leaves the same document.
     public func withdrawCreditsWithWaitResult(
         identityId: Identifier,
         amount: UInt64,
@@ -8567,8 +8575,22 @@ extension ManagedPlatformWallet {
     }
 
     /// ``registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)``
-    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
-    /// identity. Refuses, fails and succeeds exactly as the plain call does.
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// new identity. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its step, ``WalletWriteStep/identityCreate``, holds what the wait for
+    /// the identity create established, or the reason there is none:
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where an earlier
+    /// attempt had registered the identity and this call sent nothing; and,
+    /// where this call's wait returned no verified result and proved reads
+    /// then showed the registration,
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the reads
+    /// found only its effect, an identity at the lock's id that holds a key
+    /// this call signed. The second does not tell this call's registration
+    /// from another one the same lock paid for.
     public func registerIdentityWithFundingWithWaitResult(
         amountDuffs: UInt64,
         accountIndex: UInt32,
@@ -8753,10 +8775,22 @@ extension ManagedPlatformWallet {
     }
 
     /// ``resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher:)``
-    /// with the evidence of its waits (``WalletWriteEvidence``) beside the new
-    /// identity: a resume that took over the result of an earlier call says so
-    /// (``WalletWriteAbsentWait/earlierResultAdopted``). Refuses, fails and
-    /// succeeds exactly as the plain call does.
+    /// with the evidence of its waits (``WalletWriteEvidence``) beside the
+    /// new identity. Refuses, fails and succeeds exactly as the plain call
+    /// does.
+    ///
+    /// Its step, ``WalletWriteStep/identityCreate``, holds what the wait for
+    /// the identity create established, or the reason there is none:
+    /// ``WalletWriteAbsentWait/earlierResultAdopted`` where an earlier
+    /// attempt had registered the identity and this call sent nothing; and,
+    /// where this call's wait returned no verified result and proved reads
+    /// then showed the registration,
+    /// ``WalletWriteAbsentWait/provedByLaterRead`` where a proved block
+    /// holds this call's own transition with result code 0, and
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead`` where the reads
+    /// found only its effect, an identity at the lock's id that holds a key
+    /// this call signed. The second does not tell this call's registration
+    /// from another one the same lock paid for.
     public func resumeIdentityWithAssetLockWithWaitResult(
         outPointTxid: Data,
         outPointVout: UInt32,
