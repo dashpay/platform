@@ -145,6 +145,10 @@ pub enum ExecutionError {
     #[error("check tx proof verification capacity is temporarily unavailable")]
     CheckTxProofVerificationBusy,
 
+    /// CheckTx found no platform state of the same block as the committed Drive state in time.
+    #[error("check tx found no platform state of the committed block in time")]
+    CheckTxStateNotCommitted,
+
     /// CheckTx will not start another proof verification for this identity nonce yet.
     #[error("check tx identity nonce verification is cooling down for {retry_after_secs} seconds")]
     CheckTxIdentityNonceCooldown {

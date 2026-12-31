@@ -8,8 +8,8 @@ use crate::metrics::{
     check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
     LABEL_STATE_TRANSITION_NAME,
 };
-use crate::platform_types::platform::{Platform, PlatformRef};
-use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::platform::{CommittedStateWait, Platform, PlatformRef};
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::basic::state_transition::{
     StateTransitionMaxExpiringTreesExceededError, StateTransitionMaxExpiringWeightExceededError,
@@ -21,6 +21,7 @@ use dpp::fee::SignedCredits;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
+use std::time::Duration;
 use tenderdash_abci::proto::abci as proto;
 
 /// The priority of transactions that nobody might pay for. The others have none so low.
@@ -30,6 +31,19 @@ const AFTER_ALL_OTHERS: i64 = i64::MIN;
 /// above the one of those that nobody might pay for.
 const FOR_FEW_ORDERS: i64 = i64::MIN + 1;
 
+/// How long a check waits for the platform state and the committed Drive state to be of the same
+/// block, a quarter of a second in total.
+const COMMITTED_STATE_WAIT: CommittedStateWait = CommittedStateWait {
+    interval: Duration::from_millis(1),
+    max_waits: 250,
+};
+
+/// The code of `InvalidShieldedProofError`.
+const INVALID_SHIELDED_PROOF: u32 = 40902;
+
+/// Checks a transaction with the state of one committed block, as queries read it. A node that has
+/// no such state in time answers with an error and not with a refusal, so that the transaction can
+/// be sent again.
 pub fn check_tx<C>(
     platform: &Platform<C>,
     core_rpc: &C,
@@ -38,19 +52,6 @@ pub fn check_tx<C>(
 where
     C: CoreRPCLike,
 {
-    let mut timer = crate::metrics::abci_request_duration("check_tx");
-
-    let platform_state = platform.state.load();
-
-    let platform_ref = PlatformRef {
-        drive: &platform.drive,
-        state: &platform_state,
-        config: &platform.config,
-        core_rpc,
-    };
-
-    let platform_version = platform_state.current_platform_version()?;
-
     let proto::RequestCheckTx {
         tx,
         r#type,
@@ -61,8 +62,61 @@ where
         transaction: tx,
         witness: Some(witness),
     };
+
+    with_committed_state(platform, |platform_state| {
+        check_tx_with_state(platform, platform_state, core_rpc, &raw, r#type)
+    })
+}
+
+fn with_committed_state<C>(
+    platform: &Platform<C>,
+    mut check: impl FnMut(&PlatformState) -> Result<proto::ResponseCheckTx, Error>,
+) -> Result<proto::ResponseCheckTx, Error> {
+    // No block makes such a proof valid, and it would not be verified again for a while
+    let mut invalid_proof = None;
+    platform
+        .read_committed_state(COMMITTED_STATE_WAIT, |platform_state| {
+            if let Some(refusal) = &invalid_proof {
+                return Ok(proto::ResponseCheckTx::clone(refusal));
+            }
+            let checked = check(platform_state)?;
+            if checked.code == INVALID_SHIELDED_PROOF {
+                invalid_proof = Some(checked.clone());
+            }
+            Ok(checked)
+        })
+        .map_err(|error| {
+            tracing::debug!(
+                ?error,
+                "check tx found no platform state of the committed block"
+            );
+            Error::Execution(ExecutionError::CheckTxStateNotCommitted)
+        })?
+}
+
+fn check_tx_with_state<C>(
+    platform: &Platform<C>,
+    platform_state: &PlatformState,
+    core_rpc: &C,
+    raw: &RawStateTransition,
+    r#type: i32,
+) -> Result<proto::ResponseCheckTx, Error>
+where
+    C: CoreRPCLike,
+{
+    let mut timer = crate::metrics::abci_request_duration("check_tx");
+
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: platform_state,
+        config: &platform.config,
+        core_rpc,
+    };
+
+    let platform_version = platform_state.current_platform_version()?;
+
     let validation_result = platform.check_tx(
-        CheckTxInput::Pair(&raw),
+        CheckTxInput::Pair(raw),
         r#type.try_into()?,
         &platform_ref,
         platform_version,
@@ -81,7 +135,7 @@ where
             if errors.is_empty() {
                 let mut bill = check_tx_result.bill.take();
                 let length = match bill {
-                    Some(_) => platform.length(&raw, platform_version)?,
+                    Some(_) => platform.length(raw, platform_version)?,
                     None => Length::Usual,
                 };
                 if let Some(bill) = &mut bill {
@@ -300,6 +354,7 @@ mod tests {
         set_pool_total_balance, setup_platform,
     };
     use crate::rpc::core::MockCoreRPCLike;
+    use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::dash_to_credits;
@@ -704,6 +759,33 @@ mod tests {
             "status message must not contain 'proof', got: {}",
             status.message()
         );
+    }
+
+    #[test]
+    fn should_refuse_an_invalid_proof_when_a_block_is_committed_during_its_verification() {
+        let mut platform = setup_platform();
+        let raw = RawStateTransition {
+            transaction: build_dummy_shield_from_identity_tx(
+                &mut platform,
+                PlatformVersion::latest(),
+            ),
+            witness: None,
+        };
+        let core_rpc = MockCoreRPCLike::new();
+        let mut checks = 0;
+
+        let response = with_committed_state(&platform.platform, |platform_state| {
+            checks += 1;
+            let checked =
+                check_tx_with_state(&platform.platform, platform_state, &core_rpc, &raw, 0);
+            let height = platform_state.last_committed_block_height() + 1;
+            fast_forward_to_block(&platform, 1_000, height, 42, 0, false);
+            checked
+        })
+        .expect("a refusal");
+
+        assert_eq!(response.code, INVALID_SHIELDED_PROOF);
+        assert_eq!(checks, 1);
     }
 
     #[test]
