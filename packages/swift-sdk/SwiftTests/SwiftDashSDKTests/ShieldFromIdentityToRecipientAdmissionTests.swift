@@ -37,7 +37,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
         let entered = expectation(description: "spend entered the native call")
         let gate = DispatchSemaphore(value: 0)
         defer { gate.signal() }
-        manager.nativeShieldFromIdentityToRecipientCall = { handle, wid, acct, ident, rcp, amt, memo, _, newBalance in
+        manager.nativeShieldFromIdentityToRecipientCall = { handle, wid, acct, ident, rcp, amt, memo, _, newBalance, _ in
             XCTAssertEqual(handle, 77)
             XCTAssertEqual(Data(bytes: wid, count: 32), Data(repeating: 1, count: 32))
             XCTAssertEqual(acct, 5)
@@ -95,7 +95,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok)
         let manager = PlatformWalletManager.makeForTesting(handle: 77, calls: calls)
         let seen = MemoLog()
-        manager.nativeShieldFromIdentityToRecipientCall = { _, _, _, _, _, _, memo, _, _ in
+        manager.nativeShieldFromIdentityToRecipientCall = { _, _, _, _, _, _, memo, _, _, _ in
             seen.append(memo.map { String(cString: $0) })
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
