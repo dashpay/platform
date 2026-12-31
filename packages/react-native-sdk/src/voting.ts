@@ -40,7 +40,7 @@
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
 import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
-import type { WaitEvidence, WalletWriteResult } from './tokens';
+import type { WaitEvidenceResult, WalletWriteResult } from './tokens';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -857,26 +857,36 @@ export function castDecisionProposalVote(
 }
 
 /**
- * {@link castDecisionProposalVote}, returning what the native SDK verified
- * of the vote's wait: the receipt, the proof's guarantee and the state
- * before the vote's block.
+ * {@link castDecisionProposalVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified (the receipt, the proof's guarantee and the state before the
+ * vote's block), or the reason there is none, `notWritten` or `unreadable`.
+ * A vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castDecisionProposalVoteWithWaitResult`. Android:
- * `Sdk.castDecisionProposalVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castDecisionProposalVoteWithWaitResult(proposalId:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `Sdk.decisionProposals.castVoteWithWaitResult(proposalId, choice, proTxHash, voter)`.
  */
 export function castDecisionProposalVoteWithWaitResult(
   managerId: ManagerId,
   proposalId: Base58Id,
   choice: YesNoAbstainVoteChoice,
   voter: MasternodeVoter,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
     () => NativeDashSdkVoting.castDecisionProposalVoteWithWaitResult(
         managerId,
         proposalId,
         choice,
         voter,
-      ) as Promise<WaitEvidence>,
+      ) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -1185,25 +1195,35 @@ export function castMultipleChoiceProposalVote(
 }
 
 /**
- * {@link castMultipleChoiceProposalVote}, returning what the native SDK
- * verified of the vote's wait.
+ * {@link castMultipleChoiceProposalVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified, or the reason there is none, `notWritten` or `unreadable`. A
+ * vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castMultipleChoiceProposalVoteWithWaitResult`. Android:
- * `Sdk.castMultipleChoiceProposalVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castMultipleChoiceProposalVoteWithWaitResult(proposalId:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `Sdk.multipleChoiceProposals.castVoteWithWaitResult(proposalId, choice, proTxHash, voter)`.
  */
 export function castMultipleChoiceProposalVoteWithWaitResult(
   managerId: ManagerId,
   proposalId: Base58Id,
   choice: MultipleChoiceVoteChoice,
   voter: MasternodeVoter,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
     () => NativeDashSdkVoting.castMultipleChoiceProposalVoteWithWaitResult(
         managerId,
         proposalId,
         choice,
         voter,
-      ) as Promise<WaitEvidence>,
+      ) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -1274,18 +1294,28 @@ export function castContestedResourceVote(managerId: ManagerId, args: CastContes
 }
 
 /**
- * {@link castContestedResourceVote}, returning what the native SDK verified
- * of the vote's wait.
+ * {@link castContestedResourceVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified, or the reason there is none, `notWritten` or `unreadable`. A
+ * vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castContestedResourceVoteWithWaitResult`. Android:
- * `Sdk.castContestedResourceVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castContestedResourceVoteWithWaitResult(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `PlatformWalletManager.voteCasting.castVoteWithWaitResult(sdk, ..., voter)`.
  */
 export function castContestedResourceVoteWithWaitResult(
   managerId: ManagerId,
   args: CastContestedResourceVoteArgs,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
-    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidence>,
+    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -1312,8 +1342,8 @@ export function castMasternodeContestedResourceVote(
  * {@link castMasternodeContestedResourceVote}, returning the index of the
  * key that signed with the evidence of the vote's wait: one `waited` step,
  * `masternode_vote`. Unlike {@link castContestedResourceVoteWithWaitResult},
- * which resolves with the vote's `WaitEvidence` alone, this is a wallet
- * write and resolves with a {@link WalletWriteResult}.
+ * which resolves with the vote's {@link WaitEvidenceResult} alone, this is a
+ * wallet write and resolves with a {@link WalletWriteResult}.
  *
  * It signs, sends and fails exactly as the plain form does; only what it
  * resolves with differs. A broken or missing evidence never rejects a write

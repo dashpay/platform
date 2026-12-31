@@ -1005,6 +1005,40 @@ async fn should_note_an_admission_a_rebroadcast_proved() {
     );
 }
 
+/// The operation is signed again while its earlier bytes are on their way
+/// once more. The node that admits those says nothing of the new attempt.
+#[tokio::test]
+async fn should_not_note_an_admission_on_an_attempt_recorded_while_the_earlier_one_was_sent() {
+    let fixture = Fixture::new().await;
+    let id = dispatched_on_asset_lock(
+        &*fixture.store,
+        fixture.wallet_id,
+        further_probe(Attribution::Unknown),
+        1,
+    );
+    let mut admitting = dash_sdk::Sdk::new_mock();
+    admit_broadcasts_of(&mut admitting, &stored(&*fixture.store, id));
+    fixture.store.after("note_rebroadcast", move |store| {
+        store
+            .record_attempt(id, asset_lock_attempt(1, 1))
+            .expect("signed again");
+    });
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&admitting, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+
+    assert!(
+        matches!(delivery, BroadcastDelivery::Admitted),
+        "{delivery:?}"
+    );
+    let record = stored(&*fixture.store, id);
+    assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.attempts[1], asset_lock_attempt(1, 1));
+}
+
 /// A resolution that closes the operation while its bytes are on their way
 /// leaves nothing to note an admission on. The send is not an error for it,
 /// and the outcome stands.

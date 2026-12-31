@@ -154,14 +154,11 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
  *  - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]:
  *    before anything was priced, proved or sent, Platform proved the drain's lock consumed by an
  *    earlier attempt. This call sent nothing.
- *  - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+ *  - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]:
  *    this call submitted the transition, a node refused it as spending a lock that is already
  *    consumed, and a proved read made afterwards showed the lock consumed. That read proves the
  *    lock is consumed. It does not say which submission consumed it, this call's or an earlier
- *    attempt's. Whether this case gets a reason of its own is open
- *    (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads the
- *    reason as the wallet writes it, and a reason this version does not know reads as
- *    [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+ *    attempt's.
  *
  * The drain holds an asset lock: an outcome that is not completed goes on only as
  * [WalletDrainRules] says for its operation id, never as a new drain. A panic in the native call

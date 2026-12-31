@@ -1,0 +1,83 @@
+# The `external fun`s of the Kotlin SDK's `main` sources that only a library with the `shielded`
+# feature exports, one `Class.name` a line, sorted. `build_android.sh --no-shielded` builds a
+# library without them, where a call to one throws UnsatisfiedLinkError (issue #8256).
+#
+# jni_bindings.rs holds this list to the exports both ways: a declaration of `main` whose export
+# the library without shielded support lacks must be listed, and a listed one must be lacked by
+# it and exported by the library the SDK ships and the instrumented tests' library. Adding a line
+# says an API is shielded-only by design; a `cfg` that drops an export from that library by
+# mistake fails the test instead.
+DashpayNative.acceptPrivateContactRequestV2
+DashpayNative.sendPrivateContactRequestV2
+FundingNative.abandonShieldedIdentityDebit
+FundingNative.estimateShieldedFee
+FundingNative.parseShieldedTipAmount
+FundingNative.prepareShieldedIdentityAddress
+FundingNative.proverIsReady
+FundingNative.receivedShieldedPayments
+FundingNative.reviewShieldedTip
+FundingNative.sendShieldedTip
+FundingNative.sendShieldedTipWithPlan
+FundingNative.shieldedDefaultAddress
+FundingNative.shieldedFundFromAssetLockV2
+FundingNative.shieldedFundFromCoinJoinDrain
+FundingNative.shieldedIdentityBalance
+FundingNative.shieldedIdentityCreateFromPool
+FundingNative.shieldedIdentityDebitRecoveryRecords
+FundingNative.shieldedIdentityTopUpFromPool
+FundingNative.shieldedIdentityTopUpFromPoolWithPlan
+FundingNative.shieldedMemoText
+FundingNative.shieldedPlanSpend
+FundingNative.shieldedPlanWithdrawal
+FundingNative.shieldedResumeFundFromAssetLockV2
+FundingNative.shieldedSeedPoolNotesV2
+FundingNative.shieldedShield
+FundingNative.shieldedShieldFromIdentity
+FundingNative.shieldedShieldFromIdentityToRecipient
+FundingNative.shieldedShieldToRecipient
+FundingNative.shieldedTransfer
+FundingNative.shieldedTransferWithPlan
+FundingNative.shieldedUnshield
+FundingNative.shieldedUnshieldWithPlan
+FundingNative.shieldedWithdraw
+FundingNative.shieldedWithdrawWithPlan
+FundingNative.warmUpProver
+KeyExchangesNative.acceptContactRequestV2
+KeyExchangesNative.sendContactRequestFromCodeV2
+KeyExchangesNative.sendContactRequestV2
+PrivateDocumentCreateNative.createEntryV2
+ShieldP2pqkhNative.preflight
+ShieldP2pqkhNative.shield
+ShieldedTokenIdentityNative.burnFromPoolFromIdentityV2
+ShieldedTokenIdentityNative.mintToPoolFromIdentityV2
+ShieldedTokenIdentityNative.purchaseToPoolFromIdentityV2
+ShieldedTokenIdentityNative.shieldFromIdentityV2
+ShieldedTokenIdentityNative.transferFromIdentityV2
+ShieldedTokenIdentityNative.unshieldFromIdentityV2
+ShieldedTokenPoolNative.balances
+ShieldedTokenPoolNative.spendPreview
+ShieldedTokenPoolNative.transferV2
+ShieldedTokenPoolNative.unshieldV2
+ShieldedTokenPoolNative.unwatch
+ShieldedTokenPoolNative.watch
+ShieldedTokenPurchaseNative.availability
+ShieldedTokenPurchaseNative.purchaseFromPoolV2
+SyncStatusNative.lastShieldedSyncUnixSeconds
+WalletDrainNative.attemptFinished
+WalletDrainNative.fundFromWalletDrainV6
+WalletDrainNative.keepsStoredId
+WalletDrainNative.lockListing
+WalletDrainNative.preview
+WalletDrainNative.previewAllowsStart
+WalletDrainNative.recoveryAction
+WalletDrainNative.startOffered
+WalletDrainNative.statusDuringHostCall
+WalletDrainNative.statusV3
+WalletManagerNative.shieldedBind
+WalletManagerNative.shieldedConfigure
+WalletManagerNative.shieldedSyncIsRunning
+WalletManagerNative.shieldedSyncIsSyncing
+WalletManagerNative.shieldedSyncNow
+WalletManagerNative.shieldedSyncSetInterval
+WalletManagerNative.shieldedSyncStart
+WalletManagerNative.shieldedSyncStop

@@ -231,6 +231,7 @@ impl Payer {
                     .into_iter()
                     .map(|key| (key.key.id(), key.key))
                     .collect();
+                fixtures::answer_for_the_keys(self.wallet.sdk(), &keys, None).await;
                 self.relaying
                     .register_identity_with_funding(
                         funding,

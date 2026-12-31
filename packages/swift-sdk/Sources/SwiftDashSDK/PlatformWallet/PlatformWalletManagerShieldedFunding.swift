@@ -467,12 +467,13 @@ extension PlatformWalletManager {
     /// ``WalletWriteAbsentWait/earlierResultAdopted``: before anything was
     /// priced, proved or sent, Platform proved the lock consumed by an
     /// earlier attempt; this call sent nothing.
-    /// ``WalletWriteAbsentWait/provedByLaterRead``: this call submitted the
-    /// transition, a node refused it as spending a lock that is already
-    /// consumed, and a proved read made afterwards showed the lock consumed.
-    /// That read proves the lock is consumed. It does not say which
-    /// submission consumed it, this call's or an earlier attempt's. Whether
-    /// this case gets a reason of its own is open (#8218).
+    /// ``WalletWriteAbsentWait/effectProvedByLaterRead``: this call
+    /// submitted the transition, a node refused it as spending a lock that
+    /// is already consumed, and a proved read made afterwards showed the
+    /// lock consumed. That read proves the effect, the lock consumed. It
+    /// does not say which submission consumed it, this call's or an earlier
+    /// attempt's, so the step never carries
+    /// ``WalletWriteAbsentWait/provedByLaterRead``.
     public func shieldedResumeFundFromAssetLockWithWaitResult(
         walletId: Data,
         outPointTxid: Data,

@@ -7,6 +7,7 @@ use crate::wallet::ledger::WalletLedger;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::BlockTime;
+use dash_sdk::platform::types::identity::PublicKeyHash;
 use dash_sdk::platform::{types::epoch::EpochQuery, LimitQuery};
 use dash_sdk::query_types::ExtendedEpochInfos;
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
@@ -15,8 +16,14 @@ use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{Address, Network, OutPoint, Transaction, TxIn, TxOut};
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
-use dpp::prelude::Identifier;
+use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey, KeyID};
+use dpp::prelude::{AssetLockProof, Identifier};
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
@@ -439,6 +446,23 @@ pub(crate) async fn network_at_the_latest_protocol_version(sdk: &dash_sdk::Sdk) 
     sdk.mock_verified_protocol_version(latest).unwrap();
 }
 
+/// The mock `sdk` proves from here on that `registered` is the identity with each of `keys`, `None`
+/// that no identity has any of them.
+pub(crate) async fn answer_for_the_keys(
+    sdk: &dash_sdk::Sdk,
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    registered: Option<Identity>,
+) {
+    let mut sdk = sdk.clone();
+    let mut mock = sdk.mock();
+    for key in keys.values() {
+        let asked = PublicKeyHash(key.public_key_hash().unwrap());
+        mock.remove_fetch_expectation::<Identity, _>(asked.clone())
+            .await;
+        mock.expect_fetch(asked, registered.clone()).await.unwrap();
+    }
+}
+
 /// The reads of the current epoch answer that it runs protocol version `network_at`.
 async fn answer_epochs_at(sdk: &mut dash_sdk::Sdk, network_at: u32) {
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
@@ -470,4 +494,18 @@ async fn answer_epochs_at(sdk: &mut dash_sdk::Sdk, network_at: u32) {
     )
     .await
     .unwrap();
+}
+
+/// The signed bytes of a registration without keys, paid by the asset lock at `out_point`, whose
+/// ChainLock proof is of `proof_height`.
+pub(crate) fn registration_bytes(out_point: OutPoint, proof_height: u32) -> Vec<u8> {
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: proof_height,
+        out_point,
+    });
+    let identity = identity(proof.create_identifier().unwrap(), BTreeMap::new());
+    let signed = IdentityCreateTransitionV0::try_from_identity_v0(&identity, proof).unwrap();
+    StateTransition::from(IdentityCreateTransition::V0(signed))
+        .serialize_to_bytes()
+        .unwrap()
 }

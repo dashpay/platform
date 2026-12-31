@@ -262,6 +262,12 @@ pub(in crate::wallet) async fn private_document_create_from_pool_waited<
 pub(in crate::wallet) enum PrivateDocumentPurpose {
     /// An entry of a private document type, with nothing journaled.
     Entry,
+    /// A key exchange that `sender` writes to `recipient`, alone. Not journaled: the saved spend holds
+    /// the pair.
+    KeyExchange {
+        sender: Identifier,
+        recipient: Identifier,
+    },
     /// A DashPay private contact request from `sender` to `recipient`, or
     /// the private request sent back to accept one.
     ContactRequest {
@@ -278,10 +284,11 @@ pub(in crate::wallet) enum PrivateDocumentPurpose {
 }
 
 impl PrivateDocumentPurpose {
-    /// The contact request the spend's saved record is to name.
+    /// The contact request, or the key exchange for one, that the spend's saved record is to name.
     pub(super) fn paid_contact_request(self) -> Option<PaidContactRequest> {
         match self {
-            Self::ContactRequestThroughKeyExchange { sender, recipient } => {
+            Self::KeyExchange { sender, recipient }
+            | Self::ContactRequestThroughKeyExchange { sender, recipient } => {
                 Some(PaidContactRequest::ThroughKeyExchange(ContactRequestPair {
                     sender: sender.to_buffer(),
                     recipient: recipient.to_buffer(),
@@ -305,6 +312,7 @@ impl PrivateDocumentPurpose {
                 account_reference,
             }),
             Self::Entry
+            | Self::KeyExchange { .. }
             | Self::ContactRequest { .. }
             | Self::ContactRequestThroughKeyExchange { .. } => None,
         }
@@ -319,7 +327,7 @@ impl PrivateDocumentPurpose {
             | Self::ContactRequestThroughKeyExchange { recipient, .. } => {
                 (ShieldedActivityKind::PrivateContactRequest, recipient)
             }
-            Self::Entry => (
+            Self::Entry | Self::KeyExchange { .. } => (
                 ShieldedActivityKind::PrivateDocumentCreate,
                 data_contract_id,
             ),
@@ -407,6 +415,7 @@ where
         payment_started,
     } = submission;
     let payment = private_contact.and_then(PaidContactRequest::journaled);
+    let for_key_exchange = pays_for_key_exchange(&state_transition);
     let mut pair_hold = JournaledPairHold::note(persister, payment, journaled);
     let result = async {
         let anchored = arm_spend_record(
@@ -456,6 +465,7 @@ where
         selected_notes,
         journaled,
         payment_started,
+        for_key_exchange,
         result.map(|waited| split_typed_wait(waited).1),
     )
     .await
@@ -517,6 +527,9 @@ impl Drop for JournaledPairHold<'_> {
     }
 }
 
+/// Ends the bookkeeping of a private document payment by the `result` of its broadcast. The block one
+/// `for_key_exchange` settled in is kept before its saved record is dropped
+/// ([`ShieldedStore::note_key_exchange_settled`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -528,11 +541,29 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     selected_notes: &[ShieldedNote],
     journaled: Option<&[[u8; 32]]>,
     payment_started: &PaymentStarted,
+    for_key_exchange: bool,
     result: Result<WaitResult, SpendFailure>,
 ) -> WalletResult<WaitResult> {
     match result {
         Ok(settled) => {
             reservation.hand_over();
+            if for_key_exchange {
+                let settled_at = settled.metadata.height;
+                let noted = store
+                    .write()
+                    .await
+                    .note_key_exchange_settled(wallet_id, settled_at);
+                if let Err(e) = noted {
+                    // As if the app had ended here: the record stays, and a scan settles it
+                    warn!(
+                        account = id.account_index,
+                        error = %e,
+                        "the block a key exchange payment settled in was not kept; its saved \
+                         record stays until a scan reads that block"
+                    );
+                    return Ok(settled);
+                }
+            }
             settle_affected_state_spend(
                 store,
                 persister,

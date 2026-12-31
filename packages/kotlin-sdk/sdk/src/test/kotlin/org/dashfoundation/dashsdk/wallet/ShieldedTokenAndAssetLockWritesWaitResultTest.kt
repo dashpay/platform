@@ -317,8 +317,11 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
     }
 
     /**
-     * A drain or a resume can complete with no wait of this call. Both reasons are read as the wallet
-     * writes them, and a reason this version does not know reads as [AbsentWait.Other].
+     * A drain or a resume of a drain's lock can complete with no wait of this call. The wallet gives
+     * the step one of two reasons: the lock proved consumed by an earlier attempt before anything was
+     * sent, or a refusal as already consumed after this call submitted, with a read that proves only
+     * the effect. Both are read as the wallet writes them, and a reason this version does not know
+     * reads as [AbsentWait.Other].
      */
     @Test
     fun `should read a drain's absent waits as the wallet writes them`() {
@@ -328,7 +331,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
         )
         for ((reason, read) in listOf(
             AbsentWait.EarlierResultAdopted to absent("earlier_result_adopted", 0),
-            AbsentWait.ProvedByLaterRead to absent("proved_by_later_read", 1),
+            AbsentWait.EffectProvedByLaterRead to absent("effect_proved_by_later_read", 2),
         )) {
             assertEquals(
                 WalletWriteEvidenceResult.Available(
@@ -337,7 +340,7 @@ class ShieldedTokenAndAssetLockWritesWaitResultTest {
                 read,
             )
         }
-        val unknown = absent("lock_consumed_by_some_submission", 2)
+        val unknown = absent("lock_consumed_by_some_submission", 3)
         val wait = (unknown as WalletWriteEvidenceResult.Available).evidence.steps.single().wait
         assertEquals(AbsentWait.Other::class, ((wait as StepWait.Absent).reason)::class)
     }

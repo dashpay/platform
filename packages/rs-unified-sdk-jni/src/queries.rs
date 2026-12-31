@@ -15,7 +15,7 @@ use crate::results::{
 };
 use crate::support::{guard, read_jcstring, throw_sdk_exception, JCStringError};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
-use jni::sys::{jboolean, jint, jlong, jobject, jstring};
+use jni::sys::{jboolean, jint, jlong, jobjectArray, jstring};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
     dash_sdk_add_known_contracts, dash_sdk_address_fetch_info, dash_sdk_addresses_fetch_infos,
@@ -1727,7 +1727,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     _class: JClass,
     sdk: jlong,
     contract_id: JString,
-) -> jobject {
+) -> jobjectArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let id = require_cstr!(env, contract_id, "contractId");
         let mut result = unsafe {

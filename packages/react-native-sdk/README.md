@@ -735,10 +735,9 @@ if (!found.showsEveryCredit) {
 
 Only `isComplete` (`end` is `complete`) says that every address was found.
 Decide the warning from `showsEveryCredit`, never from a list of ends, and show
-it after a rejection too. Both speak only for the key type searched and those the
-wallet already holds addresses of, and a restored wallet holds only the default
-one: a host that hands out addresses of another key type calls the search for
-that one too. Make a new stop for each search. On iOS
+it after a rejection too. Both speak for every key type a post-quantum address
+may use: the first search looks at the ones the wallet does not hold, and keeps
+one that was used. Make a new stop for each search. On iOS
 `deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
 stop it and wait for it first. On Android `deleteWallet` stops the wallet's
 search itself and waits for it, 30 seconds at most.
@@ -956,8 +955,13 @@ again to fill it in.
 - The votes signed with a stored voting key
   (`castDecisionProposalVoteWithWaitResult`,
   `castMultipleChoiceProposalVoteWithWaitResult`,
-  `castContestedResourceVoteWithWaitResult`) resolve with their
-  `WaitEvidence`.
+  `castContestedResourceVoteWithWaitResult`), the native SDKs' own typed
+  writes, resolve with a `WaitEvidenceResult`: `available` with the vote's
+  `WaitEvidence`, or the reason there is none, `notWritten` or `unreadable`,
+  as a wallet write's evidence gives it. A vote returns no value, so that is
+  the whole result. A resolved promise means the vote went through: a
+  missing or unreadable evidence never rejects it, and is no reason to vote
+  again (decision D-100 = A).
 - The wallet's writes resolve with a `WalletWriteResult<T>`: `value`, what
   the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
   These are the identity credit, token, document, contract, identity key,
@@ -1126,7 +1130,8 @@ Some writes can give evidence with no steps, `{ kind: 'available', steps:
 [] }`, never `notWritten` or `unreadable`:
 
 - When the erase submits nothing, its value (`DocumentEraseOutcome`,
-  `notSubmitted`) says why.
+  `notSubmitted`) says why, and there no steps do mean that nothing was
+  sent.
 - A seed pool run that found the pool at its target, and a contact info save
   that stored the edit and published nothing (`deferredUntilTwoContacts`,
   `skippedWatchOnly`): there no steps do mean that nothing was sent.
@@ -1376,9 +1381,9 @@ How to read a wallet write's result:
   way.
 - **An `available` evidence with no steps** is evidence, not missing
   evidence: the call holds no result of a wait. It never says that nothing
-  was sent, except from a seed pool run, which sends nothing when the pool
-  is at its target, and from a contact info save whose value says it
-  published nothing.
+  was sent, except from an erase whose value is `notSubmitted`, from a seed
+  pool run, which sends nothing when the pool is at its target, and from a
+  contact info save whose value says it published nothing.
 - Each step is named as Rust writes it (`step`, for example
   `identity_top_up`), in the order the transitions were sent. A step's
   `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this

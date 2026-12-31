@@ -25,28 +25,43 @@ interface PlatformAddressDao {
     @Query("SELECT * FROM platform_addresses WHERE walletId = :walletId")
     fun observeByWallet(walletId: ByteArray): Flow<List<PlatformAddressEntity>>
 
-    /** Mirror of `nonZeroBalancesPredicate`. */
+    /** Mirror of `nonZeroBalancesPredicate`: every stored wallet's, of all networks. */
     @Query("SELECT * FROM platform_addresses WHERE balance > 0")
     fun observeNonZeroBalances(): Flow<List<PlatformAddressEntity>>
 
     /**
-     * Credits proven at every stored classical address and every stored post-quantum (P2PQKH)
-     * address, read in one statement, so a write that moves credits between the two tables in
+     * [observeNonZeroBalances] of one network's wallets. An address row stores no network of its
+     * own: its wallet does, and a wallet whose network is not known yet belongs to none.
+     */
+    @Query(
+        "SELECT * FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)",
+    )
+    fun observeNonZeroBalancesByNetwork(networkRaw: Int): Flow<List<PlatformAddressEntity>>
+
+    /**
+     * Credits proven at the stored classical and post-quantum (P2PQKH) addresses of one network's
+     * wallets, read in one statement, so a write that moves credits between the two tables in
      * one transaction is seen before or after, never half applied.
      */
     @Query(
-        "SELECT (SELECT COALESCE(SUM(balance), 0) FROM platform_addresses WHERE balance > 0) + " +
+        "SELECT (SELECT COALESCE(SUM(balance), 0) FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)) + " +
             "(SELECT COALESCE(SUM(balance), 0) FROM platform_p2pqkh_addresses " +
-            "WHERE balance IS NOT NULL AND balance != 0)"
+            "WHERE balance IS NOT NULL AND balance != 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
     )
-    fun observeTotalBalanceWithPostQuantum(): Flow<Long>
+    fun observeTotalBalanceByNetwork(networkRaw: Int): Flow<Long>
 
-    /** The addresses of [observeTotalBalanceWithPostQuantum] that hold credits, counted in one read. */
+    /** The addresses of [observeTotalBalanceByNetwork] that hold credits, counted in one read. */
     @Query(
-        "SELECT (SELECT COUNT(*) FROM platform_addresses WHERE balance > 0) + " +
-            "(SELECT COUNT(*) FROM platform_p2pqkh_addresses WHERE balance IS NOT NULL AND balance != 0)"
+        "SELECT (SELECT COUNT(*) FROM platform_addresses WHERE balance > 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw)) + " +
+            "(SELECT COUNT(*) FROM platform_p2pqkh_addresses " +
+            "WHERE balance IS NOT NULL AND balance != 0 " +
+            "AND walletId IN (SELECT walletId FROM wallets WHERE networkRaw = :networkRaw))",
     )
-    fun observeActiveAddressCountWithPostQuantum(): Flow<Int>
+    fun observeActiveAddressCountByNetwork(networkRaw: Int): Flow<Int>
 
     /**
      * Persister upsert key — the composite row identity `(walletId,

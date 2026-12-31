@@ -17,7 +17,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::version::{PlatformVersion, ProtocolVersion, PLATFORM_VERSIONS};
 use drive::query::drive_document_ranked_query::mode_detection::ranked_order_key;
-use drive::query::{SelectFunction, WhereOperator};
+use drive::query::{DriveDocumentQuery, SelectFunction, WhereOperator};
 use std::collections::BTreeSet;
 
 /// The protocol version from which every node serves a document request, and the feature of
@@ -49,6 +49,7 @@ macro_rules! features {
 
 features! {
     SubQueries,
+    SubQueriesInTheirOwnOrder,
     Chained,
     ArrayElements,
     TimeRanges,
@@ -63,6 +64,9 @@ impl Feature {
     fn name(self) -> &'static str {
         match self {
             Self::SubQueries => "composite sub-queries",
+            Self::SubQueriesInTheirOwnOrder => {
+                "composite sub-queries read in another order than the page"
+            }
             Self::Chained => "chained queries",
             Self::ArrayElements => "contains and containsAny clauses",
             Self::TimeRanges => "time-range selections",
@@ -81,6 +85,8 @@ impl Feature {
         match self {
             // Nodes of a release without the field drop it.
             Self::SubQueries => query.document_sub_queries.is_some(),
+            // Merge version 0 refuses a sub-query that walks against the page.
+            Self::SubQueriesInTheirOwnOrder => drive_query.composite_sub_query_merge >= 1,
             Self::Chained => query.chained_document_query.is_some(),
             // No index keys the elements of a typed array, or a time or integer window, before
             // contract grammar generation 3, and nodes refuse the operators until then.
@@ -152,6 +158,9 @@ impl DocumentQuery {
         let mut features = Vec::new();
         if !self.sub_queries.is_empty() {
             features.push(Feature::SubQueries);
+            if self.sub_queries_need_their_own_order() {
+                features.push(Feature::SubQueriesInTheirOwnOrder);
+            }
         }
         if self
             .where_clauses
@@ -201,6 +210,23 @@ impl DocumentQuery {
         features
     }
 
+    /// Whether the composite query is valid only where each sub-query walks in its own order. A
+    /// query valid under neither rule needs no version: the node says what is wrong with it.
+    fn sub_queries_need_their_own_order(&self) -> bool {
+        let Ok(query) = DriveDocumentQuery::try_from(self) else {
+            return false;
+        };
+        let latest = PlatformVersion::latest();
+        let mut one_order = latest.clone();
+        one_order
+            .drive
+            .methods
+            .document
+            .query
+            .composite_sub_query_merge = 0;
+        query.validate_composite(&one_order).is_err() && query.validate_composite(latest).is_ok()
+    }
+
     /// Whether the queried document type sums its documents, which stores them as sum items.
     fn documents_are_summed(&self) -> bool {
         self.data_contract
@@ -227,8 +253,8 @@ mod tests {
     use dpp::platform_value::{platform_value, Identifier, Value};
     use dpp::tests::fixtures::get_data_contract_fixture;
     use drive::query::{
-        DriveDocumentQuery, HavingAggregate, HavingAggregateFunction, HavingClause, HavingOperator,
-        HavingRightOperand, OrderClause, SelectProjection, TimeRangeSelector, WhereClause,
+        HavingAggregate, HavingAggregateFunction, HavingClause, HavingOperator, HavingRightOperand,
+        OrderClause, SelectProjection, TimeRangeSelector, WhereClause,
     };
     use drive_proof_verifier::{
         DocumentAverage, DocumentCount, DocumentSplitCounts, DocumentSum, FromProof,
@@ -616,6 +642,51 @@ mod tests {
                     platform_version.protocol_version
                 );
             }
+        }
+    }
+
+    /// A sub-query ordered against the page is refused by every node below the merge version that
+    /// lets it walk its own way; ordered with the page it is served wherever sub-queries are.
+    #[test]
+    fn should_require_the_version_that_serves_a_sub_query_ordered_against_the_page() {
+        let order = |field: &str, ascending: bool| OrderClause {
+            field: field.to_string(),
+            ascending,
+        };
+        let ordered = |page: bool, sibling: bool| {
+            tips()
+                .with_limit(5)
+                .with_order_by(order("recipient", page))
+                .with_sub_query(
+                    CompositeSubQuery::documents(contract(), "niceDocument")
+                        .expect("the fixture has this document type")
+                        .with_limit(10)
+                        .with_order_by(order("$id", sibling)),
+                )
+        };
+        let sub_queries = Feature::SubQueries.first_protocol_version();
+        let own_order = first_where(|version| {
+            version
+                .drive
+                .methods
+                .document
+                .query
+                .composite_sub_query_merge
+                >= 1
+        });
+        assert!(sub_queries < own_order);
+        for page in [true, false] {
+            assert_eq!(
+                required(&ordered(page, page)),
+                Some((sub_queries, "composite sub-queries"))
+            );
+            assert_eq!(
+                required(&ordered(page, !page)),
+                Some((
+                    own_order,
+                    "composite sub-queries read in another order than the page"
+                ))
+            );
         }
     }
 }

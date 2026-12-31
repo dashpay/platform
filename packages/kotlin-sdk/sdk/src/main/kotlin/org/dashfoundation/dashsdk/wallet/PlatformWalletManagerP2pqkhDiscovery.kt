@@ -339,11 +339,11 @@ internal suspend fun <T> stoppingWhenCancelled(stop: () -> Unit, search: () -> T
  * lacks, runs a balance pass over the wallet, and does both again until a
  * pass finds no further address used.
  *
- * It covers [keyType] and every other key type the wallet already holds an
- * address of, and [P2pqkhDiscovery.isComplete] and
- * [P2pqkhDiscovery.showsEveryCredit] speak for those. A restored wallet holds
- * the default one only, so an app that hands out addresses of another key
- * type searches for that one too.
+ * It covers every key type such an address may use, not only [keyType], and
+ * [P2pqkhDiscovery.isComplete] and [P2pqkhDiscovery.showsEveryCredit] speak
+ * for all of them. Once per wallet Rust looks at the first addresses of the
+ * key types the wallet does not hold, which reads the mnemonic, and keeps a
+ * key type that was used.
  *
  * Call it once when a wallet is restored and once each time it is unlocked,
  * at a moment the mnemonic can be read. Do not loop over

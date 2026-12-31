@@ -88,13 +88,16 @@
 //! then showed the lock consumed. That read proves the lock is consumed; it does not say
 //! which submission consumed it.
 //!
-//! The writes the wallet sends as a pending operation (an identity's credit transfer,
-//! withdrawal and shield, a transfer and a withdrawal from Platform addresses, a registration
-//! paid by an asset lock) name the reason by what their record keeps of the landing:
-//! `proved_by_later_read` where a proved block holds the write's own transition, and
-//! `effect_proved_by_later_read` where only its effect was recognised in proved state. A
-//! credit transfer and the two address writes are shown executed by their block alone, so
-//! they carry only the first.
+//! The writes the wallet sends as a pending operation (an identity's credit transfers to an
+//! identity and to Platform addresses, its withdrawal and its shield, a transfer, a withdrawal
+//! and a shield from Platform addresses, a registration paid by an asset lock) name the reason
+//! by what their record keeps of the landing: `proved_by_later_read` where a proved block
+//! holds the write's own transition, and `effect_proved_by_later_read` where only its effect
+//! was recognised in proved state. The two credit transfers, and a transfer and a withdrawal
+//! from Platform addresses, are shown executed by their block alone, so they carry only the
+//! first. A shield, from an identity or from Platform addresses, is also recognised by the
+//! nullifiers of its bundle, a withdrawal by its withdrawal document and a registration by the
+//! identity at its lock's id, so these can carry either.
 //!
 //! A seed pool run (`platform_wallet_manager_shielded_seed_pool_notes`) sends one transition
 //! per batch: its evidence has one `shield_from_asset_lock` step per batch, in the order they
@@ -131,7 +134,8 @@
 //! gives ([`WritePanic`]): [`WRITE_PANIC_GUIDANCE`], or a text of its own where there is more
 //! to say. Those are:
 //!
-//! - a credit transfer to an identity and a credit withdrawal, which are pending operations;
+//! - a credit transfer to an identity or to Platform addresses and a credit withdrawal, which are
+//!   pending operations;
 //! - a top-up of an identity from Platform addresses;
 //! - a registration paid from Platform addresses;
 //! - the submission of an app transition;

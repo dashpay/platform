@@ -33,7 +33,7 @@ use crate::platform_address_types::{
 };
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
-use crate::wait_result::{guarded_write, keep, WritePanic, WRITE_PANIC_GUIDANCE};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::wait_result::WaitEvidence;
 
@@ -205,13 +205,39 @@ unsafe fn transfer_credits(
 /// [`PlatformAddressCreditOutputFFI`] recipients using the supplied
 /// `signer_handle`.
 ///
-/// Wraps the composite
-/// [`PlatformWallet::transfer_credits_to_addresses_with_external_signer`](platform_wallet::PlatformWallet::transfer_credits_to_addresses_with_external_signer),
-/// which also reconciles wallet-owned recipient addresses' platform
-/// balances from the transfer proof.
+/// Wraps
+/// [`PlatformWallet::transfer_identity_credits_to_addresses`](platform_wallet::PlatformWallet::transfer_identity_credits_to_addresses).
+/// Success means the transfer executed. `out_new_balance` (when non-null)
+/// receives the sender's balance after it, which reaches the host through
+/// `on_persist_identities_fn` too. When the transfer is proved to have
+/// executed and its balance could not be read or stored yet, both can still
+/// show the one from before: the operation stays open and stores it later.
+/// Recipients that belong to the wallet show their new balances at once
+/// when the transfer's own result proved them, and after the next address
+/// sync otherwise.
 ///
-/// `out_new_balance` (when non-null) receives the sender's remaining
-/// balance after the transfer.
+/// The transfer is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are
+/// kept before they are first sent, the same bytes are sent again after a
+/// restart, and the host hears through `on_pending_operation_resolved_fn`
+/// when its outcome is proved. So besides its own errors it answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier credit transfer of
+///   this sender to Platform addresses was sent and its outcome is not known
+///   yet, whichever addresses it pays. Nothing was signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier credit transfer of
+///   this sender to Platform addresses turns out to have executed. Nothing
+///   was signed; calling again transfers again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be
+///   recorded, so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier credit transfer of
+///   this sender to Platform addresses was closed by this call with nothing
+///   to show whether it executed. Nothing was signed. The refusal is made
+///   once; calling again transfers.
+///
+/// A panic in the call and an error whose delivery class is "maybe sent" are
+/// to be handled as for [`platform_wallet_transfer_credits_with_signer`].
 ///
 /// ## Protocol version 16
 ///
@@ -239,7 +265,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 ) -> PlatformWalletFFIResult {
     guarded_write(
         "platform_wallet_transfer_credits_to_addresses_with_signer",
-        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
             transfer_credits_to_listed_addresses(
@@ -261,6 +287,10 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -276,7 +306,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 ) -> PlatformWalletFFIResult {
     guarded_write(
         "platform_wallet_transfer_credits_to_addresses_with_signer",
-        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
             transfer_credits_to_listed_addresses(
@@ -353,14 +383,14 @@ unsafe fn transfer_credits_to_listed_addresses(
 /// [`PlatformAddressDestinationFFI`](crate::platform_address_types::PlatformAddressDestinationFFI)
 /// (the address's storage bytes, 21 or 33 bytes), so a P2PQKH or P2PQSH address can be paid. Rust decodes every
 /// recipient and refuses a malformed one, or one named twice, with
-/// `ErrorInvalidParameter` before anything is signed. Whether an address of
+/// `ErrorInvalidParameter` before anything is recorded or signed. Whether an address of
 /// the decoded type may be credited is the protocol's decision: from
 /// protocol version 16 a P2PKH or P2SH recipient is refused with consensus
 /// error 10830.
 ///
 /// How many recipients a transfer needs is not decided here either: an
 /// empty list (`outputs_count == 0`, `outputs` then may be null) goes to the
-/// payment API, which refuses it before anything is signed.
+/// payment API, which refuses it before anything is recorded or signed.
 ///
 /// # Safety
 /// Same null/lifetime rules as
@@ -380,7 +410,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 ) -> PlatformWalletFFIResult {
     guarded_write(
         "platform_wallet_transfer_credits_to_addresses_with_signer_typed",
-        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
         ptr::null_mut(),
         |evidence| unsafe {
             transfer_credits_to_typed_addresses(
@@ -402,6 +432,10 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// Where the write's wait returned no verified result, its step carries no wait and
+/// `proved_by_later_read`: only a proved block that holds the write's own transition, with
+/// result code 0, shows that it executed, so the read pins this call's transition.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -417,7 +451,7 @@ pub unsafe extern "C" fn platform_wallet_transfer_credits_to_addresses_with_sign
 ) -> PlatformWalletFFIResult {
     guarded_write(
         "platform_wallet_transfer_credits_to_addresses_with_signer_typed",
-        WritePanic::maybe_sent(WRITE_PANIC_GUIDANCE),
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
         wait_result_json_out,
         |evidence| unsafe {
             transfer_credits_to_typed_addresses(
@@ -486,21 +520,14 @@ unsafe fn transfer_credits_to_addresses(
 
     let signer_addr = signer_handle as usize;
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let wallet = wallet.clone();
-        block_on_worker(async move {
-            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            // The composite transfers the credits AND reconciles any
-            // wallet-owned recipient addresses' platform balances from
-            // the proof (third-party recipients are skipped).
-            wallet
-                .transfer_credits_to_addresses_with_external_signer(
-                    &from_id, output_map, signer, None,
-                )
-                .await
-        })
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
+    let result = block_on_worker(async move {
+        let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        wallet
+            .transfer_identity_credits_to_addresses(&from_id, output_map, signer, None)
+            .await
     });
-    let result = unwrap_option_or_return!(option);
     let new_balance = keep(evidence, unwrap_result_or_return!(result));
     if !out_new_balance.is_null() {
         *out_new_balance = new_balance;
@@ -609,8 +636,8 @@ mod tests {
     /// How many recipients a transfer needs is the payment API's rule, not
     /// the binding's: an empty list, passed as `(NULL, 0)`, passes the typed
     /// export and the wallet's lookups (a wallet holding the sender, with a
-    /// TRANSFER key the signer holds) and is refused by `rs-sdk`, before a
-    /// nonce is fetched or anything is signed.
+    /// TRANSFER key the signer holds) and is refused by the rule every node
+    /// runs, before a nonce is fetched or anything is recorded or signed.
     #[test]
     fn should_hand_an_empty_recipient_list_to_the_payment_api() {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -684,10 +711,11 @@ mod tests {
         );
         assert_ne!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert!(
-            message(&result).contains("recipient_addresses must contain at least one address"),
+            message(&result).contains("State transition must have at least one output"),
             "{}",
             message(&result)
         );
+        assert_eq!(result.consensus_code, 10_804);
         assert_eq!(new_balance, 0xAA, "a refused transfer reports no balance");
     }
 

@@ -549,7 +549,7 @@ class BatchMarshalWalletWriteTest {
         )
     }
 
-    private companion object {
+    internal companion object {
         /**
          * [expected], with each `reason` of `"*"` (any non-empty text: the platforms word it
          * differently) taken from [given] where that is non-empty text.

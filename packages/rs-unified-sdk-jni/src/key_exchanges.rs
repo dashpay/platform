@@ -11,7 +11,7 @@
 //! `KeyExchangeContactRequests.swift` and `KeyExchangeSecretStore.swift`.
 
 use crate::dashpay::{read_id32, release_contact_request_handles};
-use crate::support::{guard, take_pwffi_error, JVM};
+use crate::support::{guard, take_pwffi_error, throw_sdk_exception, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject};
 use jni::sys::{jboolean, jint, jlong, jlongArray};
 use jni::JNIEnv;
@@ -20,8 +20,10 @@ use platform_wallet_ffi::{
     dash_sdk_key_exchange_secret_store_create, dash_sdk_key_exchange_secret_store_destroy,
     managed_identity_is_key_exchange_request_pending,
     platform_wallet_forget_key_exchange_wrapping_key, platform_wallet_get_contact_request_route,
+    platform_wallet_manager_get_latest_contact_requests,
+    platform_wallet_manager_get_latest_contact_requests_with,
     platform_wallet_sync_private_contact_requests_v2, ContactRequestHandleArray,
-    KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable,
+    KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable, LatestContactRequestsFFI,
     PrivateContactRequestV2SyncReportFFI, KEY_EXCHANGE_SECRET_STORE_FAILED,
     KEY_EXCHANGE_SECRET_STORE_FOUND,
 };
@@ -40,10 +42,8 @@ use {
     jni::objects::{JObjectArray, JString},
     platform_wallet_ffi::{
         platform_wallet_manager_accept_contact_request_v2_with_wait_result,
-        platform_wallet_manager_get_latest_contact_requests,
         platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result,
         platform_wallet_manager_send_private_contact_request_v2_with_wait_result,
-        LatestContactRequestsFFI,
     },
 };
 
@@ -351,7 +351,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ma
 /// returns: the kind of the latest request sent and of the latest received (the
 /// C interface's `LATEST_CONTACT_REQUEST_*` numbers), then whether another one
 /// can follow (`KEY_EXCHANGE_ROTATION_*`).
-#[cfg(feature = "shielded")]
 fn latest_contact_longs(latest: &LatestContactRequestsFFI) -> [i64; 3] {
     [latest.sent, latest.received, latest.rotation].map(i64::from)
 }
@@ -362,7 +361,6 @@ fn latest_contact_longs(latest: &LatestContactRequestsFFI) -> [i64; 3] {
 /// `platform_wallet_manager_get_latest_contact_requests`). Local, but it waits
 /// while the shielded store is written. Returns the longs of
 /// [`latest_contact_longs`]. Null with an exception pending.
-#[cfg(feature = "shielded")]
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests(
     mut env: JNIEnv,
@@ -395,14 +393,78 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_la
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let longs = latest_contact_longs(&latest);
-        env.new_long_array(longs.len() as i32)
-            .and_then(|out| {
-                env.set_long_array_region(&out, 0, &longs)?;
-                Ok(out.into_raw())
-            })
-            .unwrap_or(ptr::null_mut())
+        long_array(env, &latest_contact_longs(&latest))
     })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests`] for many
+/// contacts in one call: `contactIds` holds their ids of 32 bytes back to back (bridges
+/// `platform_wallet_manager_get_latest_contact_requests_with`). Returns the longs of
+/// [`latest_contact_longs`] for each, in their order. Null with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequestsWith(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    identity_id: JByteArray,
+    contact_ids: JByteArray,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Some(contacts) = read_ids32(env, &contact_ids, "contactIds") else {
+            return ptr::null_mut();
+        };
+        let mut latest = vec![LatestContactRequestsFFI::default(); contacts.len()];
+        let result = unsafe {
+            platform_wallet_manager_get_latest_contact_requests_with(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                identity.as_ptr(),
+                contacts.as_ptr(),
+                contacts.len(),
+                latest.as_mut_ptr(),
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let longs: Vec<i64> = latest.iter().flat_map(latest_contact_longs).collect();
+        long_array(env, &longs)
+    })
+}
+
+/// The ids `ids` holds, 32 bytes each, back to back. `None` with an exception pending when it is null
+/// or not a whole number of them.
+fn read_ids32(env: &mut JNIEnv, ids: &JByteArray, field: &str) -> Option<Vec<[u8; 32]>> {
+    if ids.is_null() {
+        throw_sdk_exception(env, 1, &format!("{field} must not be null"));
+        return None;
+    }
+    let ids = env.convert_byte_array(ids).ok()?;
+    let (whole, rest) = ids.as_chunks::<32>();
+    if !rest.is_empty() {
+        let len = ids.len();
+        let refusal = format!("{field} must be ids of 32 bytes each, got {len} bytes");
+        throw_sdk_exception(env, 1, &refusal);
+        return None;
+    }
+    Some(whole.to_vec())
+}
+
+/// `longs` as a Java array, or null with an exception pending.
+fn long_array(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    env.new_long_array(longs.len() as i32)
+        .and_then(|out| {
+            env.set_long_array_region(&out, 0, longs)?;
+            Ok(out.into_raw())
+        })
+        .unwrap_or(ptr::null_mut())
 }
 
 /// Send a contact request through a key exchange, paid from `account`'s
@@ -926,7 +988,6 @@ mod tests {
         assert_eq!(contact_sync_longs(0, &Default::default()), [0; 12]);
     }
 
-    #[cfg(feature = "shielded")]
     #[test]
     fn should_lay_out_the_latest_contact_requests_as_kotlin_reads_them() {
         let latest = LatestContactRequestsFFI {
