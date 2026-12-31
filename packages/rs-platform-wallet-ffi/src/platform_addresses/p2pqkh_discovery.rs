@@ -92,9 +92,8 @@ pub struct P2pqkhDiscoveryFFI {
     /// yet, where no credit can be at such an address. Unset for every other
     /// end and when the call failed: tell the user then that the balance may
     /// be short. Unset is zero, so a struct the call did not fill in never
-    /// reads as a balance with nothing missing. It speaks for the key types
-    /// the search covers: the one asked for, and each one the wallet already
-    /// held an address of.
+    /// reads as a balance with nothing missing. It speaks for every key type
+    /// an address may use.
     pub shows_every_credit: bool,
 }
 
@@ -175,10 +174,10 @@ pub extern "C" fn platform_wallet_p2pqkh_discovery_stop_destroy(stop_handle: Han
 /// pass finds no further address used
 /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`).
 ///
-/// The search covers `key_type` and every other key type the wallet already
-/// holds an address of. A restored wallet holds the default one only, so a
-/// host that hands out addresses of another key type searches for that one
-/// too.
+/// The search covers every key type an address may use, not only `key_type`.
+/// Once per wallet it looks at the first addresses of the ones the wallet
+/// holds none of, which reads the mnemonic, and keeps a key type that was
+/// used.
 ///
 /// Call it once when a wallet is restored and each time it is unlocked. Do
 /// not loop over `platform_address_wallet_derive_p2pqkh_addresses` and a

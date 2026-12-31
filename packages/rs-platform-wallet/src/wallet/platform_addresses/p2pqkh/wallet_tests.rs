@@ -867,7 +867,7 @@ async fn should_take_the_addresses_of_a_replayed_changeset() {
                     },
                     P2pqkhAddressEntry {
                         wallet_id: wallet.wallet_id(),
-                        slot: branch_of_another_type.slot(0),
+                        slot: branch_of_another_type.slot(2),
                         hash: [0x51; 32],
                         funds: None,
                         used: false,

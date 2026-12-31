@@ -89,6 +89,9 @@ impl PlatformAddressWallet {
     /// them. A wallet that holds any asks the network's protocol version before a pass when
     /// nothing shows it yet, and the pass fails when that question does.
     ///
+    /// While a search looks for addresses of key types the wallet does not hold
+    /// (`PlatformAddressSyncManager::discover_p2pqkh_addresses`), the pass covers those too.
+    ///
     /// What the pass learns of them is recorded in their address book when the pass ends
     /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the same write as the `P2pkh`
     /// rows and the cursor. The result returned here lists `P2pkh` addresses only. Its cursor is
@@ -186,7 +189,7 @@ impl PlatformAddressWallet {
             let book = self.p2pqkh_book();
             let began_at = book.brought_in();
             let joining = if p2pqkh_joins {
-                book.clone()
+                book.for_a_pass()
             } else {
                 P2pqkhAddressBook::default()
             };
@@ -255,7 +258,11 @@ impl PlatformAddressWallet {
             provider.update_sync_state(result);
         }
 
-        let recorded = self.p2pqkh_book_mut().apply_pass(self.wallet_id, p2pqkh);
+        let recorded = {
+            let mut book = self.p2pqkh_book_mut();
+            book.settle_looks(p2pqkh);
+            book.apply_pass(self.wallet_id, p2pqkh)
+        };
         cs.p2pqkh_addresses = self.with_rows_awaiting_storage(recorded);
 
         if !cs.is_empty() {

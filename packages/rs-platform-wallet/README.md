@@ -67,8 +67,10 @@ The contracts are on the types they bind. These rules span more than one type:
   restored and when it is unlocked, a host calls
   `PlatformAddressSyncManager::discover_p2pqkh_addresses` once. It reads the
   seed only when an address is missing and repeats derive and pass until none
-  is. Only `P2pqkhDiscoveryEnd::Complete` says that the credits shown are all of
-  them. A host runs no loop of its own over `derive_p2pqkh_addresses`. It makes
+  is. The first search also looks at the first addresses of the key types the
+  wallet does not hold, keeps a key type that was used, and of an unused one
+  keeps the first address, which the balance passes watch from then on. Only
+  `P2pqkhDiscoveryEnd::Complete` says that the credits shown are all of them. A host runs no loop of its own over `derive_p2pqkh_addresses`. It makes
   the `P2pqkhDiscoveryStop` before it starts the search and stops it when the
   wallet is locked.
 - **Core payments spend only final coins**, confirmed or InstantSend-locked,

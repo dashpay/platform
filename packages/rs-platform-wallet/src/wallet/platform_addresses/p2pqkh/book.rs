@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bimap::BiBTreeMap;
 use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::AddressInfos;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::identity::KeyType;
 use key_wallet::Network;
@@ -128,6 +128,9 @@ pub(crate) struct P2pqkhPass {
     pub(crate) checkpoint_height: u64,
     pub(crate) cursor_height: u64,
     pub(crate) complete: bool,
+    /// Whether the pass read the balance changes since its scan. A pass whose query for them
+    /// failed ends well all the same, with a cursor that says so.
+    pub(crate) caught_up: bool,
     pub(crate) began_at: u64,
 }
 
@@ -154,6 +157,12 @@ pub struct P2pqkhAddressBook {
     /// session: see [`Self::is_current_up_to`]. Never stored and never restored.
     current_up_to: Option<u64>,
     brought_in: u64,
+    /// The first addresses of branches the wallet does not hold, for the next pass to look at:
+    /// see [`Self::look_at`]. Not the wallet's addresses, and never stored.
+    looking_at: BTreeMap<P2pqkhAddressBranch, BranchAddresses>,
+    /// The branches a look found a used address in. The wallet should hold them, and derives
+    /// their addresses when it is next handed its seed.
+    found_in_use: BTreeSet<P2pqkhAddressBranch>,
 }
 
 impl PartialEq for P2pqkhAddressBook {
@@ -199,6 +208,110 @@ impl P2pqkhAddressBook {
             .sum()
     }
 
+    /// Whether the wallet holds one address of `branch` only to notice when the branch comes into
+    /// use: a pass looked at the first addresses of the branch and found none used, and the
+    /// first of them was kept ([`Self::settle_looks`]). It is the stored record of that look,
+    /// so the wallet asks for its seed to look once. The balance passes cover the address, and
+    /// once it is used the branch is one the wallet holds like any other.
+    pub(crate) fn is_only_watched(&self, branch: &P2pqkhAddressBranch) -> bool {
+        self.branches.get(branch).is_some_and(|addresses| {
+            addresses.addresses.len() == 1
+                && addresses.addresses.contains_left(&0)
+                && addresses.used.is_empty()
+        })
+    }
+
+    /// The branches the wallet holds addresses of to use them: all but the ones it only watches
+    /// ([`Self::is_only_watched`]).
+    pub(crate) fn branches_held(&self) -> impl Iterator<Item = P2pqkhAddressBranch> + '_ {
+        self.branches()
+            .filter(|branch| !self.is_only_watched(branch))
+    }
+
+    /// The branches of `accounts` the wallet holds no address of, one for each key type an
+    /// address may use: credits may be at an address of one of them, paid by way of another app
+    /// that uses the same recovery phrase.
+    pub(crate) fn branches_to_look_at(
+        &self,
+        accounts: impl IntoIterator<Item = u32>,
+    ) -> Vec<P2pqkhAddressBranch> {
+        accounts
+            .into_iter()
+            .flat_map(|account_index| {
+                AddressPublicKey::ALLOWED_KEY_TYPES
+                    .map(|key_type| P2pqkhAddressBranch::new(account_index, key_type))
+            })
+            .filter(|branch| {
+                !self.branches.contains_key(branch) && !self.looking_at.contains_key(branch)
+            })
+            .collect()
+    }
+
+    /// Has the next pass look at `derived`, the first addresses of branches the wallet does not
+    /// hold, beside the addresses it does hold. The pass settles each branch
+    /// ([`Self::settle_looks`]); until then none of them is an address of the wallet: none is
+    /// offered, counted or stored.
+    pub(crate) fn look_at(&mut self, derived: Vec<(P2pqkhAddressSlot, P2pqkhAddressHash)>) {
+        for (slot, hash) in derived {
+            if !self.branches.contains_key(&slot.branch) {
+                self.looking_at
+                    .entry(slot.branch)
+                    .or_default()
+                    .addresses
+                    .insert(slot.address_index, hash);
+            }
+        }
+    }
+
+    /// Whether a pass has yet to settle a branch it was given to look at.
+    pub(crate) fn is_looking(&self) -> bool {
+        !self.looking_at.is_empty()
+    }
+
+    /// The addresses for one pass to cover: the ones the wallet holds and the ones it looks at.
+    /// No proof has spoken for the latter, so a pass over them scans.
+    pub(crate) fn for_a_pass(&self) -> Self {
+        let mut covered = self.clone();
+        for (branch, addresses) in std::mem::take(&mut covered.looking_at) {
+            covered.branches.entry(branch).or_insert(addresses);
+        }
+        covered
+    }
+
+    /// Settles the branches `pass` looked at. Called before [`Self::apply_pass`], which records
+    /// what the pass proved of the addresses kept here.
+    ///
+    /// A branch with a used address is one the wallet should hold from now on
+    /// ([`Self::found_in_use`]). A branch counts as unused only after a pass that resolved every
+    /// address and read the changes since its scan, and its first address is then kept
+    /// ([`Self::is_only_watched`]); after any other pass the next one looks again.
+    pub(crate) fn settle_looks(&mut self, pass: &P2pqkhPass) {
+        let is_used = |hash: &P2pqkhAddressHash| {
+            pass.seen_used.contains(hash)
+                || pass.found.get(hash).is_some_and(|funds| shows_use(*funds))
+        };
+        let is_resolved =
+            |hash: &P2pqkhAddressHash| pass.found.contains_key(hash) || pass.absent.contains(hash);
+        for (branch, mut addresses) in std::mem::take(&mut self.looking_at) {
+            let hashes = &addresses.addresses;
+            if hashes.right_values().any(is_used) {
+                self.found_in_use.insert(branch);
+            } else if pass.complete && pass.caught_up && hashes.right_values().all(is_resolved) {
+                addresses
+                    .addresses
+                    .retain(|&address_index, _| address_index == 0);
+                self.branches.entry(branch).or_insert(addresses);
+            } else {
+                self.looking_at.insert(branch, addresses);
+            }
+        }
+    }
+
+    /// The branches a look found a used address in, held by the wallet already or not.
+    pub(crate) fn found_in_use(&self) -> impl Iterator<Item = P2pqkhAddressBranch> + '_ {
+        self.found_in_use.iter().copied()
+    }
+
     /// The branches the book holds addresses of.
     pub fn branches(&self) -> impl Iterator<Item = P2pqkhAddressBranch> + '_ {
         self.branches.keys().copied()
@@ -217,6 +330,13 @@ impl P2pqkhAddressBook {
                     used: addresses.used.contains(&hash),
                 })
         })
+    }
+
+    /// Every address of the branches the wallet uses: all but the ones it only watches to notice
+    /// when another key type comes into use.
+    pub(crate) fn records_held(&self) -> impl Iterator<Item = P2pqkhAddressRecord> + '_ {
+        self.records()
+            .filter(|record| !self.is_only_watched(&record.slot.branch))
     }
 
     /// The addresses of one branch, by index.
@@ -266,9 +386,10 @@ impl P2pqkhAddressBook {
     }
 
     /// The credits of the book's addresses as far as proofs have spoken for them: the sum
-    /// over the proven ones, and how many are not proven yet.
+    /// over the proven ones, and how many are not proven yet. An address the wallet only watches
+    /// is left out: it is not one the wallet uses, and nothing was ever at it.
     pub fn balance(&self) -> P2pqkhBalance {
-        self.records().fold(
+        self.records_held().fold(
             P2pqkhBalance {
                 proven: 0,
                 unproven_addresses: 0,
@@ -337,7 +458,7 @@ impl P2pqkhAddressBook {
     /// Whether a branch of the book lacks an address it should hold
     /// ([`Self::missing_indexes`]).
     pub fn needs_derivation(&self) -> bool {
-        self.branches()
+        self.branches_held()
             .any(|branch| !self.missing_indexes(branch).is_empty())
     }
 
@@ -393,6 +514,7 @@ impl P2pqkhAddressBook {
             .or_default()
             .addresses
             .insert(slot.address_index, hash);
+        self.looking_at.remove(&slot.branch);
         Ok(true)
     }
 

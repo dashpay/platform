@@ -347,9 +347,13 @@ impl PlatformAddressSyncManager {
     /// lacks is what [`PlatformAddressWallet::p2pqkh_addresses_to_derive`] counts: in each
     /// platform payment account, every address up to the gap limit past the highest used one.
     ///
-    /// The search covers `key_type` and every other key type the wallet already holds an
-    /// address of. A restored wallet holds the default one only, so a host that hands out
-    /// addresses of another key type searches for that one too.
+    /// The search covers every key type an address may use, not only `key_type`: another app with
+    /// the same recovery phrase may have received at one of the others. It completes each one
+    /// the wallet already uses. Of each one the wallet holds no address of it derives the first
+    /// addresses, up to the gap limit, and has the next pass look at them. One of them used: the
+    /// wallet takes the key type up in that account, as it does `key_type`. None used: it keeps
+    /// the first address alone, which later passes watch, so it looks once and still notices
+    /// when the key type comes into use.
     ///
     /// For a host to call once when a wallet is restored and each time it is unlocked. The
     /// wallet keeps no seed and these addresses derive from the seed alone, so a balance pass
@@ -359,8 +363,8 @@ impl PlatformAddressSyncManager {
     /// loop of its own over [`PlatformAddressWallet::derive_p2pqkh_addresses`] and a sync.
     ///
     /// `seed` is asked for the wallet's seed at most once, when the search first has an address
-    /// to derive, and not at all when the wallet lacks none: a search of a wallet that is
-    /// complete reads no keychain. The search keeps the seed until it ends, across its passes,
+    /// to derive, and not at all when the wallet lacks none and has looked at the other key
+    /// types before: a search of a wallet that is complete reads no keychain. The search keeps the seed until it ends, across its passes,
     /// and wipes it then.
     ///
     /// Each pass is one of the manager's: it takes the turn the background loop's passes and

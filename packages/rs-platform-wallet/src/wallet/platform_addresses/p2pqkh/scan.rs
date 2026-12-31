@@ -159,6 +159,7 @@ pub(crate) fn split(
         checkpoint_height: result.checkpoint_height,
         cursor_height: result.new_sync_height,
         complete: result.new_sync_timestamp > 0,
+        caught_up: result.metrics.recent_queries > 0,
         ..Default::default()
     };
     for (key, funds) in result.found {

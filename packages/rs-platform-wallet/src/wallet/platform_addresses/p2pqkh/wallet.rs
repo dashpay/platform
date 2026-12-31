@@ -148,8 +148,12 @@ impl BegunWithdrawal {
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
     /// Platform is proven to hold for each as of the last proof the wallet has for it.
+    ///
+    /// Of a key type a search found unused the wallet keeps the first address of each account,
+    /// to notice when another app with the same recovery phrase starts to use it. It is not
+    /// listed here until it is used.
     pub fn p2pqkh_addresses(&self) -> Vec<P2pqkhAddressRecord> {
-        self.p2pqkh_book().records().collect()
+        self.p2pqkh_book().records_held().collect()
     }
 
     /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them: the
@@ -383,7 +387,8 @@ impl PlatformAddressWallet {
     ///   type yet, or this SDK is pinned below it, and credits sent to such an address could
     ///   not arrive. Handing the wallet its seed does not lift it.
     /// - [`PlatformWalletError::AddressNotFound`] when the wallet holds no unused address of
-    ///   the key type in the account: none is derived yet, or every derived one is used. Hand
+    ///   the key type in the account: none is derived yet, or every derived one is used, or a
+    ///   search found the key type unused and keeps one address only to watch it. Hand
     ///   the wallet its seed ([`Self::derive_p2pqkh_addresses`]) and ask again.
     /// - The SDK's error when the network's version could not be asked.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is no longer the one
@@ -404,8 +409,10 @@ impl PlatformAddressWallet {
         )
         .await?;
         let _registered = self.ledger.read().await?;
-        self.p2pqkh_book()
-            .first_unused(P2pqkhAddressBranch::new(account_index, key_type))
+        let branch = P2pqkhAddressBranch::new(account_index, key_type);
+        let book = self.p2pqkh_book();
+        book.first_unused(branch)
+            .filter(|_| !book.is_only_watched(&branch))
             .map(|record| record.address())
             .ok_or_else(|| {
                 PlatformWalletError::AddressNotFound(format!(
@@ -453,7 +460,8 @@ impl PlatformAddressWallet {
     /// Derives, from the wallet's BIP39 `seed`, the `P2pqkh` addresses of `key_type` the
     /// wallet should hold and does not, records them and returns them: in each platform
     /// payment account, every address up to the gap limit past the highest used one. A branch
-    /// of another key type the wallet already holds addresses of is completed too.
+    /// of another key type is completed too when the wallet already uses addresses of it, or a
+    /// search found one used.
     ///
     /// The wallet keeps no seed once it is registered, and these addresses derive from the seed
     /// alone, so this is how it comes by more of them. An address derived here has no proven state
@@ -564,6 +572,25 @@ impl PlatformAddressWallet {
             );
         }
         left_out
+    }
+
+    /// Has the next balance pass look at the first addresses of `branches`, which the wallet
+    /// does not hold ([`P2pqkhAddressBook::look_at`]). Nothing is stored and no address becomes
+    /// the wallet's.
+    ///
+    /// # Errors
+    /// Those of [`Self::derive_p2pqkh_addresses`] for a seed that is not the wallet's, a wallet
+    /// without a platform payment account and one that is gone.
+    pub(crate) async fn look_at_p2pqkh_branches(
+        &self,
+        seed: &[u8; 64],
+        branches: &[P2pqkhAddressBranch],
+    ) -> WalletResult<()> {
+        let (network, accounts) = self.platform_payment_accounts().await?;
+        self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
+        let derived = P2pqkhAddressBook::default().derive_missing(seed, network, branches)?;
+        self.p2pqkh_book_mut().look_at(derived);
+        Ok(())
     }
 
     pub(crate) fn require_p2pqkh_address_storage(&self) -> WalletResult<()> {
@@ -944,8 +971,8 @@ impl PlatformAddressWallet {
     }
 
     /// The branches of `accounts` the wallet holds addresses in or should: the one of
-    /// `key_type` in each account, and every branch `book` holds an address of. For a caller
-    /// that reads more of `book` under the same hold.
+    /// `key_type` in each account, every branch `book` holds addresses of to use them, and every
+    /// branch a look found in use. For a caller that reads more of `book` under the same hold.
     pub(super) fn p2pqkh_branches_of(
         book: &P2pqkhAddressBook,
         key_type: KeyType,
@@ -955,11 +982,15 @@ impl PlatformAddressWallet {
             .iter()
             .map(|(account_index, _)| P2pqkhAddressBranch::new(*account_index, key_type))
             .collect();
-        branches.extend(book.branches().filter(|branch| {
-            accounts
-                .iter()
-                .any(|(account_index, _)| *account_index == branch.account_index)
-        }));
+        branches.extend(
+            book.branches_held()
+                .chain(book.found_in_use())
+                .filter(|branch| {
+                    accounts
+                        .iter()
+                        .any(|(account_index, _)| *account_index == branch.account_index)
+                }),
+        );
         branches.into_iter().collect()
     }
 }

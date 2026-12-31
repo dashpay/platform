@@ -19,8 +19,15 @@ const KEY_TYPE: KeyType = DEFAULT_P2PQKH_KEY_TYPE;
 const GAP: usize = P2PQKH_GAP_LIMIT as usize;
 const CREDITS: u64 = 1_000;
 
+/// The key types an address may use that a wallet does not derive for itself.
+const OTHER_KEY_TYPES: [KeyType; 2] = [KeyType::SLH_DSA_SHA2_128S, KeyType::ML_DSA_65_ECDSA_P384];
+
 fn address_at(address_index: u32) -> P2pqkhAddressHash {
-    let branch = P2pqkhAddressBranch::new(0, KEY_TYPE);
+    address_of(KEY_TYPE, address_index)
+}
+
+fn address_of(key_type: KeyType, address_index: u32) -> P2pqkhAddressHash {
+    let branch = P2pqkhAddressBranch::new(0, key_type);
     derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, branch.slot(address_index)).unwrap()
 }
 
@@ -57,6 +64,39 @@ fn counting_seed(asked: &AtomicUsize) -> impl Fn() -> WalletResult<Zeroizing<[u8
         asked.fetch_add(1, Ordering::SeqCst);
         Ok(Zeroizing::new(seed()))
     }
+}
+
+/// A wallet that looked at the key types it does not hold and found them unused, as after its
+/// first search: most tests here are about what a search does apart from that look.
+async fn wallet_that_looked() -> (Arc<PlatformWallet>, Arc<ModelStore>) {
+    let (_, wallet, store) = wallet_that_looked_and_manager().await;
+    (wallet, store)
+}
+
+async fn wallet_that_looked_and_manager() -> (
+    Arc<PlatformWalletManager<ModelStore>>,
+    Arc<PlatformWallet>,
+    Arc<ModelStore>,
+) {
+    let (manager, wallet, store) = registered_wallet_and_manager().await;
+    let platform = wallet.platform();
+    let watched: Vec<P2pqkhAddressEntry> = OTHER_KEY_TYPES
+        .into_iter()
+        .map(|key_type| P2pqkhAddressEntry {
+            wallet_id: wallet.wallet_id(),
+            slot: P2pqkhAddressBranch::new(0, key_type).slot(0),
+            hash: address_of(key_type, 0),
+            funds: None,
+            used: false,
+        })
+        .collect();
+    assert_eq!(platform.apply_p2pqkh_entries(&watched), 0);
+    let stored = PlatformAddressChangeSet {
+        p2pqkh_addresses: watched,
+        ..Default::default()
+    };
+    store.store(wallet.wallet_id(), stored.into()).unwrap();
+    (manager, wallet, store)
 }
 
 fn no_seed() -> WalletResult<Zeroizing<[u8; 64]>> {
@@ -109,7 +149,7 @@ fn used_addresses(wallet: &PlatformWallet) -> usize {
 /// its addresses were paid. One search finds them all.
 #[tokio::test]
 async fn should_find_every_used_address_of_a_restored_wallet_in_one_search() {
-    let (wallet, store) = registered_wallet().await;
+    let (wallet, store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     assert_eq!(platform.p2pqkh_addresses().len(), GAP);
@@ -146,7 +186,7 @@ async fn should_find_every_used_address_of_a_restored_wallet_in_one_search() {
 
 #[tokio::test]
 async fn should_go_on_for_as_long_as_each_pass_finds_a_further_address_used() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(70);
 
@@ -169,7 +209,7 @@ async fn should_go_on_for_as_long_as_each_pass_finds_a_further_address_used() {
 
 #[tokio::test]
 async fn should_ask_for_no_seed_and_no_pass_once_nothing_is_missing() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let chain = chain_with_used(0);
 
     // No address is used: one pass looks at the first 20, and no seed is needed.
@@ -209,7 +249,7 @@ async fn should_ask_for_no_seed_and_no_pass_once_nothing_is_missing() {
 
 #[tokio::test]
 async fn should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there() {
-    let (wallet, store) = registered_wallet().await;
+    let (wallet, store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -258,7 +298,7 @@ async fn should_keep_what_it_found_when_a_later_pass_fails_and_go_on_from_there(
 
 #[tokio::test]
 async fn should_end_as_unresolved_when_passes_keep_leaving_a_state_unknown() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let chain = chain_with_used(0);
     let unresolved = Plan {
         unresolved: Some(0),
@@ -285,7 +325,7 @@ async fn should_end_as_unresolved_when_passes_keep_leaving_a_state_unknown() {
 /// what it holds now: a pass that leaves such an address unresolved has not looked at it.
 #[tokio::test]
 async fn should_not_read_as_complete_while_a_stored_state_was_not_looked_at_again() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let chain = chain_with_used(0);
     let found = search(&wallet, &chain, Plan::default(), &no_seed)
         .await
@@ -310,7 +350,7 @@ async fn should_not_read_as_complete_while_a_stored_state_was_not_looked_at_agai
 
 #[tokio::test]
 async fn should_finish_when_a_later_pass_resolves_what_an_earlier_one_left_unknown() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let chain = chain_with_used(0);
 
     let passes = AtomicUsize::new(0);
@@ -344,7 +384,7 @@ async fn should_finish_when_a_later_pass_resolves_what_an_earlier_one_left_unkno
 
 #[tokio::test]
 async fn should_stop_at_the_pass_limit_and_not_read_as_complete() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -376,7 +416,7 @@ async fn should_stop_at_the_pass_limit_and_not_read_as_complete() {
 
 #[tokio::test]
 async fn should_stop_before_its_next_step_when_asked_and_keep_what_it_found() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -426,7 +466,7 @@ async fn should_stop_before_its_next_step_when_asked_and_keep_what_it_found() {
 /// whether the search has begun. A stop that comes first still ends it.
 #[tokio::test]
 async fn should_not_begin_when_it_was_stopped_before_its_first_step() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let stop = P2pqkhDiscoveryStop::new();
     stop.stop();
     assert!(stop.is_stopped());
@@ -489,7 +529,7 @@ async fn should_begin_no_pass_once_asked_to_stop_while_it_derived() {
 
 #[tokio::test]
 async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_without_the_other() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(0);
 
@@ -545,7 +585,7 @@ async fn should_run_one_search_at_a_time_and_stop_the_one_that_waits_without_the
 
 #[tokio::test]
 async fn should_end_with_wallet_not_found_when_the_wallet_is_removed_while_it_runs() {
-    let (manager, wallet, store) = registered_wallet_and_manager().await;
+    let (manager, wallet, store) = wallet_that_looked_and_manager().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
 
@@ -571,14 +611,14 @@ async fn should_end_with_wallet_not_found_when_the_wallet_is_removed_while_it_ru
     assert_eq!(passes.load(Ordering::SeqCst), 1);
     assert_eq!(
         store.stored().rows.len(),
-        GAP,
+        GAP + OTHER_KEY_TYPES.len(),
         "nothing is derived or stored for a removed wallet"
     );
 }
 
 #[tokio::test]
 async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(0);
 
@@ -602,7 +642,7 @@ async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken()
     assert_eq!(found.passes, 1, "a turn it did not get is no pass");
     assert_eq!(asked_for_a_turn.load(Ordering::SeqCst), 3);
 
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let closed = wallet
         .platform()
         .discover_p2pqkh_addresses_with(
@@ -629,7 +669,7 @@ async fn should_wait_for_a_turn_another_pass_has_and_end_when_no_pass_is_taken()
 /// found used, and ends once nothing is missing.
 #[tokio::test]
 async fn should_take_what_a_pass_of_another_caller_found_while_it_waited() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -662,7 +702,7 @@ async fn should_take_what_a_pass_of_another_caller_found_while_it_waited() {
 
 #[tokio::test(start_paused = true)]
 async fn should_fail_when_other_passes_keep_the_turn() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let began = tokio::time::Instant::now();
 
     let refused = wallet
@@ -684,7 +724,7 @@ async fn should_fail_when_other_passes_keep_the_turn() {
 
 #[tokio::test]
 async fn should_refuse_a_seed_of_another_wallet_and_the_failure_of_the_seed_s_source() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(1);
 
@@ -777,7 +817,7 @@ async fn should_derive_and_run_no_pass_on_a_network_without_the_address_type() {
 
 #[tokio::test]
 async fn should_take_the_manager_s_turn_for_a_pass_and_run_none_while_the_sync_is_closed() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let (manager, wallet, _store) = wallet_that_looked_and_manager().await;
     let sync = manager.platform_address_sync();
 
     let unknown = sync
@@ -810,7 +850,7 @@ async fn should_take_the_manager_s_turn_for_a_pass_and_run_none_while_the_sync_i
 /// gives the turn back.
 #[tokio::test]
 async fn should_return_the_error_of_the_manager_s_pass_and_give_the_turn_back() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let (manager, wallet, _store) = wallet_that_looked_and_manager().await;
     let sync = manager.platform_address_sync();
 
     let failed = sync
@@ -822,7 +862,7 @@ async fn should_return_the_error_of_the_manager_s_pass_and_give_the_turn_back() 
 
 #[tokio::test(start_paused = true)]
 async fn should_wait_for_the_manager_s_turn_while_another_pass_has_it() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let (manager, wallet, _store) = wallet_that_looked_and_manager().await;
     let sync = manager.platform_address_sync();
     assert!(sync.wedge_sync_slot_for_test());
 
@@ -900,11 +940,177 @@ async fn should_complete_a_branch_of_another_key_type_the_wallet_holds_addresses
     assert_eq!(platform.p2pqkh_addresses_to_derive(other).await.unwrap(), 0);
 }
 
+/// A wallet restored from its phrase holds addresses of the default key type. Another app with
+/// the same phrase received at the other two: one search finds those credits too, and the
+/// wallet uses the key types from then on.
+#[tokio::test]
+async fn should_find_credits_at_every_key_type_of_a_restored_wallet() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let [slh_dsa, composite] = OTHER_KEY_TYPES;
+    let mut chain = chain_with_used(1);
+    pay(&mut chain, address_of(slh_dsa, 3), CREDITS);
+    for address_index in 0..25 {
+        pay(&mut chain, address_of(composite, address_index), CREDITS);
+    }
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert!(!found.may_miss_credits());
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "the seed is read once");
+    assert_eq!(platform.p2pqkh_balance().proven, 27 * CREDITS);
+    assert_eq!(used_addresses(&wallet), 27);
+    for key_type in [KEY_TYPE, slh_dsa, composite] {
+        assert_eq!(
+            platform.p2pqkh_addresses_to_derive(key_type).await.unwrap(),
+            0,
+            "{key_type}"
+        );
+        assert!(platform.p2pqkh_receive_address(0, key_type).await.is_ok());
+    }
+    assert_eq!(store.stored().rows, held_by(&wallet).await.rows);
+}
+
+/// Key types nobody used cost the wallet one look: it keeps the first address of each, which it
+/// neither lists nor counts nor offers, and reads no seed for them again, also after a restart.
+#[tokio::test]
+async fn should_look_at_unused_key_types_once_and_keep_only_their_first_address() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(0);
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+    assert_eq!(
+        found,
+        P2pqkhDiscovery {
+            end: P2pqkhDiscoveryEnd::Complete,
+            derived: 0,
+            passes: 1,
+        }
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_addresses().len(), GAP);
+    assert!(platform.p2pqkh_balance().is_complete());
+    assert_eq!(platform.p2pqkh_book().len(), GAP + OTHER_KEY_TYPES.len());
+    for key_type in OTHER_KEY_TYPES {
+        assert!(platform
+            .p2pqkh_book()
+            .contains(&PlatformAddress::P2pqkh(address_of(key_type, 0))));
+        let offered = platform.p2pqkh_receive_address(0, key_type).await;
+        assert!(
+            matches!(offered, Err(PlatformWalletError::AddressNotFound(_))),
+            "{offered:?}"
+        );
+    }
+
+    restart(&wallet, &store.stored()).await;
+    let found = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+}
+
+/// Another app takes a key type into use after the wallet looked at it. A pass sees the first
+/// address used, and the next search finds the others.
+#[tokio::test]
+async fn should_notice_when_an_unused_key_type_comes_into_use_later() {
+    let (wallet, _store) = wallet_that_looked().await;
+    let platform = wallet.platform();
+    let mut chain = chain_with_used(0);
+    let found = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+
+    let [_, composite] = OTHER_KEY_TYPES;
+    pay(&mut chain, address_of(composite, 0), CREDITS);
+    pay(&mut chain, address_of(composite, 1), CREDITS);
+    pass(&wallet, &chain, Plan::default())
+        .await
+        .expect("the pass");
+    assert_eq!(platform.p2pqkh_balance().proven, CREDITS);
+
+    let asked = AtomicUsize::new(0);
+    let found = search(&wallet, &chain, Plan::default(), &counting_seed(&asked))
+        .await
+        .expect("the search ends well");
+    assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(platform.p2pqkh_balance().proven, 2 * CREDITS);
+}
+
+/// A pass that could not say what an address holds, or did not read the changes since its scan,
+/// has not shown a key type unused: nothing is kept of the look and the search is not complete.
+#[tokio::test]
+async fn should_not_count_a_look_a_pass_did_not_settle() {
+    for plan in [
+        Plan {
+            // The place of an address of another key type, past the 20 of the default one.
+            unresolved: Some(5),
+            ..Default::default()
+        },
+        Plan {
+            catch_up_fails: true,
+            ..Default::default()
+        },
+    ] {
+        let (wallet, store) = registered_wallet().await;
+        let chain = chain_with_used(0);
+        let found = search(&wallet, &chain, plan, &|| Ok(Zeroizing::new(seed())))
+            .await
+            .expect("the passes end well");
+        assert_eq!(found.end, P2pqkhDiscoveryEnd::Unresolved);
+        assert!(found.may_miss_credits());
+        assert_eq!(store.stored().rows.len(), GAP);
+
+        // The addresses to look at are still at hand: the next good pass settles them.
+        let found = search(&wallet, &chain, Plan::default(), &no_seed)
+            .await
+            .expect("the search ends well");
+        assert_eq!(found.end, P2pqkhDiscoveryEnd::Complete);
+        assert_eq!(store.stored().rows.len(), GAP + OTHER_KEY_TYPES.len());
+    }
+}
+
+/// A pass that was under way when the wallet took up the addresses to look at did not ask about
+/// them. It says nothing of them, however well it ended.
+#[tokio::test]
+async fn should_not_count_a_pass_that_began_before_the_look() {
+    let (wallet, store) = registered_wallet().await;
+    let platform = wallet.platform();
+    let chain = chain_with_used(0);
+    let branches = OTHER_KEY_TYPES.map(|key_type| P2pqkhAddressBranch::new(0, key_type));
+    platform
+        .run_pass(None, async |provider, config, last_scan| {
+            platform
+                .look_at_p2pqkh_branches(&seed(), &branches)
+                .await
+                .expect("the look");
+            pass_over(&chain, NOW, Plan::default(), provider, config, last_scan).await
+        })
+        .await
+        .expect("the pass");
+    assert!(platform.p2pqkh_book().is_looking());
+    assert_eq!(store.stored().rows.len(), GAP);
+
+    let found = search(&wallet, &chain, Plan::default(), &no_seed)
+        .await
+        .expect("the search ends well");
+    assert_eq!((found.end, found.passes), (P2pqkhDiscoveryEnd::Complete, 1));
+    assert_eq!(store.stored().rows.len(), GAP + OTHER_KEY_TYPES.len());
+}
+
 /// A pass records what it found in the wallet also when the store refuses it. The search then
 /// must not say that everything is found and kept.
 #[tokio::test]
 async fn should_not_read_as_complete_while_the_store_did_not_take_what_a_pass_found() {
-    let (wallet, store) = registered_wallet().await;
+    let (wallet, store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(1);
     // The addresses past the used one are derived before the store starts to refuse.
@@ -955,7 +1161,7 @@ async fn should_not_read_as_complete_while_the_store_did_not_take_what_a_pass_fo
 /// it does not get, and what the search finds meanwhile starts the limit again.
 #[tokio::test(start_paused = true)]
 async fn should_limit_the_wait_without_progress_and_not_the_wait_in_all() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -980,7 +1186,7 @@ async fn should_limit_the_wait_without_progress_and_not_the_wait_in_all() {
     assert_eq!(found.derived, 32);
 
     // A pass of another caller that holds the wallet for longer than the limit.
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let another_pass = platform.provider.write().await;
     let began = tokio::time::Instant::now();
@@ -1009,7 +1215,7 @@ async fn should_limit_the_wait_without_progress_and_not_the_wait_in_all() {
 /// the wallet, and not only be seen between two steps.
 #[tokio::test(start_paused = true)]
 async fn should_end_a_search_that_waits_for_the_wallet_when_the_manager_shuts_down() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let another_pass = platform.provider.write().await;
     let (stop, closed) = (no_stop(), no_stop());
@@ -1043,7 +1249,7 @@ async fn should_end_a_search_that_waits_for_the_wallet_when_the_manager_shuts_do
 /// A manager that shuts down ends the search it has under way.
 #[tokio::test(start_paused = true)]
 async fn should_end_a_search_when_the_manager_shuts_its_sync_down() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let (manager, wallet, _store) = wallet_that_looked_and_manager().await;
     let sync = manager.platform_address_sync();
     // Another pass has the turn, so the search waits and is between two of its steps.
     assert!(sync.wedge_sync_slot_for_test());
@@ -1093,7 +1299,7 @@ async fn let_the_others_run() {
 /// writes nothing after it.
 #[tokio::test]
 async fn should_end_before_a_reset_of_the_sync_state_clears_and_write_nothing_after_it() {
-    let (wallet, store) = registered_wallet().await;
+    let (wallet, store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
     let asked = AtomicUsize::new(0);
@@ -1152,7 +1358,7 @@ async fn should_end_before_a_reset_of_the_sync_state_clears_and_write_nothing_af
 /// one that waited must not sync the balances in again after the reset.
 #[tokio::test]
 async fn should_end_a_search_that_waited_its_turn_while_the_sync_state_was_reset() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
 
@@ -1206,7 +1412,7 @@ async fn should_end_a_search_that_waited_its_turn_while_the_sync_state_was_reset
 /// before the reset returned.
 #[tokio::test]
 async fn should_end_a_search_started_while_a_reset_of_the_sync_state_runs() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
 
     let reset_under_way = platform
@@ -1239,7 +1445,7 @@ async fn should_end_a_search_started_while_a_reset_of_the_sync_state_runs() {
 /// left nothing to do: the wallet is about to hold none of what the search would vouch for.
 #[tokio::test]
 async fn should_not_read_as_complete_when_a_reset_began_while_it_looked_at_the_wallet() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(0);
     let found = search(&wallet, &chain, Plan::default(), &no_seed)
@@ -1280,7 +1486,7 @@ async fn should_not_read_as_complete_when_a_reset_began_while_it_looked_at_the_w
 /// says the state is busy and resets nothing, and the search still ends.
 #[tokio::test(start_paused = true)]
 async fn should_refuse_a_reset_as_busy_when_the_search_does_not_end_in_time() {
-    let (wallet, _store) = registered_wallet().await;
+    let (wallet, _store) = wallet_that_looked().await;
     let platform = wallet.platform();
     let chain = chain_with_used(1);
 
@@ -1325,7 +1531,7 @@ async fn should_refuse_a_reset_as_busy_when_the_search_does_not_end_in_time() {
 /// The manager's reset ends a search of the wallet through the wallet's own reset.
 #[tokio::test]
 async fn should_end_a_search_when_the_manager_resets_the_sync_state() {
-    let (manager, wallet, _store) = registered_wallet_and_manager().await;
+    let (manager, wallet, _store) = wallet_that_looked_and_manager().await;
     let platform = wallet.platform();
     let chain = chain_with_used(32);
 

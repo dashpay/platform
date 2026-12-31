@@ -735,10 +735,9 @@ if (!found.showsEveryCredit) {
 
 Only `isComplete` (`end` is `complete`) says that every address was found.
 Decide the warning from `showsEveryCredit`, never from a list of ends, and show
-it after a rejection too. Both speak only for the key type searched and those the
-wallet already holds addresses of, and a restored wallet holds only the default
-one: a host that hands out addresses of another key type calls the search for
-that one too. Make a new stop for each search. On iOS
+it after a rejection too. Both speak for every key type a post-quantum address
+may use: the first search looks at the ones the wallet does not hold, and keeps
+one that was used. Make a new stop for each search. On iOS
 `deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
 stop it and wait for it first. On Android `deleteWallet` stops the wallet's
 search itself and waits for it, 30 seconds at most.
