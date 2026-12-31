@@ -346,8 +346,8 @@ internal suspend fun AppContainer.settleContactRequests(
 
 /**
  * Whether what a contact waits for is settled by the read of the public requests, so that it is
- * said why that one failed. In a build without shielded support it is whatever the wallet could
- * say of the contact, as there are only public ones to wait for ([askWallet]).
+ * said why that one failed. In a build without shielded support it always is: both private kinds
+ * are paid from the shielded balance, so the wallet sends only public ones there.
  */
 internal suspend fun waitsForPublicRead(
     hasShielded: Boolean,

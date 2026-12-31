@@ -27,6 +27,19 @@ class LatestContactRequestsTest {
         )
     }
 
+    @Test
+    fun `should read the answers about many contacts in their order`() {
+        val numbers = longArrayOf(3, 2, 4, 1, 1, 5)
+        assertEquals(
+            listOf(longArrayOf(3, 2, 4), longArrayOf(1, 1, 5)).map(LatestContactRequests::of),
+            LatestContactRequests.listOf(numbers, count = 2),
+        )
+        assertEquals(emptyList<LatestContactRequests>(), LatestContactRequests.listOf(longArrayOf(), count = 0))
+        for ((refused, count) in listOf(numbers to 1, numbers to 3, null to 0, longArrayOf(3, 2, 4, 1, 1, 0) to 2)) {
+            assertThrows("$count", IllegalStateException::class.java) { LatestContactRequests.listOf(refused, count) }
+        }
+    }
+
     /** 0 is what a call that failed leaves. A later library can have a number this one does not. */
     @Test
     fun `should refuse an answer it does not know`() {

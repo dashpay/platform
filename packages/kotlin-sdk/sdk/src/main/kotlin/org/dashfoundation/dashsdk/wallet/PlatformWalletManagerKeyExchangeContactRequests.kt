@@ -104,9 +104,6 @@ class KeyExchangeContactRequestResult internal constructor(
     }
 }
 
-/** Refuses a call on a library that does not have it, before anything is called. */
-private fun requireShieldedBuild() = requireShieldedLibrary(KEY_EXCHANGE_NEEDS_SHIELDED)
-
 /** What a contact request through a key exchange cannot do on a library without shielded support. */
 private const val KEY_EXCHANGE_NEEDS_SHIELDED = "a contact request through a key exchange cannot be paid for"
 
@@ -173,6 +170,12 @@ data class LatestContactRequests(
                 },
             )
         }
+
+        /** The answers about [count] contacts, of the numbers `KeyExchangesNative.latestContactRequestsWith` returns. */
+        fun listOf(numbers: LongArray?, count: Int): List<LatestContactRequests> {
+            check(numbers?.size == count * 3) { "expected ${count * 3} numbers for $count contacts, got ${numbers?.size}" }
+            return checkNotNull(numbers).toList().chunked(3) { of(it.toLongArray()) }
+        }
     }
 }
 
@@ -180,20 +183,40 @@ data class LatestContactRequests(
  * How the latest contact requests between [identityId], one of [walletId]'s identities, and
  * [contactId] went, and whether another one can follow, as far as the wallet has read: run
  * [PlatformWalletManager.syncKeyExchangeContactRequests] first, and ask again after each read and each
- * send. It asks neither the network nor a signer. It needs a library with shielded support, and waits
- * while the shielded store is written. An identity the wallet does not manage is an error.
+ * send. It asks neither the network nor a signer, and answers on every library, with or without
+ * shielded support. It waits while the shielded store is written. An identity the wallet does not
+ * manage is an error.
  */
 suspend fun PlatformWalletManager.latestContactRequests(
     walletId: ByteArray,
     identityId: ByteArray,
     contactId: ByteArray,
 ): LatestContactRequests = teardownGate.op {
-    requireShieldedBuild()
     requireId("walletId", walletId)
     requireId("identityId", identityId)
     requireId("contactId", contactId)
     LatestContactRequests.of(
         mapNativeErrors { KeyExchangesNative.latestContactRequests(managerHandle, walletId, identityId, contactId) },
+    )
+}
+
+/**
+ * [latestContactRequests] for each of [contactIds], in their order, in one call: what a list of
+ * contacts asks. It fails as a whole.
+ */
+suspend fun PlatformWalletManager.latestContactRequestsWith(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    contactIds: List<ByteArray>,
+): List<LatestContactRequests> = teardownGate.op {
+    requireId("walletId", walletId)
+    requireId("identityId", identityId)
+    contactIds.forEach { requireId("contactId", it) }
+    val packed = ByteArray(contactIds.size * 32)
+    contactIds.forEachIndexed { index, id -> id.copyInto(packed, index * 32) }
+    LatestContactRequests.listOf(
+        mapNativeErrors { KeyExchangesNative.latestContactRequestsWith(managerHandle, walletId, identityId, packed) },
+        contactIds.size,
     )
 }
 
