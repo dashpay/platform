@@ -9,11 +9,15 @@ import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.tokens.ContactCodeKind
 import org.dashfoundation.dashsdk.tokens.ContactInfoPublishOutcome
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
+import org.dashfoundation.dashsdk.tokens.ContactRequestOutcome
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressSupport
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressUpdate
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.tokens.MissingShieldedAddress
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.ShownContactCode
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
@@ -73,6 +77,20 @@ internal object DashPayMarshal {
         }
     }
 
+    /** `ContactRequestIntent`: which request of the older types the user asked for. */
+    fun contactRequestIntent(intent: String, field: String): ContactRequestIntent = when (intent) {
+        "first" -> ContactRequestIntent.FIRST
+        "again" -> ContactRequestIntent.AGAIN
+        else -> throw BridgeException("$field must be 'first' or 'again'")
+    }
+
+    /** `ShieldedAddressChoice` of an older request or reply; null keeps the SDK's default. */
+    fun shieldedAddressChoice(choice: String?, field: String): ShieldedAddressChoice = when (choice) {
+        null, "give" -> ShieldedAddressChoice.GIVE
+        "leaveOut" -> ShieldedAddressChoice.LEAVE_OUT
+        else -> throw BridgeException("$field must be 'give' or 'leaveOut'")
+    }
+
     /** `KeyExchangeRequestIntent`: which request the user asked for. */
     fun keyExchangeRequestIntent(intent: String, field: String): KeyExchangeRequestIntent = when (intent) {
         "first" -> KeyExchangeRequestIntent.FIRST
@@ -106,6 +124,37 @@ internal object DashPayMarshal {
         Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING -> "keyExchangeKeysMissing"
         Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING -> "classicalKeysMissing"
     }
+
+    /** `ContactRequestOutcome`, by name. */
+    fun contactRequestOutcome(outcome: ContactRequestOutcome): String = when (outcome) {
+        ContactRequestOutcome.SENT -> "sent"
+        ContactRequestOutcome.ALREADY_SENT -> "alreadySent"
+    }
+
+    /** `ContactRequestResult` of a send. The request itself is the pair of ids the caller passed. */
+    fun contactRequestResult(outcome: ContactRequestOutcome, missing: MissingShieldedAddress?): Map<String, Any?> =
+        mapOf(
+            "outcome" to contactRequestOutcome(outcome),
+            "missingShieldedAddress" to missing?.let(::missingShieldedAddress),
+        )
+
+    /** `AcceptedContactRequest`. The contact itself is the pair of ids the caller passed. */
+    fun acceptedContactRequest(missing: MissingShieldedAddress?): Map<String, Any?> =
+        mapOf("missingShieldedAddress" to missing?.let(::missingShieldedAddress))
+
+    /** `MissingShieldedAddress`. Rust says which reasons are expected. */
+    fun missingShieldedAddress(missing: MissingShieldedAddress): Map<String, Any?> = mapOf(
+        "reason" to when (missing.reason) {
+            MissingShieldedAddress.Reason.NETWORK_DOES_NOT_CARRY_IT -> "networkDoesNotCarryIt"
+            MissingShieldedAddress.Reason.BUILT_WITHOUT_SHIELDED -> "builtWithoutShielded"
+            MissingShieldedAddress.Reason.SHIELDED_NOT_SET_UP -> "shieldedNotSetUp"
+            MissingShieldedAddress.Reason.IDENTITY_NOT_PROVED -> "identityNotProved"
+            MissingShieldedAddress.Reason.IDENTITY_CHANGED -> "identityChanged"
+            MissingShieldedAddress.Reason.NO_SHIELDED_ACCOUNT -> "noShieldedAccount"
+            MissingShieldedAddress.Reason.NOT_WANTED -> "notWanted"
+        },
+        "isExpected" to missing.isExpected,
+    )
 
     /** `KeyExchangeRequestOutcome`. The request itself is the pair of ids the caller passed. */
     fun keyExchangeRequestOutcome(outcome: KeyExchangeRequestOutcome): String = when (outcome) {

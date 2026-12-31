@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
@@ -56,6 +57,12 @@ internal class AddContactForm {
     var sendPrivately by mutableStateOf(false)
 
     /**
+     * The user does not want this contact to pay them at a shielded address. Counts for the two
+     * older kinds only, as [sendPrivately]: a request through a key exchange always gives one.
+     */
+    var noShieldedAddress by mutableStateOf(false)
+
+    /**
      * The owner of a scanned code while the user is asked whether to send, and
      * pay for, a request through a key exchange to them.
      */
@@ -89,24 +96,27 @@ internal class AddContactForm {
 
     /**
      * Send was tapped: looks whether the recipient of [submission] sent a request
-     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Nothing
-     * goes out past that look: one that failed, or that ended with its screen, sends
-     * nothing. Returns why it failed, null when it did not.
+     * that waits ([theirRequestWaits]), then asks ([collision]) or [send]s. Where it
+     * waits, [repliesPrivately] says whether the wallet answers it privately, so that the
+     * question can say what it costs. Nothing goes out past that look: one that failed, or
+     * that ended with its screen, sends nothing. Returns why it failed, null when it did
+     * not.
      */
     suspend fun submit(
         submission: ContactRequestSubmission,
         theirRequestWaits: suspend () -> Boolean,
+        repliesPrivately: suspend () -> Boolean,
         send: suspend (ContactRequestSubmission) -> Unit,
     ): String? {
-        val waits = try {
-            theirRequestWaits()
+        val answer = try {
+            if (theirRequestWaits()) submission.answering(privately = repliesPrivately()) else null
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             return "It could not be read whether this contact sent you a request, so nothing was sent. " +
                 "Try again. ${errorMessageWithCode(e).orEmpty()}"
         }
         currentCoroutineContext().ensureActive()
-        if (waits) collision = submission else send(submission)
+        if (answer != null) collision = answer else send(submission)
         return null
     }
 
@@ -132,6 +142,7 @@ internal class AddContactForm {
                     form.idText,
                     form.accountLabel,
                     form.sendPrivately,
+                    form.noShieldedAddress,
                     form.ownerToConfirm?.username,
                     form.ownerToConfirm?.identityIdHex,
                     form.submittedTo,
@@ -139,8 +150,10 @@ internal class AddContactForm {
                     form.collision?.recipient?.toHex(),
                     form.collision?.route?.name,
                     form.collision?.sendPrivately,
+                    form.collision?.let { it.shieldedAddress == ShieldedAddressChoice.LEAVE_OUT },
                     form.collision?.accountLabel,
                     form.collision?.dpnsLabel,
+                    form.collision?.repliesPrivately,
                 )
             },
             restore = { saved ->
@@ -154,6 +167,7 @@ internal class AddContactForm {
                     idText = text()!!
                     accountLabel = text()!!
                     sendPrivately = flag()
+                    noShieldedAddress = flag()
                     ownerToConfirm = both(text(), text()) { username, id ->
                         codes.remove(id)?.let { ScannedOwner(username, id, it) }
                     }
@@ -162,8 +176,10 @@ internal class AddContactForm {
                     val recipient = text()
                     val route = text()
                     val isPrivate = flag()
+                    val collisionShieldedAddress = shieldedAddressChoice(leavesOut = flag())
                     val label = text()
                     val dpnsLabel = text()
+                    val repliesPrivately = flag()
                     collision = both(recipient, route) { id, name ->
                         ContactRequestSubmission(
                             recipient = id.hexToBytes(),
@@ -171,6 +187,8 @@ internal class AddContactForm {
                             sendPrivately = isPrivate,
                             accountLabel = label,
                             dpnsLabel = dpnsLabel,
+                            repliesPrivately = repliesPrivately,
+                            shieldedAddress = collisionShieldedAddress,
                         )
                     }
                 }

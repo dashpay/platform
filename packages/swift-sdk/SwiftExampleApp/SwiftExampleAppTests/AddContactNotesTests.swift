@@ -7,26 +7,26 @@ import XCTest
 /// may be paid for comes before a read that failed (TEST_PLAN DP-65).
 @MainActor
 final class AddContactNotesTests: XCTestCase {
-    private let settling = ContactRequestWait(
-        text: ContactRequestSubmissionOutcome.keyExchangeRequestPendingMessage, control: .syncPrivate)
+    private let settling = ContactStanding.unsettled(.throughKeyExchange)
     private let notRead = ContactReadError(problem: "Your contact requests could not be read", rest: "Try again. x")
 
     private func notes(
-        wait: ContactRequestWait? = nil, hasEarlierRequest: Bool = false, notice: EarlierRequestNotice? = nil,
+        _ standing: ContactStanding = .notAsked, ending: ContactRequestActivity.Ending? = nil,
         error: AddContactError? = nil
     ) -> AddContactNotes {
-        AddContactNotes(wait: wait, hasEarlierRequest: hasEarlierRequest, notice: notice, error: error)
+        AddContactNotes(standing: standing, ending: ending, error: error)
     }
 
     // MARK: - A hold comes first
 
     func testShouldSayWhatTheContactWaitsForBeforeAnythingThatFailed() {
         let error = AddContactError(text: notRead.message, isOfRead: true)
-        for notice in [nil, .answer("asked again")] as [EarlierRequestNotice?] {
+        let failedSync = ContactRequestActivity.Ending(text: "no node answered", asksForSync: true)
+        for ending in [nil, failedSync] {
             for error in [nil, error] {
-                let held = notes(wait: settling, hasEarlierRequest: true, notice: notice, error: error)
-                XCTAssertEqual(held.rows.first, .wait)
-                XCTAssertEqual(held.rows.count, notice == nil && error == nil ? 1 : 2)
+                let held = notes(settling, ending: ending, error: error)
+                XCTAssertEqual(
+                    held.rows, [.wait] + (ending == nil ? [] : [.answer]) + (error == nil ? [] : [.error]))
             }
         }
         XCTAssertEqual(notes(error: error).rows, [.error])
@@ -62,7 +62,7 @@ final class AddContactNotesTests: XCTestCase {
         let error = AddContactError(text: notRead.message, isOfRead: true)
         XCTAssertEqual(notes(error: error).error, notRead.message)
         XCTAssertEqual(
-            notes(wait: settling, hasEarlierRequest: true, error: error).error,
+            notes(settling, error: error).error,
             "Your contact requests could not be read, so nothing new was sent. Try again. x")
         for (text, expected) in [
             ("Nothing was sent. x", "Nothing new was sent. x"),
@@ -90,21 +90,6 @@ final class AddContactNotesTests: XCTestCase {
         }
     }
 
-    /// The network came back and the request had arrived: what failed until then
-    /// goes. What a later tap came to stays.
-    func testShouldTellThatTheRequestArrivedFromWhatFailsAfterIt() {
-        let error = AddContactError(text: notRead.message, isOfRead: true)
-        let held = notes(wait: settling, hasEarlierRequest: true, error: error)
-        let arrived = notes(notice: .arrived("Your private request to alice was sent."))
-        XCTAssertTrue(arrived.hasArrived(since: held))
-        XCTAssertEqual(arrived.rows, [.arrived])
-
-        let after = notes(notice: .arrived("Your private request to alice was sent."), error: error)
-        XCTAssertFalse(after.hasArrived(since: arrived))
-        XCTAssertEqual(after.rows, [.arrived, .error])
-        XCTAssertFalse(notes().hasArrived(since: held), "the hold ended without a request")
-    }
-
     // MARK: - In a form on screen
 
     private final class Page: ObservableObject {
@@ -119,7 +104,7 @@ final class AddContactNotesTests: XCTestCase {
             Form {
                 Section { ForEach(0..<30, id: \.self) { Text("Above \($0)") } }
                 AddContactNoteSections(
-                    notes: page.notes, isSyncing: false, isChecking: false, onSync: {}, onCheck: {}, onRetry: {})
+                    notes: page.notes, identifierPrefix: "test", isSyncing: false, onSync: {})
                 Section { ForEach(0..<30, id: \.self) { Text("Below \($0)") } }
             }
             .bringsWaitIntoView(page.notes)
@@ -133,8 +118,7 @@ final class AddContactNotesTests: XCTestCase {
     /// As when a held contact is picked, and when the wallet answers for one.
     func testShouldBringWhatTheContactWaitsForIntoView() async throws {
         let page = Page(notes())
-        let window = UIWindow(windowScene: try XCTUnwrap(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        let window = UIWindow(windowScene: try await HostAppScene.connected())
         window.rootViewController = UIHostingController(rootView: PageView(page: page))
         window.makeKeyAndVisible()
         self.window = window
@@ -150,14 +134,13 @@ final class AddContactNotesTests: XCTestCase {
                 visible.minY <= frame.minY && frame.maxY <= visible.maxY, "\(label): \(frame) in \(visible)", line: line)
         }
 
-        page.notes = notes(wait: settling, hasEarlierRequest: true)
+        page.notes = notes(settling)
         try await Task.sleep(for: .milliseconds(1_000))
         try assertInView("picked")
 
         form.contentOffset.y = -form.adjustedContentInset.top
         try await Task.sleep(for: .milliseconds(500))
-        page.notes = notes(
-            wait: settling, hasEarlierRequest: true, error: .init(text: notRead.message, isOfRead: true))
+        page.notes = notes(settling, error: .init(text: notRead.message, isOfRead: true))
         try await Task.sleep(for: .milliseconds(1_500))
         try assertInView("asked again, not read")
         try assertInView("the answer to it", section: 2)

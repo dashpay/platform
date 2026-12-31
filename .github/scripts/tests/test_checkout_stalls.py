@@ -6,7 +6,7 @@ import unittest
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github/workflows"
 # `env` of tests.yml does not reach the workflows it calls, so each sets its own.
 GUARDED = ("tests", "tests-build-image", "tests-build-js", "tests-dashmate", "tests-packges-functional",
-           "tests-platform-e2e", "tests-single-node")
+           "tests-platform-test-suite", "tests-single-node")
 
 
 class CheckoutStallTests(unittest.TestCase):

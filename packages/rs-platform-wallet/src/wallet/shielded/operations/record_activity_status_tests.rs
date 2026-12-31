@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    test_support::fixtures,
+    test_support::{fixtures, RecordingPersister},
     wallet::shielded::{
         activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection},
         store::InMemoryShieldedStore,
@@ -113,6 +113,51 @@ async fn status_flip_by_id_flips_pending_to_failed() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.status, ShieldedActivityStatus::Failed);
+}
+
+/// Every status given to a row of every status, with and without a height: the row never goes back
+/// to one that tells less, and the host is not told of one either.
+#[tokio::test]
+async fn should_only_move_a_row_forward() {
+    use ShieldedActivityStatus::{Confirmed, Failed, Pending, Unknown};
+    let given = [Pending, Unknown, Failed, Confirmed];
+    let cases = [
+        (Pending, [Pending, Unknown, Failed, Confirmed]),
+        (Unknown, [Unknown, Unknown, Failed, Confirmed]),
+        (Failed, [Failed, Failed, Failed, Confirmed]),
+        (Confirmed, [Confirmed, Confirmed, Confirmed, Confirmed]),
+    ];
+    for (held, expected) in cases {
+        for (status, expected) in given.into_iter().zip(expected) {
+            for height in [None, Some(777)] {
+                let id = sub();
+                let host = Arc::new(RecordingPersister::new());
+                let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+                let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+                let row = with_status(&captured_pending(), held, height);
+                store.write().await.save_activity(id, &row).unwrap();
+
+                let write = record_activity_status_by_id(
+                    &store,
+                    Some(&persister),
+                    id.wallet_id,
+                    id,
+                    &row.id,
+                    status,
+                )
+                .await;
+
+                let context = format!("{status:?} given to {held:?} at {height:?}");
+                assert_eq!(write, ActivityWrite::Recorded, "{context}");
+                let rows = store.read().await.get_activity(id, 0, 10).unwrap();
+                assert_eq!(rows, [with_status(&row, expected, None)], "{context}");
+                for told in host.stored_changesets() {
+                    let entries = &told.shielded.unwrap().activity_entries[&id];
+                    assert_eq!(entries, &rows, "{context}");
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]

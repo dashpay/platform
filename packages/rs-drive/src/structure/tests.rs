@@ -433,6 +433,10 @@ mod fixtures {
     use dpp::data_contract::associated_token::token_perpetual_distribution::TokenPerpetualDistribution;
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::v0::TokenPreProgrammedDistributionV0;
     use dpp::data_contract::associated_token::token_pre_programmed_distribution::TokenPreProgrammedDistribution;
+    use dpp::data_contract::config::fee_shares::v0::ContractFeeSharesV0;
+    use dpp::data_contract::config::fee_shares::{
+        ContractFeeShareAllocation, ContractFeeShareOffer, ContractFeeShares,
+    };
     use dpp::data_contract::config::moderation::{
         ContractDocumentRemoval, ContractModerationConfig, ContractModerationReason,
         ContractModerators, ContractTeamAction, ContractTeamActionEvent, ContractWarning, ElectedModerators,
@@ -1155,6 +1159,60 @@ mod fixtures {
             )
             .expect("expected to count a moderation action");
         conformance_of(&drive, "elected_contract", run);
+    }
+
+    /// A contract that declares fee shares, with one holding per allocation and one holder's
+    /// offer of shares for sale, applied at the Drive level.
+    fn contract_with_fee_shares(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = setup_contract(
+            &drive,
+            "tests/supporting_files/contract/family/family-contract.json",
+            Some([13; 32]),
+            None,
+            Some(|contract: &mut DataContract| {
+                contract.set_config(contract.config().clone().with_fee_shares(Some(
+                    ContractFeeShares::V0(ContractFeeSharesV0 {
+                        total: 1_000_000,
+                        locked_until: None,
+                        allocations: vec![
+                            ContractFeeShareAllocation {
+                                identity: Identifier::from([0x31; 32]),
+                                shares: 600_000,
+                                release: None,
+                            },
+                            ContractFeeShareAllocation {
+                                identity: Identifier::from([0x32; 32]),
+                                shares: 400_000,
+                                release: None,
+                            },
+                        ],
+                    }),
+                )))
+            }),
+            None,
+            Some(platform_version),
+        );
+        drive
+            .apply_drive_operations(
+                vec![DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::SetFeeShareOffer {
+                        contract_id: contract.id(),
+                        seller_id: Identifier::from([0x31; 32]),
+                        offer: ContractFeeShareOffer {
+                            shares: 250_000,
+                            price_per_share: 1_000,
+                        },
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to store an offer of fee shares");
+        conformance_of(&drive, "contract_with_fee_shares", run);
     }
 
     /// An elected contract whose team deletes settled posts once its leader approves, with one
@@ -2234,6 +2292,84 @@ mod fixtures {
         conformance_of(&drive, "expiring_documents", run);
     }
 
+    /// A document under a `timeRange` index that declares a `ttl`: each of the two windows
+    /// holding it has an entry in the queue of windows.
+    fn expiring_time_range_windows(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = DataContractFactory::new(platform_version.protocol_version)
+            .expect("expected a contract factory")
+            .create_with_value_config(
+                Identifier::from([33; 32]),
+                0,
+                platform_value!({ "post": {
+                    "type": "object",
+                    "properties": {
+                        "tag": { "type": "string", "maxLength": 50, "position": 0 },
+                    },
+                    "indices": [{
+                        "name": "trending",
+                        "properties": [{ "$createdAt": "asc" }, { "tag": "asc" }],
+                        "timeRange": { "on": "$createdAt", "range": 7200, "step": 3600, "ttl": 86_400 },
+                    }],
+                    "required": ["$createdAt", "tag"],
+                    "additionalProperties": false,
+                }}),
+                None,
+                None,
+            )
+            .expect("expected the contract")
+            .data_contract_owned();
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the contract");
+        let created_at = 7_200_000_000u64;
+        let document = Document::V0(DocumentV0 {
+            id: Identifier::from([1; 32]),
+            owner_id: Identifier::from([34; 32]),
+            properties: BTreeMap::from([("tag".to_string(), Value::Text("dash".to_string()))]),
+            revision: Some(1),
+            created_at: Some(created_at),
+            ..Default::default()
+        });
+        drive
+            .add_document_for_contract(
+                DocumentAndContractInfo {
+                    owned_document_info: OwnedDocumentInfo {
+                        document_info: DocumentRefInfo((
+                            &document,
+                            Some(Cow::Owned(StorageFlags::new_single_epoch(
+                                0,
+                                Some([34; 32]),
+                            ))),
+                        )),
+                        owner_id: Some([34; 32]),
+                    },
+                    contract: &contract,
+                    document_type: contract
+                        .document_type_for_name("post")
+                        .expect("expected the post type"),
+                },
+                false,
+                BlockInfo {
+                    time_ms: created_at,
+                    ..Default::default()
+                },
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add the document");
+        conformance_of(&drive, "expiring_time_range_windows", run);
+    }
+
     /// A private type of four buckets, whose store of bucket 3 is the first a bucket template
     /// describes: buckets 0 to 2 sit at the primary key, lifecycle and history keys.
     fn private_document_buckets(run: &mut FixtureRun) {
@@ -2251,11 +2387,13 @@ mod fixtures {
         legacy_document_histories(&mut run);
         deleted_and_erasing_histories(&mut run);
         expiring_documents(&mut run);
+        expiring_time_range_windows(&mut run);
         moderated_contract(&mut run);
         warned_contract(&mut run);
         elected_contract(&mut run);
         contract_with_document_removals(&mut run);
         contract_with_team_actions(&mut run);
+        contract_with_fee_shares(&mut run);
         tokens_and_group_actions(&mut run);
         address_balances(&mut run);
         core_anchored_withdrawal_accounting(&mut run);

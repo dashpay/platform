@@ -54,29 +54,20 @@
 //!   of the wallet's was proved settled at. A node that is behind, or a page that came back
 //!   short, refuses the send instead of letting it through.
 //!
-//! The block a payment settled in comes from two places. A send keeps the block its own
-//! payment settled in, in memory. The shielded store keeps, across restarts, the block of the
-//! latest scan that marked notes spent, which is what settles a payment a send did not see
-//! settle. The send only reads the store's.
+//! The shielded store keeps that block, across restarts, from before the payment's saved record is
+//! dropped (`ShieldedStore::note_key_exchange_settled`). A send can be refused with
+//! [`PlatformWalletError::KeyExchangeScanBehind`] while the node serving its counts is behind it. It is
+//! retryable, and a host must be ready to retry it.
 //!
-//! That height moves with every shielded scan that reads actions, so a send can be refused
-//! with [`PlatformWalletError::KeyExchangeScanBehind`] whenever the node serving its counts is
-//! behind the wallet's shielded scan. It is retryable, and a host must be ready to retry it.
+//! What remains, each costing one more fee and one redundant, valid exchange
+//! (dashpay/platform#7030):
 //!
-//! What remains, each costing one more fee and one redundant, valid exchange:
-//!
-//! - A wallet restarted right after a send's payment settled, before its shielded scan has
-//!   read that block, has neither a saved spend nor a floor.
 //! - A send refused as behind is retried, and every read of the retry (the reader's counts and
 //!   pages, and the send's own counts) is served by a node that has not reached the block of
 //!   the entry. Those reads agree with each other and show no entry, and nothing remembers
 //!   that an earlier read counted one.
 //! - A payment still waiting in a mempool when the wallet is restored from its seed on another
 //!   device, or after its shielded store was cleared, shows nowhere.
-//!
-//! The first two close only with a durable record of the wallet's own key exchange payments
-//! (the block each settled in, and the bucket counts already seen), which this module does
-//! not keep: dashpay/platform#7030.
 
 use dpp::identity::IdentityPublicKey;
 use platform_encryption::{
@@ -101,7 +92,8 @@ use {
         KeyExchangeError, KeyExchangeProvedAt, KeyExchangeRecipientKeyRead,
         KeyExchangeSigningCutOff, ProvedKey,
     },
-    dash_sdk::platform::{Fetch, FetchMany, IdentityKeysQuery},
+    dash_sdk::platform::types::identity_with_keys::fetch_large_identity,
+    dash_sdk::platform::{FetchMany, IdentityKeysQuery},
     dpp::dashcore::key::rand::rngs::StdRng,
     dpp::dashcore::key::rand::SeedableRng,
     dpp::identity::accessors::IdentityGettersV0,
@@ -312,7 +304,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
         &self,
         id: Identifier,
     ) -> Result<(Option<Identity>, BlockTime), PlatformWalletError> {
-        let (identity, metadata) = Identity::fetch_with_metadata(self, id, None).await?;
+        let (identity, metadata) = fetch_large_identity(self, id, None).await?;
         Ok((identity, BlockTime::from(metadata)))
     }
 

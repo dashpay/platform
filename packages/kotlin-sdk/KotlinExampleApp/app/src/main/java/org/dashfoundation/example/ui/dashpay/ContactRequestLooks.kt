@@ -1,9 +1,5 @@
 package org.dashfoundation.example.ui.dashpay
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -11,24 +7,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
-import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Key
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Kind
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Request
 import org.dashfoundation.example.ui.dashpay.ContactRequestCoordinator.Way
-import org.dashfoundation.example.util.hexToBytes
-import org.dashfoundation.example.util.toHex
 
 /**
  * The looks before a send or an accept, for as long as the app runs. A look finds
@@ -149,37 +138,23 @@ internal class SavedLooks(saved: List<SavedLook> = emptyList(), stopped: Set<Str
     }
 
     /**
-     * For a screen that shows again: what became of the looks of the one before. Those
-     * that are known to have sent nothing are [stopped]. One that is not known may have
-     * led to a request that nobody saw: its contact waits until all requests were read
-     * ([ContactRequestCoordinator.State.unseen]), and it stays saved until then.
+     * For a screen that shows again: what became of the looks of the one before. Those that are
+     * known to have sent nothing are [stopped]. One that is not known may have led to a request
+     * that nobody saw. The wallet knows of one of the two private kinds, as it saved the payment
+     * first, and its answer says so. For a public one that is told
+     * ([ContactRequestCoordinator.interrupted]).
      */
-    suspend fun cameBack(all: ContactRequestLooks, coordinator: ContactRequestCoordinator, identityIdHex: String) {
-        val waiting = mutableMapOf<String, Key>()
+    fun cameBack(all: ContactRequestLooks, coordinator: ContactRequestCoordinator, identityIdHex: String) {
         for (saved in looks.filterNot { it.id in running }) {
             val look = all.of(saved.id)
-            val key = Key(identityIdHex, look?.sendsTo ?: saved.contactIdHex ?: UNKNOWN_CONTACT)
-            val now = coordinator.state.value
-            when {
-                all.hasSentNothing(saved.id) -> {
-                    end(saved.id)
-                    stopped = stopped + key.contactIdHex
-                }
-                // It runs, or ended, outside the screens, which say so.
-                look != null && (key in now.running || key in now.ended) -> end(saved.id)
-                else -> {
-                    coordinator.mayHaveSent(key, saved.request)
-                    waiting[saved.id] = key
-                }
+            val contact = look?.sendsTo ?: saved.contactIdHex ?: UNKNOWN_CONTACT
+            if (all.hasSentNothing(saved.id)) {
+                stopped = stopped + contact
+            } else if (saved.request.way == Way.PUBLIC) {
+                // Nothing where it runs, or ended, outside the screens, which say so.
+                coordinator.interrupted(Key(identityIdHex, contact), saved.request)
             }
-        }
-        if (waiting.isEmpty()) return
-        coordinator.state.first { state ->
-            waiting.filterValues { it !in state.unseen }.keys.toList().forEach {
-                waiting -= it
-                end(it)
-            }
-            waiting.isEmpty()
+            end(saved.id)
         }
     }
 
@@ -210,98 +185,3 @@ internal fun rememberSavedLooks(): SavedLooks = rememberSaveable(saver = SavedLo
 
 /** In place of a contact's id: whom the look was about was not known when it was saved. */
 internal const val UNKNOWN_CONTACT = ""
-
-/** For a request of which nobody saw whether it went out ([ContactRequestCoordinator.State.unseen]). */
-internal val Request.mayHaveBeenSentMessage: String
-    get() {
-        val what = if (kind == Kind.REPLY) "reply" else "request"
-        return "The app was closed before it was known whether your $what to $contactName was sent. " +
-            "Sync requests to check before you try again."
-    }
-
-/** The [mayHaveBeenSentMessage]s for [identityIdHex], but of the contacts in [except], whose own note says it. */
-internal fun ContactRequestCoordinator.State.unseenMessages(
-    identityIdHex: String,
-    except: Set<String> = emptySet(),
-): List<String> = unseen.filterKeys { it.identityIdHex == identityIdHex && it.contactIdHex !in except }
-    .values.map { it.mayHaveBeenSentMessage }
-
-/**
- * Asks the wallet about the requests of [identityIdHex] that nobody saw go out. One
- * that it has ([isSent]) was. Else the contact is free once all requests were read
- * ([hasReadAll]) and the wallet does not hold it ([isHeld]). So is it for a first request
- * of an older type, which can follow another: that the contact has one does not say
- * which. Both give null where the wallet could not be asked, which ends nothing.
- *
- * The same for those of which this app does not know how they ended
- * ([ContactRequestCoordinator.State.unconfirmed]). For them the read must have begun after
- * they ended: [readAfter] is how many had ended then.
- */
-internal suspend fun ContactRequestCoordinator.settleUnseen(
-    identityIdHex: String,
-    hasReadAll: Boolean,
-    readAfter: Int = state.value.ends,
-    isSent: suspend (contactId: ByteArray, request: Request) -> Boolean?,
-    isHeld: suspend (contactId: ByteArray) -> Boolean?,
-) {
-    val unconfirmed = state.value.unconfirmed
-    val waiting = unconfirmed.mapValues { it.value.request } + state.value.unseen
-    for ((key, request) in waiting.filterKeys { it.identityIdHex == identityIdHex }) {
-        if (key.contactIdHex == UNKNOWN_CONTACT) {
-            // The lists, and the wallet's hold on whomever the user picks next, say the rest.
-            if (hasReadAll) unseenSettled(key, hasLanded = false)
-            continue
-        }
-        val contactId = key.contactIdHex.hexToBytes()
-        val hasLanded = isSent(contactId, request) ?: continue
-        val mayBeEarlier = request.way != Way.KEY_EXCHANGE && request.kind == Kind.FIRST
-        val hasReadIt = hasReadAll && (unconfirmed[key]?.number ?: 0) <= readAfter
-        if ((hasLanded && !mayBeEarlier) || (hasReadIt && isHeld(contactId) == false)) {
-            unseenSettled(key, hasLanded, mayBeEarlier)
-            unconfirmed[key]?.let { confirmed(key, it) }
-        }
-    }
-}
-
-/** [settleUnseen] with what [wallet] says. */
-internal suspend fun ContactRequestCoordinator.settleUnseen(
-    identityId: ByteArray,
-    hasReadAll: Boolean,
-    wallet: ManagedPlatformWallet?,
-    manager: PlatformWalletManager?,
-    readAfter: Int = state.value.ends,
-) = settleUnseen(
-    identityId.toHex(),
-    hasReadAll,
-    readAfter,
-    isSent = { contactId, request ->
-        if (request.way == Way.KEY_EXCHANGE) {
-            sentThroughKeyExchange(manager, wallet, identityId, contactId)
-        } else {
-            isInOurLists(wallet, identityId, contactId)
-        }
-    },
-    isHeld = { contactRequestHolds(wallet, identityId, listOf(it))?.isKnownToHold(it.toHex()) },
-)
-
-/** That requests may have been sent, where no note of their contact says it, with the sync that tells. */
-@Composable
-internal fun UnseenRequestNotes(messages: List<String>, isSyncing: Boolean, onSync: () -> Unit) {
-    if (messages.isEmpty()) return
-    Column(rememberAnswerInView(messages.joinToString("\n"))) {
-        messages.forEach {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                // As where the wallet says that one may be paid for.
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.testTag("dashpay.unseenRequest"),
-            )
-        }
-        TextButton(
-            onClick = onSync,
-            enabled = !isSyncing,
-            modifier = Modifier.testTag("dashpay.unseenRequest.sync"),
-        ) { Text(if (isSyncing) "Syncing requests…" else "Sync requests") }
-    }
-}

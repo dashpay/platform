@@ -4,6 +4,7 @@ use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::DriveVersion;
 use crate::version::fee::FeeVersion;
 #[cfg(feature = "mock-versions")]
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
@@ -81,7 +82,7 @@ pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[
 // We use OnceLock to be able to modify the version mocks
 pub static PLATFORM_TEST_VERSIONS: OnceLock<Vec<PlatformVersion>> = OnceLock::new();
 #[cfg(feature = "mock-versions")]
-const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
+pub(super) const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V2,
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,

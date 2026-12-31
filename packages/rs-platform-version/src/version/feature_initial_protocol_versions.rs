@@ -109,6 +109,11 @@ pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// before it, as software that predates the key type cannot decode one, so no identity holds
 /// such a key earlier.
 pub const ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// ML_DSA_65_ECDSA_P384_HASH256 identity keys (key type 14, the SHA-256 of an
+/// ML_DSA_65_ECDSA_P384 public key) exist from protocol version 16: a transition that registers
+/// one is not active before it, as software that predates the key type cannot decode one, so no
+/// identity holds such a key earlier.
+pub const ML_DSA_65_ECDSA_P384_HASH256_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON
 /// schemas (format versions 0 and 1) only before it: a transition carrying a format outside its
@@ -126,3 +131,11 @@ pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVers
 /// that names the buckets it appends to, one or several (version 1), is not active before it, as
 /// software that predates it cannot decode one.
 pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// Fee shares of a contract (`config.feeShares`) exist from protocol version 16: a contract
+/// may divide its owner fee pot into shares held by identities, and a batch may carry a `share`
+/// item that transfers, offers or buys them. The version tables decide it
+/// (`validate_fee_shares` is `Some` from protocol version 16 and `None` before it). A contract
+/// create or update declaring fee shares, and a batch carrying a `share` item, are not active
+/// before it and are refused, unpaid, as software that predates them cannot decode one. This
+/// is the version that refusal names as the one to reach.
+pub const CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

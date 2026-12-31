@@ -297,6 +297,15 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl shieldedIdentityBalance:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
 }
 
+- (void)receivedShieldedPayments:(NSString *)managerId
+                        walletId:(NSString *)walletId
+                      identityId:(NSString *)identityId
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl receivedShieldedPayments:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
 - (void)parseShieldedTipAmount:(NSString *)managerId
                           text:(NSString *)text
                        resolve:(RCTPromiseResolveBlock)resolve
@@ -332,12 +341,22 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl sendShieldedTip:managerId args:args resolve:resolve reject:reject];
 }
 
+- (void)sendShieldedTipWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendShieldedTipWithWaitResult:managerId args:args resolve:resolve reject:reject];
+}
+
 - (void)shieldedTransfer:(NSString *)managerId
                     args:(NSDictionary *)args
                  resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldedTransfer:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldedTransferWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldedTransferWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 - (void)shieldFromPlatformAddress:(NSString *)managerId
@@ -354,6 +373,11 @@ RCT_EXPORT_MODULE(DashSdk)
                     reject:(RCTPromiseRejectBlock)reject
 {
   [_impl shieldFromIdentity:managerId args:args resolve:resolve reject:reject];
+}
+
+- (void)shieldFromIdentityWithWaitResult:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl shieldFromIdentityWithWaitResult:managerId args:args resolve:resolve reject:reject];
 }
 
 // MARK: - DashPay sync
@@ -392,6 +416,11 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl sendContactRequest:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)sendContactRequestWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendContactRequestWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)sendPrivateContactRequest:(NSString *)managerId
                          walletId:(NSString *)walletId
                              args:(NSDictionary *)args
@@ -399,6 +428,11 @@ RCT_EXPORT_MODULE(DashSdk)
                            reject:(RCTPromiseRejectBlock)reject
 {
   [_impl sendPrivateContactRequest:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)sendPrivateContactRequestWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendPrivateContactRequestWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)syncContactRequests:(NSString *)managerId
@@ -438,6 +472,7 @@ RCT_EXPORT_MODULE(DashSdk)
                ourIdentityId:(NSString *)ourIdentityId
             senderIdentityId:(NSString *)senderIdentityId
                      account:(NSNumber *)account
+             shieldedAddress:(NSString *)shieldedAddress
                      resolve:(RCTPromiseResolveBlock)resolve
                       reject:(RCTPromiseRejectBlock)reject
 {
@@ -446,6 +481,7 @@ RCT_EXPORT_MODULE(DashSdk)
                 ourIdentityId:ourIdentityId
              senderIdentityId:senderIdentityId
                       account:account
+              shieldedAddress:shieldedAddress
                       resolve:resolve
                        reject:reject];
 }

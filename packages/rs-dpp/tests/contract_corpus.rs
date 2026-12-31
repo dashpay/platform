@@ -6,6 +6,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
+use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
 use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use dpp::data_contract::document_type::{
@@ -15,6 +16,7 @@ use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, StoredContractAsDefinitions,
 };
+use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Value;
@@ -25,7 +27,7 @@ use dpp::serialization::{
     PlatformSerializable, PlatformSerializableWithPlatformVersion,
 };
 use dpp::version::PlatformVersion;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Loads a stored contract the way Drive does: trusted bytes, no full validation.
 fn load(contract: &CorpusContract, platform_version: &PlatformVersion) -> DataContract {
@@ -836,4 +838,184 @@ fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
         largest.1,
         largest.0
     );
+}
+
+/// No document type registered on mainnet or testnet names nearly as many other contracts in its
+/// references as `max_referenced_contracts_per_document`, so an update of any of them still
+/// registers at protocol version 16.
+#[test]
+fn should_name_fewer_other_contracts_than_the_limit_in_every_corpus_document_type() {
+    let platform_version = PlatformVersion::latest();
+    let limit = usize::from(
+        platform_version
+            .system_limits
+            .max_referenced_contracts_per_document
+            .expect("expected the latest version to limit the contracts a type names"),
+    );
+    let mut most = 0;
+    for contract in contracts() {
+        let loaded = load(&contract, platform_version);
+        for (name, document_type) in loaded.document_types() {
+            let named: BTreeSet<_> = document_type
+                .as_ref()
+                .reference_declarations()
+                .filter_map(|(_, reference)| reference.target())
+                .flat_map(|target| target.leaves())
+                .filter_map(|leaf| leaf.as_any_document_reference()?.contract_id)
+                .filter(|contract_id| *contract_id != loaded.id())
+                .collect();
+            assert!(
+                named.len() <= limit,
+                "{:?} contract {} type {name} names {} other contracts",
+                contract.network,
+                contract.id,
+                named.len()
+            );
+            most = most.max(named.len());
+        }
+    }
+    assert_eq!(most, 2);
+}
+
+/// A value of `property` no smaller, in the bytes of its texts, than any the type admits:
+/// each text takes the most bytes its characters could, held to the most bytes a value of a
+/// document may take. A bound for sizing, not a document the type need admit: the type may
+/// allow fewer characters than that, or only ASCII ones.
+fn longest_value(
+    property: &dpp::data_contract::document_type::DocumentPropertyType,
+    most_bytes: usize,
+) -> Option<Value> {
+    use dpp::data_contract::document_type::DocumentPropertyType;
+    let text = |characters: Option<usize>, bytes: Option<usize>| {
+        let by_characters = characters.map_or(most_bytes, |count| count.saturating_mul(4));
+        Value::Text(
+            "a".repeat(
+                by_characters
+                    .min(bytes.unwrap_or(most_bytes))
+                    .min(most_bytes),
+            ),
+        )
+    };
+    match property {
+        DocumentPropertyType::String(sizes) => Some(text(
+            sizes.max_length.map(usize::from),
+            sizes.max_bytes.map(usize::from),
+        )),
+        DocumentPropertyType::Object(members) => Some(Value::Map(
+            members
+                .iter()
+                .filter_map(|(name, member)| {
+                    let value = longest_value(&member.property_type, most_bytes)?;
+                    Some((Value::Text(name.clone()), value))
+                })
+                .collect(),
+        )),
+        DocumentPropertyType::TypedArray(array) => {
+            let element = longest_value(&array.item_type, most_bytes)?;
+            Some(Value::Array(vec![element; usize::from(array.max_items)]))
+        }
+        _ => None,
+    }
+}
+
+/// No document of a type registered on either network can be charged more than a tenth of
+/// what one transition may be for matching its texts against patterns, so the limit refuses
+/// none of them. Counted on an upper bound of each type's documents ([`longest_value`]),
+/// the dearest of which comes to 3,905,600 credits.
+#[test]
+fn should_charge_no_document_of_a_corpus_type_near_the_pattern_match_limit() {
+    let platform_version = PlatformVersion::latest();
+    let limits = &platform_version.system_limits;
+    let most_bytes = limits.max_field_value_size as usize;
+    let limit = limits
+        .max_state_transition_pattern_match_fee
+        .expect("expected the latest protocol version to limit the charge");
+    let mut charged = 0;
+    let mut most_charged = 0;
+    for contract in contracts() {
+        let loaded = load(&contract, platform_version);
+        for (name, document_type) in loaded.document_types() {
+            let properties: BTreeMap<String, Value> = document_type
+                .properties()
+                .iter()
+                .filter_map(|(name, property)| {
+                    Some((
+                        name.clone(),
+                        longest_value(&property.property_type, most_bytes)?,
+                    ))
+                })
+                .collect();
+            let fee = loaded
+                .document_pattern_match_fee(name, &properties, true, u64::MAX, platform_version)
+                .expect("expected the charge to be counted");
+            assert!(
+                fee <= limit / 10,
+                "{:?} contract {} charges a {name} {fee} credits, more than a tenth of the \
+                 {limit} one batch may be charged",
+                contract.network,
+                contract.id
+            );
+            charged += usize::from(fee > 0);
+            most_charged = most_charged.max(fee);
+        }
+    }
+    assert_eq!(most_charged, 3_905_600);
+    // Types with patterns were measured, DPNS among them
+    assert!(charged > 100, "{charged} document types were charged");
+}
+
+/// What the longest name the mainnet DPNS contract admits is charged for matching: a
+/// document that contract's own validation passes.
+#[test]
+fn should_charge_the_longest_dpns_name_for_matching_its_texts() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contracts()
+        .into_iter()
+        .find(|contract| {
+            contract.network == Network::Mainnet
+                && contract.id == "GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec"
+        })
+        .expect("expected the DPNS contract on mainnet");
+    let dpns = load(&contract, platform_version);
+    let name = "a".repeat(63);
+    let properties = BTreeMap::from([
+        ("label".to_string(), Value::Text(name.clone())),
+        ("normalizedLabel".to_string(), Value::Text(name)),
+        (
+            "parentDomainName".to_string(),
+            Value::Text("dash".to_string()),
+        ),
+        (
+            "normalizedParentDomainName".to_string(),
+            Value::Text("dash".to_string()),
+        ),
+        ("preorderSalt".to_string(), Value::Bytes32([1; 32])),
+        (
+            "records".to_string(),
+            Value::Map(vec![(
+                Value::Text("identity".to_string()),
+                Value::Identifier([2; 32]),
+            )]),
+        ),
+        (
+            "subdomainRules".to_string(),
+            Value::Map(vec![(
+                Value::Text("allowSubdomains".to_string()),
+                Value::Bool(false),
+            )]),
+        ),
+    ]);
+    let result = dpns
+        .validate_document_properties(
+            "domain",
+            Value::from(properties.clone()),
+            &DocumentSystemValues::default(),
+            platform_version,
+        )
+        .expect("expected document validation to run");
+    assert!(result.is_valid(), "{:?}", result.errors);
+    let fee = dpns
+        .document_pattern_match_fee("domain", &properties, true, u64::MAX, platform_version)
+        .expect("expected the charge to be counted");
+    assert_eq!(fee, 179_944);
 }

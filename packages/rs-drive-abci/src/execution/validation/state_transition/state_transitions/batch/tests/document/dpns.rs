@@ -42,8 +42,9 @@ mod dpns_tests {
             // The key exchange contract adds a fourth at protocol 16, which reshapes it so the
             // DPNS node is billed fewer bytes to reach (-150_000).
             // From protocol version 16 an identity signature also pays for hashing the
-            // transition's signable bytes (+80_300 in fees).
-            5_979_660,
+            // transition's signable bytes (+80_300 in fees), and a create pays for matching
+            // its texts against the patterns of its type (+96_984 for the three domains).
+            6_076_644,
         )
         .await;
     }

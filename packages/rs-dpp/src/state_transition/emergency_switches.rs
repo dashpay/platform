@@ -184,6 +184,8 @@ impl StateTransition {
                         .token_payment_info_ref()
                         .as_ref()
                         .is_some_and(|info| info.shielded_payment().is_some()),
+                    // A fee share transition touches no shielded pool
+                    BatchedTransitionRef::Share(_) => false,
                 })
             }
             StateTransition::DataContractCreate(_)
@@ -636,6 +638,42 @@ mod tests {
         for other in [KeyType::ML_DSA_65, KeyType::ECDSA_P384] {
             assert!(!switches(&update_adding(other), Some(other))
                 .contains(&EmergencySwitch::KeyTypeMlDsa65EcdsaP384));
+        }
+    }
+
+    /// An ML_DSA_65_ECDSA_P384_HASH256 key has a switch of its own: neither the switch of the
+    /// composite key it is the hash of nor that of the other hashed key type reaches it, and it
+    /// reaches neither of them.
+    #[test]
+    fn should_gate_an_ml_dsa_65_ecdsa_p384_hash256_key_with_its_own_switch() {
+        let own = EmergencySwitch::KeyTypeMlDsa65EcdsaP384Hash256;
+        let update_adding = |key_type| {
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    add_public_keys: vec![IdentityPublicKeyInCreation::V0(
+                        IdentityPublicKeyInCreationV0 {
+                            key_type,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                },
+            ))
+        };
+        assert_eq!(own.id(), 18);
+        assert_eq!(
+            switches(&batch(), Some(KeyType::ML_DSA_65_ECDSA_P384_HASH256)),
+            vec![own]
+        );
+        assert_eq!(
+            switches(
+                &update_adding(KeyType::ML_DSA_65_ECDSA_P384_HASH256),
+                Some(KeyType::ML_DSA_65)
+            ),
+            vec![EmergencySwitch::KeyTypeMlDsa65, own]
+        );
+        for other in [KeyType::ML_DSA_65_ECDSA_P384, KeyType::ML_DSA_65_HASH256] {
+            assert!(!switches(&update_adding(other), Some(other)).contains(&own));
         }
     }
 

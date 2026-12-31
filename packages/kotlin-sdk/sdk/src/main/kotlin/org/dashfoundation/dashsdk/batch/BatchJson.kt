@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.batch
 
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
@@ -30,6 +31,39 @@ internal object BatchJson {
     // Both discriminators must be known. A future tag reusing a familiar
     // name (or the converse) still reaches the app with its full payload.
     private val JsonObject.kind get() = field<Int>("tag") to field<String>("type")
+
+    /**
+     * The receipt JSON rs-sdk-ffi writes for a refusal (`receipt_to_json`), or
+     * `null` for none, or for text that does not decode as one: an unreadable
+     * receipt must not replace the error it came with.
+     */
+    fun receiptOrNull(text: String?): VerifiedTransactionReceipt? = text?.let {
+        runCatching { json.decodeFromString<VerifiedTransactionReceipt>(it) }.getOrNull()
+    }
+
+    /**
+     * The JSON rs-sdk-ffi writes for the state around a refusal's block
+     * (`refusal_state_around_block_to_json`): `before` and `after`, each in a
+     * verified shape of [StateBeforeBlockVerification]. `null` for none, or
+     * for text that does not decode as one: an unreadable pair must not
+     * replace the error it came with.
+     */
+    fun refusalStateAroundBlockOrNull(text: String?): RefusalStateAroundBlock? = text?.let {
+        runCatching { json.parseToJsonElement(it).jsonObject.refusalStateAroundBlock() }.getOrNull()
+    }
+
+    private fun JsonObject.refusalStateAroundBlock(): RefusalStateAroundBlock = RefusalStateAroundBlock(
+        before = field<JsonObject>("before").stateBeforeBlock(),
+        after = field<JsonObject>("after").stateBeforeBlock(),
+    )
+
+    /**
+     * A refused batch's `state_around_block`, in the shape
+     * [refusalStateAroundBlockOrNull] reads, or `null` for none or for one
+     * that does not decode: an unreadable pair must not replace the refusal.
+     */
+    private fun JsonObject.batchStateAroundBlockOrNull(): RefusalStateAroundBlock? =
+        runCatching { optional<JsonObject>("state_around_block")?.refusalStateAroundBlock() }.getOrNull()
 
     fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
         TransitionPair(
@@ -90,15 +124,49 @@ internal object BatchJson {
     }
 
     /** The evidence a `dash_sdk_*_with_wait_result` call wrote. */
-    fun waitEvidence(text: String): WaitEvidence = with(json.parseToJsonElement(text).jsonObject) {
-        WaitEvidence(
-            guarantee = field<JsonObject>("guarantee").guarantee(),
-            executionProved = field("execution_proved"),
-            ownerBalance = field("owner_balance"),
-            metadata = field("metadata"),
-            receipt = field("receipt"),
-            stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
+    fun waitEvidence(text: String): WaitEvidence = json.parseToJsonElement(text).jsonObject.waitEvidence()
+
+    private fun JsonObject.waitEvidence(): WaitEvidence = WaitEvidence(
+        guarantee = field<JsonObject>("guarantee").guarantee(),
+        executionProved = field("execution_proved"),
+        ownerBalance = field("owner_balance"),
+        metadata = field("metadata"),
+        receipt = field("receipt"),
+        stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
+    )
+
+    /**
+     * The evidence a `platform_wallet_*_with_wait_result` call wrote: its `steps` in the order
+     * they were sent. A step's `wait_result` is read by the parser of [waitEvidence], the one
+     * every typed write's evidence goes through. A step name or an absent reason this version
+     * does not know is kept as written. An object that breaks the contract throws: no `steps`
+     * list, a step without its `step` name or without both `wait_result` and `absent`, a step
+     * with both or neither set, or a wait or reason that does not read.
+     */
+    fun walletWriteEvidence(text: String): WalletWriteEvidence = WalletWriteEvidence(
+        json.parseToJsonElement(text).jsonObject.getValue("steps").jsonArray.map { it.jsonObject.stepEvidence() },
+    )
+
+    private fun JsonObject.stepEvidence(): StepEvidence {
+        val wait = getValue("wait_result")
+        val absent = getValue("absent")
+        val waited = wait != JsonNull
+        require(waited != (absent != JsonNull)) { "a step carries exactly one of wait_result and absent" }
+        return StepEvidence(
+            step = WriteStep.named(field("step")),
+            wait = if (waited) {
+                StepWait.Waited(wait.jsonObject.waitEvidence())
+            } else {
+                StepWait.Absent(absent.jsonObject.absentWait())
+            },
         )
+    }
+
+    private fun JsonObject.absentWait(): AbsentWait = when (val id = kind) {
+        0 to "earlier_result_adopted" -> AbsentWait.EarlierResultAdopted
+        1 to "proved_by_later_read" -> AbsentWait.ProvedByLaterRead
+        2 to "effect_proved_by_later_read" -> AbsentWait.EffectProvedByLaterRead
+        else -> AbsentWait.Other(id.first, this)
     }
 
     // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT
@@ -129,12 +197,14 @@ internal object BatchJson {
                     receipt = error.field("receipt"),
                     provedIncludedPaid = error.field("proved_included_paid"),
                     hints = json.decodeFromJsonElement(error),
+                    stateAroundBlock = error.batchStateAroundBlockOrNull(),
                 ),
                 intent,
             )
             2 to "missing_detail" -> BatchError.MissingDetail(
                 error.field("code"), error.field("message"), error.field("item_index"),
                 error.field("receipt"), error.field("proved_included_paid"), intent,
+                stateAroundBlock = error.batchStateAroundBlockOrNull(),
             )
             3 to "execution_not_proved" -> BatchError.ExecutionNotProved(error.field("message"), intent)
             else -> BatchError.Other(kind.first, error, intent)

@@ -19,7 +19,9 @@ import {
   isDashSdkError,
   shieldedDefaultAddress,
   shieldedFundFromAssetLock,
+  shieldedFundFromAssetLockWithWaitResult,
   shieldedFundFromWalletDrain,
+  shieldedFundFromWalletDrainWithWaitResult,
   shieldedWalletDrainPreview,
   walletDrainPreviewAllowsStart,
   walletDrainStartOffered,
@@ -31,6 +33,7 @@ import type {
   WalletDrainOutcome,
   WalletDrainPreview,
   WalletDrainPreviewStatus,
+  WalletDrainWithEvidence,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
@@ -40,8 +43,10 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { StartSpv } from '../sync/StartSpv';
 import { drainStore, newOperationId } from './shieldedLogic';
+import { ShieldedTransferHoldNotice } from './ShieldedTransferHoldNotice';
+import { thenReadHold, useWalletHold } from './shieldedTransferHolds';
 import { IdText } from '../../components/identified';
-import { platformRefusalNote } from '../../format';
+import { heldPaymentNote, platformRefusalNote } from '../../format';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
@@ -69,7 +74,7 @@ export function fundingFailure(error: unknown): string {
         : `failed: ${refusal}`;
     }
     case 'notSent':
-      return 'failed: nothing was sent.';
+      return heldPaymentNote(error) ?? 'failed: nothing was sent.';
     default:
       return 'failed';
   }
@@ -78,6 +83,7 @@ export function fundingFailure(error: unknown): string {
 export function ShieldedFundScreen() {
   const palette = usePalette();
   const { managerId, walletId } = useSession();
+  const walletHold = useWalletHold(managerId, walletId);
 
   const [fundAccount, setFundAccount] = useState('0');
   const [fundDuffs, setFundDuffs] = useState('');
@@ -104,7 +110,11 @@ export function ShieldedFundScreen() {
     );
   };
 
-  const fund = () => {
+  /**
+   * A funding from an asset lock with the fields above, through `send` (the
+   * plain call or its `...WithWaitResult` form), with its progress.
+   */
+  const fund = <T,>(send: (args: ShieldedFundFromAssetLockArgs) => Promise<T>) => {
     const operationId = optionalText(fundOperationId) ?? `fund:${newOperationId()}`;
     setFundProgress('building the asset lock');
     const subscription = addListener(event => {
@@ -114,16 +124,17 @@ export function ShieldedFundScreen() {
         );
       }
     });
-    return shieldedFundFromAssetLock(
-      managerId,
-      withoutOmitted<ShieldedFundFromAssetLockArgs>({
-        walletId,
-        fundingAccount: requiredNumberArg(fundAccount),
-        amountDuffs: fundDuffs,
-        recipient: fundRecipient,
-        surplusOutput: optionalText(fundSurplus),
-        operationId,
-      }),
+    return thenReadHold(managerId, walletId, () =>
+      send(
+        withoutOmitted<ShieldedFundFromAssetLockArgs>({
+          walletId,
+          fundingAccount: requiredNumberArg(fundAccount),
+          amountDuffs: fundDuffs,
+          recipient: fundRecipient,
+          surplusOutput: optionalText(fundSurplus),
+          operationId,
+        }),
+      ),
     ).then(
       value => {
         setFundProgress('submitted: the note arrives with a later shielded sync');
@@ -136,7 +147,11 @@ export function ShieldedFundScreen() {
     ).finally(() => subscription.remove());
   };
 
-  const drain = () => {
+  /**
+   * A wallet drain with the fields above, through `send` (the plain call or
+   * its `...WithWaitResult` form), its operation id held first.
+   */
+  const drain = <T,>(send: (args: ShieldedFundFromWalletDrainArgs) => Promise<T>) => {
     const fundingAccount = requiredNumberArg(drainAccount);
     // Held before the call, as the reference apps store it first: a repeated
     // id names the same drain, and after an unknown result it is read again,
@@ -147,16 +162,17 @@ export function ShieldedFundScreen() {
       fundingAccount,
       recipient: drainRecipient,
     });
-    return shieldedFundFromWalletDrain(
-      managerId,
-      withoutOmitted<ShieldedFundFromWalletDrainArgs>({
-        walletId,
-        operationId: drainOperationId,
-        fundingAccount,
-        recipient: drainRecipient,
-        minimumLockDuffs: optionalText(drainMinimumLock),
-        minimumRecipientCredits: optionalText(drainMinimumRecipient),
-      }),
+    return thenReadHold(managerId, walletId, () =>
+      send(
+        withoutOmitted<ShieldedFundFromWalletDrainArgs>({
+          walletId,
+          operationId: drainOperationId,
+          fundingAccount,
+          recipient: drainRecipient,
+          minimumLockDuffs: optionalText(drainMinimumLock),
+          minimumRecipientCredits: optionalText(drainMinimumRecipient),
+        }),
+      ),
     );
   };
 
@@ -166,12 +182,19 @@ export function ShieldedFundScreen() {
 
       <Section
         title="From an asset lock"
-        note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline."
-      />
+        note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline. While an earlier shielded transfer holds the wallet, it stands here: the wallet refuses a payment, a drain included, only for whom that transfer may pay, so the buttons stay on."
+      >
+        <ShieldedTransferHoldNotice
+          name="shieldedFund"
+          managerId={managerId}
+          walletId={walletId}
+          walletHold={walletHold}
+        />
+      </Section>
       <Action
         call="shieldedFundFromAssetLock"
         note="Uses managerId and walletId. The lock's outpoint shows below once it is built."
-        run={fund}
+        run={() => fund(args => shieldedFundFromAssetLock(managerId, args))}
       >
         <TextField
           testID="shieldedFundFromAssetLock-fundingAccount-input"
@@ -216,6 +239,12 @@ export function ShieldedFundScreen() {
           {`progress: ${fundProgress}`}
         </IdText>
       </Action>
+
+      <Action
+        call="shieldedFundFromAssetLockWithWaitResult"
+        note="The same funding with the fields above, returning the evidence of its wait (one step, shield_from_asset_lock). It builds a lock of its own and pays again: press one of the two. A lockHeld rejection names the lock: resume it from Pending fundings, never fund again."
+        run={() => fund(args => shieldedFundFromAssetLockWithWaitResult(managerId, args))}
+      />
 
       <Section
         title="Max (wallet drain)"
@@ -276,7 +305,7 @@ export function ShieldedFundScreen() {
       <Action
         call="shieldedFundFromWalletDrain"
         note="Uses managerId and walletId. The operation id is held (Pending fundings lists it) before the call. A failed drain resolves with its state, lock and error."
-        run={drain}
+        run={() => drain(args => shieldedFundFromWalletDrain(managerId, args))}
         onSuccess={(outcome: WalletDrainOutcome | null) => {
           if (outcome) {
             drainStore.update(drainOperationId, {
@@ -327,6 +356,20 @@ export function ShieldedFundScreen() {
           onChangeText={setDrainMinimumRecipient}
         />
       </Action>
+
+      <Action
+        call="shieldedFundFromWalletDrainWithWaitResult"
+        note="The same drain with the fields above and the same operation id, resolving with { outcome, evidence }: the plain outcome, and the evidence of its wait (one step, shield_from_asset_lock), null whenever the outcome has an error. The step can be absent: earlierResultAdopted (an earlier attempt consumed the lock; nothing sent) or effectProvedByLaterRead (refused as spending a consumed lock, which a read then proved; which submission consumed it is not shown)."
+        run={() => drain(args => shieldedFundFromWalletDrainWithWaitResult(managerId, args))}
+        onSuccess={(written: WalletDrainWithEvidence | null) => {
+          if (written) {
+            drainStore.update(drainOperationId, {
+              lastRead: written.outcome.state,
+              outpoint: written.outcome.outpoint,
+            });
+          }
+        }}
+      />
     </>
   );
 }

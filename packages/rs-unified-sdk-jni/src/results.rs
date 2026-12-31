@@ -7,7 +7,9 @@
 //! picks them up.
 #![allow(dead_code)]
 
-use crate::support::{detail_text, throw_sdk_consensus_exception, throw_sdk_exception};
+use crate::support::{
+    detail_text, throw_sdk_consensus_exception, throw_sdk_exception, RefusalJson,
+};
 use jni::objects::{JByteArray, JString};
 use jni::sys::jint;
 use jni::JNIEnv;
@@ -40,7 +42,12 @@ pub unsafe fn take_error(env: &mut JNIEnv, r: &DashSDKResult) -> bool {
 /// An error that carries a consensus rejection (`consensus_code != 0`) hands
 /// its code and kind to the exception as well, so Kotlin can branch on them
 /// instead of on the message (the rs-sdk-ffi counterpart of
-/// `support::throw_pwffi_result`).
+/// `support::throw_pwffi_result`). So does one that carries the verified
+/// receipt of a refusal (`refusal_receipt`), whose JSON goes to the exception
+/// as it is, whether or not a consensus code comes with it: an unconfirmed
+/// refusal carries the receipt with no code. The state around the refusal's
+/// block (`refusal_state_around_block`), which comes only with the receipt,
+/// goes beside it the same way.
 ///
 /// # Safety
 /// `err.message`, when non-null, must be a valid C string produced by the
@@ -51,7 +58,8 @@ pub unsafe fn throw_sdk_error(env: &mut JNIEnv, err: &DashSDKError) {
     } else {
         CStr::from_ptr(err.message).to_string_lossy().into_owned()
     };
-    if err.consensus_code == 0 {
+    let refusal = refusal_json(err);
+    if err.consensus_code == 0 && refusal.is_empty() {
         throw_sdk_exception(env, err.code as i32, &message);
     } else {
         throw_sdk_consensus_exception(
@@ -61,7 +69,17 @@ pub unsafe fn throw_sdk_error(env: &mut JNIEnv, err: &DashSDKError) {
             err.consensus_code,
             err.consensus_kind as jint,
             detail_text(err.consensus_detail()),
+            refusal,
         );
+    }
+}
+
+/// The JSON rs-sdk-ffi wrote beside `err` about the refusal it reports, as it
+/// wrote it.
+fn refusal_json(err: &DashSDKError) -> RefusalJson<'_> {
+    RefusalJson {
+        receipt: detail_text(err.refusal_receipt()),
+        state_around_block: detail_text(err.refusal_state_around_block()),
     }
 }
 
@@ -351,4 +369,91 @@ pub unsafe fn unwrap_identity_balance_map<'l>(
     }
     json.push(']');
     env.new_string(json).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal_json;
+    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dash_sdk::error::StateTransitionBroadcastError;
+    use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+    use dash_sdk::platform::transition::broadcast::{RefusalStateAroundBlock, StateBeforeBlock};
+    use dpp::identity::PartialIdentity;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use rs_sdk_ffi::{dash_sdk_error_free, DashSDKError, FFIError};
+    use serde_json::Value;
+
+    fn side_at(height: u64) -> StateBeforeBlock {
+        StateBeforeBlock {
+            state: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+                id: Identifier::from([3; 32]),
+                loaded_public_keys: Default::default(),
+                balance: Some(height * 10),
+                revision: None,
+                not_found_public_keys: Default::default(),
+            }),
+            owner_balance: None,
+            metadata: ResponseMetadata {
+                height,
+                ..Default::default()
+            },
+            proof: Proof::default(),
+        }
+    }
+
+    /// A refusal Platform charged for in block 42, with the state around that block when
+    /// `with_pair`.
+    fn refused(with_pair: bool) -> dash_sdk::Error {
+        dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            code: 41107,
+            message: "refused".to_string(),
+            cause: None,
+            receipt: Some(VerifiedTransactionReceipt {
+                block_height: 42,
+                code: 41107,
+                gas_used: 4_321,
+            }),
+            state_around_block: with_pair.then(|| {
+                Box::new(RefusalStateAroundBlock {
+                    before: side_at(41),
+                    after: side_at(42),
+                })
+            }),
+        })
+    }
+
+    /// What the exception would be given: the receipt and the pair as rs-sdk-ffi wrote them,
+    /// parsed.
+    fn handed_over(source: dash_sdk::Error) -> (Option<Value>, Option<Value>) {
+        let error: DashSDKError = FFIError::SDKError(source).into();
+        let refusal = refusal_json(&error);
+        let parse = |text: Option<&str>| text.map(|text| serde_json::from_str(text).unwrap());
+        let handed = (parse(refusal.receipt), parse(refusal.state_around_block));
+        assert_eq!(refusal.is_empty(), handed.0.is_none() && handed.1.is_none());
+        // SAFETY: the error was boxed here and is freed once.
+        unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
+        handed
+    }
+
+    /// The JSON of the state around a refusal's block goes to the exception beside the
+    /// receipt as rs-sdk-ffi wrote it, and nothing goes when rs-sdk-ffi wrote nothing.
+    #[test]
+    fn should_hand_the_state_around_the_refusals_block_to_the_exception_as_written() {
+        let (receipt, pair) = handed_over(refused(true));
+        assert_eq!(receipt.unwrap()["block_height"], 42);
+        let pair = pair.expect("the pair is handed over");
+        assert_eq!(pair["before"]["metadata"]["height"], 41);
+        assert_eq!(pair["after"]["metadata"]["height"], 42);
+        assert_eq!(pair["after"]["identity"]["balance"], 420);
+
+        let (receipt, pair) = handed_over(refused(false));
+        assert!(receipt.is_some());
+        assert_eq!(pair, None);
+
+        assert_eq!(
+            handed_over(dash_sdk::Error::Generic("boom".to_string())),
+            (None, None)
+        );
+    }
 }

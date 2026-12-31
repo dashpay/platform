@@ -252,6 +252,11 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
             KeyType::ML_DSA_44,
             "m/9'/1'/5'/0'/12'/1'/2'",
         ),
+        (
+            Network::Mainnet,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+            "m/9'/5'/5'/0'/14'/1'/2'",
+        ),
     ] {
         let derived = identity_key_derivation_path(network, key_type, 1, 2).unwrap();
         assert_eq!(derived.to_string(), path, "{key_type}");

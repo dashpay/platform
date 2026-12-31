@@ -36,7 +36,7 @@ internal object EmergencySwitchesNative {
 
     /**
      * Flip [switchName] for an evonode, or withdraw its flip, and wait for the response.
-     * Bridges `dash_sdk_emergency_switch_vote`.
+     * Bridges `dash_sdk_emergency_switch_vote_with_wait_result`.
      *
      * @param voterProTxHash 32 bytes in wire order (the reverse of the hex Core displays).
      * @param votingPrivateKey the 32-byte masternode voting private key; not stored.
@@ -54,8 +54,9 @@ internal object EmergencySwitchesNative {
 
     /**
      * Flip [switchName] for an evonode, or withdraw its flip, with a host signer and wait for
-     * the response. Bridges `dash_sdk_emergency_switch_vote_with_signer`: Rust builds the
-     * ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to sign with it.
+     * the response. Bridges `dash_sdk_emergency_switch_vote_with_signer_with_wait_result`:
+     * Rust builds the ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to
+     * sign with it.
      *
      * @param voterProTxHash 32 bytes in wire order (the reverse of the hex Core displays).
      * @param votingAddress the 20-byte voting address (hash160 of the compressed voting

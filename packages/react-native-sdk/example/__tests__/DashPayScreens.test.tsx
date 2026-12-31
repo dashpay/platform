@@ -708,6 +708,54 @@ test('should set contact info with the hidden flag as chosen and leave empty fie
   expect(output('setContactInfo')).toStrictEqual({ call: 2, ok: true, value: 'published' });
 });
 
+test('should save contact info with its evidence from the same fields, no steps for one that published nothing', async () => {
+  const written = { value: 'deferredUntilTwoContacts', evidence: { kind: 'available', steps: [] } };
+  nativeModule.setContactInfoWithWaitResult.mockResolvedValue(written);
+  await open('dashpay-contact', { contactId: BOB, hidden: 'true' });
+
+  await type('setContactInfo-note-input', 'met at a meetup');
+  await press('setContactInfoWithWaitResult-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    setContactInfoWithWaitResult: [['m', 'w', { identityId: 'i', contactId: BOB, note: 'met at a meetup', hidden: true }]],
+  });
+  expect(output('setContactInfoWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+});
+
+test('should write the profile with its evidence from the same fields', async () => {
+  const written = {
+    value: { displayName: 'Alice' },
+    evidence: {
+      kind: 'available',
+      steps: [
+        {
+          step: 'dashpay_profile_replace',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: null,
+              metadata: { height: '44', coreChainLockedHeight: 7, epoch: 3, timeMs: '1800000000044', protocolVersion: 16, chainId: 'd' },
+              receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
+    },
+  };
+  nativeModule.updateProfileWithWaitResult.mockResolvedValue(written);
+  await open('dashpay-profile');
+
+  await type('profile-displayName-input', 'Alice');
+  await press('updateProfileWithWaitResult-button');
+
+  expect(nativeCalls().updateProfile).toBeUndefined();
+  expect(nativeCalls().updateProfileWithWaitResult).toMatchObject([['m', 'w', { identityId: 'i', displayName: 'Alice' }]]);
+  expect(output('updateProfileWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+});
+
 test('should send a payment from the session identity and list the stored payments with the contact', async () => {
   nativeModule.dashPayPayments.mockResolvedValue(RESULTS.dashPayPayments);
   await open('dashpay-contact', { contactId: BOB });
@@ -825,6 +873,49 @@ test('should show the reclaimed mark the app keeps on a row the SDK still stores
 
   await press('invitations-row-0');
   await press('reclaimInvitationAsTopUp-button');
+  await press('back-button');
+  await press('invitations-button');
+
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
+});
+
+test('should mark an invitation reclaimed with the evidence of its wait as reclaimed, and show the evidence', async () => {
+  const written = {
+    value: '12000000000',
+    evidence: {
+      kind: 'available',
+      steps: [
+        {
+          step: 'identity_top_up',
+          wait: {
+            kind: 'waited',
+            evidence: {
+              guarantee: { type: 'affectedState' },
+              executionProved: true,
+              ownerBalance: '12000000000',
+              metadata: {
+                height: '42',
+                coreChainLockedHeight: 900,
+                epoch: 3,
+                timeMs: '1734567890123',
+                protocolVersion: 16,
+                chainId: 'dashmate_local',
+              },
+              receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+              stateBeforeBlock: { type: 'notInResponse' },
+            },
+          },
+        },
+      ],
+    },
+  };
+  nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
+  nativeModule.reclaimInvitationAsTopUpWithWaitResult.mockResolvedValue(written);
+  await open('dashpay-invitations');
+  await press('invitations-button');
+  await press('invitations-row-0');
+  await press('reclaimInvitationAsTopUpWithWaitResult-button');
+  expect(output('reclaimInvitationAsTopUpWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
   await press('back-button');
   await press('invitations-button');
 

@@ -1,12 +1,15 @@
 package org.dashfoundation.dashsdk.identity
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
-import org.dashfoundation.dashsdk.ffi.IdentityNative
 
 /**
  * Data-contract create surface bound to a wallet handle — the Android
@@ -19,9 +22,32 @@ import org.dashfoundation.dashsdk.ffi.IdentityNative
  *
  * @param walletHandle a live `PlatformWallet` handle (the wallet that owns
  *   the acting identity).
+ *
+ * [create] and [update] have a `...WithWaitResult` twin, as Swift's `ManagedPlatformWallet` has:
+ * the same call, refusing, failing and succeeding exactly as the plain form does, that also hands
+ * back the evidence of its waits beside the contract id ([WalletWriteResult]). The plain form asks
+ * for none and reads none.
+ *
+ * - A returned result means the write succeeded. A thrown error is the plain form's, and does
+ *   not by itself mean that nothing was sent: read its payment class
+ *   ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ *   [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) and resolve the
+ *   wallet's pending operation
+ *   ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations]) before running the
+ *   write again.
+ * - An evidence with no steps means this call holds no result of a wait. It never means that
+ *   nothing was sent: the write's value, not its evidence, decides whether to try again.
+ *
+ * The native call cannot observe cancellation, so a write can complete after its caller was
+ * cancelled. Both writes, plain form and twin alike, then still return the contract id to the
+ * immediate caller
+ * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]);
+ * the calling coroutine stays cancelled, so record the id before suspending again.
  */
 class DataContracts internal constructor(private val walletHandle: Long,
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    /** The JNI calls of the two writes; tests replace it. */
+    private val native: DataContractWritesNative = DataContractWritesNative.Jni,
 ) {
 
     /**
@@ -51,20 +77,41 @@ class DataContracts internal constructor(private val walletHandle: Long,
         configJson: String? = null,
         @Suppress("UNUSED_PARAMETER") signingKeyId: Int = 0,
         signerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         mapNativeErrors {
-            IdentityNative.createDataContract(
-                walletHandle = walletHandle,
-                ownerIdentityId = ownerIdentityId,
-                documentsSchemaJson = documentsSchemaJson,
-                tokensSchemaJson = tokensSchemaJson,
-                groupsSchemaJson = groupsSchemaJson,
-                keywordsJson = keywordsJson,
-                description = description,
-                configJson = configJson,
-                signerHandle = signerHandle,
+            native.create(
+                walletHandle, ownerIdentityId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson, keywordsJson,
+                description, configJson, signerHandle, null,
             )
         }
+    }
+
+    /**
+     * [create] with the evidence of its waits beside the contract id: the same call, refusing,
+     * failing and succeeding exactly as it does. Its one step is
+     * [WriteStep.DataContractCreate][org.dashfoundation.dashsdk.batch.WriteStep.DataContractCreate].
+     * Port of Swift's `ManagedPlatformWallet.createDataContractWithWaitResult`. See
+     * [DataContracts] for what a returned result, a thrown error and an evidence with no steps mean.
+     */
+    suspend fun createWithWaitResult(
+        ownerIdentityId: ByteArray,
+        documentsSchemaJson: String,
+        tokensSchemaJson: String? = null,
+        groupsSchemaJson: String? = null,
+        keywordsJson: String? = null,
+        description: String? = null,
+        configJson: String? = null,
+        @Suppress("UNUSED_PARAMETER") signingKeyId: Int = 0,
+        signerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val contractId = mapNativeErrors {
+            native.create(
+                walletHandle, ownerIdentityId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson, keywordsJson,
+                description, configJson, signerHandle, out,
+            )
+        }
+        walletWriteResult(out) { contractId }
     }
 
     /**
@@ -101,22 +148,59 @@ class DataContracts internal constructor(private val walletHandle: Long,
         configJson: String? = null,
         expectedCurrentVersion: Long = 0,
         signerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
+        sendUpdate(
+            ownerIdentityId, contractId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson, keywordsJson,
+            description, configJson, expectedCurrentVersion, signerHandle, null,
+        )
+    }
+
+    /**
+     * [update] with the evidence of its waits beside the contract id, as [createWithWaitResult].
+     * Its one step is
+     * [WriteStep.DataContractUpdate][org.dashfoundation.dashsdk.batch.WriteStep.DataContractUpdate].
+     * Port of Swift's `ManagedPlatformWallet.updateDataContractWithWaitResult`.
+     */
+    suspend fun updateWithWaitResult(
+        ownerIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentsSchemaJson: String,
+        tokensSchemaJson: String? = null,
+        groupsSchemaJson: String? = null,
+        keywordsJson: String? = null,
+        description: String? = null,
+        configJson: String? = null,
+        expectedCurrentVersion: Long = 0,
+        signerHandle: Long,
+    ): WalletWriteResult<ByteArray> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val updated = sendUpdate(
+            ownerIdentityId, contractId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson, keywordsJson,
+            description, configJson, expectedCurrentVersion, signerHandle, out,
+        )
+        walletWriteResult(out) { updated }
+    }
+
+    @Suppress("LongParameterList")
+    private fun sendUpdate(
+        ownerIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentsSchemaJson: String,
+        tokensSchemaJson: String?,
+        groupsSchemaJson: String?,
+        keywordsJson: String?,
+        description: String?,
+        configJson: String?,
+        expectedCurrentVersion: Long,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): ByteArray {
         require(ownerIdentityId.size == 32) { "ownerIdentityId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
-        mapNativeErrors {
-            IdentityNative.updateDataContractAtReviewedVersion(
-                walletHandle = walletHandle,
-                ownerIdentityId = ownerIdentityId,
-                contractId = contractId,
-                documentsSchemaJson = documentsSchemaJson,
-                tokensSchemaJson = tokensSchemaJson,
-                groupsSchemaJson = groupsSchemaJson,
-                keywordsJson = keywordsJson,
-                description = description,
-                configJson = configJson,
-                expectedCurrentVersion = expectedCurrentVersion,
-                signerHandle = signerHandle,
+        return mapNativeErrors {
+            native.update(
+                walletHandle, ownerIdentityId, contractId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson,
+                keywordsJson, description, configJson, expectedCurrentVersion, signerHandle, waitResultOut,
             )
         }
     }

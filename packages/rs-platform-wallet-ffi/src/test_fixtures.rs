@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CStr};
+use std::ops::Deref;
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,10 +28,12 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
-use platform_wallet::{seed_for_mnemonic, PlatformWalletManager};
+use platform_wallet::{seed_for_mnemonic, PlatformWallet, PlatformWalletManager};
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
-use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::error::{
+    PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use crate::event_handler::{EventExtensionCallbacks, EventHandlerCallbacks, FFIEventHandler};
 use crate::handle::{Handle, PLATFORM_WALLET_STORAGE};
 use crate::key_exchange_secret_store::{
@@ -400,6 +403,28 @@ pub(crate) unsafe extern "C" fn noop_free_viewing_keys(
 ) {
 }
 
+/// Another call for the same request executed while the host looked its phrase up: this one is
+/// told so once, as not sent, and `signer` signed nothing for it.
+#[track_caller]
+pub(crate) fn assert_overtaken(
+    result: &PlatformWalletFFIResult,
+    signer: &HostSigner,
+    resolver: &CountingResolver,
+) {
+    assert_eq!(resolver.asked(), 1);
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted,
+        "{}",
+        message(result)
+    );
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    assert!(signer.asked().is_empty());
+}
+
 /// The message of a failed or explained result.
 pub(crate) fn message(result: &PlatformWalletFFIResult) -> String {
     assert!(!result.message.is_null(), "the result carries a message");
@@ -408,21 +433,33 @@ pub(crate) fn message(result: &PlatformWalletFFIResult) -> String {
         .into_owned()
 }
 
+/// The Platform addresses of a wallet, with the wallet they belong to: they do not keep it alive
+/// themselves, and spend nothing once it is gone.
+pub(crate) struct AddressesOfWallet(Arc<PlatformWallet>);
+
+impl Deref for AddressesOfWallet {
+    type Target = PlatformAddressWallet;
+
+    fn deref(&self) -> &PlatformAddressWallet {
+        self.0.platform()
+    }
+}
+
 /// A wallet of the test mnemonic over `sdk`, on a host that stores its
 /// `P2pqkh` addresses or on one that does not.
-pub(crate) fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> PlatformAddressWallet {
+pub(crate) fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> AddressesOfWallet {
     let manager = mock_manager_over(sdk, persister);
     let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
-    runtime()
-        .block_on(manager.create_wallet_from_seed_bytes(
-            dashcore::Network::Testnet,
-            &seed,
-            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
-            Some(0),
-        ))
-        .expect("create wallet")
-        .platform()
-        .clone()
+    AddressesOfWallet(
+        runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &seed,
+                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("create wallet"),
+    )
 }
 
 pub(crate) fn mock_sdk() -> dash_sdk::Sdk {
@@ -542,6 +579,7 @@ impl HostSigner {
 pub(crate) struct CountingResolver {
     asked: AtomicUsize,
     phrase: Option<&'static str>,
+    meanwhile: Box<dyn Fn() + Send + Sync>,
 }
 
 impl CountingResolver {
@@ -549,6 +587,15 @@ impl CountingResolver {
         Self {
             asked: AtomicUsize::new(0),
             phrase,
+            meanwhile: Box::new(|| ()),
+        }
+    }
+
+    /// What happens while the host looks the phrase up.
+    pub(crate) fn meanwhile(self, happens: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            meanwhile: Box::new(happens),
+            ..self
         }
     }
 
@@ -562,6 +609,7 @@ impl CountingResolver {
         ) -> i32 {
             let resolver = &*(ctx as *const CountingResolver);
             resolver.asked.fetch_add(1, Ordering::SeqCst);
+            (resolver.meanwhile)();
             let Some(phrase) = resolver.phrase else {
                 return rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND;
             };

@@ -49,7 +49,7 @@
 //! ```
 
 use crate::platform::Fetch;
-use dash_context_provider::ContextProvider;
+use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::moderation::{
     ContractDocumentRemoval, ContractModerationListStatuses, ContractModerationReason,
@@ -67,14 +67,17 @@ use dpp::state_transition::contract_user_moderation_transition::methods::Contrac
 use dpp::state_transition::contract_user_moderation_transition::{
     ContractUserModerationAction, ContractUserModerationTransition,
 };
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
+use rs_dapi_client::RequestSettings;
 
 use super::waitable::Waitable;
 
@@ -1005,26 +1008,56 @@ impl ModerateContractUserWithWaitResult for Identity {
 /// With `refresh` the contract is fetched and registered even when the provider already holds
 /// a copy, for a proof that depends on a part of the contract an update may have changed.
 /// Without it, a copy the provider holds will do.
+///
+/// The fetch is made with `settings`, the request settings of the write it is made for, and
+/// with the SDK's own when there are none.
+///
+/// Registering a contract is a request a provider may ignore
+/// ([`ContextProvider::register_data_contract`] does nothing unless a provider keeps
+/// contracts). So the provider is asked for the contract again after it was given it, and one
+/// that still does not resolve it is refused here: its verifier could not read the result.
+///
+/// A contract the network proves absent is [`Error::MissingDependency`].
+///
+/// Returns the contract when it was fetched.
 pub(super) async fn ensure_provider_resolves_contract(
     sdk: &Sdk,
     contract_id: Identifier,
     refresh: bool,
-) -> Result<(), Error> {
+    settings: Option<RequestSettings>,
+) -> Result<Option<Arc<DataContract>>, Error> {
     let Some(provider) = sdk.context_provider() else {
-        return Ok(());
+        return Ok(None);
     };
     let resolved = provider
         .get_data_contract(&contract_id, sdk.version())
         .ok()
         .flatten()
         .is_some();
-    if refresh || !resolved {
-        let contract = DataContract::fetch(sdk, contract_id)
-            .await?
-            .ok_or_else(|| Error::Generic(format!("data contract {contract_id} does not exist")))?;
-        provider.register_data_contract(Arc::new(contract));
+    if !refresh && resolved {
+        return Ok(None);
     }
-    Ok(())
+    let contract =
+        DataContract::fetch_with_settings(sdk, contract_id, settings.unwrap_or_default())
+            .await?
+            .ok_or_else(|| {
+                // A proved absence, typed so a binding can report it as not found.
+                Error::MissingDependency("data contract".into(), format!("{contract_id}"))
+            })?;
+    let contract = Arc::new(contract);
+    provider.register_data_contract(contract.clone());
+    if provider
+        .get_data_contract(&contract_id, sdk.version())?
+        .is_none()
+    {
+        return Err(ContextProviderError::DataContractFailure(format!(
+            "the SDK's context provider does not resolve data contract {contract_id}, also \
+             after it was given the contract, so the result of a write to it could not be \
+             verified; configure a provider that keeps the contracts registered with it"
+        ))
+        .into());
+    }
+    Ok(Some(contract))
 }
 
 /// Signs `action` for `contract_id` with an identity's CRITICAL authentication key, broadcasts
@@ -1065,13 +1098,20 @@ where
             | ContractUserModerationAction::RestoreDocument { .. }
             | ContractUserModerationAction::ChangeDocumentFields { .. }
     ) {
-        ensure_provider_resolves_contract(sdk, contract_id, false).await?;
+        ensure_provider_resolves_contract(
+            sdk,
+            contract_id,
+            false,
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
     }
 
     let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
     let signer = &signer;
-    let state_transition = sdk
-        .sign_with_identity_contract_nonce(
+    let action = &action;
+    let sign = || {
+        sdk.sign_with_identity_contract_nonce(
             identity.id(),
             contract_id,
             settings,
@@ -1081,7 +1121,7 @@ where
                         identity,
                         &signing_key_id,
                         contract_id,
-                        action,
+                        action.clone(),
                         identity_contract_nonce,
                         user_fee_increase.unwrap_or_default(),
                         signer,
@@ -1093,10 +1133,9 @@ where
                 Ok(state_transition)
             },
         )
-        .await?;
+    };
 
-    state_transition
-        .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+    sdk.sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
         .await
 }
 

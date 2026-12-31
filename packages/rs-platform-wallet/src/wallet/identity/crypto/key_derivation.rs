@@ -35,6 +35,7 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
         | KeyType::ML_KEM_1024
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_65_ECDSA_P384
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ML_KEM_768_ECDH_P384 => key_type.seed_derivation_tree().map(|tree| match tree {
             SeedDerivationTree::Hardened(hardened_type) => {
                 IdentityKeyDerivation::Hardened(hardened_type)
@@ -81,6 +82,7 @@ mod tests {
                         | KeyType::ML_DSA_44
                         | KeyType::ECDSA_P384
                         | KeyType::ML_DSA_65_ECDSA_P384
+                        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
                 ),
                 "{key_type}"
             );

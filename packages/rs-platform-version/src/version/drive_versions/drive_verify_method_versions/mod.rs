@@ -55,6 +55,25 @@ pub struct DriveVerifyContractModerationMethodVersions {
     pub verify_contract_team_action_signers: FeatureVersion,
     pub verify_contract_team_action_signature: FeatureVersion,
     pub verify_contract_moderation_action_counts: FeatureVersion,
+    /// `verify_contract_fee_share_holding`: one identity's holding of a contract's fee shares,
+    /// or that it holds none, as the proof of the claim of a holding shows it. `Some(0)` from
+    /// `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version 16), `None` before.
+    pub verify_contract_fee_share_holding: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_holding_state`: one identity's holding of a contract's fee
+    /// shares, the owner fee pot and what was paid out of it, for the query. `None` before
+    /// protocol version 16.
+    pub verify_contract_fee_share_holding_state: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_holders`: one page of the holders of a contract's fee shares,
+    /// for the query. `None` before protocol version 16.
+    pub verify_contract_fee_share_holders: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_offer`: one identity's offer of a contract's fee shares for
+    /// sale, or that it has none, as the proof of a `setPrice`, a purchase or a transfer of
+    /// fee shares shows it. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version
+    /// 16), `None` before.
+    pub verify_contract_fee_share_offer: OptionalFeatureVersion,
+    /// `verify_contract_fee_share_offers`: one page of the open offers of a contract's fee
+    /// shares for sale, for the query. `None` before protocol version 16.
+    pub verify_contract_fee_share_offers: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -247,6 +266,15 @@ pub struct DriveVerifyStateTransitionMethodVersions {
     /// clients while it finalizes a block: an optional, node-local proof. No block's acceptance,
     /// fees, results or state depend on it, so it cannot change consensus.
     pub verify_state_transition_prior_state_with_proof: OptionalFeatureVersion,
+    /// `verify_fee_share_item`: the proof of a batch of one fee share item, a transfer, the
+    /// setting of a price or a purchase. `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5`
+    /// (protocol version 16), `None` before.
+    pub verify_fee_share_item: OptionalFeatureVersion,
+    /// `verify_owner_pot_claim_shows_fee_shares`: whether the state the proof of a claim of a
+    /// contract's owner fee pot is of holds fee shares of the contract. A client asks it to
+    /// find out that its copy of the contract is from before the contract declared them.
+    /// `Some(0)` from `DRIVE_VERIFY_METHOD_VERSIONS_V5` (protocol version 16), `None` before.
+    pub verify_owner_pot_claim_shows_fee_shares: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

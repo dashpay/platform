@@ -6,7 +6,8 @@
  * from the `shieldedSeedProgress` events.
  */
 import React, { useState } from 'react';
-import { addListener, seedShieldedPoolNotes } from '@dashevo/react-native-sdk';
+import { addListener, seedShieldedPoolNotes, seedShieldedPoolNotesWithWaitResult } from '@dashevo/react-native-sdk';
+import type { SeedShieldedPoolNotesArgs } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
@@ -24,7 +25,11 @@ export function ShieldedSeedScreen() {
   const [fundingAccount, setFundingAccount] = useState('0');
   const [progress, setProgress] = useState('idle');
 
-  const seed = () => {
+  /**
+   * A seed run with the fields above, through `send` (the plain call or its
+   * `...WithWaitResult` form), with each batch's progress.
+   */
+  const seed = <T,>(send: (args: SeedShieldedPoolNotesArgs) => Promise<T>) => {
     const operationId = `seed:${newOperationId()}`;
     setProgress('starting');
     const subscription = addListener(event => {
@@ -34,7 +39,7 @@ export function ShieldedSeedScreen() {
         );
       }
     });
-    return seedShieldedPoolNotes(managerId, {
+    return send({
       walletId,
       account: requiredNumberArg(account),
       targetTotalNotes: target,
@@ -54,7 +59,7 @@ export function ShieldedSeedScreen() {
       <Action
         call="seedShieldedPoolNotes"
         note="Uses managerId and walletId. Progress shows below while it runs."
-        run={seed}
+        run={() => seed(args => seedShieldedPoolNotes(managerId, args))}
       >
         <TextField
           testID="seedShieldedPoolNotes-account-input"
@@ -78,6 +83,12 @@ export function ShieldedSeedScreen() {
           {`progress: ${progress}`}
         </IdText>
       </Action>
+
+      <Action
+        call="seedShieldedPoolNotesWithWaitResult"
+        note="The same run with the fields above, returning the evidence of its waits: one shield_from_asset_lock step per batch, in the order they were sent (read the whole list), and no steps when the pool was already at its target, which here means nothing was sent. It runs batches of its own: press one of the two."
+        run={() => seed(args => seedShieldedPoolNotesWithWaitResult(managerId, args))}
+      />
     </>
   );
 }

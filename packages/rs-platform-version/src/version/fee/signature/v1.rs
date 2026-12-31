@@ -43,4 +43,10 @@ pub const FEE_SIGNATURE_VERSION1: FeeSignatureVersion = FeeSignatureVersion {
     // 30. The fee is that share of the ML_DSA_65 entry, rounded up. Unread before protocol
     // version 16, where no ML_DSA_44 key exists.
     verify_signature_ml_dsa_44: 60_000,
+    // The ML_DSA_65_ECDSA_P384 check plus one SHA-256 over the 2,001 byte key the signature
+    // carries, which adds about 0.8% to it (3.5 against 440 microseconds on the machine that
+    // measured both), 4,000 credits at the rate that check is priced at, rounded up to the next
+    // 5,000 as the ML_DSA_65_HASH256 entry is. Unread before protocol version 16, where no
+    // ML_DSA_65_ECDSA_P384_HASH256 key exists.
+    verify_signature_ml_dsa_65_ecdsa_p384_hash256: 505_000,
 };

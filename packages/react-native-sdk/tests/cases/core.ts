@@ -9,6 +9,7 @@ import {
   I,
   M,
   W,
+  written,
 } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 
@@ -47,8 +48,8 @@ export const tipArgs = {
 const transferArgs = { walletId: W, account: 1, recipient: ADDR, amount: '1000', memo: 'rent' };
 const shieldPlatformArgs = { walletId: W, shieldedAccount: 0, paymentAccount: 2, amount: '5000' };
 const shieldIdentityArgs = { walletId: W, shieldedAccount: 0, identityId: I, amount: '7000' };
-const contactArgs = { senderId: I, recipientId: C, accountLabel: 'Alice', autoAcceptProof: '0102' };
-const privateContactArgs = { ...contactArgs, account: 3 };
+const contactArgs = { senderId: I, recipientId: C, intent: 'first' as const, accountLabel: 'Alice', autoAcceptProof: '0102' };
+const privateContactArgs = { ...contactArgs, intent: 'again' as const, account: 3, shieldedAddress: 'leaveOut' as const };
 
 /** The calls of `core.ts`, over the native module `DashSdk`. */
 export const cases: ForwardCase[] = [
@@ -104,8 +105,9 @@ export const cases: ForwardCase[] = [
     state: {
       kind: 'ready',
       ordinarySpendableCredits: '9007199254740993',
+      ordinaryReservedCredits: '9007199254740995',
       ordinaryBalanceEstablished: true,
-      accounts: [{ account: 0, spendableCredits: '9007199254740993', established: true, lastScannedIndex: '12', source: 'scannedThisSession' }],
+      accounts: [{ account: 0, spendableCredits: '9007199254740993', reservedCredits: '9007199254740995', established: true, lastScannedIndex: '12', source: 'scannedThisSession' }],
     },
   }),
   forward('shieldedActivity', [M, W], 'shieldedActivity', [M, W], [
@@ -123,6 +125,7 @@ export const cases: ForwardCase[] = [
       counterparty: ADDR,
       memo: null,
       memoText: null,
+      noteCommitments: ['0a'.repeat(32), '0b'.repeat(32)],
     },
     {
       account: 0,
@@ -139,6 +142,7 @@ export const cases: ForwardCase[] = [
       // A text memo "rent": kind 1 (little-endian), then the zero-padded text.
       memo: `0100000072656e74${'00'.repeat(28)}`,
       memoText: 'rent',
+      noteCommitments: ['0c'.repeat(32)],
     },
   ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),
@@ -147,6 +151,25 @@ export const cases: ForwardCase[] = [
     kind: 'available',
     account: 3,
     credits: '5000',
+  }),
+  forward('receivedShieldedPayments', [M, W, I], 'receivedShieldedPayments', [M, W, I], {
+    isEstablished: true,
+    isAccountProved: true,
+    isEveryContactKnown: false,
+    loneTransferFee: '150000000',
+    movableCredits: '0',
+    unspentFromContacts: '123000000',
+    payments: [
+      {
+        noteCommitment: '0c'.repeat(32),
+        paidTo: { kind: 'contact', contactId: C },
+        credits: '123000000',
+        seenAtHeight: '777',
+        firstSeenMs: null,
+        isSpent: false,
+        needsOthersToSpend: true,
+      },
+    ],
   }),
   forward('parseShieldedTipAmount', [M, '1.5'], 'parseShieldedTipAmount', [M, '1.5'], '150000000000'),
   forward('reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], 'reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], {
@@ -160,21 +183,62 @@ export const cases: ForwardCase[] = [
     unresolved: true,
   }, 'no contact passes null'),
   forward('sendShieldedTip', [M, tipArgs], 'sendShieldedTip', [M, tipArgs], undefined),
+  forward(
+    'sendShieldedTipWithWaitResult',
+    [M, tipArgs],
+    'sendShieldedTipWithWaitResult',
+    [M, tipArgs],
+    written('shielded_transfer'),
+  ),
   forward('shieldedTransfer', [M, transferArgs], 'shieldedTransfer', [M, transferArgs], undefined),
+  forward(
+    'shieldedTransferWithWaitResult',
+    [M, transferArgs],
+    'shieldedTransferWithWaitResult',
+    [M, transferArgs],
+    written('shielded_transfer'),
+  ),
   forward('shieldFromPlatformAddress', [M, shieldPlatformArgs], 'shieldFromPlatformAddress', [M, shieldPlatformArgs], undefined),
   forward('shieldFromIdentity', [M, shieldIdentityArgs], 'shieldFromIdentity', [M, shieldIdentityArgs], '99000'),
+  forward(
+    'shieldFromIdentityWithWaitResult',
+    [M, shieldIdentityArgs],
+    'shieldFromIdentityWithWaitResult',
+    [M, shieldIdentityArgs],
+    { value: '99000', evidence: written('shield_from_identity') },
+  ),
   // Contacts
   forward('startDashPaySync', [M], 'startDashPaySync', [M], undefined),
   forward('stopDashPaySync', [M], 'stopDashPaySync', [M], undefined),
   forward('setDashPaySyncInterval', [M, '30'], 'setDashPaySyncInterval', [M, '30'], undefined),
   forward('dashPaySyncNow', [M], 'dashPaySyncNow', [M], { success: 2, errors: 0, syncUnixSeconds: '1797600000' }),
-  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], undefined),
+  forward('sendContactRequest', [M, W, contactArgs], 'sendContactRequest', [M, W, contactArgs], {
+    outcome: 'alreadySent',
+    missingShieldedAddress: null,
+  }),
+  forward(
+    'sendContactRequestWithWaitResult',
+    [M, W, contactArgs],
+    'sendContactRequestWithWaitResult',
+    [M, W, contactArgs],
+    { value: { outcome: 'sent', missingShieldedAddress: null }, evidence: written('dashpay_contact_request') },
+  ),
   forward(
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
     'sendPrivateContactRequest',
     [M, W, privateContactArgs],
-    undefined,
+    { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+  ),
+  forward(
+    'sendPrivateContactRequestWithWaitResult',
+    [M, W, privateContactArgs],
+    'sendPrivateContactRequestWithWaitResult',
+    [M, W, privateContactArgs],
+    {
+      value: { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+      evidence: written('dashpay_private_contact_request'),
+    },
   ),
   forward('syncContactRequests', [M, W], 'syncContactRequests', [M, W], undefined),
   forward('syncPrivateContactRequests', [M, W, 5], 'syncPrivateContactRequests', [M, W, 5], {
@@ -194,7 +258,17 @@ export const cases: ForwardCase[] = [
     unpersistedIdentityCount: 0,
   }, 'no page limit passes null'),
   forward('contactLists', [M, W, I], 'contactLists', [M, W, I], { incoming: [C], outgoing: [], established: [] }),
-  forward('acceptContactRequest', [M, W, I, C, 0], 'acceptContactRequest', [M, W, I, C, 0], undefined),
+  forward('acceptContactRequest', [M, W, I, C, 0], 'acceptContactRequest', [M, W, I, C, 0, null], {
+    missingShieldedAddress: { reason: 'networkDoesNotCarryIt', isExpected: true },
+  }),
+  forward(
+    'acceptContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    'acceptContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
   forward('privateContact', [M, W, I, C], 'privateContact', [M, W, I, C], {
     receivedPrivately: true,
     sentPrivately: false,

@@ -30,6 +30,7 @@ use crate::test_support::pinned_mock_sdk_on_network_at;
 use crate::wallet::asset_lock::shielded_fee::{
     drain_lock_floor, shield_from_asset_lock_num_actions,
 };
+use crate::wallet::asset_lock::sync::reconstruction::remove_tracked_asset_locks_for_swept;
 use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
 use crate::wallet::PlatformWallet;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
@@ -48,7 +49,7 @@ use crate::{
     test_support::{
         funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
         funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
-        AlwaysRejectedBroadcaster, WalletSigner,
+        AlwaysRejectedBroadcaster, UnansweredBroadcaster, WalletSigner,
     },
     wallet::{
         asset_lock::{
@@ -68,7 +69,9 @@ use crate::{
 };
 use key_wallet::managed_account::address_pool::AddressState;
 
-use super::{AssetLockBuildAmount, AssetLockOperationContext, DurableCursor};
+use super::{AssetLockBuildAmount, AssetLockOperationContext, DurableCursor, InvitationTerms};
+
+mod invitation;
 
 impl<B: TransactionBroadcaster> AssetLockManager<B> {
     async fn build_registration(
@@ -651,6 +654,7 @@ async fn should_notify_speculation_before_network_acceptance() {
             Some(AssetLockRecipient::Shielded(
                 orchard_address_fixture(0x71).to_raw_bytes(),
             )),
+            None,
             &signer,
             Some(&on_built),
             |out_point| {
@@ -1822,11 +1826,11 @@ async fn should_not_wait_on_the_lifecycle_gate_behind_a_queued_teardown() {
     teardown.await.expect("teardown completes");
 }
 
-/// A caller that holds the lifecycle gate through the funding and its record,
-/// as `create_invitation` does until its invitation row is saved, sends under
-/// that permit when a teardown queues behind it during signing. A second take
-/// would fail there and leave the signed row for catch-up with no invitation
-/// recorded; the teardown waits for the caller instead.
+/// A caller that holds the lifecycle gate through the funding, as
+/// `create_invitation` does until its link is made, sends under that permit
+/// when a teardown queues behind it during signing. A second take would fail
+/// there and leave the signed row for catch-up; the teardown waits for the
+/// caller instead.
 #[tokio::test]
 async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -1852,11 +1856,14 @@ async fn should_send_under_the_callers_gate_when_a_teardown_queues_behind_it() {
 
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        manager.broadcast_funded_asset_lock_holding_gate(
+        manager.broadcast_invitation_lock_holding_gate(
             1_000_000,
             0,
-            AssetLockFundingType::IdentityInvitation,
-            0,
+            InvitationTerms {
+                expiry_unix: 1,
+                created_at_secs: 1,
+                has_inviter: false,
+            },
             &signer,
             HeldLifecycleGate::new(&generation, &held),
         ),
@@ -2958,6 +2965,69 @@ async fn should_durably_remove_a_rejected_own_identity_lock() {
     }
 }
 
+/// The sweep that tells the send it lost drops the lock's row as well, from another task: before
+/// or after the send gets its answer.
+#[tokio::test]
+async fn should_free_what_a_superseded_lock_held_whether_or_not_its_row_is_gone() {
+    let winner = Txid::from_byte_array([0xee; 32]);
+    for row_gone in [false, true] {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let broadcaster = Arc::new(UnansweredBroadcaster::default());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+        let core = manager.core.clone();
+        broadcaster.meanwhile(move |sent| async move {
+            let swept = [sent.txid()];
+            core.generation()
+                .sends_in_flight()
+                .note_swept(&swept, winner);
+            if row_gone {
+                let (wallets, wallet_id) = (&core.wallet_manager, core.wallet_id());
+                remove_tracked_asset_locks_for_swept(wallets, &wallet_id, &swept).await;
+            }
+        });
+        let fund = || fund_own_identity(&manager, &signer, AssetLockFundingType::IdentityTopUp);
+
+        assert_matches!(
+            fund().await,
+            Err(PlatformWalletError::TransactionSuperseded { by, .. }) if by == winner,
+            "row_gone={row_gone}"
+        );
+        assert!(manager.list_tracked_locks().await.is_empty());
+        assert!(persistence.rows_on_disk().is_empty());
+        assert_eq!(persistence.released.lock().unwrap().len(), 1);
+
+        // The next lock takes the coin the lost one held.
+        fund().await.unwrap_err();
+        assert_eq!(broadcaster.sent(), 2, "row_gone={row_gone}");
+    }
+}
+
+/// No resume can finish it, so it is not kept for one, unlike a rejected lock.
+#[tokio::test]
+async fn should_not_put_back_a_superseded_lock_whose_removal_was_not_durable() {
+    let persistence = Arc::new(CapturingPersistence {
+        fail_remove_store: true,
+        ..Default::default()
+    });
+    let broadcaster = Arc::new(UnansweredBroadcaster::default());
+    let (manager, signer) =
+        funded_asset_lock_manager_with_persistence(Arc::clone(&broadcaster), persistence).await;
+    let winner = Txid::from_byte_array([0xee; 32]);
+    broadcaster.sweep_meanwhile(manager.core.generation(), winner);
+
+    let result = fund_own_identity(&manager, &signer, AssetLockFundingType::IdentityTopUp).await;
+
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+    );
+    assert!(manager.list_tracked_locks().await.is_empty());
+}
+
 /// A rejected lock whose removal is not durable stays tracked, `Built`: the
 /// unknown outcome asks for a resume, and the resume sends that same lock.
 #[tokio::test]
@@ -3058,55 +3128,44 @@ async fn should_keep_a_best_effort_removal_for_a_lock_funding_no_identity() {
     }
 }
 
-/// The two cases the narrowing was for keep the best-effort removal too:
-/// a rejected invitation, and a shielded funding that records its
-/// recipient, get the retry-safe rejection and are not put back when
-/// their removal is refused, so no catch-up can send them.
+/// A shielded funding that records its recipient keeps the best-effort removal
+/// too: it gets the retry-safe rejection and is not put back when its removal
+/// is refused, so no catch-up can send it.
 #[tokio::test]
-async fn should_not_put_back_a_rejected_invitation_or_recorded_shielded_lock() {
-    use crate::changeset::AssetLockRecipient;
-
-    for (funding_type, recipient) in [
-        (AssetLockFundingType::IdentityInvitation, None),
-        (
+async fn should_not_put_back_a_rejected_recorded_shielded_lock() {
+    let persistence = Arc::new(CapturingPersistence {
+        fail_remove_store: true,
+        records_shielded_recipients: true,
+        ..Default::default()
+    });
+    let (manager, signer) = funded_asset_lock_manager_with_persistence(
+        Arc::new(AlwaysRejectedBroadcaster),
+        Arc::clone(&persistence),
+    )
+    .await;
+    let result = manager
+        .broadcast_funded_asset_lock_tracked(
+            super::AssetLockBuildAmount::Exact(1_000_000),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
             Some(AssetLockRecipient::Shielded([0x42; 43])),
-        ),
-    ] {
-        let persistence = Arc::new(CapturingPersistence {
-            fail_remove_store: true,
-            records_shielded_recipients: true,
-            ..Default::default()
-        });
-        let (manager, signer) = funded_asset_lock_manager_with_persistence(
-            Arc::new(AlwaysRejectedBroadcaster),
-            Arc::clone(&persistence),
+            &signer,
+            None,
+            None,
+            |_| {},
         )
         .await;
-        let result = manager
-            .broadcast_funded_asset_lock_tracked(
-                super::AssetLockBuildAmount::Exact(1_000_000),
-                &ASSET_LOCK_FUNDING_SOURCES,
-                0,
-                funding_type,
-                0,
-                recipient,
-                &signer,
-                None,
-                None,
-                |_| {},
-            )
-            .await;
 
-        assert!(
-            matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
-            "{funding_type:?}: retry-safe: {result:?}"
-        );
-        assert!(
-            manager.list_tracked_locks().await.is_empty(),
-            "{funding_type:?}: nothing is put back for catch-up to send"
-        );
-    }
+    assert!(
+        matches!(result, Err(PlatformWalletError::TransactionBroadcast(_))),
+        "retry-safe: {result:?}"
+    );
+    assert!(
+        manager.list_tracked_locks().await.is_empty(),
+        "nothing is put back for catch-up to send"
+    );
 }
 
 /// A rejected lock's removal is durable once stored, so the inputs are free for the next attempt
@@ -3907,6 +3966,7 @@ async fn should_report_the_lock_built_for_a_wallet_balance_funding() {
             AssetLockFundingType::AssetLockAddressTopUp,
             0,
             None,
+            None,
             &signer,
             Some(&observer),
         )
@@ -3936,6 +3996,7 @@ async fn should_report_the_lock_built_for_an_account_drain_funding() {
             },
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             0,
+            None,
             None,
             &signer,
             Some(&observer),
@@ -4601,67 +4662,39 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
     );
 }
 
+/// The key index of an invitation's voucher is stored with the lock's row. Sent without it, a
+/// restart would hand the same bearer key to the next invitation.
 #[tokio::test]
-async fn invitation_gate_aborts_before_broadcast_when_its_pool_is_refused() {
-    let persistence = Arc::new(CapturingPersistence {
-        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
-        ..Default::default()
-    });
-    // The broadcaster rejects loudly: reaching it at all would surface as
-    // a `TransactionBroadcast` error, so the gate's own "aborted before
-    // broadcast" message proves nothing hit the wire.
+async fn should_send_no_invitation_lock_whose_key_index_is_refused() {
+    let persistence = Arc::new(CapturingPersistence::default());
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let (manager, signer) = funded_asset_lock_manager_with_persistence(
-        Arc::new(AlwaysRejectedBroadcaster),
+        Arc::clone(&broadcaster),
         Arc::clone(&persistence),
     )
     .await;
 
-    let result = manager
-        .create_funded_asset_lock_proof(
-            1_000_000,
-            0,
-            AssetLockFundingType::IdentityInvitation,
-            0,
-            &signer,
-        )
-        .await;
-    match result {
-        Err(PlatformWalletError::AssetLockTransaction(msg)) => assert!(
-            msg.contains("aborted before broadcast"),
-            "expected the pre-broadcast durability abort, got: {msg}"
-        ),
-        other => panic!("expected the pre-broadcast durability abort, got {other:?}"),
-    }
-    persistence
-        .fail_next_pool_store
-        .store(true, Ordering::SeqCst);
+    // Twice: the second build funds the lock from the coins the first released.
+    for _ in 0..2 {
+        persistence
+            .fail_next_pool_store
+            .store(true, Ordering::SeqCst);
+        let result = manager
+            .create_funded_asset_lock_proof(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await;
 
-    // The abort released the pooled reservations across every
-    // contributing account: an IMMEDIATE rebuild must get through coin
-    // selection on the same fixture UTXOs and reach the durability gate
-    // again (the same "aborted before broadcast" error). Stranded
-    // reservations would surface here as a selection failure instead,
-    // stuck until the TTL sweep.
-    let rebuild = manager
-        .create_funded_asset_lock_proof(
-            1_000_000,
-            0,
-            AssetLockFundingType::IdentityInvitation,
-            0,
-            &signer,
-        )
-        .await;
-    match rebuild {
-        Err(PlatformWalletError::AssetLockTransaction(msg)) => assert!(
-            msg.contains("aborted before broadcast"),
-            "the rebuild must reselect the released inputs and reach the \
-             durability gate again — a selection failure means the abort \
-             stranded the pooled reservations; got: {msg}"
-        ),
-        other => panic!(
-            "the rebuild must reach the durability gate again (inputs \
-             released), got {other:?}"
-        ),
+        assert_matches!(
+            result,
+            Err(PlatformWalletError::AssetLockAbandonedBeforeSend { .. })
+        );
+        assert_eq!(broadcaster.calls(), 0);
+        assert!(persistence.rows_on_disk().is_empty());
     }
 }
 
@@ -4901,6 +4934,7 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
             AssetLockFundingType::IdentityRegistration,
             0,
             None,
+            None,
             &signer,
             None,
         )
@@ -4927,6 +4961,7 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
                 },
                 reclaim_target,
                 0,
+                None,
                 None,
                 &signer,
                 None,

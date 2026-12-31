@@ -1,8 +1,10 @@
 use super::*;
+use crate::write_evidence::test_waits::full_wait;
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_without_answers,
     test_support::prelude::*,
     wallet::shielded::{
+        dispatch::{tests::RecordingHook, DispatchedNote, ShieldedDispatchKind},
         file_store::FileBackedShieldedStore,
         token_pool::{insert_note_for_test, TokenPoolNote},
     },
@@ -152,7 +154,7 @@ async fn transfer(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
@@ -175,7 +177,7 @@ async fn unshield(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     token_unshield(
         sdk,
@@ -327,9 +329,20 @@ async fn transfer_with_outcome(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     fee_note: &ShieldedNote,
     outcome: Result<StateTransitionProofResult, SpendFailure>,
-) -> WalletResult<ShieldedTokenSpendOutcome> {
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
+    transfer_through(store, None, fee_note, || outcome).await
+}
+
+/// A pool-paid token transfer of 5 up to its broadcast, which `broadcast` answers, with `hook`
+/// as the host's.
+async fn transfer_through(
+    store: &Arc<RwLock<FileBackedShieldedStore>>,
+    hook: Option<&dyn ShieldedDispatch>,
+    fee_note: &ShieldedNote,
+    broadcast: impl FnOnce() -> Result<StateTransitionProofResult, SpendFailure>,
+) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
     let entry = pending_transfer_entry(fee_note);
-    let (_, mut token_reservation) =
+    let (token_notes, mut token_reservation) =
         reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3).unwrap();
     let mut reservation = {
         let mut locked = store.write().await;
@@ -349,6 +362,10 @@ async fn transfer_with_outcome(
     let result = save_spend_then_broadcast(
         store,
         None,
+        hook.map(|hook| SpendDispatch {
+            hook,
+            token_notes: &token_notes,
+        }),
         subwallet(),
         &pending_entry,
         [7; 32],
@@ -360,7 +377,7 @@ async fn transfer_with_outcome(
         None,
         None,
         || Ok(()),
-        move || std::future::ready(outcome),
+        || std::future::ready(broadcast().map(full_wait)),
     )
     .await;
     settle_token_pool_spend(
@@ -373,6 +390,7 @@ async fn transfer_with_outcome(
         reservation,
         token_reservation,
         TOKEN_SHIELDED_TRANSFER_OPERATION,
+        WriteStep::TokenShieldedTransferWithShieldedFee,
         result,
     )
     .await
@@ -396,6 +414,81 @@ async fn settled_state(
     (status, fee_reserved, token_holder, records)
 }
 
+/// A pool-paid token transfer is put to the host's hook with both sides of what it spends, and a
+/// refusal sends nothing and frees the fee note, the token note and the record.
+#[tokio::test]
+async fn should_send_no_token_transfer_a_dispatch_hook_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let fee_note = credit_note(1_000_000_000_000, 0);
+    let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
+    let hook = RecordingHook::new(false);
+    let error = transfer_through(&store, Some(&hook), &fee_note, || panic!("never broadcast"))
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::ShieldedDispatchRefused { .. });
+    assert_eq!(
+        settled_state(&store).await,
+        (ShieldedActivityStatus::Failed, false, None, 0)
+    );
+    let shown = hook.shown();
+    let [payload] = shown.as_slice() else {
+        panic!("shown once, got {shown:?}")
+    };
+    assert_eq!(
+        payload.kind,
+        ShieldedDispatchKind::TokenTransfer {
+            token_id: token_id().to_buffer()
+        }
+    );
+    assert_eq!(payload.activity_id, [0xE2; 32]);
+    assert_eq!(payload.selected_notes, [DispatchedNote::from(&fee_note)]);
+    assert_eq!(
+        payload.token_spend.as_ref().unwrap().selected_notes,
+        [DispatchedNote::from(&token_note(10, 0))]
+    );
+}
+
+/// A pool-paid token transfer whose hook accepts it goes on to its broadcast.
+#[tokio::test]
+async fn should_broadcast_a_token_transfer_its_dispatch_hook_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fee_note = credit_note(1_000_000_000_000, 0);
+    let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
+    let hook = RecordingHook::new(true);
+    let outcome = transfer_through(&store, Some(&hook), &fee_note, || {
+        assert_eq!(hook.shown().len(), 1, "the hook runs before the broadcast");
+        Ok(StateTransitionProofResult::VerifiedShieldedNullifiers(
+            vec![],
+        ))
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome.value, ShieldedTokenSpendOutcome::Submitted);
+}
+
+/// A token pool spend paid from the credit pool is reported under the step of the transition
+/// its target makes: a transfer inside the pool and an unshield to an identity each their own.
+#[test]
+fn should_read_the_step_of_a_token_pool_spend_off_its_target() {
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
+    let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
+
+    assert_eq!(
+        TokenPoolSpendTarget::ShieldedTransfer {
+            recipient: &recipient
+        }
+        .step(),
+        WriteStep::TokenShieldedTransferWithShieldedFee
+    );
+    assert_eq!(
+        TokenPoolSpendTarget::Unshield {
+            recipient_id: Identifier::from([0x5E; 32])
+        }
+        .step(),
+        WriteStep::TokenUnshieldWithShieldedFee
+    );
+}
+
 #[tokio::test]
 async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     let dir = tempfile::tempdir().unwrap();
@@ -410,7 +503,15 @@ async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     )
     .await
     .unwrap();
-    assert_eq!(outcome, ShieldedTokenSpendOutcome::Submitted);
+    // An accepted transfer hands back what its wait established, whole, under its own step.
+    // The wait shows the state the transfer affects, not that it executed: it stays pending.
+    assert_eq!(
+        outcome,
+        Written::waited(
+            WriteStep::TokenShieldedTransferWithShieldedFee,
+            full_wait(ShieldedTokenSpendOutcome::Submitted)
+        )
+    );
     assert_eq!(
         settled_state(&store).await,
         (ShieldedActivityStatus::Pending, true, Some([0xE2; 32]), 1)

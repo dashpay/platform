@@ -284,6 +284,169 @@ final class DashPayContactPersistenceTests: XCTestCase {
             postQuantumPlatformAddress)
     }
 
+    // MARK: The identity's own profile
+
+    /// One identity round through the C callback, the way Rust sends it.
+    private func persistOwner(success: Bool = true, _ configure: (inout IdentityEntryFFI) -> Void) throws {
+        let callbacks = handler.makeCallbacks()
+        defer { Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(callbacks.context!).release() }
+        let identitiesFn = try XCTUnwrap(callbacks.on_persist_identities_fn)
+        var entry = IdentityEntryFFI()
+        entry.identity_id = Self.tuple32(ownerId)
+        entry.wallet_id = Self.tuple32(walletId)
+        entry.wallet_id_is_some = true
+        configure(&entry)
+        handler.beginChangeset(walletId: walletId)
+        let rc = walletId.withUnsafeBytes { wid in
+            withUnsafePointer(to: &entry) {
+                identitiesFn(callbacks.context, wid.bindMemory(to: UInt8.self).baseAddress, $0, 1, nil, 0)
+            }
+        }
+        XCTAssertEqual(rc, 0)
+        XCTAssertEqual(handler.endChangeset(walletId: walletId, success: success), success)
+    }
+
+    /// Load the wallet list and hand its one identity to `body`, before the free callback.
+    private func withRestoredOwner(_ body: (IdentityRestoreEntryFFI) throws -> Void) throws {
+        let (entries, count, errored) = handler.loadWalletList()
+        XCTAssertFalse(errored)
+        XCTAssertEqual(count, 1)
+        let buffer = try XCTUnwrap(entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(buffer)) }
+        try body(try XCTUnwrap(buffer[0].identities)[0])
+    }
+
+    /// dashpay/platform#8274: the own profile is handed back at the load with
+    /// every stored field, its post-quantum Platform address at its length, and
+    /// apart from a contact's profile.
+    func testShouldHandTheOwnProfileBackWithEveryStoredField() throws {
+        try insertRestorableWallet()
+        XCTAssertTrue(applyContactProfiles([.init(
+            contactIdentityId: contactId, isPresent: true, displayName: "Bob", bio: nil,
+            publicMessage: nil, avatarUrl: nil, avatarHash: nil, avatarFingerprint: nil,
+            corePaymentAddress: Data(repeating: 9, count: 21), checkedAtMs: 1)]))
+        let core = Data(repeating: 1, count: 21)
+        let shielded = Data(repeating: 3, count: 43)
+        handler.beginChangeset(walletId: walletId)
+        let success = handler.persistIdentities(walletId: walletId, upserts: [.init(
+            identityId: ownerId, balance: 0, revision: 0, identityIndex: nil, label: nil, status: 0,
+            walletId: walletId, dpnsNames: [],
+            dashpayProfile: .init(displayName: "Alice", bio: "bio", publicMessage: "gm",
+                avatarUrl: "https://x/a.png", avatarHash: Data(repeating: 5, count: 32),
+                avatarFingerprint: Data(repeating: 6, count: 8), corePaymentAddress: core,
+                platformPaymentAddress: postQuantumPlatformAddress, shieldedAddress: shielded),
+            contactProfiles: [])], removed: [])
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: success))
+
+        try withRestoredOwner { identity in
+            let own = try XCTUnwrap(identity.dashpay_profile).pointee
+            XCTAssertEqual(Swift.withUnsafeBytes(of: own.contact_id) { Data($0) }, ownerId)
+            XCTAssertEqual(own.display_name.map { String(cString: $0) }, "Alice")
+            XCTAssertEqual(own.bio.map { String(cString: $0) }, "bio")
+            XCTAssertEqual(own.public_message.map { String(cString: $0) }, "gm")
+            XCTAssertEqual(own.avatar_url.map { String(cString: $0) }, "https://x/a.png")
+            XCTAssertTrue(own.avatar_hash_present)
+            XCTAssertEqual(Swift.withUnsafeBytes(of: own.avatar_hash) { Data($0) }, Data(repeating: 5, count: 32))
+            XCTAssertTrue(own.avatar_fingerprint_present)
+            XCTAssertEqual(Swift.withUnsafeBytes(of: own.avatar_fingerprint) { Data($0) }, Data(repeating: 6, count: 8))
+            XCTAssertTrue(own.core_payment_address_present)
+            XCTAssertEqual(Swift.withUnsafeBytes(of: own.core_payment_address) { Data($0) }, core)
+            XCTAssertTrue(own.platform_payment_address_present)
+            XCTAssertEqual(
+                platformPaymentAddressData(own.platform_payment_address, len: own.platform_payment_address_len),
+                postQuantumPlatformAddress)
+            XCTAssertTrue(own.shielded_address_present)
+            XCTAssertEqual(Swift.withUnsafeBytes(of: own.shielded_address) { Data($0) }, shielded)
+
+            XCTAssertEqual(identity.contact_profiles_count, 1)
+            let contact = try XCTUnwrap(identity.contact_profiles)[0]
+            XCTAssertEqual(contact.display_name.map { String(cString: $0) }, "Bob")
+            XCTAssertEqual(
+                Swift.withUnsafeBytes(of: contact.core_payment_address) { Data($0) }, Data(repeating: 9, count: 21))
+        }
+    }
+
+    /// No row restores as unknown, a round without the profile keeps the row,
+    /// and a removed profile takes its row and addresses along.
+    func testShouldHandBackNoOwnProfileThatWasNeverReadOrWasRemoved() throws {
+        try insertRestorableWallet()
+        try persistOwner { _ in }
+        try withRestoredOwner { XCTAssertNil($0.dashpay_profile) }
+
+        try persistOwner {
+            $0.dashpay_profile_present = true
+            $0.dashpay_profile_core_payment_address_present = true
+        }
+        try persistOwner { _ in }
+        try withRestoredOwner { identity in
+            let own = try XCTUnwrap(identity.dashpay_profile).pointee
+            XCTAssertNil(own.display_name)
+            XCTAssertNil(own.bio)
+            XCTAssertNil(own.avatar_url)
+            XCTAssertNil(own.public_message)
+            XCTAssertFalse(own.avatar_hash_present)
+            XCTAssertFalse(own.avatar_fingerprint_present)
+            XCTAssertTrue(own.core_payment_address_present)
+            XCTAssertFalse(own.platform_payment_address_present)
+            XCTAssertFalse(own.shielded_address_present)
+        }
+
+        try persistOwner { $0.dashpay_profile_removed = true }
+        try withRestoredOwner { XCTAssertNil($0.dashpay_profile) }
+        let reader = ModelContext(container)
+        XCTAssertEqual(try reader.fetchCount(FetchDescriptor<PersistentDashpayProfile>()), 0)
+        XCTAssertEqual(try reader.fetchCount(FetchDescriptor<PersistentDashpayPaymentAddresses>()), 0)
+
+        // Published again after the removal.
+        try persistOwner {
+            $0.dashpay_profile_present = true
+            $0.dashpay_profile_shielded_address_present = true
+        }
+        try withRestoredOwner { XCTAssertNotNil($0.dashpay_profile) }
+    }
+
+    /// A round that fails after it staged a removal leaves the profile and its
+    /// addresses stored, and the next round applies.
+    func testShouldKeepTheOwnProfileWhenTheRoundThatRemovesItFails() throws {
+        try insertRestorableWallet()
+        try persistOwner {
+            $0.dashpay_profile_present = true
+            $0.dashpay_profile_core_payment_address_present = true
+        }
+
+        try persistOwner(success: false) { $0.dashpay_profile_removed = true }
+        try withRestoredOwner { identity in
+            let own = try XCTUnwrap(identity.dashpay_profile).pointee
+            XCTAssertTrue(own.core_payment_address_present)
+        }
+
+        try persistOwner { $0.dashpay_profile_removed = true }
+        try withRestoredOwner { XCTAssertNil($0.dashpay_profile) }
+    }
+
+    /// A removal deletes the row beside the handler's own context, which must
+    /// not go on writing to the deleted row: a profile published again is
+    /// stored whole, and a later failed round rolls back cleanly.
+    func testShouldStoreAProfilePublishedAgainAfterItsRowWasDeleted() throws {
+        try insertRestorableWallet()
+        for _ in 0..<2 {
+            try persistOwner {
+                $0.dashpay_profile_present = true
+                $0.dashpay_profile_avatar_fingerprint_present = true
+                $0.dashpay_profile_shielded_address_present = true
+            }
+            try persistOwner(success: false) { _ in }
+            let reader = ModelContext(container)
+            let profile = try XCTUnwrap(reader.fetch(FetchDescriptor<PersistentDashpayProfile>()).first)
+            XCTAssertEqual(profile.avatarFingerprint, Data(count: 8))
+            XCTAssertEqual(profile.shieldedAddress, Data(count: 43))
+
+            try persistOwner { $0.dashpay_profile_removed = true }
+            try persistOwner(success: false) { $0.dashpay_profile_removed = true }
+            XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentDashpayProfile>()), 0)
+        }
+    }
+
     /// Stored bytes that do not fit the restore buffer are handed back as no
     /// address, not cut to fit; the rest of the profile still restores.
     func testOversizedStoredPlatformAddressRestoresAsAbsent() throws {
@@ -1170,55 +1333,6 @@ final class DashPayContactPersistenceTests: XCTestCase {
         XCTAssertEqual(unmarked, 2)
     }
 
-    // MARK: Changeset atomicity vs app-facing writers
-
-    /// Regression: an app-facing `persistDashpayPayments` refresh that
-    /// lands while a Rust persister round is open (between
-    /// `beginChangeset` and `endChangeset`) must NOT commit the
-    /// round's half-applied writes early. Every other app-facing
-    /// writer in the handler guards its immediate save with
-    /// `if !inChangeset`; without that guard here, a payments
-    /// pull-to-refresh racing a sync round breaks the documented
-    /// "each Rust store() is one atomic transaction" invariant — a
-    /// failed round could no longer roll back cleanly.
-    func testPaymentRefreshDoesNotCommitAnOpenChangesetRound() throws {
-        // Open a round and stage an (uncommitted) contact write.
-        handler.beginChangeset(walletId: walletId)
-        try handler.persistContacts(
-            walletId: walletId,
-            upserts: [makeSnapshot(isOutgoing: false)],
-            removedSent: [],
-            removedIncoming: [],
-            ignored: []
-        )
-
-        // App-facing payment refresh lands mid-round.
-        handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [
-                DashPayPayment(
-                    counterpartyId: contactId,
-                    amountDuffs: 1_000,
-                    direction: .sent,
-                    status: .pending,
-                    txid: "0011223344556677"
-                )
-            ]
-        )
-
-        // The open round's writes must not be visible to other
-        // contexts yet.
-        XCTAssertEqual(
-            try fetchContactRows().count, 0,
-            "a mid-round payment refresh must not flush the open changeset early"
-        )
-
-        // Fail the round — everything staged since begin (contact row
-        // AND the payment row that rode the round) must roll back.
-        handler.endChangeset(walletId: walletId, success: false)
-        XCTAssertEqual(try fetchContactRows().count, 0)
-    }
-
     /// Copy a 32-byte `Data` into the C fixed-array tuple shape the
     /// FFI structs use for ids.
     private static func tuple32(_ data: Data) -> FFIByteTuple32 {
@@ -1287,19 +1401,22 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
         )
     }
 
-    /// The refresh path re-reads the whole Rust `dashpay_payments` map
-    /// on every call — re-upserting the same txid must refresh the row
+    /// One round with `payments` of `owner`. Returns whether it was stored.
+    @discardableResult
+    private func store(_ payments: [DashPayPayment], of owner: Data) -> Bool {
+        let walletId = Data(repeating: 0xAA, count: 32)
+        handler.beginChangeset(walletId: walletId)
+        handler.persistDashpayPayments(walletId: walletId, entriesByOwner: [owner: payments])
+        return handler.endChangeset(walletId: walletId, success: true)
+    }
+
+    /// A refresh stores the whole Rust `dashpay_payments` map again,
+    /// so re-upserting the same txid must refresh the row
     /// in place (status is the field that actually moves) and never
     /// grow a duplicate.
     func testReupsertSameTxidUpdatesInPlaceWithoutDuplicate() throws {
-        handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [makePayment(status: .pending)]
-        )
-        handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [makePayment(status: .confirmed, memo: "lunch")]
-        )
+        store([makePayment(status: .pending)], of: ownerId)
+        store([makePayment(status: .confirmed, memo: "lunch")], of: ownerId)
 
         let rows = try fetchPaymentRows()
         XCTAssertEqual(rows.count, 1, "same (owner, txid) must upsert, not duplicate")
@@ -1318,14 +1435,8 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
     /// from two wallet-managed identities (e.g. an in-wallet transfer
     /// between own identities) is two distinct history rows.
     func testSameTxidAcrossDifferentOwnersCreatesSeparateRows() throws {
-        handler.persistDashpayPayments(
-            ownerIdentityId: ownerId,
-            payments: [makePayment(direction: .sent)]
-        )
-        handler.persistDashpayPayments(
-            ownerIdentityId: secondOwnerId,
-            payments: [makePayment(direction: .received)]
-        )
+        store([makePayment(direction: .sent)], of: ownerId)
+        store([makePayment(direction: .received)], of: secondOwnerId)
 
         let rows = try fetchPaymentRows()
         XCTAssertEqual(rows.count, 2)
@@ -1346,11 +1457,122 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(ownerRows.first).direction, .sent)
     }
 
-    /// Defensive paths: an empty txid (degraded FFI row) is skipped,
-    /// and an owner identity Swift doesn't know yet means the whole
-    /// batch is deferred to the next refresh — neither may crash or
-    /// write partial rows.
-    func testSkipsEmptyTxidAndUnknownOwner() throws {
+    /// The refresh goes through Rust, which stores what it holds in a round of
+    /// its own: a missing row and one that is behind both come back.
+    @MainActor
+    func testShouldRefreshStoredPaymentsFromTheWalletThroughRust() async throws {
+        let sdk = try SDK(mockVectorsDirectory: nil)
+        let container = try DashModelContainer.createInMemory()
+        let first = PlatformWalletManager()
+        try first.configure(sdk: sdk, modelContainer: container)
+        let walletId = try await first.createWallet(
+            mnemonic: Mnemonic.generate(wordCount: 12), network: sdk.network
+        ).walletId
+        _ = await first.shutdown()
+
+        let other = String(txid.reversed())
+        let seed = ModelContext(container)
+        let owner = PersistentIdentity(identityId: ownerId, network: sdk.network)
+        seed.insert(owner)
+        owner.wallet = try XCTUnwrap(
+            seed.fetch(FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == walletId })).first
+        )
+        for txid in [txid, other] {
+            seed.insert(PersistentDashpayPayment(
+                owner: owner, counterpartyIdentityId: counterpartyId, amountDuffs: 5,
+                direction: .sent, status: .failed, txid: txid, memo: "rent"
+            ))
+        }
+        try seed.save()
+
+        let manager = PlatformWalletManager()
+        try manager.configure(sdk: sdk, modelContainer: container)
+        let _: [ManagedPlatformWallet] = try await manager.loadFromPersistor()
+        for row in try seed.fetch(FetchDescriptor<PersistentDashpayPayment>()) {
+            if row.txid == other { seed.delete(row) } else { row.status = .pending }
+        }
+        try seed.save()
+
+        let returned = try manager.refreshDashPayPayments(walletId: walletId, identityId: ownerId)
+
+        XCTAssertEqual(Set(returned.map(\.txid)), [txid, other])
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentDashpayPayment>())
+        XCTAssertEqual(Set(rows.map(\.txid)), [txid, other])
+        XCTAssertEqual(rows.map(\.status), [.failed, .failed])
+        XCTAssertEqual(rows.map(\.memo), ["rent", "rent"])
+        XCTAssertThrowsError(
+            try manager.refreshDashPayPayments(walletId: walletId, identityId: secondOwnerId)
+        ) { error in
+            guard case PlatformWalletError.identityNotFound = error else {
+                return XCTFail("unexpected \(error)")
+            }
+        }
+        _ = await manager.shutdown()
+    }
+
+    /// Through Rust, for a restored wallet: each contact's answer comes back at its place, for a
+    /// list and alone, and a question that Rust refuses is an error.
+    @MainActor
+    func testShouldAskRustHowTheRequestsToManyContactsWent() async throws {
+        let sdk = try SDK(mockVectorsDirectory: nil)
+        let container = try DashModelContainer.createInMemory()
+        let first = PlatformWalletManager()
+        try first.configure(sdk: sdk, modelContainer: container)
+        let walletId = try await first.createWallet(
+            mnemonic: Mnemonic.generate(wordCount: 12), network: sdk.network
+        ).walletId
+        _ = await first.shutdown()
+
+        let (sentTo, receivedFrom) = (Data(repeating: 0x5D, count: 32), counterpartyId)
+        let stranger = Data(repeating: 0x5E, count: 32)
+        let seed = ModelContext(container)
+        let owner = PersistentIdentity(identityId: ownerId, network: sdk.network)
+        seed.insert(owner)
+        owner.wallet = try XCTUnwrap(
+            seed.fetch(FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == walletId })).first
+        )
+        for (contact, isOutgoing) in [(sentTo, true), (receivedFrom, false)] {
+            seed.insert(PersistentDashpayContactRequest(
+                owner: owner, contactIdentityId: contact, isOutgoing: isOutgoing, senderKeyIndex: 2,
+                recipientKeyIndex: 3, accountReference: 0,
+                encryptedPublicKey: Data(repeating: 0x11, count: 96),
+                coreHeightCreatedAt: 1_234_567, createdAtMillis: 1_700_000_000_000
+            ))
+        }
+        try seed.save()
+
+        let manager = PlatformWalletManager()
+        try manager.configure(sdk: sdk, modelContainer: container)
+        let _: [ManagedPlatformWallet] = try await manager.loadFromPersistor()
+
+        let asked = [stranger, receivedFrom, sentTo, stranger]
+        let answers = try await manager.latestContactRequests(
+            walletId: walletId, identityId: ownerId, contactIds: asked)
+        XCTAssertEqual(answers.map(\.sent), [.none, .none, .olderType, .none])
+        XCTAssertEqual(answers.map(\.received), [.none, .olderType, .none, .none])
+        for (contact, answer) in zip(asked, answers) {
+            let alone = try await manager.latestContactRequests(
+                walletId: walletId, identityId: ownerId, contactId: contact)
+            XCTAssertEqual(alone, answer)
+        }
+        let none = try await manager.latestContactRequests(walletId: walletId, identityId: ownerId, contactIds: [])
+        XCTAssertEqual(none, [])
+
+        do {
+            _ = try await manager.latestContactRequests(
+                walletId: walletId, identityId: secondOwnerId, contactIds: asked)
+            XCTFail("the wallet does not hold that identity")
+        } catch PlatformWalletError.identityNotFound {}
+        do {
+            _ = try await manager.latestContactRequests(
+                walletId: walletId, identityId: ownerId, contactIds: [sentTo, Data(count: 31)])
+            XCTFail("a contact id of 31 bytes")
+        } catch PlatformWalletError.invalidParameter {}
+        _ = await manager.shutdown()
+    }
+
+    /// Defensive path: an empty txid (degraded FFI row) is skipped.
+    func testSkipsEmptyTxid() throws {
         let emptyTxid = DashPayPayment(
             counterpartyId: counterpartyId,
             amountDuffs: 1,
@@ -1359,14 +1581,7 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
             txid: "",
             memo: nil
         )
-        handler.persistDashpayPayments(ownerIdentityId: ownerId, payments: [emptyTxid])
-        XCTAssertEqual(try fetchPaymentRows().count, 0)
-
-        let unknownOwner = Data(repeating: 0x99, count: 32)
-        handler.persistDashpayPayments(
-            ownerIdentityId: unknownOwner,
-            payments: [makePayment()]
-        )
+        XCTAssertTrue(store([emptyTxid], of: ownerId))
         XCTAssertEqual(try fetchPaymentRows().count, 0)
     }
 

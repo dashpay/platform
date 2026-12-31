@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::identifier::Identifier;
 use dpp::identity::accessors::IdentityGettersV0;
 
-use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -134,11 +136,12 @@ impl TransferToIdentityWithWaitResult for Identity {
     ) -> Result<TypedWaitResult<(u64, u64)>, Error> {
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
         let version = sdk.version();
+        // Shared, as each signing takes a signer of its own.
+        let signer = &Arc::new(signer);
         let waited: TypedWaitResult<(PartialIdentity, PartialIdentity)> =
             if witness_limit(None, version) > 0 {
-                let signer = &signer;
-                let mut intent = sdk
-                    .sign_with_identity_nonce(self.id(), settings, |nonce| async move {
+                let sign = || {
+                    sdk.sign_with_identity_nonce(self.id(), settings, |nonce| async move {
                         let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
                             self,
                             to_identity_id,
@@ -151,21 +154,25 @@ impl TransferToIdentityWithWaitResult for Identity {
                         )?;
                         IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
-                    .await?;
-                intent
-                    .submit_with_before_fallback_send(
-                        sdk,
-                        signer,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        |_| async { Ok(()) },
-                    )
-                    .await?
-                    .into_typed()
-                    .map_err(Error::into_unconfirmed)?
+                };
+                // The intent is this call's own: nobody else holds its bytes.
+                let submit = |mut intent: Box<IdentityTransitionIntent>| async move {
+                    let waited = intent
+                        .submit_with_before_fallback_send(
+                            sdk,
+                            signer,
+                            StateTransitionProofGuarantee::AffectedState,
+                            settings,
+                            |_| async { Ok(()) },
+                        )
+                        .await
+                        .and_then(|waited| waited.into_typed().map_err(Error::into_unconfirmed));
+                    (intent, waited)
+                };
+                sdk.sign_and_send(settings, sign, submit).await?
             } else {
-                let state_transition = sdk
-                    .sign_with_identity_nonce(
+                let sign = || {
+                    sdk.sign_with_identity_nonce(
                         self.id(),
                         settings,
                         |new_identity_nonce| async move {
@@ -175,7 +182,7 @@ impl TransferToIdentityWithWaitResult for Identity {
                                     to_identity_id,
                                     amount,
                                     user_fee_increase.unwrap_or_default(),
-                                    signer,
+                                    Arc::clone(signer),
                                     signing_transfer_key_to_use,
                                     new_identity_nonce,
                                     sdk.version(),
@@ -189,10 +196,9 @@ impl TransferToIdentityWithWaitResult for Identity {
                             Ok(state_transition)
                         },
                     )
-                    .await?;
+                };
 
-                state_transition
-                    .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+                sdk.sign_and_wait(StateTransitionProofGuarantee::AffectedState, settings, sign)
                     .await?
             };
 
@@ -214,8 +220,8 @@ impl TransferToIdentityWithWaitResult for Identity {
 mod wait_result_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, expect_executed, verify_receipts_of_test_quorum, CountingSigner,
-        PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, expect_executed, expect_refused,
+        verify_receipts_of_test_quorum, CountingSigner, PutFixture, StateBefore,
     };
     use crate::SdkBuilder;
     use dpp::identity::accessors::IdentitySettersV0;
@@ -388,5 +394,70 @@ mod wait_result_tests {
 
         assert_eq!(waited.value, (SENDER_AFTER, RECIPIENT_BEFORE + AMOUNT));
         assert_answered_wait(&waited, None);
+    }
+
+    /// An SDK whose transfer is answered as a node that saw Platform refuse it in its block,
+    /// charging for it, answers ([`expect_refused`]).
+    async fn refused_transfer(identity: &Identity, key: &IdentityPublicKey) -> Sdk {
+        let nonce = sdk(identity)
+            .await
+            .get_identity_nonce(identity.id(), true, PutFixture::settings())
+            .await
+            .expect("a nonce");
+        let prepared = IdentityCreditTransferTransition::try_from_identity(
+            identity,
+            recipient_id(),
+            AMOUNT,
+            0,
+            CountingSigner::default(),
+            Some(key),
+            nonce,
+            PlatformVersion::latest(),
+            None,
+        )
+        .await
+        .expect("the transfer is signed");
+        let mut sdk = sdk(identity).await;
+        expect_refused(&mut sdk, &prepared).await;
+        sdk
+    }
+
+    /// A payment out of an identity's credits is not among the kinds whose paid refusal
+    /// settles: the plain transfer and its `_with_wait_result` twin both stay unconfirmed, and
+    /// keep the receipt the answer carried inside that error.
+    #[tokio::test]
+    async fn should_keep_the_receipt_of_a_refused_transfer_in_its_unconfirmed_error() {
+        let (identity, key) = sender_with_transfer_key();
+        for with_wait_result in [true, false] {
+            let sdk = refused_transfer(&identity, &key).await;
+            let error = if with_wait_result {
+                identity
+                    .transfer_credits_with_wait_result(
+                        &sdk,
+                        recipient_id(),
+                        AMOUNT,
+                        Some(&key),
+                        CountingSigner::default(),
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                identity
+                    .transfer_credits(
+                        &sdk,
+                        recipient_id(),
+                        AMOUNT,
+                        Some(&key),
+                        CountingSigner::default(),
+                        PutFixture::settings(),
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            .expect_err("the transfer is refused in its block");
+
+            assert_refused_with_receipt(&error, false);
+        }
     }
 }

@@ -6,7 +6,9 @@ use crate::execution::types::state_transition_execution_context::{
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, TransitionForm,
 };
-use crate::execution::validation::state_transition::batch::{attach_group_digest, transform_batch};
+use crate::execution::validation::state_transition::batch::{
+    attach_group_digest, charge_pattern_matching, charge_rule_list_reads, transform_batch,
+};
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
@@ -108,6 +110,15 @@ impl BatchItemView {
                             resolved.fee.clone(),
                         ));
                     }
+                    // Nor does it charge for matching the documents' texts against patterns,
+                    // which a block will.
+                    if let Some(error) = charge_pattern_matching(batch, context, platform_version)?
+                    {
+                        return Ok(ConsensusValidationResult::new_with_error(error));
+                    }
+                    // Nor for the list elements the rules judging its documents look
+                    // through, which a block will too.
+                    charge_rule_list_reads(batch, context, platform_version)?;
                     if let Err(error) = batch.validate_action_fee_agreements()? {
                         return Ok(ConsensusValidationResult::new_with_error(error));
                     }

@@ -10,7 +10,9 @@ import {
   castMultipleChoiceProposalVote,
   castMultipleChoiceProposalVoteWithWaitResult,
   editMultipleChoiceProposal,
+  editMultipleChoiceProposalWithWaitResult,
   enterMultipleChoiceProposalChoice,
+  enterMultipleChoiceProposalChoiceWithWaitResult,
   fetchMultipleChoiceProposal,
   multipleChoiceProposalChoiceFundToJoin,
   multipleChoiceProposalKeptChoice,
@@ -210,6 +212,12 @@ export function MultipleChoiceProposalDetailScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="enterMultipleChoiceProposalChoiceWithWaitResult"
+        note="The same choice with the fields above, returning it with the evidence of its wait (one step, document_create). It is a choice of its own and pays the choice fund again: press one of the two."
+        run={() => enterMultipleChoiceProposalChoiceWithWaitResult(managerId, walletId, identityId, proposalId, entered())}
+      />
+
+      <Action
         call="editMultipleChoiceProposal"
         note="Uses managerId, walletId and identityId (the owner). Platform takes an edit for two hours after the create, and never one that leaves neither a description document nor a url."
         run={() =>
@@ -268,6 +276,12 @@ export function MultipleChoiceProposalDetailScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <Action
+        call="editMultipleChoiceProposalWithWaitResult"
+        note="The same edit with the fields above, returning the document's JSON with the evidence of its wait (one step, document_replace). Press one of the two."
+        run={() => editMultipleChoiceProposalWithWaitResult(managerId, walletId, identityId, proposalId, edit())}
+      />
+
       <VoterFields
         call="castMultipleChoiceProposalVote"
         voter={voter}
@@ -315,7 +329,7 @@ export function MultipleChoiceProposalDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="castMultipleChoiceProposalVoteWithWaitResult"
-        note="The same vote with the answer and the voter above, returning what the SDK verified of its wait: the receipt, the proof's guarantee and the state before the block. It is a vote of its own: press one of the two."
+        note="The same vote with the answer and the voter above, returning the evidence of its wait: kind available with what the SDK verified (the receipt, the proof's guarantee and the state before the block), or the reason there is none, notWritten or unreadable. Either way the vote went through: do not vote again for it. It is a vote of its own: press one of the two."
         run={() =>
           castMultipleChoiceProposalVoteWithWaitResult(
             managerId,

@@ -52,13 +52,16 @@ pub struct AssetLockEntryFFI {
     /// 3 = IdentityInvitation, 4 = AssetLockAddressTopUp,
     /// 5 = AssetLockShieldedAddressTopUp.
     pub funding_type: u8,
-    /// Identity index used during creation.
+    /// Identity index used during creation. `u32::MAX` when it is not known
+    /// (`platform_wallet::UNKNOWN_REGISTRATION_SLOT`): a registration lock
+    /// rebuilt from the chain that no resume took a slot for yet. Store it and
+    /// give it back unchanged.
     pub identity_index: u32,
     /// Locked amount in duffs (1 DASH = 1e8 duffs).
     pub amount_duffs: u64,
     /// Discriminant of [`AssetLockStatus`]:
     /// 0 = Built, 1 = Broadcast, 2 = InstantSendLocked, 3 = ChainLocked,
-    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output),
+    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (lock proved fully used),
     /// 7 = Refunded (the recorded Platform-address recipients were not paid and the
     /// value went back to this wallet). 4, 6 and 7 are terminal; a host store keeps a
     /// 6 or a 7 over any later status, 4 included.

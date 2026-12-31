@@ -85,9 +85,22 @@ fn retitle() -> DecisionProposalEdit {
     }
 }
 
-/// Serves the bundled decision proposals contract (nothing else), the way a host's context provider
-/// does, so rs-sdk resolves it without a network fetch or a dump directory.
-pub(crate) struct ProposalsContractProvider(pub(crate) Arc<DataContract>);
+/// Serves the bundled decision proposals contract and the contracts registered with it, the way a
+/// host's context provider does, so rs-sdk resolves the bundled one without a network fetch or a
+/// dump directory, and one it fetched for a write when the proof of that write is read.
+pub(crate) struct ProposalsContractProvider {
+    bundled: Arc<DataContract>,
+    registered: std::sync::Mutex<BTreeMap<Identifier, Arc<DataContract>>>,
+}
+
+impl ProposalsContractProvider {
+    pub(crate) fn new(bundled: Arc<DataContract>) -> Self {
+        Self {
+            bundled,
+            registered: std::sync::Mutex::new(BTreeMap::new()),
+        }
+    }
+}
 
 impl dash_sdk::platform::ContextProvider for ProposalsContractProvider {
     fn get_data_contract(
@@ -95,7 +108,20 @@ impl dash_sdk::platform::ContextProvider for ProposalsContractProvider {
         id: &Identifier,
         _platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, dash_sdk::error::ContextProviderError> {
-        Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+        if *id == self.bundled.id() {
+            return Ok(Some(Arc::clone(&self.bundled)));
+        }
+        Ok(self
+            .registered
+            .lock()
+            .ok()
+            .and_then(|registered| registered.get(id).cloned()))
+    }
+
+    fn register_data_contract(&self, contract: Arc<DataContract>) {
+        if let Ok(mut registered) = self.registered.lock() {
+            registered.insert(contract.id(), contract);
+        }
     }
 
     fn get_token_configuration(
@@ -135,7 +161,7 @@ fn proposal_query(proposal_id: Identifier) -> DocumentQuery {
 pub(crate) fn proposals_sdk() -> dash_sdk::Sdk {
     dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
-        .with_context_provider(ProposalsContractProvider(proposals_contract()))
+        .with_context_provider(ProposalsContractProvider::new(proposals_contract()))
         .build()
         .unwrap()
 }
@@ -412,6 +438,8 @@ fn should_keep_platforms_refusal_of_a_stale_revision() {
         code: 40106,
         message: cause.to_string(),
         cause: Some(cause),
+        receipt: None,
+        state_around_block: None,
     });
     let error = PlatformWalletError::from(refusal);
     assert_matches!(

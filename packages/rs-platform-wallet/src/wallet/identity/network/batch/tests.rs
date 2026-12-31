@@ -931,7 +931,6 @@ async fn should_refuse_fewer_than_two_items_before_anything_is_signed() {
 
 #[tokio::test]
 async fn should_refuse_a_batch_above_the_active_cap_before_any_nonce_read() {
-    // The latest protocol version still holds a batch to one item: refused before signing.
     let sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -943,9 +942,14 @@ async fn should_refuse_a_batch_above_the_active_cap_before_any_nonce_read() {
         .unwrap();
     let wallet = wallet_on(&sdk).await;
     let store = InMemoryPendingBatchStore::default();
+    let cap = sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    let items = (0..=cap).map(|_| mint(OTHER)).collect();
     let error = wallet
         .identity()
-        .submit_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .submit_batch(&OWNER, items, &TestSigner, Default::default(), &store)
         .await
         .unwrap_err();
     assert!(
@@ -2430,4 +2434,38 @@ async fn should_replay_a_persisted_batch_under_its_signing_version() {
         if matches!(*inner, PlatformWalletError::InvalidParameter(_)))
     );
     assert_eq!(sdk.mock().request_count(&request).await, 1);
+}
+
+/// A batch carrying a fee share item takes a CRITICAL key whose bounds cover the contract's
+/// fee shares, whatever stands beside the item.
+#[test]
+fn should_require_a_critical_key_covering_the_fee_shares_of_a_share_item() {
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+    let share = || {
+        BatchItem::Share(
+            dash_sdk::platform::transition::fee_shares::ShareTransition::new_transfer(
+                OTHER,
+                0,
+                Identifier::from([0x33; 32]),
+                5,
+            ),
+        )
+    };
+
+    let alone = [share(), share()];
+    let requirement = BatchKeyRequirement::of(&alone);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(
+        requirement.scopes,
+        vec![SigningScope::FeeShares { contract_id: OTHER }; 2]
+    );
+
+    let beside_a_document = [document_item(note), share()];
+    let requirement = BatchKeyRequirement::of(&beside_a_document);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(
+        requirement.scopes[1],
+        SigningScope::FeeShares { contract_id: OTHER }
+    );
 }

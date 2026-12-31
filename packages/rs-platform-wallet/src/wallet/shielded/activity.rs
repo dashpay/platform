@@ -44,6 +44,21 @@ pub enum ShieldedActivityStatus {
     Unknown,
 }
 
+impl ShieldedActivityStatus {
+    /// Whether a row of this status may be given `next`. A row only moves forward, to a status
+    /// that tells more: pending, given up on without proof, proved not executed, executed. So an
+    /// answer that comes late, or once more after a restart, takes nothing back.
+    pub(in crate::wallet::shielded) fn may_become(self, next: Self) -> bool {
+        let tells = |status| match status {
+            Self::Pending => 0,
+            Self::Unknown => 1,
+            Self::Failed => 2,
+            Self::Confirmed => 3,
+        };
+        tells(self) <= tells(next)
+    }
+}
+
 /// The classified kind of a shielded operation.
 ///
 /// Designed to be **upgradeable in place**: a rescan or a later correlation pass may refine
@@ -355,19 +370,56 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     Some(rho)
 }
 
+/// Tells the notes a subwallet was paid from the ones its own spends brought back.
+struct OwnSpends<'a> {
+    by_nullifier: BTreeMap<[u8; 32], &'a ShieldedNote>,
+    recovered: BTreeSet<[u8; 32]>,
+}
+
+impl<'a> OwnSpends<'a> {
+    fn of(notes: &'a [ShieldedNote], outgoing: &[ShieldedOutgoingNote]) -> Self {
+        Self {
+            by_nullifier: notes.iter().map(|n| (n.nullifier, n)).collect(),
+            recovered: outgoing.iter().map(|o| o.cmx).collect(),
+        }
+    }
+
+    /// The own note whose spend made `note`, where its rho links them (see [`note_rho`]).
+    fn spent_for(&self, note: &ShieldedNote) -> Option<&'a ShieldedNote> {
+        note_rho(&note.note_data)
+            .and_then(|rho| self.by_nullifier.get(&rho))
+            .filter(|spent| spent.cmx != note.cmx)
+            .copied()
+    }
+
+    /// Whether another party paid `note`: no own spend made it, and our OVK does not recover it.
+    fn is_receipt(&self, note: &ShieldedNote) -> bool {
+        self.spent_for(note).is_none() && !self.recovered.contains(&note.cmx)
+    }
+}
+
+/// The notes of `notes` that another party paid, without the change of the subwallet's own spends
+/// and without the zero-value ones: each is an activity entry of its own
+/// ([`ShieldedActivityKind::Received`]).
+pub(super) fn independent_receipts<'a>(
+    notes: &'a [ShieldedNote],
+    outgoing: &[ShieldedOutgoingNote],
+) -> impl Iterator<Item = &'a ShieldedNote> {
+    let own = OwnSpends::of(notes, outgoing);
+    notes
+        .iter()
+        .filter(move |note| note.value > 0 && own.is_receipt(note))
+}
+
 /// Give each independent receipt its own cluster. The rest of a batch, what we paid out and what came
 /// back to us, forms one: a note is ours if our OVK recovers it or its rho links it to our own spend.
 fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<ClusterKey, Cluster> {
-    let own_nullifiers: BTreeMap<_, _> = input.notes.iter().map(|n| (n.nullifier, n)).collect();
-    let recovered: BTreeSet<_> = input.outgoing.iter().map(|o| o.cmx).collect();
+    let own = OwnSpends::of(&input.notes, &input.outgoing);
     let mut clusters: BTreeMap<ClusterKey, Cluster> = BTreeMap::new();
     for note in &input.notes {
-        let spent = note_rho(&note.note_data)
-            .and_then(|rho| own_nullifiers.get(&rho))
-            .filter(|spent| spent.cmx != note.cmx);
-        let receipt = (spent.is_none() && !recovered.contains(&note.cmx)).then_some(note.cmx);
+        let receipt = own.is_receipt(note).then_some(note.cmx);
         let cluster = clusters.entry((note.block_height, receipt)).or_default();
-        if let Some(spent) = spent {
+        if let Some(spent) = own.spent_for(note) {
             cluster.spent_nullifiers.push(spent.nullifier);
             cluster.spent_total = cluster.spent_total.saturating_add(spent.value);
         }

@@ -42,15 +42,20 @@ use dpp::prelude::Identifier;
 use platform_encryption::{auto_accept_proof_expiry, AutoAcceptKey, AUTO_ACCEPT_LEN};
 
 use super::contact_requests::bounded;
-use super::{AutoAcceptProofSource, ContactCryptoProvider, ContactRequestRoute, DashPayView};
+use super::{
+    AutoAcceptProofSource, ContactCryptoProvider, ContactRequestIntent, ContactRequestOutcome,
+    ContactRequestRoute, DashPayView, ShieldedAddressChoice,
+};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::util::now_secs;
 use crate::wallet::identity::crypto::auto_accept::{
-    auto_accept_derivation_path, encode_auto_accept_key_blob, encode_dashpay_contact_uri,
-    read_contact_code, ContactCodeKey, ContactCodeKind, AUTO_ACCEPT_TTL_SECS,
+    auto_accept_derivation_path, contact_code_key_derivation_path, encode_auto_accept_key_blob,
+    encode_dashpay_contact_uri, read_contact_code, ContactCodeKey, ContactCodeKind,
+    AUTO_ACCEPT_TTL_SECS,
 };
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 /// The longest a code waits for the network to say which keys its identity holds. Then the wallet's
@@ -167,6 +172,7 @@ impl DashPayView<'_> {
                 recorded: false,
             });
         }
+        let path = contact_code_key_derivation_path(self.core.sdk.network, valid_until)?;
         let key = provider.auto_accept_key(&path, owner_identity_id).await?;
         let blob = key.to_code(valid_until);
         #[cfg(feature = "shielded")]
@@ -250,23 +256,32 @@ impl DashPayView<'_> {
     ///
     /// The request carries a proof that it came from the code, where the code holds a key for the older
     /// types. From a code for requests through a key exchange it is sent without one. The request that
-    /// is returned tells ([`ContactRequest::has_contact_code_proof`]).
+    /// is returned tells ([`ContactRequest::has_contact_code_proof`]). `intent` is as for
+    /// [`Self::send_contact_request_with_external_signer`], and one already sent is returned as it was
+    /// sent, with or without a proof.
     ///
     /// Refused before anything is signed (`NotSent`): a code that cannot be read, or whose username
     /// resolves to no identity, and a request that has to go through a key exchange, which
     /// [`PlatformWallet::send_private_contact_request_v2_from_code`](crate::PlatformWallet::send_private_contact_request_v2_from_code)
     /// sends and pays for.
+    ///
+    /// The evidence is [`Self::send_contact_request_with_external_signer`]'s.
     pub async fn send_contact_request_from_qr<S, C>(
         &self,
         sender_identity_id: &Identifier,
         code: &str,
+        intent: ContactRequestIntent,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
-    ) -> WalletResult<ContactRequest>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
+        let before = self
+            .older_requests_before(sender_identity_id, intent)
+            .await?;
         let (recipient_id, key) = self
             .read_scanned_code(
                 sender_identity_id,
@@ -276,9 +291,11 @@ impl DashPayView<'_> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.send_contact_request_with_external_signer(
+        self.send_public_contact_request(
             sender_identity_id,
             &recipient_id,
+            before.asked_for(&recipient_id),
+            shielded_address_choice,
             None,
             older_proof(key),
             signer,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    changeset::Merge,
     test_support::{prelude::*, RecordingPersister},
     wallet::identity::PaymentEntry,
 };
@@ -561,6 +562,93 @@ fn add_keys_surfaces_persist_failure() {
         &p,
     );
     assert!(result.is_err());
+}
+
+/// A snapshot without a profile reads the same for a profile that was removed and for one never
+/// read, so every change of the profile is named in `dashpay_profiles` too. That includes one of an
+/// observed identity: its stored profile would come back once the wallet has taken it in.
+#[test]
+fn should_name_a_set_and_a_removed_profile() {
+    let owner = identifier(1u8);
+    let mut owned = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    owned.wallet_id = Some([0xAB; 32]);
+    let observed = ManagedIdentity::new_out_of_wallet(fixtures::identity(owner, BTreeMap::new()));
+    for managed in [owned, observed] {
+        names_a_set_and_a_removed_profile(managed);
+    }
+}
+
+fn names_a_set_and_a_removed_profile(mut managed: ManagedIdentity) {
+    let owner = managed.id();
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+    let profile = crate::wallet::identity::DashPayProfile {
+        display_name: Some("Alice".into()),
+        ..Default::default()
+    };
+
+    managed.set_dashpay_profile(Some(profile.clone()), &persister);
+    managed.set_dashpay_profile(None, &persister);
+
+    let mut stores = capturing.stored_changesets().to_vec();
+    assert_eq!(stores.len(), 2);
+    let named = |store: &PlatformWalletChangeSet| store.dashpay_profiles.clone();
+    assert_eq!(
+        named(&stores[0]),
+        Some([(owner, Some(profile.clone()))].into())
+    );
+    assert_eq!(named(&stores[1]), Some([(owner, None)].into()));
+
+    // Merged into one round, the later change stands, in either order.
+    let (set, removed) = (stores.remove(0), stores.remove(0));
+    let mut round = set.clone();
+    round.merge(removed.clone());
+    assert_eq!(named(&round), Some([(owner, None)].into()));
+    let mut round = removed;
+    round.merge(set);
+    assert_eq!(named(&round), Some([(owner, Some(profile))].into()));
+}
+
+/// The order in which a sync and the wallet's own write reach the cache does not matter: the
+/// answer proved at the higher block stands, and a refused one stores nothing.
+#[test]
+fn should_keep_the_profile_proved_at_the_higher_block() {
+    let named = |name: &str| {
+        Some(crate::wallet::identity::DashPayProfile {
+            display_name: Some(name.into()),
+            ..Default::default()
+        })
+    };
+    let owner = identifier(1u8);
+    let mut managed = ManagedIdentity::new(fixtures::identity(owner, BTreeMap::new()), 0);
+    let capturing = Arc::new(RecordingPersister::default());
+    let persister = WalletPersister::new([0xAB; 32], capturing.clone() as _);
+    let stored = || capturing.stored_changesets().len();
+
+    // The first answer is stored also when there is no profile: a row may be left.
+    managed.take_synced_dashpay_profile(None, 9, &persister);
+    assert_eq!(
+        capturing.stored_changesets()[0].dashpay_profiles,
+        Some([(owner, None)].into())
+    );
+    managed.take_synced_dashpay_profile(None, 9, &persister);
+    assert_eq!(stored(), 1);
+
+    managed.take_written_dashpay_profile(named("Alice"), 11, &persister);
+    assert_eq!(stored(), 2);
+    // A sync that proved absence before the write returns after it.
+    managed.take_synced_dashpay_profile(None, 10, &persister);
+    assert_eq!(managed.dashpay().profile, named("Alice"));
+    assert_eq!(stored(), 2);
+
+    // Another device renamed it, and the sync read that before this write was recorded.
+    managed.take_synced_dashpay_profile(named("Bobby"), 13, &persister);
+    managed.take_written_dashpay_profile(named("Carol"), 12, &persister);
+    assert_eq!(managed.dashpay().profile, named("Bobby"));
+
+    managed.take_synced_dashpay_profile(None, 14, &persister);
+    assert_eq!(managed.dashpay().profile, None);
+    assert_eq!(stored(), 4);
 }
 
 #[test]

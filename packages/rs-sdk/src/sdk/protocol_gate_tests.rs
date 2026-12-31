@@ -90,7 +90,7 @@ use dapi_grpc::platform::v0::{
     GetDataContractRequest, GetDataContractResponse,
 };
 use dapi_grpc::tonic::{Code, Status};
-use dapi_grpc::Message;
+use dapi_grpc::{Message, WHOLE_IDENTITY_TOO_LARGE};
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dash_platform_queries::subscriptions::{subscribe_request, Role, StateTransitionFilter};
 use dpp::address_funds::PlatformAddress;
@@ -125,12 +125,13 @@ use drive::query::{
     SelectProjection, TimeRangeSelector, WhereClause as DriveWhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    ContestedResource, Documents, IdentityWithKeys, MostRecentShieldedAnchor, ShieldedAnchors,
-    ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses, ShieldedPoolState,
+    ContestedResource, Documents, ExtendedEpochInfos, IdentityWithKeys, MostRecentShieldedAnchor,
+    ShieldedAnchors, ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses,
+    ShieldedPoolState,
 };
 use drive_proof_verifier::{
     DocumentAverage, DocumentCount, DocumentHavingEntries, DocumentRankedEntries,
-    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum,
+    DocumentSplitAverages, DocumentSplitCounts, DocumentSplitSums, DocumentSum, FromProof,
 };
 use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::CanRetry;
@@ -1720,6 +1721,14 @@ fn too_large() -> Status {
     )
 }
 
+/// The status of a node that does not answer with every key of an identity that holds more keys
+/// than one answer does.
+fn too_many_keys() -> Status {
+    Status::invalid_argument(format!(
+        "{WHOLE_IDENTITY_TOO_LARGE}ask for its keys in pages"
+    ))
+}
+
 /// An identity of one key, the request answered with it whole, and the request for the
 /// first page of its keys.
 fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityRequest) {
@@ -1762,11 +1771,21 @@ fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityR
 #[tokio::test]
 async fn should_read_an_identity_in_pages_when_one_answer_is_too_large_and_the_network_serves_pages(
 ) {
+    assert_read_in_pages_after(too_large()).await;
+}
+
+/// The same when the node refuses to answer with that many keys.
+#[tokio::test]
+async fn should_read_an_identity_in_pages_when_a_node_refuses_it_for_its_keys_and_serves_pages() {
+    assert_read_in_pages_after(too_many_keys()).await;
+}
+
+async fn assert_read_in_pages_after(refusal: Status) {
     let latest = PlatformVersion::latest().protocol_version;
     let mut sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
     let (identity, whole, first_page) = identity_and_its_requests(&sdk);
     answer_probe(&sdk, "newer").await;
-    answer(&sdk, &whole, Err(too_large())).await;
+    answer(&sdk, &whole, Err(refusal)).await;
     sdk.mock()
         .expect_fetch(
             first_page.clone(),
@@ -1815,7 +1834,8 @@ async fn should_return_the_failure_of_one_answer_when_the_network_serves_no_page
     assert_eq!(probes(&sdk).await, 1, "asked the network after it");
     assert_eq!(sent(&sdk, &first_page).await, 0);
 
-    // Another failure says nothing about the size of the answer: the network is not asked.
+    // Another failure says nothing about the size of the answer, also one of the code a node
+    // refuses an identity for its keys with: the network is not asked.
     let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
     answer_probe(&sdk, "newer").await;
     answer(&sdk, &whole, Err(Status::invalid_argument("refused"))).await;
@@ -2636,6 +2656,93 @@ async fn should_ask_again_once_the_probed_epoch_can_have_ended() {
     }
     assert_eq!(probes(&sdk).await, 2);
     assert_eq!(sent(&sdk, &current_epoch_request()).await, 2);
+}
+
+/// The confirmation the SDK sends when the probe answer names epoch 27,391, the last one before
+/// the root key `l` of the pools: three epochs, since the key takes a row of the limit.
+fn epoch_before_pool_key_request() -> GetEpochsInfoRequest {
+    GetEpochsInfoRequest {
+        version: Some(get_epochs_info_request::Version::V0(
+            get_epochs_info_request::GetEpochsInfoRequestV0 {
+                start_epoch: Some(27_391),
+                count: 3,
+                ascending: true,
+                prove: true,
+            },
+        )),
+    }
+}
+
+/// An SDK at 14 that asks for a method protocol 15 added twice, on a network that answers the
+/// probe in epoch 27,391 and the confirmation with `confirmation`. Returns how many probes the
+/// two calls took and the epoch the SDK holds further probes for.
+async fn probes_beside_a_pool_key(confirmation: GetEpochsInfoResponse) -> (usize, Option<u16>) {
+    let sdk = mock_sdk(V14, false, 0);
+    answer(
+        &sdk,
+        &probe_request(),
+        Ok(vector("epoch-probe-pv14-before-pool-key.bin")),
+    )
+    .await;
+    answer(&sdk, &epoch_before_pool_key_request(), Ok(confirmation)).await;
+    let request =
+        proved_version_0!(get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest);
+    for call in 0..2 {
+        let result = MasternodeYesNoVote::fetch(&sdk, request.clone()).await;
+        assert!(
+            matches!(
+                result,
+                Err(Error::ProtocolVersionNotActive {
+                    required: PROTOCOL_VERSION_15,
+                    network: V14,
+                    cause: None,
+                    ..
+                })
+            ),
+            "call {call}: {result:?}"
+        );
+    }
+    let probes = probes(&sdk).await;
+    // An answer the mock does not have sets no hold either, so the request must have been sent.
+    assert_eq!(
+        sent(&sdk, &epoch_before_pool_key_request()).await,
+        probes,
+        "each probe asks for three epochs"
+    );
+    (probes, sdk.probe_hold.get().map(|hold| hold.epoch))
+}
+
+/// The started epochs `response` proves as the answer to [`epoch_before_pool_key_request`].
+fn epochs_from_before_the_pool_key(response: GetEpochsInfoResponse) -> Vec<u16> {
+    let epochs = <ExtendedEpochInfos as FromProof<GetEpochsInfoRequest>>::maybe_from_proof(
+        epoch_before_pool_key_request(),
+        response,
+        dpp::dashcore::Network::Testnet,
+        PlatformVersion::get(V14).unwrap(),
+        &Provider,
+    )
+    .unwrap()
+    .unwrap();
+    epochs
+        .into_iter()
+        .filter_map(|(index, epoch)| epoch.map(|_| index))
+        .collect()
+}
+
+/// An epoch that ends between the probe and the confirmation is not held as the current one,
+/// also when a pool key sorts between it and the epoch after it.
+#[tokio::test]
+async fn should_hold_probes_beside_a_pool_key_only_while_the_probed_epoch_is_current() {
+    let current: GetEpochsInfoResponse = vector("current-epoch-pv14-before-pool-key.bin");
+    assert_eq!(epochs_from_before_the_pool_key(current.clone()), [27_391]);
+    assert_eq!(probes_beside_a_pool_key(current).await, (1, Some(27_391)));
+
+    let rolled_over: GetEpochsInfoResponse = vector("current-epoch-pv14-after-pool-key.bin");
+    assert_eq!(
+        epochs_from_before_the_pool_key(rolled_over.clone()),
+        [27_391, 27_392]
+    );
+    assert_eq!(probes_beside_a_pool_key(rolled_over).await, (2, None));
 }
 
 /// Once the network is proven at 14, a node still at 13 that answers a composite query is

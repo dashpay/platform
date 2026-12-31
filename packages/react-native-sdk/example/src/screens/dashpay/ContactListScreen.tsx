@@ -130,7 +130,7 @@ export function ContactListScreen() {
       <RequestLines ours={{ walletId, identityId }} />
       <Section
         title="Refresh"
-        note="Uses managerId, walletId and identityId. Runs dashPaySyncNow, syncPrivateContactRequests and syncKeyExchangeContactRequests one after the other, for every identity of the wallet, then loads the rows below."
+        note="Uses managerId, walletId and identityId. Runs dashPaySyncNow, syncPrivateContactRequests and syncKeyExchangeContactRequests one after the other, for every identity of the wallet, then loads the rows below. While a request of this app may still be on its way, also the shielded sync that settles it."
         testID="contactRequests"
       >
         <Flow name="contactRequests-refresh" title="Refresh" run={refresh} />

@@ -33,7 +33,8 @@ import SwiftUI
 ///      key this attempt stored is removed again.
 ///
 /// Which key the network takes is Rust's to say (from protocol version
-/// 16 a classical signing key only as a temporary key): the form offers
+/// 16 still a secp256k1 key, with or without limits, and an ECDSA
+/// P-384 key above MEDIUM only as a temporary key): the form offers
 /// the key types Rust reports for the chosen purpose and security level,
 /// preselects the first, shows the bounds Rust reports and words Rust's
 /// refusal. Per swift-sdk/CLAUDE.md, all derivation policy lives in
@@ -587,7 +588,8 @@ struct AddIdentityKeyView: View {
     }
 
     private var termsFooter: String {
-        var text = "From protocol version 16 the network takes a classical signing key only as a "
+        var text = "From protocol version 16 the network still takes an ECDSA secp256k1 key, "
+            + "with or without limits, and an ECDSA P-384 key above MEDIUM only as a "
             + "temporary key, with an expiry and a total budget. The wallet checks the key before "
             + "it signs and sends nothing when the network would refuse it."
         if case .loaded(let bounds) = boundsLoad, let sentence = TemporaryKeyBoundsText.sentence(bounds) {

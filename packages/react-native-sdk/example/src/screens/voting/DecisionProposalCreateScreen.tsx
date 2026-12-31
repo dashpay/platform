@@ -8,6 +8,7 @@
 import React, { useState } from 'react';
 import {
   createDecisionProposal,
+  createDecisionProposalWithWaitResult,
   decisionProposalEndDate,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -33,6 +34,17 @@ export function DecisionProposalCreateScreen() {
   const [turnoutPercent, setTurnoutPercent] = useState('10');
   const [endDateMs, setEndDateMs] = useState('');
   const [created, setCreated] = useState<CreatedProposalDocument | null>(null);
+
+  /** The proposal the fields describe, for both create buttons. */
+  const params = () =>
+    withoutOmitted<DecisionProposalParams>({
+      title,
+      description,
+      url: optionalText(url),
+      passPercent: requiredNumberArg(passPercent),
+      minimumTurnoutPercent: requiredNumberArg(turnoutPercent),
+      endDateMs,
+    });
 
   return (
     <>
@@ -69,14 +81,7 @@ export function DecisionProposalCreateScreen() {
             managerId,
             walletId,
             identityId,
-            withoutOmitted<DecisionProposalParams>({
-              title,
-              description,
-              url: optionalText(url),
-              passPercent: requiredNumberArg(passPercent),
-              minimumTurnoutPercent: requiredNumberArg(turnoutPercent),
-              endDateMs,
-            }),
+            params(),
           )
         }
         onSuccess={setCreated}
@@ -120,6 +125,13 @@ export function DecisionProposalCreateScreen() {
           onChangeText={setEndDateMs}
         />
       </Action>
+
+      <Action
+        call="createDecisionProposalWithWaitResult"
+        note="The same create with the fields above, returning the proposal with the evidence of its wait (one step, document_create). It is a proposal of its own and pays its fund again: press one of the two."
+        run={() => createDecisionProposalWithWaitResult(managerId, walletId, identityId, params())}
+        onSuccess={written => setCreated(written.value)}
+      />
 
       {created === null || created === undefined ? null : (
         <Section

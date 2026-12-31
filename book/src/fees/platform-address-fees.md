@@ -310,6 +310,10 @@ distributed to proposers at epoch end.
 
 ## Minimum Fee Calculation
 
+From protocol version 16 the pre-check raises the minimum below by the
+transition's `user_fee_increase` (see
+[Minimum Fees](overview.md#minimum-fees)).
+
 For `AddressFundsTransfer`, the minimum fee scales with the number of inputs
 and outputs:
 
@@ -338,6 +342,30 @@ min_fee = identity_create_base_cost + num_keys × identity_key_in_creation_cost
 | 1 | 8,500,000 |
 | 2 | 15,000,000 |
 | 3 | 21,500,000 |
+
+For `AddressCreditWithdrawal` the 400,000,000 credits of the fee schedule are the
+base, and each input and a change output add to it:
+
+```
+min_fee = address_credit_withdrawal
+        + num_inputs × address_funds_transfer_input_cost
+        + address_funds_transfer_output_cost, with a change output
+```
+
+| Inputs | Change output | Minimum Fee |
+|---|---|---|
+| 1 | no | 400,500,000 |
+| 1 | yes | 406,500,000 |
+| 2 | no | 401,000,000 |
+| 2 | yes | 407,000,000 |
+
+This minimum is a balance check, not the fee. From protocol version 16 the fee
+itself holds the 100,000,000 credits every withdrawal pays for the quorum's
+threshold signature on its asset unlock transaction, beside the storage of the
+withdrawal document and the metered processing: see
+[Withdrawals pay for the quorum's signature](overview.md#withdrawals-pay-for-the-quorums-signature).
+The charge is not part of the minimum. Through protocol version 15 an address
+withdrawal did not pay it.
 
 ## Key Differences from Identity Fees
 

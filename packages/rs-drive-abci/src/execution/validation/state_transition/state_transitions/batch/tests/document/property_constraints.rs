@@ -12,6 +12,7 @@
 use super::*;
 
 mod property_constraints_tests {
+    use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
     use super::*;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::DocumentReplaceTransitionActionValidation;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_update_price_transition_action::DocumentUpdatePriceTransitionActionValidation;
@@ -717,6 +718,24 @@ mod property_constraints_tests {
             document_type: &str,
             fill: impl FnOnce(&mut Document),
         ) -> StateTransitionExecutionResult {
+            let (document, transition) = self.prepare_create(document_type, fill).await;
+            let result = self.process(&transition);
+            if document_type == "offer"
+                && matches!(
+                    result,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                )
+            {
+                self.document = Some(document);
+            }
+            result
+        }
+
+        async fn prepare_create(
+            &mut self,
+            document_type: &str,
+            fill: impl FnOnce(&mut Document),
+        ) -> (Document, StateTransition) {
             let platform_version = PlatformVersion::latest();
             let offer_type = self
                 .contract
@@ -756,16 +775,7 @@ mod property_constraints_tests {
             .expect("expected the create transition");
             self.next_nonce += 1;
 
-            let result = self.process(&transition);
-            if document_type == "offer"
-                && matches!(
-                    result,
-                    StateTransitionExecutionResult::SuccessfulExecution { .. }
-                )
-            {
-                self.document = Some(document);
-            }
-            result
+            (document, transition)
         }
 
         /// Replaces the stored offer with `mutate` applied to a copy of it and
@@ -3476,17 +3486,26 @@ mod property_constraints_tests {
         assert_eq!(fixture.stored_offers().len(), 3);
     }
 
-    /// The totals a rule reads leave out the other writes of its batch, which is
-    /// sound only while a document batch carries one transition: raising the
-    /// limit needs the batch's own writes added to them.
-    #[test]
-    fn should_keep_one_transition_per_document_batch_while_rules_read_totals() {
-        assert_eq!(
-            PlatformVersion::latest()
-                .system_limits
-                .max_transitions_in_documents_batch,
-            1
+    #[tokio::test]
+    async fn should_count_the_first_offer_when_validating_the_second_and_rewind_both() {
+        let mut fixture = OfferFixture::with_schema(counted_offer_schema(platform_value!({
+            "onePerOwner": {
+                "lessThanOrEqual": [{ "countOf": ["offer", { "$ownerId": "$ownerId" }] }, 1]
+            }
+        })));
+        let fill = |document: &mut Document| {
+            set_valid_offer(document);
+            priced_in(1, 100)(document);
+        };
+        let (_, first) = fixture.prepare_create("offer", fill).await;
+        let (_, second) = fixture.prepare_create("offer", fill).await;
+        let batch = signed_pair(first, second, &fixture.signer, &fixture.key).await;
+        expect_violated(
+            fixture.process(&batch),
+            "onePerOwner",
+            PropertyConstraintViolation::NotMet,
         );
+        assert!(fixture.stored_offers().is_empty());
     }
 
     // ---- the actor -----------------------------------------------------------------------------

@@ -24,7 +24,9 @@ enum PlatformRefusalText {
     enum ConsensusCode {
         /// A document type that takes no new documents.
         static let documentCreationNotAllowed: UInt32 = 10416
-        /// A key of a classical type that may no longer be added.
+        /// A classical key that may no longer be added: a type other than
+        /// ECDSA secp256k1 and P-384, a P-384 key at MASTER, or one above
+        /// MEDIUM without an expiry.
         static let classicalIdentityPublicKeyNotAllowed: UInt32 = 10541
         /// A temporary classical key with no total budget, or one too high.
         static let temporaryIdentityPublicKeyBudget: UInt32 = 10542
@@ -46,7 +48,7 @@ enum PlatformRefusalText {
         case identityKeysUpdate(reason: String)
         /// A new identity no longer registers the classical DashPay pair.
         case classicalDashPayKeys
-        /// A key of a classical type that may no longer be added (10541).
+        /// A classical key that may no longer be added (10541).
         case classicalKeyNotAllowed
         /// A temporary key's expiry or budget is out of bounds (10542, 40223).
         case temporaryKeyOutOfBounds
@@ -54,6 +56,10 @@ enum PlatformRefusalText {
         case platformAddressTypeRetired
         /// This build has no tables for the network's protocol version.
         case networkVersionUnsupported
+        /// Other shielded notes are held by an unsettled payment (FFI 130).
+        case shieldedBalanceHeld
+        /// An earlier shielded transfer holds the wallet (FFI 133).
+        case shieldedTransferUnsettled
         /// No spendable shielded notes to pay for a key exchange (FFI 120).
         case keyExchangeNoShieldedFunds
         /// The shielded balance is not scanned yet (FFI 121).
@@ -86,6 +92,10 @@ enum PlatformRefusalText {
                 return .classicalDashPayKeys
             case .networkProtocolVersionUnsupported:
                 return .networkVersionUnsupported
+            case .shieldedBalanceHeld:
+                return .shieldedBalanceHeld
+            case .shieldedTransferUnresolved:
+                return .shieldedTransferUnsettled
             case .keyExchangeNoShieldedFunds:
                 return .keyExchangeNoShieldedFunds
             case .keyExchangeShieldedBalanceNotKnown:
@@ -246,8 +256,9 @@ enum PlatformRefusalText {
             return "The network no longer registers the classical DashPay keys with a new identity. "
                 + "Create the identity again without them."
         case .classicalKeyNotAllowed:
-            return "The network no longer accepts a key of this type. Choose a post-quantum key type, "
-                + "or a temporary key with an expiry and a budget."
+            return "The network no longer accepts this key. Choose a post-quantum key type or an ECDSA "
+                + "secp256k1 key. An ECDSA P-384 key is taken for authentication only: at MEDIUM, or at "
+                + "HIGH or CRITICAL with an expiry and a budget."
         case .temporaryKeyOutOfBounds:
             return "The network does not accept this expiry or spending limit for a temporary key."
         case .platformAddressTypeRetired:
@@ -255,9 +266,16 @@ enum PlatformRefusalText {
                 + "Use a post-quantum address instead."
         case .networkVersionUnsupported:
             return "The network runs a protocol version this build does not support. Update the app."
+        case .shieldedBalanceHeld:
+            return "Your free shielded funds do not cover this payment. Others are held by an earlier "
+                + "payment that is not settled yet. Let the shielded sync settle it, then try again."
+        case .shieldedTransferUnsettled:
+            return "An earlier shielded transfer from this wallet is not settled. Until a shielded sync settles "
+                + "it, or you release it, the wallet sends no other shielded transfer, and no payment into "
+                + "the pool for the recipient of that transfer, unless that is this wallet itself. Where the "
+                + "wallet cannot read that recipient, it sends none for anyone but itself."
         case .keyExchangeNoShieldedFunds:
-            return "This wallet has no shielded funds to pay with. Shield some funds, or wait until "
-                + "pending ones settle, then try again."
+            return "This wallet has no shielded funds to pay with. Shield some funds, then try again."
         case .keyExchangeShieldedBalanceNotKnown:
             return "This wallet's shielded balance has not been read yet. Let the shielded sync finish, "
                 + "then try again."

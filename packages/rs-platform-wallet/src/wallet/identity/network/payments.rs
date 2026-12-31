@@ -403,11 +403,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             key_source: KeySource,
         }
 
+        let truncations;
         let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
             let info = match self.core.ledger().read().await {
                 Ok(info) => info,
                 Err(_) => return Ok(0),
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for key in info.core_wallet.accounts.dashpay_external_accounts.keys() {
                 let owner = Identifier::from(key.user_identity_id);
@@ -422,9 +427,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .copied();
                 out.push((owner, contact, stored));
             }
+            truncations = info.rewind_barrier.truncations();
             out
         };
         if contact_digests.is_empty() {
+            return Ok(0);
+        }
+        // As in `reconcile_sent_payments`.
+        if let Err(error) = self.persister.settle() {
+            tracing::debug!(%error, "the sent history waits: the store is behind the wallet");
             return Ok(0);
         }
 
@@ -645,6 +656,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Ok(0);
         };
         let info = &mut *info;
+        // A fork since then may have taken the block a record stands on. The next sweep reads again.
+        if info.rewind_barrier.truncations() != truncations {
+            return Ok(0);
+        }
 
         let mut recorded = 0usize;
         let mut write_failed_for: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();
@@ -732,10 +747,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn reconcile_sent_payments(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
-        let pending: Vec<(Identifier, String)> = {
+        let (pending, truncations): (Vec<(Identifier, String)>, u64) = {
             let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
             };
+            // The stored records may be of the branch the wallet has left.
+            if info.rewind_barrier.store_is_behind_a_fork() {
+                return Ok(0);
+            }
             let mut out = Vec::new();
             for owner in info.identity_manager.identity_ids() {
                 let Some(managed) = info.identity_manager.managed_identity(&owner) else {
@@ -749,8 +768,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                 }
             }
-            out
+            (out, info.rewind_barrier.truncations())
         };
+
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        // A fork the store has not taken, or never will, leaves records of blocks that are gone.
+        if let Err(error) = self.persister.settle() {
+            tracing::debug!(%error, "sent payments wait: the store is behind the wallet");
+            return Ok(0);
+        }
 
         let mut confirmed = 0usize;
         let mut transient_misses = crate::wallet::persister::TransientMissTally::default();
@@ -777,7 +805,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if sent_payment_status_for_record(&record) != PaymentStatus::Confirmed {
                 continue;
             }
-            if confirm_sent_payment_by_txid(self.core.ledger(), &self.persister, &txid_str).await {
+            if confirm_sent_payment_by_txid(
+                self.core.ledger(),
+                &self.persister,
+                &txid_str,
+                truncations,
+            )
+            .await
+            {
                 confirmed += 1;
             }
         }
@@ -785,6 +820,35 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Err(PlatformWalletError::from_load_failure(e));
         }
         Ok(confirmed)
+    }
+
+    /// Store the payment history the wallet holds of `identity_id` again, for a host whose rows of
+    /// it are missing or behind.
+    ///
+    /// The wallet is held from the read to the end of the write. A fork is followed in memory with
+    /// it held for writing, and until then the commit queue takes back the confirmations the fork
+    /// dropped, so a payment read before a fork is never stored as confirmed after it.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::IdentityNotFound`] when the wallet does not manage the identity, and
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the write.
+    pub async fn store_payments_again(&self, identity_id: &Identifier) -> WalletResult<()> {
+        let info = self.core.ledger().read().await?;
+        let managed = info
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        let payments = &managed.dashpay().payments;
+        if payments.is_empty() {
+            return Ok(());
+        }
+        // With the identity, which a host keeps its payments under and may lack.
+        let mut changeset: PlatformWalletChangeSet = managed.snapshot_changeset().into();
+        changeset.dashpay_payments_overlay = Some([(*identity_id, payments.clone())].into());
+        self.persister
+            .store(changeset)
+            .map_err(PlatformWalletError::from_store_failure)
     }
 }
 
@@ -944,10 +1008,15 @@ pub(crate) fn sent_payment_status_for_record(
 }
 
 /// Whether a pending sent payment `txid` was confirmed and stored.
+///
+/// `truncations` is the wallet's count of followed forks from before the evidence was read. A fork
+/// since then may have taken the block the evidence stands on, so the payment stays pending and the
+/// next sweep reads again.
 async fn confirm_sent_payment_by_txid(
     ledger: &WalletLedger,
     persister: &crate::wallet::persister::WalletPersister,
     txid: &str,
+    truncations: u64,
 ) -> bool {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
@@ -955,6 +1024,9 @@ async fn confirm_sent_payment_by_txid(
         return false;
     };
     let info = &mut *info;
+    if info.rewind_barrier.truncations() != truncations {
+        return false;
+    }
 
     for owner in info.identity_manager.identity_ids() {
         let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
@@ -1456,8 +1528,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         drop(_payment_guard);
 
-        let broadcast_result = match self.core.broadcaster.broadcast(&tx).await {
-            Err(e) if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) => {
+        let broadcast_result = match self.core.send(&tx).await {
+            Err(e) if e.frees_inputs() => {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 release_reservation_after_rejected_broadcast(

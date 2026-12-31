@@ -1,4 +1,4 @@
-//! [`PlatformWallet::top_up_identity_from_account_addresses_with_p2pqkh_seed`]: which signer
+//! [`BegunAddressTopUp::send_with_p2pqkh_seed`]: which signer
 //! is asked for which input, and what a seed of another wallet does.
 
 use std::collections::BTreeSet;
@@ -180,15 +180,14 @@ async fn should_sign_p2pqkh_inputs_from_the_seed_and_the_others_with_the_other_s
     let other = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses_with_p2pqkh_seed(
+        .begin_top_up_from_account_addresses(
             &Identifier::from(TARGET),
             0,
             3 * AMOUNT,
             Some(RESERVE),
-            Some(seed()),
-            &other,
-            None,
         )
+        .expect("begun")
+        .send_with_p2pqkh_seed(Some(seed()), &other, None)
         .await
         .expect_err("the mock answers no broadcast");
 
@@ -211,15 +210,9 @@ async fn should_leave_a_top_up_without_a_seed_to_the_other_signer() {
     let other = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-            &Identifier::from(TARGET),
-            0,
-            AMOUNT,
-            Some(RESERVE),
-            None,
-            &other,
-            None,
-        )
+        .begin_top_up_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, Some(RESERVE))
+        .expect("begun")
+        .send_with_p2pqkh_seed(None, &other, None)
         .await
         .expect_err("the mock answers no broadcast");
 
@@ -236,15 +229,9 @@ async fn should_refuse_the_seed_of_another_wallet_before_anything_is_signed() {
     let other = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-            &Identifier::from(TARGET),
-            0,
-            AMOUNT,
-            Some(RESERVE),
-            Some(foreign),
-            &other,
-            None,
-        )
+        .begin_top_up_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, Some(RESERVE))
+        .expect("begun")
+        .send_with_p2pqkh_seed(Some(foreign), &other, None)
         .await
         .expect_err("the seed is not the wallet's");
 

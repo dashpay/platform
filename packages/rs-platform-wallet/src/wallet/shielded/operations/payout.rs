@@ -17,6 +17,16 @@ pub(super) enum Payout<'a> {
 }
 
 impl Payout<'_> {
+    /// The step the payout's transition is in the evidence of its write.
+    pub(super) fn step(&self) -> WriteStep {
+        match self {
+            Self::IdentityTopUp(_) => WriteStep::IdentityTopUpFromShieldedPool,
+            Self::Transfer { .. } => WriteStep::ShieldedTransfer,
+            Self::Unshield(_) => WriteStep::Unshield,
+            Self::Withdrawal { .. } => WriteStep::ShieldedWithdrawal,
+        }
+    }
+
     pub(super) fn terms(&self) -> (&'static str, ShieldedSpendKind, ShieldedActivityKind) {
         match self {
             Self::IdentityTopUp(identity) => (
@@ -215,6 +225,7 @@ pub(super) async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     keys: &OrchardKeySet,
     amount: u64,
     payout: Payout<'_>,
+    dispatch: Option<&dyn ShieldedDispatch>,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: impl FnOnce() -> Fut,
@@ -333,6 +344,7 @@ where
             &dispatch_check,
             store,
             persister,
+            dispatch,
             id,
             &pending,
             root,
@@ -341,6 +353,7 @@ where
             &mut reservation,
             &transition,
             operation,
+            payout.step(),
             match payout {
                 Payout::IdentityTopUp(_) => SpendResultWait::AffectedState,
                 _ => SpendResultWait::ExecutionProved,

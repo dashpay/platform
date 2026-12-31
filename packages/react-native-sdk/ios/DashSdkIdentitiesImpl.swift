@@ -14,6 +14,8 @@ import SwiftData
 public final class DashSdkIdentitiesImpl: NSObject, Sendable {
     private typealias Arguments = DashSdkIdentitiesArguments
     private typealias Marshal = DashSdkIdentitiesMarshal
+    /// The manager id and wallet id most methods start with.
+    private typealias Ids = (manager: String, wallet: Data)
 
     @objc public override init() {
         super.init()
@@ -31,6 +33,10 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         return (entry: entry, wallet: try DashSdkCalls.wallet(entry, ids.wallet))
     }
 
+    /// The manager's signer for a wallet write that signs. Rust holds an
+    /// unretained pointer to it for the whole SDK call, so every call site
+    /// binds it to a name and ends with `defer { withExtendedLifetime(signer) {} }`,
+    /// which keeps it until the awaited call has returned.
     @MainActor
     private static func signer(_ entry: DashSdkManagerEntry) -> KeychainSigner {
         KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
@@ -192,30 +198,79 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `registerIdentityWithFunding` and its
+    /// `...WithWaitResult` sibling.
+    private static func registerWithFundingInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, amountDuffs: UInt64, accountIndex: UInt32, identityIndex: UInt32,
+            keys: [ManagedPlatformWallet.IdentityPubkey])
+    {
+        let given = try Arguments.Object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            amountDuffs: try given.read.uint64("amountDuffs"),
+            accountIndex: try given.read.number("accountIndex"),
+            identityIndex: try given.read.number("identityIndex"),
+            keys: try given.identityKeys("keys"))
+    }
+
     @objc(registerIdentityWithFunding:walletId:args:resolve:reject:)
     public func registerIdentityWithFunding(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                amountDuffs: try given.read.uint64("amountDuffs"),
-                accountIndex: try given.read.number("accountIndex"),
-                identityIndex: try given.read.number("identityIndex"),
-                keys: try given.identityKeys("keys"))
+            try Self.registerWithFundingInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let (identityId, _) = try await found.wallet.registerIdentityWithFunding(
                 amountDuffs: input.amountDuffs,
                 accountIndex: input.accountIndex,
                 identityIndex: input.identityIndex,
                 identityPubkeys: input.keys,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return DashSdkMarshal.hex(identityId)
         }
+    }
+
+    @objc(registerIdentityWithFundingWithWaitResult:walletId:args:resolve:reject:)
+    public func registerIdentityWithFundingWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.registerWithFundingInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.registerIdentityWithFundingWithWaitResult(
+                amountDuffs: input.amountDuffs,
+                accountIndex: input.accountIndex,
+                identityIndex: input.identityIndex,
+                identityPubkeys: input.keys,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.hex(written.value.0), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `registerIdentityFromAddresses` and its
+    /// `...WithWaitResult` sibling.
+    private static func registerFromAddressesInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, accountIndex: UInt32, amountCredits: UInt64, identityIndex: UInt32,
+            keys: [ManagedPlatformWallet.IdentityPubkey])
+    {
+        let given = try Arguments.Object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            accountIndex: try given.read.number("accountIndex"),
+            amountCredits: try given.read.uint64("amountCredits"),
+            identityIndex: try given.read.number("identityIndex"),
+            keys: try given.identityKeys("keys"))
     }
 
     @objc(registerIdentityFromAddresses:walletId:args:resolve:reject:)
@@ -224,23 +279,42 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                accountIndex: try given.read.number("accountIndex"),
-                amountCredits: try given.read.uint64("amountCredits"),
-                identityIndex: try given.read.number("identityIndex"),
-                keys: try given.identityKeys("keys"))
+            try Self.registerFromAddressesInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let created = try await found.wallet.registerIdentityFromAccountAddresses(
                 accountIndex: input.accountIndex,
                 amountCredits: input.amountCredits,
                 identityIndex: input.identityIndex,
                 identityPubkeys: input.keys,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return DashSdkMarshal.hex(created.identityId)
+        }
+    }
+
+    @objc(registerIdentityFromAddressesWithWaitResult:walletId:args:resolve:reject:)
+    public func registerIdentityFromAddressesWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.registerFromAddressesInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.registerIdentityFromAccountAddressesWithWaitResult(
+                accountIndex: input.accountIndex,
+                amountCredits: input.amountCredits,
+                identityIndex: input.identityIndex,
+                identityPubkeys: input.keys,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.hex(written.value.identityId), evidence: written.evidence)
         }
     }
 
@@ -256,33 +330,66 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
-    /// `keySet.identityIndex` is the call's one slot, passed as the Swift
-    /// call's `identityIndex` with `keySet.keys`. This module checks
-    /// nothing: the wallet refuses a slot that is not the tracked lock's
-    /// (code 114) and keys not derived at it (code 115) before the lock is
-    /// used, for every host.
+    /// The arguments of `resumeIdentityWithAssetLock` and its
+    /// `...WithWaitResult` sibling. `keySet.identityIndex` is the call's one
+    /// slot, passed as the Swift call's `identityIndex` with `keySet.keys`.
+    /// This module checks nothing: the wallet refuses a slot that is not the
+    /// tracked lock's (code 114) and keys not derived at it (code 115) before
+    /// the lock is used, for every host.
+    private static func resumeIdentityInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, txid: Data, vout: UInt32,
+            keySet: (identityIndex: UInt32, keys: [ManagedPlatformWallet.IdentityPubkey]))
+    {
+        let given = try Arguments.Object(args, "args")
+        let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+        let txid = try given.read.txid("outPointTxid")
+        let vout = try given.read.number("outPointVout")
+        let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
+        return (ids: ids, txid: txid, vout: vout, keySet: keySet)
+    }
+
     @objc(resumeIdentityWithAssetLock:walletId:args:resolve:reject:)
     public func resumeIdentityWithAssetLock(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            let txid = try given.read.txid("outPointTxid")
-            let vout = try given.read.number("outPointVout")
-            let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
-            return (ids: ids, txid: txid, vout: vout, keySet: keySet)
+            try Self.resumeIdentityInput(managerId, walletId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let (identityId, _) = try await found.wallet.resumeIdentityWithAssetLock(
                 outPointTxid: input.txid,
                 outPointVout: input.vout,
                 identityIndex: input.keySet.identityIndex,
                 identityPubkeys: input.keySet.keys,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return DashSdkMarshal.hex(identityId)
+        }
+    }
+
+    @objc(resumeIdentityWithAssetLockWithWaitResult:walletId:args:resolve:reject:)
+    public func resumeIdentityWithAssetLockWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.resumeIdentityInput(managerId, walletId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.resumeIdentityWithAssetLockWithWaitResult(
+                outPointTxid: input.txid,
+                outPointVout: input.vout,
+                identityIndex: input.keySet.identityIndex,
+                identityPubkeys: input.keySet.keys,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.hex(written.value.0), evidence: written.evidence)
         }
     }
 
@@ -402,52 +509,127 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
 
     // MARK: - Credits
 
+    /// The arguments of `topUpIdentityFromAddresses` and its
+    /// `...WithWaitResult` sibling.
+    private static func topUpFromAddressesInput(
+        _ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ inputs: Any?
+    ) throws -> (ids: Ids, identity: Data, inputs: [ManagedPlatformWallet.IdentityAddressInput]) {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         identity: try DashSdkCalls.id(identityId, "identityId"),
+         inputs: try Arguments.addressCreditsList(inputs, "inputs").map {
+             ManagedPlatformWallet.IdentityAddressInput(
+                 addressType: $0.addressType, hash: $0.hash, credits: $0.credits)
+         })
+    }
+
     @objc(topUpIdentityFromAddresses:walletId:identityId:inputs:resolve:reject:)
     public func topUpIdentityFromAddresses(
         _ managerId: Any?, walletId: Any?, identityId: Any?, inputs: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             identity: try DashSdkCalls.id(identityId, "identityId"),
-             inputs: try Arguments.addressCreditsList(inputs, "inputs").map {
-                 ManagedPlatformWallet.IdentityAddressInput(
-                     addressType: $0.addressType, hash: $0.hash, credits: $0.credits)
-             })
+            try Self.topUpFromAddressesInput(managerId, walletId, identityId, inputs)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let balance = try await found.wallet.topUpIdentityFromAddresses(
-                identityId: input.identity, inputs: input.inputs, addressSigner: Self.signer(found.entry))
+                identityId: input.identity, inputs: input.inputs, addressSigner: signer)
             return DashSdkMarshal.decimal(balance)
         }
     }
 
-    /// An omitted `feeReserveCredits` is 0, Rust's own minimum.
+    @objc(topUpIdentityFromAddressesWithWaitResult:walletId:identityId:inputs:resolve:reject:)
+    public func topUpIdentityFromAddressesWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, inputs: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.topUpFromAddressesInput(managerId, walletId, identityId, inputs)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.topUpIdentityFromAddressesWithWaitResult(
+                identityId: input.identity, inputs: input.inputs, addressSigner: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `topUpIdentityFromAccountAddresses` and its
+    /// `...WithWaitResult` sibling. An omitted `feeReserveCredits` is 0,
+    /// Rust's own minimum.
+    private static func topUpFromAccountAddressesInput(
+        _ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ args: Any?
+    ) throws -> (ids: Ids, identity: Data, accountIndex: UInt32, amountCredits: UInt64, feeReserveCredits: UInt64) {
+        let given = try Arguments.Object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            identity: try DashSdkCalls.id(identityId, "identityId"),
+            accountIndex: try given.read.number("accountIndex"),
+            amountCredits: try given.read.uint64("amountCredits"),
+            feeReserveCredits: try given.optionalUInt64("feeReserveCredits") ?? 0)
+    }
+
     @objc(topUpIdentityFromAccountAddresses:walletId:identityId:args:resolve:reject:)
     public func topUpIdentityFromAccountAddresses(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                identity: try DashSdkCalls.id(identityId, "identityId"),
-                accountIndex: try given.read.number("accountIndex"),
-                amountCredits: try given.read.uint64("amountCredits"),
-                feeReserveCredits: try given.optionalUInt64("feeReserveCredits") ?? 0)
+            try Self.topUpFromAccountAddressesInput(managerId, walletId, identityId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let balance = try await found.wallet.topUpIdentityFromAccountAddresses(
                 identityId: input.identity,
                 accountIndex: input.accountIndex,
                 amountCredits: input.amountCredits,
                 feeReserveCredits: input.feeReserveCredits,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return DashSdkMarshal.decimal(balance)
         }
+    }
+
+    @objc(topUpIdentityFromAccountAddressesWithWaitResult:walletId:identityId:args:resolve:reject:)
+    public func topUpIdentityFromAccountAddressesWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.topUpFromAccountAddressesInput(managerId, walletId, identityId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.topUpIdentityFromAccountAddressesWithWaitResult(
+                identityId: input.identity,
+                accountIndex: input.accountIndex,
+                amountCredits: input.amountCredits,
+                feeReserveCredits: input.feeReserveCredits,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `topUpIdentityFromCore` and its `...WithWaitResult`
+    /// sibling.
+    private static func topUpFromCoreInput(
+        _ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ args: Any?
+    ) throws -> (ids: Ids, identity: Data, amountDuffs: UInt64, accountIndex: UInt32) {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            identity: try DashSdkCalls.id(identityId, "identityId"),
+            amountDuffs: try given.uint64("amountDuffs"),
+            accountIndex: try given.number("accountIndex"))
     }
 
     @objc(topUpIdentityFromCore:walletId:identityId:args:resolve:reject:)
@@ -456,12 +638,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                identity: try DashSdkCalls.id(identityId, "identityId"),
-                amountDuffs: try given.uint64("amountDuffs"),
-                accountIndex: try given.number("accountIndex"))
+            try Self.topUpFromCoreInput(managerId, walletId, identityId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let balance = try await Self.lookUp(input.ids).wallet.topUpIdentityWithFunding(
@@ -470,15 +647,39 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(topUpIdentityFromCoreWithWaitResult:walletId:identityId:args:resolve:reject:)
+    public func topUpIdentityFromCoreWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.topUpFromCoreInput(managerId, walletId, identityId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let written = try await Self.lookUp(input.ids).wallet.topUpIdentityWithFundingWithWaitResult(
+                identityId: input.identity, amountDuffs: input.amountDuffs, accountIndex: input.accountIndex)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `resumeTopUpWithAssetLock` and its
+    /// `...WithWaitResult` sibling.
+    private static func resumeTopUpInput(
+        _ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ outPoint: Any?
+    ) throws -> (ids: Ids, identity: Data, outPoint: (txid: Data, vout: UInt32)) {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         identity: try DashSdkCalls.id(identityId, "identityId"),
+         outPoint: try Arguments.outPoint(outPoint, "outPoint"))
+    }
+
     @objc(resumeTopUpWithAssetLock:walletId:identityId:outPoint:resolve:reject:)
     public func resumeTopUpWithAssetLock(
         _ managerId: Any?, walletId: Any?, identityId: Any?, outPoint: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             identity: try DashSdkCalls.id(identityId, "identityId"),
-             outPoint: try Arguments.outPoint(outPoint, "outPoint"))
+            try Self.resumeTopUpInput(managerId, walletId, identityId, outPoint)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let balance = try await Self.lookUp(input.ids).wallet.resumeTopUpWithAssetLock(
@@ -487,14 +688,38 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(resumeTopUpWithAssetLockWithWaitResult:walletId:identityId:outPoint:resolve:reject:)
+    public func resumeTopUpWithAssetLockWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, outPoint: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.resumeTopUpInput(managerId, walletId, identityId, outPoint)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let written = try await Self.lookUp(input.ids).wallet.resumeTopUpWithAssetLockWithWaitResult(
+                identityId: input.identity, outPointTxid: input.outPoint.txid, outPointVout: input.outPoint.vout)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `resumeTopUpToRecordedRecipient` and its
+    /// `...WithWaitResult` sibling.
+    private static func resumeToRecordedRecipientInput(_ managerId: Any?, _ walletId: Any?, _ outPoint: Any?) throws
+        -> (ids: Ids, outPoint: (txid: Data, vout: UInt32))
+    {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         outPoint: try Arguments.outPoint(outPoint, "outPoint"))
+    }
+
     @objc(resumeTopUpToRecordedRecipient:walletId:outPoint:resolve:reject:)
     public func resumeTopUpToRecordedRecipient(
         _ managerId: Any?, walletId: Any?, outPoint: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             outPoint: try Arguments.outPoint(outPoint, "outPoint"))
+            try Self.resumeToRecordedRecipientInput(managerId, walletId, outPoint)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let result = try await Self.lookUp(input.ids).wallet.resumeTopUpToRecordedRecipient(
@@ -503,6 +728,25 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 "identityId": DashSdkMarshal.hex(result.identityId),
                 "newBalance": DashSdkMarshal.decimal(result.newBalance),
             ]
+        }
+    }
+
+    @objc(resumeTopUpToRecordedRecipientWithWaitResult:walletId:outPoint:resolve:reject:)
+    public func resumeTopUpToRecordedRecipientWithWaitResult(
+        _ managerId: Any?, walletId: Any?, outPoint: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.resumeToRecordedRecipientInput(managerId, walletId, outPoint)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let written = try await Self.lookUp(input.ids).wallet.resumeTopUpToRecordedRecipientWithWaitResult(
+                outPointTxid: input.outPoint.txid, outPointVout: input.outPoint.vout)
+            let paid: [String: Any] = [
+                "identityId": DashSdkMarshal.hex(written.value.identityId),
+                "newBalance": DashSdkMarshal.decimal(written.value.newBalance),
+            ]
+            return DashSdkBatchMarshal.walletWriteResult(value: paid, evidence: written.evidence)
         }
     }
 
@@ -530,26 +774,65 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `transferCredits` and its `...WithWaitResult` sibling.
+    private static func transferInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, from: Data, to: Data, amount: UInt64)
+    {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            from: try given.id("fromIdentityId"),
+            to: try given.id("toIdentityId"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(transferCredits:walletId:args:resolve:reject:)
     public func transferCredits(
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                from: try given.id("fromIdentityId"),
-                to: try given.id("toIdentityId"),
-                amount: try given.uint64("amount"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.transferInput(managerId, walletId, args) }) else {
+            return
+        }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             try await found.wallet.transferCredits(
                 fromIdentityId: input.from, toIdentityId: input.to, amount: input.amount,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return nil
         }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(transferCreditsWithWaitResult:walletId:args:resolve:reject:)
+    public func transferCreditsWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.transferInput(managerId, walletId, args) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let evidence = try await found.wallet.transferCreditsWithWaitResult(
+                fromIdentityId: input.from, toIdentityId: input.to, amount: input.amount,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `transferCreditsToAddresses` and its
+    /// `...WithWaitResult` sibling.
+    private static func transferToAddressesInput(
+        _ managerId: Any?, _ walletId: Any?, _ fromIdentityId: Any?, _ destinations: Any?
+    ) throws -> (ids: Ids, from: Data, destinations: [PlatformAddressDestinationCredit]) {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         from: try DashSdkCalls.id(fromIdentityId, "fromIdentityId"),
+         destinations: try Arguments.destinationCredits(destinations, "destinations"))
     }
 
     @objc(transferCreditsToAddresses:walletId:fromIdentityId:destinations:resolve:reject:)
@@ -558,16 +841,47 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             from: try DashSdkCalls.id(fromIdentityId, "fromIdentityId"),
-             destinations: try Arguments.destinationCredits(destinations, "destinations"))
+            try Self.transferToAddressesInput(managerId, walletId, fromIdentityId, destinations)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let remaining = try await found.wallet.transferCreditsToAddresses(
-                fromIdentityId: input.from, destinations: input.destinations, signer: Self.signer(found.entry))
+                fromIdentityId: input.from, destinations: input.destinations, signer: signer)
             return DashSdkMarshal.decimal(remaining)
         }
+    }
+
+    @objc(transferCreditsToAddressesWithWaitResult:walletId:fromIdentityId:destinations:resolve:reject:)
+    public func transferCreditsToAddressesWithWaitResult(
+        _ managerId: Any?, walletId: Any?, fromIdentityId: Any?, destinations: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.transferToAddressesInput(managerId, walletId, fromIdentityId, destinations)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let written = try await found.wallet.transferCreditsToAddressesWithWaitResult(
+                fromIdentityId: input.from, destinations: input.destinations, signer: signer)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
+        }
+    }
+
+    /// The arguments of `withdrawCredits` and its `...WithWaitResult` sibling.
+    private static func withdrawInput(_ managerId: Any?, _ walletId: Any?, _ args: Any?) throws
+        -> (ids: Ids, identity: Data, amount: UInt64, toAddress: String)
+    {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            identity: try given.id("identityId"),
+            amount: try given.uint64("amount"),
+            toAddress: try given.string("toAddress"))
     }
 
     @objc(withdrawCredits:walletId:args:resolve:reject:)
@@ -575,20 +889,37 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                identity: try given.id("identityId"),
-                amount: try given.uint64("amount"),
-                toAddress: try given.string("toAddress"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.withdrawInput(managerId, walletId, args) }) else {
+            return
+        }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             try await found.wallet.withdrawCredits(
                 identityId: input.identity, amount: input.amount, toAddress: input.toAddress,
-                signer: Self.signer(found.entry))
+                signer: signer)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(withdrawCreditsWithWaitResult:walletId:args:resolve:reject:)
+    public func withdrawCreditsWithWaitResult(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.withdrawInput(managerId, walletId, args) }) else {
+            return
+        }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let evidence = try await found.wallet.withdrawCreditsWithWaitResult(
+                identityId: input.identity, amount: input.amount, toAddress: input.toAddress,
+                signer: signer)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -671,26 +1002,58 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `updateIdentity` and its `...WithWaitResult` sibling.
+    private static func updateInput(_ managerId: Any?, _ walletId: Any?, _ identityId: Any?, _ args: Any?) throws
+        -> (
+            ids: Ids, identity: Data, add: [ManagedPlatformWallet.IdentityPubkey], external: [UInt32],
+            disable: [UInt32]
+        )
+    {
+        let given = try Arguments.Object(args, "args")
+        return (
+            ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+            identity: try DashSdkCalls.id(identityId, "identityId"),
+            add: try given.identityKeys("addPublicKeys"),
+            external: try given.optionalNumbers("externalKeyIds"),
+            disable: try given.numbers("disablePublicKeyIds"))
+    }
+
     @objc(updateIdentity:walletId:identityId:args:resolve:reject:)
     public func updateIdentity(
         _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                identity: try DashSdkCalls.id(identityId, "identityId"),
-                add: try given.identityKeys("addPublicKeys"),
-                external: try given.optionalNumbers("externalKeyIds"),
-                disable: try given.numbers("disablePublicKeyIds"))
+            try Self.updateInput(managerId, walletId, identityId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             try await found.wallet.updateIdentity(
                 identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
-                disablePublicKeyIds: input.disable, signer: Self.signer(found.entry))
+                disablePublicKeyIds: input.disable, signer: signer)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(updateIdentityWithWaitResult:walletId:identityId:args:resolve:reject:)
+    public func updateIdentityWithWaitResult(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.updateInput(managerId, walletId, identityId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let evidence = try await found.wallet.updateIdentityWithWaitResult(
+                identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
+                disablePublicKeyIds: input.disable, signer: signer)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -710,11 +1073,22 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
             let preview = try await found.wallet.previewIdentityKeyLimitsUpdate(
                 identityId: input.identity, keyId: input.keyId, addBudget: input.addBudget,
-                expiresAt: input.expiresAt, signer: Self.signer(found.entry))
+                expiresAt: input.expiresAt, signer: signer)
             return Marshal.keyLimitsPreview(preview)
         }
+    }
+
+    /// The arguments of `updateIdentityKeyLimitsAsReviewed` and its
+    /// `...WithWaitResult` sibling.
+    private static func keyLimitsAsReviewedInput(_ managerId: Any?, _ walletId: Any?, _ preview: Any?) throws
+        -> (ids: Ids, preview: ManagedPlatformWallet.IdentityKeyLimitsUpdatePreview)
+    {
+        (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+         preview: try Arguments.keyLimitsPreview(preview, "preview"))
     }
 
     @objc(updateIdentityKeyLimitsAsReviewed:walletId:preview:resolve:reject:)
@@ -723,13 +1097,33 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-             preview: try Arguments.keyLimitsPreview(preview, "preview"))
+            try Self.keyLimitsAsReviewedInput(managerId, walletId, preview)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
-            try await found.wallet.updateIdentityKeyLimits(asReviewed: input.preview, signer: Self.signer(found.entry))
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            try await found.wallet.updateIdentityKeyLimits(asReviewed: input.preview, signer: signer)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(updateIdentityKeyLimitsAsReviewedWithWaitResult:walletId:preview:resolve:reject:)
+    public func updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        _ managerId: Any?, walletId: Any?, preview: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.keyLimitsAsReviewedInput(managerId, walletId, preview)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let signer = Self.signer(found.entry)
+            defer { withExtendedLifetime(signer) {} }
+            let evidence = try await found.wallet.updateIdentityKeyLimitsWithWaitResult(
+                asReviewed: input.preview, signer: signer)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 

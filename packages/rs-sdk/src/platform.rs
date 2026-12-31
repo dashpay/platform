@@ -13,6 +13,7 @@ pub mod asset_lock_outpoint_info;
 pub mod block_info_from_metadata;
 pub mod blocks;
 pub mod contract_fee_pots;
+pub mod contract_fee_shares;
 pub mod contract_groups;
 pub mod contract_moderation;
 pub mod dashpay;

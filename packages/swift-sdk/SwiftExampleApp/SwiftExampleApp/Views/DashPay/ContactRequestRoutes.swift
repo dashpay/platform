@@ -41,6 +41,12 @@ extension ContactRequestRoute {
     static let privateAndPaidNote = "This request is private and paid from this wallet's "
         + "shielded balance. Nothing on chain names either of you."
 
+    /// A request through a key exchange always gives an address: the user turns the
+    /// choice off, or sends nothing.
+    static let alwaysGivesShieldedAddressMessage = "Nothing was sent: a request to this contact always gives "
+        + "them a shielded address, as that is how they pay you. Turn off “Don't allow shielded payments” to "
+        + "send it."
+
     /// Shown when the route right before a send is not the one the user saw.
     static let changedMessage = "How this contact can be reached has changed, so nothing was "
         + "sent. Look at it again, then try once more."
@@ -200,8 +206,7 @@ func contactRequestRoute(
     try await ContactRequestRouteReader.read(
         sync: {
             do {
-                let result = try await wallet.syncKeyExchangeContactRequests(
-                    secretStore: KeyExchangeSecretStore())
+                let result = try await readKeyExchangeContactRequests(wallet)
                 return ContactRequestRouteReader.unfinished(
                     result.disposition,
                     secureStoreLocked: result.wrappingKeyUnavailable,
@@ -220,14 +225,17 @@ func contactRequestRoute(
 /// request that waits for an answer.
 enum FirstRequestStep: Equatable {
     case send
-    /// Theirs waits: the user is asked whether to accept it instead.
-    case askFirst
+    /// Theirs waits: the user is asked whether to accept it instead, in this way.
+    case askFirst(CollisionAccept)
     /// The look failed, and nothing goes out past it; the message says so.
     case stop(String)
 
-    static func after(theirRequestWaits: () throws -> Bool) -> FirstRequestStep {
+    /// `accept` is asked only where theirs waits.
+    static func after(
+        theirRequestWaits: () throws -> Bool, accept: () throws -> CollisionAccept
+    ) -> FirstRequestStep {
         do {
-            return try theirRequestWaits() ? .askFirst : .send
+            return try theirRequestWaits() ? .askFirst(accept()) : .send
         } catch {
             return .stop("It could not be read whether this contact sent you a request, so nothing was "
                 + "sent. Try again. \(PlatformRefusalText.describe(error))")
@@ -272,14 +280,52 @@ func requestToAccept(
         isContact: { try managed.isContactEstablished(contactId: senderId) })
 }
 
+/// Whether the wallet answers the request from `senderId` privately, and so from the
+/// shielded balance, where the older requests go out: it says so of a request that
+/// came privately (`PrivateContactInfo.receivedPrivately`). Ask for the route first,
+/// as above.
+@MainActor
+func walletRepliesPrivately(
+    wallet: ManagedPlatformWallet,
+    identityId: Identifier,
+    to senderId: Identifier
+) throws -> Bool {
+    try wallet.managedIdentity(identityId: identityId)
+        .privateContact(contactId: senderId)?.receivedPrivately == true
+}
+
+/// What a tap on **Accept** does once the route is known and the request still waits.
+enum AcceptStep: Equatable {
+    case send(CollisionAccept)
+    /// The reply is paid from the shielded balance, and the user was not told yet.
+    case ask(CollisionAccept)
+    /// Nothing goes out; the message says why.
+    case stop(String)
+
+    /// `agreedTo` is the accept the user was asked about, which goes out as it is or
+    /// not at all, nil when they were asked nothing: then only a public reply goes
+    /// out. `repliesPrivately` (`walletRepliesPrivately`) is asked only where it
+    /// decides that.
+    static func next(
+        on route: ContactRequestRoute, agreedTo: CollisionAccept?, repliesPrivately: () throws -> Bool
+    ) rethrows -> AcceptStep {
+        if let missing = route.missingKeys { return .stop(missing.addFirstMessage) }
+        if let agreedTo {
+            return route == agreedTo.route ? .send(agreedTo) : .stop(ContactRequestRoute.changedMessage)
+        }
+        let accept = CollisionAccept.of(
+            route: route, repliesPrivately: try route == .classical && repliesPrivately())
+        return accept.isPaidFromShieldedBalance ? .ask(accept) : .send(accept)
+    }
+}
+
 extension PlatformWalletManager {
     /// The shielded account every contact request through a key exchange is paid
-    /// from, and so the one asked again about it (`HeldRequestRetryButton`).
+    /// from.
     private static let contactRequestAccount: UInt32 = 0
 
     /// Sends `submission`, a first request, through a key exchange to `pair`'s
-    /// contact, now or once more: with its account label, or from the contact code
-    /// it was scanned from.
+    /// contact: with its account label, or from the contact code it was scanned from.
     func sendThroughKeyExchange(
         _ submission: ContactRequestActivity.Submission,
         wallet: ManagedPlatformWallet,
@@ -291,8 +337,7 @@ extension PlatformWalletManager {
     }
 
     /// Sends a contact request through a key exchange with the keys in this
-    /// device's Keychain, from the wallet's first shielded account. A first one
-    /// that may be paid for is remembered (`ContactRequestActivity.tracking`).
+    /// device's Keychain, from the wallet's first shielded account.
     /// `contactCode`, for a first one alone, is the scanned text it is sent from.
     func sendContactRequestThroughKeyExchange(
         wallet: ManagedPlatformWallet,
@@ -302,18 +347,7 @@ extension PlatformWalletManager {
         accountLabel: String? = nil,
         contactCode: String? = nil
     ) async throws -> KeyExchangeRequestOutcome {
-        func send() async throws -> KeyExchangeRequestOutcome {
-            if let contactCode {
-                return try await sendKeyExchangeContactRequest(
-                    walletId: wallet.walletId,
-                    resolver: MnemonicResolver(),
-                    secretStore: KeyExchangeSecretStore(),
-                    account: Self.contactRequestAccount,
-                    senderIdentityId: identityId,
-                    recipientIdentityId: contactId,
-                    contactCode: contactCode
-                )
-            }
+        if let contactCode {
             return try await sendKeyExchangeContactRequest(
                 walletId: wallet.walletId,
                 resolver: MnemonicResolver(),
@@ -321,27 +355,33 @@ extension PlatformWalletManager {
                 account: Self.contactRequestAccount,
                 senderIdentityId: identityId,
                 recipientIdentityId: contactId,
-                intent: intent,
-                accountLabel: accountLabel
+                contactCode: contactCode
             )
         }
-        switch intent {
-        case .first:
-            return try await ContactRequestActivity.shared.tracking(
-                ContactRequestPair(identityId: identityId, contactId: contactId), send)
-        case .rotation:
-            return try await send()
-        }
+        return try await sendKeyExchangeContactRequest(
+            walletId: wallet.walletId,
+            resolver: MnemonicResolver(),
+            secretStore: KeyExchangeSecretStore(),
+            account: Self.contactRequestAccount,
+            senderIdentityId: identityId,
+            recipientIdentityId: contactId,
+            intent: intent,
+            accountLabel: accountLabel
+        )
     }
 
-    /// Accepts `request`, the one of `pair`'s contact, through a key exchange,
-    /// paid for and remembered as the send is.
-    func acceptThroughKeyExchange(
+    /// Accepts `request` the way the user agreed to, or publicly where there was nothing to ask. `signer` signs the older replies.
+    /// `shieldedAddress` says whether an older reply gives them a shielded address. Gives
+    /// why one that was sent carries none.
+    func acceptContactRequest(
+        _ request: ContactRequest,
+        as accept: CollisionAccept,
+        shieldedAddress: ShieldedAddressChoice = .give,
         wallet: ManagedPlatformWallet,
-        request: ContactRequest,
-        of pair: ContactRequestPair
-    ) async throws {
-        try await ContactRequestActivity.shared.tracking(pair) {
+        signer: @autoclosure () -> KeychainSigner
+    ) async throws -> MissingShieldedAddress? {
+        switch accept {
+        case .throughKeyExchange:
             _ = try await acceptContactRequestThroughKeyExchange(
                 walletId: wallet.walletId,
                 resolver: MnemonicResolver(),
@@ -349,6 +389,18 @@ extension PlatformWalletManager {
                 account: Self.contactRequestAccount,
                 request: request
             )
+            return nil
+        case .privateReply:
+            return try await acceptPrivateContactRequest(
+                walletId: wallet.walletId, resolver: MnemonicResolver(), request: request,
+                shieldedAddress: shieldedAddress, signer: signer()
+            ).missingShieldedAddress
+        case .publicReply:
+            // Not the accept that replies in kind: that one would pay for a private
+            // reply where the wallet finds a private request only now.
+            return try await wallet.acceptContactRequest(
+                request, shieldedAddress: shieldedAddress, signer: signer()
+            ).missingShieldedAddress
         }
     }
 }

@@ -6,6 +6,10 @@ import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchRefusal
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.BatchStateBeforeBlock
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -69,6 +73,13 @@ class ErrorInfoTest {
                 ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
             )
         }
+
+        // A payment refused for an earlier shielded transfer that is not settled
+        // (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE` in `src/errors.ts`).
+        assertEquals(
+            ErrorInfo("wallet", 133, null, null, "notSent", false, "an earlier one is not settled"),
+            ErrorInfo.of(wallet(133, "an earlier one is not settled", delivery = NOT_SENT, retryable = false)),
+        )
 
         // Code 71 is another request's when it was not sent, and this one's when it may have been.
         for ((delivery, name) in listOf(NOT_SENT to "notSent", MAYBE_SENT to "maybeSent")) {
@@ -179,6 +190,82 @@ class ErrorInfoTest {
     }
 
     /**
+     * The receipt of a refusal crosses as the SDK error carries it, the
+     * 64-bit numbers as decimal strings, on a settled refusal beside its
+     * consensus code and on an unconfirmed one without a code; the module
+     * decides nothing from it.
+     */
+    @Test
+    fun shouldPassTheRefusalReceiptOnAsTheSdkErrorCarriesIt() {
+        val json = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        val receipt = mapOf("blockHeight" to "42", "code" to 41107.0, "gasUsed" to "4321")
+        val settled = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, json)))
+        assertEquals(receipt, settled.refusalReceipt)
+        assertEquals(receipt, settled.toMap()["refusalReceipt"])
+        assertEquals(41107, settled.consensusCode)
+
+        val unconfirmed = ErrorInfo.of(DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, json)))
+        assertEquals(receipt, unconfirmed.refusalReceipt)
+        assertNull(unconfirmed.consensusCode)
+        assertEquals(11, unconfirmed.code)
+
+        assertNull(ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4))).refusalReceipt)
+        assertTrue(ErrorInfo.of(IllegalStateException("bridge")).toMap().containsKey("refusalReceipt"))
+    }
+
+    /**
+     * The state around a refusal's block crosses as the SDK error carries it,
+     * each side as the state before a block crosses, on a settled refusal and
+     * on an unconfirmed one; the module decides nothing from it.
+     */
+    @Test
+    fun shouldPassTheStateAroundTheRefusalsBlockOnAsTheSdkErrorCarriesIt() {
+        val idHex = "bb".repeat(32)
+        val id = TokensBase58.encode(Marshal.bytes(idHex, "id"))
+        val receiptJson = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        fun side(height: Int, balance: Int) = "{\"type\":\"verified_identity\",\"tag\":4," +
+            "\"identity\":{\"identity_id\":\"$id\",\"balance\":$balance,\"revision\":null}," +
+            "\"owner_balance\":null,\"metadata\":{\"height\":$height,\"core_chain_locked_height\":7," +
+            "\"epoch\":3,\"time_ms\":1,\"protocol_version\":16,\"chain_id\":\"c\"}}"
+        val pairJson = "{\"before\":${side(41, 10000)},\"after\":${side(42, 5679)}}"
+        fun crossed(height: Int, balance: Int): Map<String, Any?> = mapOf(
+            "type" to "verifiedIdentity",
+            "identity" to mapOf("identityId" to idHex, "balance" to balance.toString(), "revision" to null),
+            "ownerBalance" to null,
+            "metadata" to mapOf(
+                "height" to height.toString(),
+                "coreChainLockedHeight" to 7.0,
+                "epoch" to 3.0,
+                "timeMs" to "1",
+                "protocolVersion" to 16.0,
+                "chainId" to "c",
+            ),
+        )
+        val pair = mapOf("before" to crossed(41, 10000), "after" to crossed(42, 5679))
+
+        val settled = ErrorInfo.of(
+            DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, receiptJson, pairJson)),
+        )
+        assertEquals(pair, settled.refusalStateAroundBlock)
+        assertEquals(pair, settled.toMap()["refusalStateAroundBlock"])
+        assertEquals(41107, settled.consensusCode)
+
+        val unconfirmed = ErrorInfo.of(
+            DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, receiptJson, pairJson)),
+        )
+        assertEquals(pair, unconfirmed.refusalStateAroundBlock)
+        assertNull(unconfirmed.consensusCode)
+        assertEquals(11, unconfirmed.code)
+
+        assertNull(
+            ErrorInfo.of(
+                DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, receiptJson)),
+            ).refusalStateAroundBlock,
+        )
+        assertTrue(ErrorInfo.of(IllegalStateException("bridge")).toMap().containsKey("refusalStateAroundBlock"))
+    }
+
+    /**
      * A native exception the SDK did not map (the manager's constructor
      * throws a native refusal as it is) goes through the SDK's own mapping
      * first.
@@ -280,6 +367,7 @@ class ErrorInfoTest {
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
                 "platformRefusal", "message", "batchIntent", "batchMayStillExecute", "documentActionNotPermitted",
+                "refusalReceipt", "refusalStateAroundBlock",
             ),
             map.keys,
         )
@@ -408,6 +496,83 @@ class ErrorInfoTest {
         assertEquals(false, info.batchMayStillExecute)
         assertEquals(false, info.batchIntent?.get("mayStillExecute"))
         assertEquals(40722, info.consensusCode)
+    }
+
+    /**
+     * The receipt a refused batch carries crosses as `refusalReceipt`, for a
+     * refusal with its consensus detail and for one without; a batch error
+     * without a receipt, and any other batch error, crosses none.
+     */
+    @Test
+    fun shouldPassTheReceiptOfARefusedBatchOn() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val crossed = mapOf("blockHeight" to "42", "code" to 40722.0, "gasUsed" to "1200")
+        val hints = BatchRefusal.Hints(40722u, "state", "refused", 1u)
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+        fun info(error: BatchError) = ErrorInfo.of(batchException(error, underlying))
+
+        val refused = info(BatchError.Refused(BatchRefusal(receipt, true, hints), unresolved))
+        assertEquals(crossed, refused.refusalReceipt)
+        assertEquals(crossed, refused.toMap()["refusalReceipt"])
+        assertEquals(
+            crossed,
+            info(BatchError.MissingDetail(40722u, "refused", 1u, receipt, true, unresolved)).refusalReceipt,
+        )
+        assertNull(info(BatchError.Refused(BatchRefusal(null, false, hints), unresolved)).refusalReceipt)
+        assertNull(info(BatchError.MissingDetail(40722u, "refused", null, null, false, null)).refusalReceipt)
+        assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalReceipt)
+    }
+
+    /**
+     * The state around a refused batch's block crosses as
+     * `refusalStateAroundBlock`, each side as the state before a block
+     * crosses, for a refusal with its consensus detail and for one without;
+     * a refusal without one, and any other batch error, crosses none.
+     */
+    @Test
+    fun shouldPassTheStateAroundARefusedBatchsBlockOn() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val hints = BatchRefusal.Hints(40722u, "state", "refused", 1u)
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+        fun info(error: BatchError) = ErrorInfo.of(batchException(error, underlying))
+        fun side(height: Int, balance: Int) = StateBeforeBlockVerification.Verified(
+            BatchStateBeforeBlock(
+                emptyList(), emptyList(), balance.toULong(),
+                BatchResponseMetadata(height.toULong(), 7u, 3u, 1u, 16u, "c"),
+            ),
+        )
+        fun crossed(height: Int, balance: Int): Map<String, Any?> = mapOf(
+            "type" to "verified",
+            "items" to emptyList<Any?>(),
+            "batchEntries" to emptyList<Any?>(),
+            "ownerBalance" to balance.toString(),
+            "metadata" to mapOf(
+                "height" to height.toString(),
+                "coreChainLockedHeight" to 7.0,
+                "epoch" to 3.0,
+                "timeMs" to "1",
+                "protocolVersion" to 16.0,
+                "chainId" to "c",
+            ),
+        )
+        val state = RefusalStateAroundBlock(side(41, 10000), side(42, 9991))
+        val expected = mapOf("before" to crossed(41, 10000), "after" to crossed(42, 9991))
+
+        val refused = info(BatchError.Refused(BatchRefusal(receipt, true, hints, state), unresolved))
+        assertEquals(expected, refused.refusalStateAroundBlock)
+        assertEquals(expected, refused.toMap()["refusalStateAroundBlock"])
+        assertEquals(
+            expected,
+            info(
+                BatchError.MissingDetail(40722u, "refused", 1u, receipt, true, unresolved, state),
+            ).refusalStateAroundBlock,
+        )
+        assertNull(info(BatchError.Refused(BatchRefusal(receipt, true, hints), unresolved)).refusalStateAroundBlock)
+        assertNull(info(BatchError.FailedAfterSigning("timeout", unresolved)).refusalStateAroundBlock)
     }
 
     /** Every other error says nothing about a batch. */

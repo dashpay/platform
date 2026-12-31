@@ -18,6 +18,9 @@
  *   document, a query's payload) crosses as the text, unparsed.
  * - `ContractKeptFieldValue` nests itself, which codegen cannot declare, so
  *   a removal record's `keptFields` is an `UnsafeObject` of tagged values.
+ * - A `...WithWaitResult` method resolves with a `WalletWriteResult` of
+ *   `tokens.ts`, a union codegen cannot declare, so its result is an
+ *   `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -248,10 +251,17 @@ export type NativeContractFeePots = {
   moderators: NativeContractFeePotState;
 };
 
+/** Plain shape of `ContractFeeShareOwed`. */
+export type NativeContractFeeShareOwed = {
+  identityId: string;
+  owed: string;
+};
+
 /** Plain shape of `ContractFeeClaimEligibility`. */
 export type NativeContractFeeClaimEligibility = {
   contractId: string;
   ownerPotClaimants: Array<string>;
+  feeShareOwed: Array<NativeContractFeeShareOwed>;
   moderatorsPotClaimants: Array<string>;
   moderatorsPotTeam: string;
 };
@@ -262,12 +272,99 @@ export type NativeContractFeeClaimBalance = {
   balance: string;
 };
 
+/** Plain shape of `ContractFeeShareHolding`. */
+export type NativeContractFeeShareHolding = {
+  shares: number;
+  settledIndex: string;
+  unclaimed: string;
+};
+
+/** Plain shape of `ContractFeeShareOffer`. */
+export type NativeContractFeeShareOffer = {
+  shares: number;
+  pricePerShare: string;
+};
+
+/** Plain shape of `ContractSharedOwnerPotClaim`. */
+export type NativeContractSharedOwnerPotClaim = {
+  claimantId: string;
+  payout: string;
+  holding: NativeContractFeeShareHolding | null;
+  owed: string;
+  paidOut: string;
+};
+
 /** Plain shape of `ClaimedContractFees`. */
 export type NativeClaimedContractFees = {
   contractId: string;
   pot: string;
   potAfterClaim: NativeContractFeePotState;
   balances: Array<NativeContractFeeClaimBalance>;
+  sharedOwnerPot: NativeContractSharedOwnerPotClaim | null;
+};
+
+/** Plain shape of `ContractFeeShareHoldingState`. */
+export type NativeContractFeeShareHoldingState = {
+  contractId: string;
+  holding: NativeContractFeeShareHolding | null;
+  potCredits: string;
+  paidOut: string | null;
+};
+
+/** Plain shape of `ContractFeeShareHolder`. */
+export type NativeContractFeeShareHolder = {
+  identityId: string;
+  shares: number;
+  settledIndex: string;
+  unclaimed: string;
+};
+
+/** Plain shape of `ContractFeeShareHoldersPage`. */
+export type NativeContractFeeShareHoldersPage = {
+  holders: Array<NativeContractFeeShareHolder>;
+  nextStartAfter: string | null;
+};
+
+/** Plain shape of `ContractFeeShareOpenOffer`. */
+export type NativeContractFeeShareOpenOffer = {
+  sellerId: string;
+  shares: number;
+  pricePerShare: string;
+};
+
+/** Plain shape of `ContractFeeShareOffersPage`. */
+export type NativeContractFeeShareOffersPage = {
+  offers: Array<NativeContractFeeShareOpenOffer>;
+  nextStartAfter: string | null;
+};
+
+/** Plain shape of `ContractFeeShareTransferState`. */
+export type NativeContractFeeShareTransferState = {
+  contractId: string;
+  senderId: string;
+  senderHolding: NativeContractFeeShareHolding | null;
+  senderOffer: NativeContractFeeShareOffer | null;
+  recipientId: string;
+  recipientHolding: NativeContractFeeShareHolding | null;
+};
+
+/** Plain shape of `ContractFeeShareOfferState`. */
+export type NativeContractFeeShareOfferState = {
+  contractId: string;
+  sellerId: string;
+  offer: NativeContractFeeShareOffer | null;
+};
+
+/** Plain shape of `ContractFeeSharePurchaseState`. */
+export type NativeContractFeeSharePurchaseState = {
+  contractId: string;
+  buyerId: string;
+  buyerHolding: NativeContractFeeShareHolding | null;
+  buyerBalance: string;
+  sellerId: string;
+  sellerHolding: NativeContractFeeShareHolding | null;
+  sellerOffer: NativeContractFeeShareOffer | null;
+  sellerBalance: string | null;
 };
 
 /** Plain shape of `ContractSettledDeletionRule`. */
@@ -418,12 +515,22 @@ export interface Spec extends TurboModule {
   ): Promise<NativePropertyConstraintViolation | null>;
   splitDataContractUpdateSource(text: string): Promise<NativeDataContractUpdateSource>;
   createDataContract(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  createDataContractWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   previewDataContractUpdate(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDataContractUpdatePreview>;
   updateDataContract(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  updateDataContractWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Documents: reads
   queryDocuments(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string | null>;
@@ -446,17 +553,52 @@ export interface Spec extends TurboModule {
 
   // Documents: transitions
   createDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  createDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   replaceDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  replaceDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   deleteDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  deleteDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   deleteDocumentByValues(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   eraseDocument(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDocumentEraseOutcome>;
+  eraseDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   transferDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  transferDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   setDocumentPrice(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  setDocumentPriceWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   purchaseDocument(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  purchaseDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Contract moderation: reads
   contractModerationStatus(
@@ -512,6 +654,73 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeClaimedContractFees>;
+  claimContractFeesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
+
+  // Contract fee shares (protocol version 16)
+  contractFeeShareHolding(
+    managerId: string,
+    contractId: string,
+    identityId: string,
+  ): Promise<NativeContractFeeShareHoldingState | null>;
+  contractFeeShareHolders(
+    managerId: string,
+    contractId: string,
+    options: CodegenTypes.UnsafeObject | null,
+  ): Promise<NativeContractFeeShareHoldersPage | null>;
+  contractFeeShareOffers(
+    managerId: string,
+    contractId: string,
+    options: CodegenTypes.UnsafeObject | null,
+  ): Promise<NativeContractFeeShareOffersPage | null>;
+  contractFeeShareOffer(
+    managerId: string,
+    contractId: string,
+    sellerId: string,
+  ): Promise<NativeContractFeeShareOpenOffer | null>;
+  transferFeeShares(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContractFeeShareTransferState>;
+  transferFeeSharesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
+  offerFeeShares(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContractFeeShareOfferState>;
+  offerFeeSharesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
+  withdrawFeeShareOffer(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContractFeeShareOfferState>;
+  withdrawFeeShareOfferWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
+  purchaseFeeShares(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<NativeContractFeeSharePurchaseState>;
+  purchaseFeeSharesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   contractModerationOffer(
     managerId: string,
     walletId: string,
@@ -522,31 +731,61 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeModeratedContractUser>;
+  moderateContractUserWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   deleteContractDocument(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContractDocumentDeletion>;
+  deleteContractDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   restoreContractDocument(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContractDocumentRestore>;
+  restoreContractDocumentWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   changeContractDocumentFields(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContractDocumentFieldsChange>;
+  changeContractDocumentFieldsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   proposeSettledContractDocumentDeletion(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContractTeamActionSignature>;
+  proposeSettledContractDocumentDeletionWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   approveContractTeamAction(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeContractTeamActionSignature>;
+  approveContractTeamActionWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Private document entries
   readPrivateDocumentEntries(
@@ -569,6 +808,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativePrivateDocumentEntryCreated>;
+  createPrivateDocumentEntryWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // GroveDB
   groveDbPathElements(managerId: string, path: Array<string>, keys: Array<string>): Promise<string | null>;

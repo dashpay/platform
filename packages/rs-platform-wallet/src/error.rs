@@ -121,9 +121,9 @@ pub enum PlatformWalletError {
         reason: UnreadableContactInfo,
     },
 
-    /// No key of the identity can sign `transition`: none has one of `purposes`, one of
-    /// `security_levels` and one of `key_types` while also being enabled, unexpired and inside
-    /// its contract bounds.
+    /// Automatic selection found no key of the identity eligible to sign `transition` under
+    /// the wallet's policy (one of `purposes`, `security_levels` and `key_types`, enabled,
+    /// inside its contract bounds) and its local clock (unexpired).
     #[error(
         "identity {identity_id} has no usable key with purpose in {purposes:?} \
          of type {key_types:?} at security level {security_levels:?} to sign {transition}"
@@ -299,6 +299,19 @@ pub enum PlatformWalletError {
     )]
     TransactionBroadcastUnconfirmed(String),
 
+    /// Another transaction won an input of this one, or of one it builds on, so this one can never
+    /// confirm and nothing was paid. The wallet's own proof: it saw the winner InstantSend-locked.
+    /// A winner that is only in a block is none, because the block can be replaced. The inputs the
+    /// winner did not spend are free again.
+    #[error(
+        "Transaction {txid} did not go through: transaction {by} already spent a coin it depends on, \
+         so it can never confirm"
+    )]
+    TransactionSuperseded {
+        txid: dashcore::Txid,
+        by: dashcore::Txid,
+    },
+
     /// The finalized payment is too old to broadcast safely. Rebuild it. Age starts at input
     /// reservation, before signing, and is measured in `last_processed_height` blocks.
     ///
@@ -458,9 +471,21 @@ pub enum PlatformWalletError {
 
     /// The caller supplied an outpoint that this wallet does not own/track.
     /// Kept distinct from proof-wait failures so FFI hosts can classify a
-    /// stale or foreign recovery request without parsing text.
-    #[error("Asset lock {0} is not tracked by this wallet")]
+    /// stale or foreign recovery request without parsing text. A store may
+    /// drop a used lock, so after a restart this can also mean "already used".
+    #[error("Asset lock {0} is not tracked by this wallet (one already used may no longer be)")]
     AssetLockNotTracked(dashcore::OutPoint),
+
+    /// [`IdentityWallet::acknowledge_unfinished_lock`] was asked about a lock no refusal
+    /// ([`Self::UnfinishedAssetLocks`]) has named since it was built or the wallet was loaded. The
+    /// warning was about an earlier lock at the same outpoint, so nothing was recorded.
+    ///
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "no refused payment has named asset lock {0} since it was built or the wallet was loaded, \
+         so there is nothing to agree to; start the payment again"
+    )]
+    UnfinishedAssetLockNotNamed(dashcore::OutPoint),
 
     /// A one-shot asset lock outpoint cannot be reused. This can come from a local `Consumed`
     /// tombstone or an unauthenticated Platform consumption report; callers must not infer
@@ -485,6 +510,34 @@ pub enum PlatformWalletError {
          and is assigned one only with the acknowledgement that it may be spent"
     )]
     AssetLockConsumptionUnknown(dashcore::OutPoint),
+
+    /// A new identity registration or top-up was refused because earlier asset locks of this
+    /// wallet for the same purpose are unfinished: any registration lock for a registration, the
+    /// locks that pay the same identity for a top-up. Funding a new lock beside one that may still
+    /// execute can pay twice. Nothing was built, signed or sent.
+    ///
+    /// Each lock is one [`IdentityWallet::unfinished_locks`] lists, with what takes it further. A
+    /// caller that wants to pay with a new lock anyway acknowledges every one of them first
+    /// ([`IdentityWallet::acknowledge_unfinished_lock`]). A registration then starts over from
+    /// [`IdentityWallet::provision_new_identity_keys`]: the refusal gave its slot back.
+    ///
+    /// [`IdentityWallet::provision_new_identity_keys`]: crate::IdentityWallet::provision_new_identity_keys
+    /// [`IdentityWallet::unfinished_locks`]: crate::IdentityWallet::unfinished_locks
+    /// [`IdentityWallet::acknowledge_unfinished_lock`]: crate::IdentityWallet::acknowledge_unfinished_lock
+    #[error(
+        "this wallet has not finished an earlier payment of the same kind, paid with asset locks \
+         {}; resume one of them, or acknowledge them to pay with a new one. Nothing was sent",
+        joined(.out_points)
+    )]
+    UnfinishedAssetLocks {
+        /// Every lock that blocks the payment, in the order of the list.
+        out_points: Vec<dashcore::OutPoint>,
+        /// For a refused top-up, the first of them a resume pays the same identity with, reported as
+        /// the held lock. `None` when no resume is known to take any of them on (Platform may
+        /// already have used the lock), and always for a refused registration: its slot holds
+        /// nothing, and the earlier lock is not its own.
+        top_up_to_resume: Option<dashcore::OutPoint>,
+    },
 
     /// A tracked outpoint belongs to another funding family or identity
     /// index.
@@ -758,6 +811,19 @@ pub enum PlatformWalletError {
          proved yet; sync contact requests to settle it"
     )]
     PublicContactRequestUnconfirmed(Identifier),
+
+    /// A private contact request to this identity was asked for while a public one to it had no
+    /// proved outcome, and the read the send starts with proved that public request on Platform.
+    /// The wallet recorded it as sent, and signed and paid for nothing: a `contactRequest`
+    /// document already names both identities on chain, which a private request sent after it
+    /// cannot undo, so the user is told before they pay for one. The pair is free again: a
+    /// private request asked for after this with [`crate::ContactRequestIntent::Again`] is sent,
+    /// beside the public one.
+    #[error(
+        "a public contact request to {0} was delivered, so the two identities are already \
+         linked on chain; no private request was signed or paid for"
+    )]
+    PublicContactRequestAlreadyDelivered(Identifier),
 
     /// A store of DashPay's private contact requests was not read to its end for this identity
     /// before a contact request from it, public or private, or an acceptance, was decided: a
@@ -1119,10 +1185,11 @@ pub enum PlatformWalletError {
 
     /// The asset lock cannot be used yet: its transaction has not reached the queried node, or it
     /// is not chain-locked and the operation needs a ChainLock proof. `after_broadcast` is `false`
-    /// only where no node could have answered (retry once the lock is usable), `true` when the
-    /// claim was submitted with its islock proof and refused (a stale islock, the input cap, or a
-    /// size verdict that may be a node's): it may have been sent, so check the invitation's
-    /// identity before claiming again.
+    /// only where nothing was submitted (no node could have answered, or the link of an invitation
+    /// was asked for before its lock has a proof): retry once the lock is usable. It is `true`
+    /// when the claim was submitted with its islock proof and refused (a stale islock, the input
+    /// cap, or a size verdict that may be a node's): it may have been sent, so check the
+    /// invitation's identity before claiming again.
     #[error("Asset lock transaction not chain-locked, cannot fall back to CL proof: {message}")]
     AssetLockNotChainLocked {
         message: String,
@@ -1134,6 +1201,21 @@ pub enum PlatformWalletError {
 
     #[error("Insufficient shielded balance: available {available}, required {required}")]
     ShieldedInsufficientBalance { available: u64, required: u64 },
+
+    /// The free notes of the account do not cover a shielded spend, and `held` credits of its
+    /// other unspent notes are reserved by spends that are not settled yet: one in progress, or
+    /// one that may have been sent and is sent again by later syncs. The credits are not gone: a
+    /// shielded sync settles each such spend, which either spends its notes or frees them.
+    /// `required` is what the spend needed, or `None` when no note was free, so none was priced.
+    /// `available + held` may still fall short of it. Raised in place of
+    /// [`Self::ShieldedInsufficientBalance`] and [`Self::ShieldedNoUnspentNotes`] before anything
+    /// is reserved or sent.
+    #[error("{}", shielded_balance_held_message(*.available, *.held, *.required))]
+    ShieldedBalanceHeld {
+        available: u64,
+        held: u64,
+        required: Option<u64>,
+    },
 
     /// A spend run against a `ShieldedSpendPlan` selected different notes, or a
     /// different fee, than the plan: the wallet's notes changed since it was made (a sync
@@ -1347,7 +1429,9 @@ pub enum PlatformWalletError {
     /// request is the same operation or spends from a resource the earlier one holds (a Platform
     /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
     /// looked for the earlier operation's outcome, and sent its bytes again if it may still
-    /// execute, before refusing: the request goes through once the earlier one has settled.
+    /// execute, before refusing: the request goes through once the earlier one has settled. One
+    /// this build cannot read never settles, and the request goes through once the user gives up
+    /// on it.
     #[error(
         "an earlier operation ({operation}) is still in progress and its outcome is not known \
          yet; nothing was sent for this request. Try again once it has settled"
@@ -1370,10 +1454,28 @@ pub enum PlatformWalletError {
         operation: String,
     },
 
+    /// An earlier request for this same operation, whose outcome was not known, was closed while
+    /// this request was being admitted with nothing to show whether it executed: what it spends
+    /// (the nonces it signed) was used up, and for as long as the wallet kept asking no read
+    /// showed whether by that request or by another spend. It may have executed. Nothing new was
+    /// signed or sent: the caller asked again without knowing that, and sending again could pay
+    /// twice. The refusal is made once: the earlier record is closed, so the same request made
+    /// again is a new operation and goes ahead.
+    #[error(
+        "an earlier request ({operation}) for this operation may have executed: what it spends \
+         was used up, and the wallet cannot tell whether by that request. Nothing new was signed \
+         or sent. Check the balance, then ask again if it is still needed"
+    )]
+    EarlierOperationUnattributed {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
     /// A pending operation could not be abandoned: the wallet holds no such open operation,
     /// the operation is not one that can be given up on (it is being signed now, or its
-    /// outcome is already known), or the caller did not acknowledge that the operation may
-    /// have executed or may still execute. Nothing was changed.
+    /// outcome is already known), the caller did not acknowledge that the operation may
+    /// have executed or may still execute, or the wallet could not write what giving up
+    /// leaves in its state. The operation is as it was.
     #[error("pending operation {operation} was not abandoned: {reason}")]
     PendingOperationNotAbandoned {
         /// The id of the operation.
@@ -1395,6 +1497,10 @@ pub enum PlatformWalletError {
     /// execute, so a spend's notes are released, its saved record retired, and the caller may
     /// retry. Once a dispatch may have reached a node the outcome is
     /// [`Self::ShieldedSpendUnconfirmed`] (or [`Self::ShieldedBroadcastUnconfirmed`]) instead.
+    ///
+    /// A shield from an identity or from Platform addresses that was sent and is proved not to have
+    /// executed reads the same. One a block holds with an error paid its fee, so it comes in
+    /// [`Self::PaymentAlreadyDispatched`].
     #[error("Shielded broadcast failed: {0}")]
     ShieldedBroadcastFailed(String),
 
@@ -1461,6 +1567,21 @@ pub enum PlatformWalletError {
          earlier payment was made before sending again"
     )]
     ShieldedTipPending,
+
+    /// A shielded transfer, or a payment into the pool for the recipient of one, was refused
+    /// before anything was selected, built or sent: an earlier shielded transfer from this wallet
+    /// is still on file with its outcome not known (it may have been sent, and may still execute),
+    /// another one is being sent, or a saved shielded spend of the wallet does not read, so what
+    /// it pays is not known. This call sent nothing. The hold is the wallet's
+    /// (`wallet::shielded::transfer_hold`): it ends when a shielded sync sees the earlier transfer
+    /// executed or proves it can never execute.
+    #[error(
+        "An earlier shielded transfer from this wallet is not settled: it is being sent, or it \
+         may have been sent and its outcome is not known yet. This payment was not sent. Wait \
+         for shielded sync, then check the earlier transfer in the shielded history before \
+         sending again"
+    )]
+    ShieldedTransferUnresolved,
 
     /// A bounded shielded balance read did not finish within its wait: the wallet's state or its
     /// shielded store was held, by a scan for instance. Nothing failed and nothing changed: the
@@ -1572,9 +1693,9 @@ pub enum PlatformWalletError {
     /// would invite re-selecting notes whose nullifiers may already be consumed. Their recovery
     /// record is saved before the broadcast, so a restart restores the reservations from it, and
     /// both are kept until a scan sees the notes spent or the spend is proved never to execute. A
-    /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
-    /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
-    /// carries the underlying SDK error for diagnostics.
+    /// shield from an identity or from Platform addresses spends no notes: it is a pending
+    /// operation of the wallet, whose record is closed once proved reads show its outcome.
+    /// `reason` carries the underlying SDK error for diagnostics.
     ///
     /// `refusal` is set when the only node the transition was sent to refused it: the reason to
     /// show the user, read through [`Self::consensus_error`]. It is that node's word and not a
@@ -1605,9 +1726,16 @@ pub enum PlatformWalletError {
     )]
     ShieldedSpendNotExecuted { operation: &'static str },
 
+    /// The host's dispatch hook refused a shielded spend before its first
+    /// broadcast (`wallet::shielded::dispatch::ShieldedDispatch`). Nothing was
+    /// sent: the spend's record was retired and its notes released.
+    #[error("Shielded spend was not sent: {reason}")]
+    ShieldedDispatchRefused { reason: String },
+
     /// A masternode (evonode) identity credit withdrawal was broadcast and accepted, or may have
     /// been delivered, but its execution result could not be confirmed (a broadcast attempt that
     /// failed in transport, an endpoint's refusal or consensus verdict, which no proof backs, a
+    /// proof of the identity's balance alone, which does not show that the withdrawal executed, a
     /// result-proof fetch/verify failure or a timeout). The claim may already have executed, or may
     /// still execute, and the SDK's identity-nonce cache was bumped for it, so re-submitting could
     /// execute a SECOND withdrawal with the next nonce. Callers must NOT retry until they have
@@ -1672,6 +1800,15 @@ pub enum PlatformWalletError {
 
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
+
+    /// A shielded spend's `*_with_keyset` entry point was handed an Orchard
+    /// keyset that does not match `account`'s bound keys, so it was refused
+    /// before anything was parsed, built, proven or written. The keyset may
+    /// come from another seed, account or network, or be inconsistent in its
+    /// own fields: nothing was reserved or recorded, and the spend can be
+    /// retried with the account's own keyset.
+    #[error("Shielded keyset does not match the bound keys for shielded account {account}")]
+    ShieldedKeysetMismatch { account: u32 },
 
     /// The wallet has no durable store for the batches it signs, so a signed batch would
     /// leave nothing that outlives the process to hold its attempts and nonces until a proof
@@ -1795,12 +1932,12 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: the shielded account that would pay
     /// for it (`account`) has no currently spendable notes in its local
     /// ledger, as of a note scan completed in this process (not as of the
-    /// chain's tip). Pending spends may have reserved its unspent notes. An
-    /// account that shows none before such a scan gives
-    /// [`Self::KeyExchangeShieldedBalanceNotKnown`] instead. Raised before
-    /// anything is sealed, signed or sent, so nothing left the wallet. Not
-    /// retryable as it is: wait for pending spends to settle, or shield
-    /// funds into the account, before trying again.
+    /// chain's tip). One whose unspent notes pending spends have reserved
+    /// gives [`Self::ShieldedBalanceHeld`] instead, and one that shows none
+    /// before such a scan [`Self::KeyExchangeShieldedBalanceNotKnown`].
+    /// Raised before anything is sealed, signed or sent, so nothing left the
+    /// wallet. Not retryable as it is: shield funds into the account before
+    /// trying again.
     #[error(
         "Shielded account {account} has no spendable notes to pay for a key exchange; nothing \
          was signed or sent"
@@ -2064,6 +2201,11 @@ pub enum PlatformWalletError {
     },
 }
 
+fn joined(out_points: &[dashcore::OutPoint]) -> String {
+    let out_points: Vec<String> = out_points.iter().map(ToString::to_string).collect();
+    out_points.join(", ")
+}
+
 /// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
 /// `proved_at_height`, or the page of its entry.
 fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
@@ -2155,6 +2297,37 @@ impl PlatformWalletError {
         Self::ShieldedBuildError(error.to_string())
     }
 
+    /// The shielded send `operation` that the first node it reached refused. The host reads it as
+    /// possibly sent, and shows the refusal as the reason.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_refused_on_arrival(
+        operation: &'static str,
+        refusal: &dash_sdk::Error,
+    ) -> Self {
+        Self::ShieldedSpendUnconfirmed {
+            operation,
+            reason: format!("the node it was sent to refused it: {refusal}"),
+            refusal: refusal.consensus_error().cloned().map(Box::new),
+        }
+    }
+
+    /// This error of the shielded send `operation`. One whose outcome is not known reads as every
+    /// shielded send reports it ([`Self::ShieldedSpendUnconfirmed`]): possibly sent, and not to be
+    /// sent again. Other errors are kept.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn of_shielded_send(self, operation: &'static str) -> Self {
+        match self {
+            Self::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(source)) => {
+                Self::ShieldedSpendUnconfirmed {
+                    operation,
+                    reason: source.to_string(),
+                    refusal: None,
+                }
+            }
+            error => error,
+        }
+    }
+
     /// A persister `load` failed.
     pub fn from_load_failure(source: crate::changeset::PersistenceError) -> Self {
         Self::PersisterLoad(source)
@@ -2205,6 +2378,8 @@ impl PlatformWalletError {
 
     /// The SDK error a [`ContextProvider::get_quorum_public_key`] backed by
     /// [`SpvRuntime::get_quorum_public_key`] reports for this lookup failure.
+    /// An unavailable list or an unverified key says nothing about the node
+    /// that named the quorum.
     ///
     /// [`ContextProvider::get_quorum_public_key`]: dash_sdk::platform::ContextProvider::get_quorum_public_key
     ///
@@ -2214,7 +2389,7 @@ impl PlatformWalletError {
             Self::QuorumHistoryNotCovered(height) => {
                 ContextProviderError::QuorumHistoryNotCovered(*height)
             }
-            Self::QuorumNotVerified { .. } => {
+            Self::QuorumNotVerified { .. } | Self::MasternodeListUnavailable(_) => {
                 ContextProviderError::QuorumSourceUnavailable(self.to_string())
             }
             _ => ContextProviderError::Generic(self.to_string()),
@@ -2361,7 +2536,8 @@ pub enum PaymentDelivery {
     /// The payment holds the tracked asset lock at this outpoint: the lock may be on the network
     /// and its funds have left the spendable balance. The payment goes on by resuming this lock,
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
-    /// on.
+    /// on. For a new top-up refused beside unfinished locks
+    /// ([`PlatformWalletError::UnfinishedAssetLocks`]) it is the earlier top-up's lock.
     LockHeld(dashcore::OutPoint),
 }
 
@@ -2445,6 +2621,15 @@ pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool)
     (PaymentDelivery::MaybeSent, false)
 }
 
+/// The class of a confirmation of a shielded transfer proposal that did not get as far as its
+/// proposal: the wallet is not open, or does not hold the id. This confirmation sent nothing, but
+/// an earlier one of the same proposal may have, its answer lost with the process that waited for
+/// it, so it is [`PaymentDelivery::MaybeSent`]: anything less invites the host to quote and pay
+/// again. A boundary that cannot reach the wallet reports this class; it does not choose its own.
+pub fn proposal_confirmation_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
 pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
     match error {
         dash_sdk::Error::ProtocolVersionNotActive { .. } => PaymentDelivery::NotSent,
@@ -2477,6 +2662,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         | dash_sdk::Error::NonceOverflow(_)
         | dash_sdk::Error::IdentityNonceNotFound(_)
         | dash_sdk::Error::DriveInternalError(_)
+        | dash_sdk::Error::DriveCheckTxFailed(_)
         | dash_sdk::Error::Generic(_)
         | dash_sdk::Error::ContextProviderError(_)
         | dash_sdk::Error::Cancelled(_)
@@ -2775,6 +2961,15 @@ pub(crate) fn preserve_platform_verdict_or(
     }
 }
 
+/// The text of [`PlatformWalletError::ShieldedBalanceHeld`].
+fn shielded_balance_held_message(available: u64, held: u64, required: Option<u64>) -> String {
+    let required = required.map_or_else(String::new, |required| format!(", required {required}"));
+    format!(
+        "Insufficient shielded balance: available {available}{required}; {held} more is held by a \
+         payment that is not settled yet, which a shielded sync settles"
+    )
+}
+
 #[cfg(test)]
 mod platform_verdict_tests {
     use super::*;
@@ -2798,6 +2993,8 @@ mod platform_verdict_tests {
                 code: cause.code(),
                 message: cause.to_string(),
                 cause: Some(cause.clone()),
+                receipt: None,
+                state_around_block: None,
             }),
             dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
         ];
@@ -2832,6 +3029,8 @@ mod platform_verdict_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -2899,6 +3098,8 @@ mod token_operation_failed_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -3106,6 +3307,8 @@ mod identity_insufficient_balance_tests {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         });
         assert_promoted(promote_identity_insufficient_balance_or(err, |_| {
             panic!("a balance refusal must not reach the fallback")
@@ -3239,6 +3442,16 @@ mod invitation_error_mapping_tests {
 mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+
+    #[test]
+    fn should_map_an_unavailable_list_to_quorum_source_unavailable() {
+        let error = PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::NotRunning,
+        );
+        assert!(matches!(error.quorum_lookup_context_error(),
+            ContextProviderError::QuorumSourceUnavailable(reason) if reason == error.to_string()
+        ));
+    }
 
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {

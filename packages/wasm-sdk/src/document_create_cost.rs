@@ -26,12 +26,15 @@ export interface DocumentCreateCostOptions {
    * whether an optional field is present (default: present), and the length
    * of a variable-size one, in characters, bytes or elements (default: the
    * middle between its bounds, the size Drive's own fee estimates assume).
+   * A string is priced as ASCII, one byte for each character: a text with
+   * other characters takes more bytes and costs more. A `generatedFrom` text
+   * ignores its length here, which follows from the texts it is generated from.
    */
   fields?: Record<string, { present?: boolean; length?: number }>;
   /** Documents of the type already stored, for the processing estimate (default 1000). */
   existingDocuments?: number;
   /** The type of the key the transition is signed with (default ECDSA_SECP256K1). */
-  signatureKeyType?: 'ECDSA_SECP256K1' | 'BLS12_381' | 'ECDSA_HASH160' | 'BIP13_SCRIPT_HASH' | 'EDDSA_25519_HASH160' | 'ML_DSA_65' | 'SLH_DSA_SHA2_128S' | 'ML_DSA_65_HASH256' | 'ECDSA_P384' | 'ML_DSA_65_ECDSA_P384' | 'ML_DSA_44';
+  signatureKeyType?: 'ECDSA_SECP256K1' | 'BLS12_381' | 'ECDSA_HASH160' | 'BIP13_SCRIPT_HASH' | 'EDDSA_25519_HASH160' | 'ML_DSA_65' | 'SLH_DSA_SHA2_128S' | 'ML_DSA_65_HASH256' | 'ECDSA_P384' | 'ML_DSA_65_ECDSA_P384' | 'ML_DSA_44' | 'ML_DSA_65_ECDSA_P384_HASH256';
   /** The fee increase the transition asks for, in percent of the processing fee (default 0). */
   userFeeIncrease?: number;
   /** The epoch's fee multiplier in permille, for action fees priced by it (default 1000). */
@@ -103,7 +106,11 @@ export interface DocumentCreateCost {
   /**
    * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
    * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
-   * signable bytes, which the node adds where it checks the identity signature.
+   * signable bytes, which the node adds where it checks the identity signature, and
+   * `patternMatching` the exact charge for matching the document's texts, transient ones
+   * included, against the patterns of its type. The latter is there only for a type with one,
+   * and is exact for the document priced here, whose strings are ASCII (see `fields` of the
+   * options): it is charged by the byte, so a text with other characters costs more.
    */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
@@ -176,6 +183,7 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
         "ECDSA_P384" => KeyType::ECDSA_P384,
         "ML_DSA_65_ECDSA_P384" => KeyType::ML_DSA_65_ECDSA_P384,
         "ML_DSA_44" => KeyType::ML_DSA_44,
+        "ML_DSA_65_ECDSA_P384_HASH256" => KeyType::ML_DSA_65_ECDSA_P384_HASH256,
         other => {
             return Err(WasmSdkError::invalid_argument(format!(
                 "unknown signature key type {other:?}"

@@ -271,14 +271,20 @@ export interface DataContractConfig {
      * update: the contract keeps its own.
      */
     roles?: Record<string, ContractRole>;
+    /**
+     * The contract's fee shares (config version 3): who the owner's part of its action fees
+     * belongs to. Absent when the contract declares none. From protocol version 16: before
+     * it a create or update carrying them is refused as not active.
+     */
+    feeShares?: ContractFeeShares;
 }
 
 /**
  * The fields of a contract's config to change, as `DataContract.setConfig` takes them.
  * A field left out, or `undefined`, keeps the contract's value. `null` is taken by the
- * fields that may be absent: it removes `moderation`, the `roles` or a bounded key
- * requirement, and for `sizedIntegerTypes` it keeps the contract's value, as leaving it out
- * does. A flag that is always present does not take `null`.
+ * fields that may be absent: it removes `moderation`, the `roles`, the `feeShares` or a
+ * bounded key requirement, and for `sizedIntegerTypes` it keeps the contract's value, as
+ * leaving it out does. A flag that is always present does not take `null`.
  */
 export type DataContractConfigPatch = {
     [Field in Exclude<
@@ -288,6 +294,7 @@ export type DataContractConfigPatch = {
         | "sizedIntegerTypes"
         | "moderation"
         | "roles"
+        | "feeShares"
     >]?: DataContractConfig[Field] | undefined;
 } & {
     requiresIdentityEncryptionBoundedKey?: number | null | undefined;
@@ -295,7 +302,57 @@ export type DataContractConfigPatch = {
     sizedIntegerTypes?: boolean | null | undefined;
     moderation?: ContractModerationConfig | null | undefined;
     roles?: Record<string, ContractRole> | null | undefined;
+    feeShares?: ContractFeeShares | null | undefined;
 };
+
+/**
+ * A contract's fee shares: a fixed number of shares of the owner's part of its action fees,
+ * all handed out when they are declared. Declared when the contract is created or added once
+ * by an update, and never changed or removed afterwards.
+ *
+ * `DataContract.config` gives identifiers as bytes and times as `bigint`. `toJSON()` gives
+ * identifiers as base58 and times as numbers, or as decimal strings past
+ * `Number.MAX_SAFE_INTEGER`. `setConfig` takes either form. A key a declaration does not know
+ * is refused.
+ */
+export interface ContractFeeShares {
+    $formatVersion: "0";
+    /** The number of shares, 1 to 1,000,000: what the allocations add up to. */
+    total: number;
+    /** The time before which no share of the contract moves. */
+    lockedUntil?: FeeShareTime;
+    /** Who gets the shares: 1 to 64 allocations, each to a different identity. */
+    allocations: ContractFeeShareAllocation[];
+}
+
+/** The shares an identity gets when a contract's fee shares are declared. */
+export interface ContractFeeShareAllocation {
+    /** Base58, or the 32 bytes. */
+    identity: string | Uint8Array;
+    /** How many shares it gets, at least one. */
+    shares: number;
+    /** The rule that frees the shares over time. Left out, they are free from the start. */
+    release?: FeeShareReleaseRule;
+}
+
+/**
+ * A gradual release, with `start <= firstRelease <= end`: no share is free before
+ * `firstRelease`, from then on the part of the time from `start` to `end` that has passed is,
+ * and at `end` every share is.
+ */
+export type FeeShareReleaseRule = {
+    type: "gradual";
+    start: FeeShareTime;
+    firstRelease: FeeShareTime;
+    end: FeeShareTime;
+};
+
+/**
+ * A block time in milliseconds: a `bigint` in `DataContract.config`, and in JSON a number, or
+ * a decimal string past `Number.MAX_SAFE_INTEGER`. The network refuses one before 9 September
+ * 2001 or after 20 November 2286, which a time in seconds or microseconds would be.
+ */
+export type FeeShareTime = number | bigint | string;
 
 /**
  * One leaf of a shared role: the acting identity holds the role when a document of

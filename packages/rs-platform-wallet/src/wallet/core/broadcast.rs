@@ -15,7 +15,7 @@ pub(crate) enum GuardedDispatch {
     /// The reservation aged past the bound, or the wallet was registered again under its id
     /// since the reservation was made; nothing was sent.
     Stale,
-    /// The broadcaster was reached; its verbatim outcome.
+    /// The outcome of [`CoreWallet::send`].
     Sent(Result<dashcore::Txid, BroadcastError>),
 }
 
@@ -42,12 +42,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             info.as_ref()
                 .map(|info| info.generation.pin_in_broadcast(transaction))
         };
-        let outcome = self.broadcaster.broadcast(transaction).await;
+        let outcome = self.send(transaction).await;
         if let Some(pin) = in_broadcast_pin {
-            if matches!(
-                outcome,
-                Err(crate::broadcaster::BroadcastError::Rejected { .. })
-            ) {
+            if outcome.as_ref().is_err_and(BroadcastError::frees_inputs) {
                 pin.settle_released();
             } else {
                 pin.settle_pending_spend();
@@ -56,8 +53,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         GuardedDispatch::Sent(outcome)
     }
 
-    /// Broadcast an atomically finalized transaction. A definitive rejection
-    /// releases its reservation; an ambiguous `MaybeSent` outcome retains it.
+    /// Broadcast an atomically finalized transaction. A definitive rejection, or proof that another
+    /// transaction won one of its inputs, releases its reservation; an ambiguous `MaybeSent` outcome
+    /// retains it.
     ///
     /// The release is owner-guarded by the finalized transaction's
     /// [`reservation_token`](SignedCoreTransaction::reservation_token): the broadcast is
@@ -115,7 +113,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             }
             GuardedDispatch::Sent(Ok(txid)) => Ok(txid),
             GuardedDispatch::Sent(Err(error)) => {
-                if matches!(error, crate::broadcaster::BroadcastError::Rejected { .. }) {
+                if error.frees_inputs() {
                     self.release_transaction_reservation(
                         transaction.funding_accounts(),
                         transaction.transaction(),
@@ -133,10 +131,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         &self,
         transaction: &Transaction,
     ) -> WalletResult<dashcore::Txid> {
-        self.broadcaster
-            .broadcast(transaction)
-            .await
-            .map_err(Into::into)
+        self.send(transaction).await.map_err(Into::into)
     }
 
     pub(crate) async fn broadcast_payment_releasing_reservation(
@@ -153,7 +148,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             GuardedDispatch::Stale => Err(PlatformWalletError::StaleReservation),
             GuardedDispatch::Sent(Ok(txid)) => Ok(txid),
             GuardedDispatch::Sent(Err(error)) => {
-                if matches!(error, BroadcastError::Rejected { .. }) {
+                if error.frees_inputs() {
                     self.release_transaction_reservation(accounts, transaction, token)
                         .await;
                 }

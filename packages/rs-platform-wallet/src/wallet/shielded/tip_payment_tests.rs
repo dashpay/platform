@@ -73,7 +73,7 @@ const WALLET: [u8; 32] = [7; 32];
 /// The payer of the tips that do not say: account 0.
 const PAYER: ShieldedTipSource = ShieldedTipSource::Account(0);
 
-fn keys_of(seed_byte: u8, account: u32) -> AccountViewingKeys {
+pub(super) fn keys_of(seed_byte: u8, account: u32) -> AccountViewingKeys {
     fixtures::orchard_keys(&[seed_byte; 64], account).viewing_keys()
 }
 
@@ -90,7 +90,10 @@ fn output_rng(recipient: &PaymentAddress, keyed: bool) -> StdRng {
     StdRng::seed_from_u64(u64::from_le_bytes(seed) ^ u64::from(keyed))
 }
 
-fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> SerializedAction {
+pub(super) fn output_to(
+    recipient: PaymentAddress,
+    ovk: Option<OutgoingViewingKey>,
+) -> SerializedAction {
     output_with_memo(recipient, ovk, 1_000, [0u8; 36])
 }
 
@@ -146,7 +149,7 @@ pub(super) fn output_with_memo(
     }
 }
 
-fn record_of(
+pub(super) fn record_of(
     activity: u8,
     transition: StateTransition,
     actions: &[SerializedAction],
@@ -159,7 +162,7 @@ fn record_of(
     )
 }
 
-fn transfer_record(activity: u8, actions: Vec<SerializedAction>) -> PendingRedrive {
+pub(super) fn transfer_record(activity: u8, actions: Vec<SerializedAction>) -> PendingRedrive {
     let transition = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
         ShieldedTransferTransitionV0 {
             actions: actions.clone(),
@@ -183,7 +186,10 @@ fn saved_transfer(actions: Vec<SerializedAction>, payer: &AccountViewingKeys) ->
     }
 }
 
-fn transfer_paying(payer: &AccountViewingKeys, recipient: PaymentAddress) -> PendingRedrive {
+pub(super) fn transfer_paying(
+    payer: &AccountViewingKeys,
+    recipient: PaymentAddress,
+) -> PendingRedrive {
     let ovk = payer.outgoing_viewing_key.clone();
     saved_transfer(
         vec![
@@ -194,11 +200,15 @@ fn transfer_paying(payer: &AccountViewingKeys, recipient: PaymentAddress) -> Pen
     )
 }
 
-fn input_note(nullifier: [u8; 32]) -> ShieldedNote {
+pub(super) fn input_note(nullifier: [u8; 32]) -> ShieldedNote {
     fixtures::note(nullifier, nullifier, 1_000, vec![0; 115])
 }
 
-fn arm_spend(store: &mut FileBackedShieldedStore, id: SubwalletId, record: PendingRedrive) {
+pub(super) fn arm_spend(
+    store: &mut FileBackedShieldedStore,
+    id: SubwalletId,
+    record: PendingRedrive,
+) {
     for nullifier in &record.nullifiers {
         store.save_note(id, &input_note(*nullifier)).unwrap();
         store.mark_pending(id, nullifier).unwrap();
@@ -206,7 +216,7 @@ fn arm_spend(store: &mut FileBackedShieldedStore, id: SubwalletId, record: Pendi
     store.arm_redrive(id, record).unwrap();
 }
 
-fn store_at(tag: &str) -> (FileBackedShieldedStore, PathBuf) {
+pub(super) fn store_at(tag: &str) -> (FileBackedShieldedStore, PathBuf) {
     let dir = temp_dir(tag);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tree.sqlite");
@@ -1367,7 +1377,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
     assert!(
         !matches!(
             result,
-            Ok(()) | Err(PlatformWalletError::InvalidParameter(_))
+            Ok(_) | Err(PlatformWalletError::InvalidParameter(_))
         ),
         "{result:?}"
     );
@@ -1824,10 +1834,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
         )
         .await;
     assert!(
-        !matches!(
-            result,
-            Ok(()) | Err(PlatformWalletError::ShieldedTipPending)
-        ),
+        !matches!(result, Ok(_) | Err(PlatformWalletError::ShieldedTipPending)),
         "{result:?}"
     );
     assert_eq!(
@@ -1986,6 +1993,7 @@ async fn send_resolved_with(
             plan,
         )
         .await
+        .map(drop)
 }
 
 const BIG_NOTE: u64 = 1_000_000_000_000;
@@ -3081,7 +3089,7 @@ async fn should_confirm_a_sent_tip_and_leave_a_failed_one_to_its_record() {
         .settle_tip_recipient(
             &coordinator,
             &stage,
-            Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+            Err::<(), _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "no answer".to_string(),
                 refusal: None,

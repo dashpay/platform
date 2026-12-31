@@ -2,6 +2,7 @@ use dpp::block::block_info::BlockInfo;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::prelude::ConsensusValidationResult;
+use dpp::validation::SimpleConsensusValidationResult;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransitionOwned;
 use drive::state_transition_action::StateTransitionAction;
@@ -398,6 +399,10 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
                     "we should never start with a bump identity data contract nonce",
                 )));
             }
+            // The state rules of a fee share action ran while it was built
+            // (`transform_share_transition`), with the reads they need: an action that reaches
+            // this stage passed them
+            BatchedTransitionAction::ShareAction(_) => SimpleConsensusValidationResult::new(),
         };
 
         // A document whose token cost is paid out of the token's shielded pool: the pool
@@ -420,9 +425,9 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
             }
         }
 
-        // Every production version selecting this generation caps batches at one before
-        // block state validation. Comparing only with earlier accepted writers therefore
-        // sees an empty set there and adds no action, error or billed operation.
+        // Through PV15 the batch holds one item. PV16 validates each atomic item
+        // separately, so this pass still starts with no earlier accepted writer.
+        // Base structure validation also limits PV16 to one shielded bundle.
         let pool_nullifiers = transition_validation_result
             .is_valid()
             .then(|| TokenPoolNullifiers::for_transition(&transition))

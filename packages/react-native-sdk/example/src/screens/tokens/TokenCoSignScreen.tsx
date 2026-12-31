@@ -9,6 +9,7 @@
 import React, { useState } from 'react';
 import {
   tokenCoSignConfigUpdate,
+  tokenCoSignConfigUpdateWithWaitResult,
   tokenGroupActionSigners,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -176,6 +177,22 @@ export function TokenCoSignScreen({ params }: ScreenProps) {
           onChangeText={setPublicNote}
         />
       </Action>
+
+      <Action
+        call="tokenCoSignConfigUpdateWithWaitResult"
+        note="The same co-signature with the fields above, returning what the update did with the evidence of its wait (value and evidence). It is a co-signature of its own: press one of the two."
+        run={() =>
+          tokenCoSignConfigUpdateWithWaitResult(managerId, walletId, {
+            identityId,
+            contractId,
+            tokenPosition: requiredNumberArg(tokenPosition),
+            proposedChange: jsonArg(change) as { ffiTag: number; payloadJson: string },
+            publicNote: optionalText(publicNote),
+            groupPosition: requiredNumberArg(position),
+            actionId,
+          })
+        }
+      />
     </>
   );
 }

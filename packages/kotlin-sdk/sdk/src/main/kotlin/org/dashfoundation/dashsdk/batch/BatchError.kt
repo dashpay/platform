@@ -61,6 +61,15 @@ data class BatchRefusal(
     val receipt: VerifiedTransactionReceipt?,
     val provedIncludedPaid: Boolean,
     val hints: Hints,
+    /**
+     * The verified state of the batch's keys around [receipt]'s block, as
+     * Rust read it beside the receipt (`BatchRefusal::state_around_block`):
+     * what they held at the block before and at that block. It shows what the
+     * block changed in those keys, the other transitions of that block
+     * included; the cost of the batch alone is [VerifiedTransactionReceipt.gasUsed].
+     * `null` without a receipt and when the node sent no pair.
+     */
+    val stateAroundBlock: RefusalStateAroundBlock? = null,
 ) {
     @Serializable
     data class Hints(
@@ -69,6 +78,9 @@ data class BatchRefusal(
         val message: String,
         val itemIndex: UInt?,
         private val consensusDetail: JsonElement? = null,
+        /** Required and available credits when the refusal reports a balance shortfall. */
+        val required: ULong? = null,
+        val found: ULong? = null,
     ) {
         /** Unverified permission detail, mirroring SwiftDashSDK's BatchRefusal.NodeHint. */
         val documentActionNotPermitted: DocumentActionNotPermitted?
@@ -100,6 +112,8 @@ sealed class BatchError(open val intent: BatchIntent?) {
         val receipt: VerifiedTransactionReceipt?,
         val provedIncludedPaid: Boolean,
         override val intent: BatchIntent?,
+        /** The verified state around [receipt]'s block, as [BatchRefusal.stateAroundBlock] holds it. */
+        val stateAroundBlock: RefusalStateAroundBlock? = null,
     ) : BatchError(intent)
 
     data class ExecutionNotProved(val message: String, override val intent: BatchIntent?) : BatchError(intent)

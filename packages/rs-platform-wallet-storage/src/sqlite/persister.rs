@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use dashcore::{Address, OutPoint};
+use dashcore::{Address, OutPoint, Txid};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use platform_wallet::changeset::{
-    ClientStartState, ClientWalletStartState, Merge, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    ChainTruncation, ClientStartState, ClientWalletStartState, Merge, PersistenceCapabilities,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use platform_wallet::outbox::store::OutboxStoreError;
 use platform_wallet::wallet::identity::ManagedIdentity;
@@ -26,7 +26,7 @@ use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
 use crate::sqlite::outbox::{self, SqliteOutboxStore};
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state_with_stale_contacts, build_wallet,
-    extend_funding_pools_past_locks_on_chain, restore_provider_platform_node_pool,
+    extend_funding_pools_past_locks_on_chain,
 };
 use crate::sqlite::reports::DeleteWalletReport;
 use crate::sqlite::schema;
@@ -1078,6 +1078,20 @@ impl PlatformWalletPersistence for SqlitePersister {
         })
     }
 
+    /// In a transaction of its own ([`schema::core_state::apply_truncation`]).
+    fn store_chain_truncation(
+        &self,
+        wallet_id: WalletId,
+        truncation: &ChainTruncation,
+    ) -> Result<Option<Vec<Txid>>, PersistenceError> {
+        self.ensure_writable("store_chain_truncation")
+            .map_err(PersistenceError::from)?;
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        truncate_chain_in_one_tx(&mut conn, &wallet_id, truncation)
+            .map(Some)
+            .map_err(PersistenceError::from)
+    }
+
     /// The recipient alone is set, in a transaction of its own
     /// ([`schema::asset_locks::assign_identity_recipient`]).
     fn assign_asset_lock_identity_recipient(
@@ -1506,17 +1520,7 @@ fn load_wallet_snapshot(
     );
     // Pools come back first, so the used-address projection below marks the
     // restored entries too: a stored row can still say "available" for an
-    // address that has since been funded. The platform-node reader stays
-    // ahead of `restore_pools` because it rewrites its entries' state from
-    // `used` alone, and `restore_pools` overlays their reservations.
-    if account_manifest
-        .provider
-        .iter()
-        .any(|entry| entry.account_type == key_wallet::account::AccountType::ProviderPlatformKeys)
-    {
-        restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
-    }
+    // address that has since been funded.
     let mut excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
     let retired = schema::core_pool::load_retired_addresses(conn, &wallet_id, network, ctx)
@@ -1841,6 +1845,22 @@ fn reset_platform_address_state_in_one_tx(
     schema::platform_addrs::reset(&tx, wallet_id)?;
     tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
+}
+
+fn truncate_chain_in_one_tx(
+    conn: &mut Connection,
+    wallet_id: &WalletId,
+    truncation: &ChainTruncation,
+) -> Result<Vec<Txid>, WalletStorageError> {
+    let tx = conn.transaction()?;
+    let removed = schema::core_state::apply_truncation(&tx, wallet_id, truncation)?;
+    schema::versions::bump_domain(&tx, wallet_id, schema::versions::Domain::Core)?;
+    if schema::dashpay::unconfirm_payments(&tx, wallet_id, &removed)? {
+        let domain = schema::versions::Domain::DashpayPaymentsOverlay;
+        schema::versions::bump_domain(&tx, wallet_id, domain)?;
+    }
+    tx.commit().map_err(WalletStorageError::from_commit)?;
+    Ok(removed)
 }
 
 fn write_changeset_in_one_tx(

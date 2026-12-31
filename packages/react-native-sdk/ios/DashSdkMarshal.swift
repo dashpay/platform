@@ -209,6 +209,7 @@ enum DashSdkMarshal {
                 return [
                     "account": NSNumber(value: number),
                     "spendableCredits": decimal(entry.spendableCredits),
+                    "reservedCredits": decimal(entry.reservedCredits),
                     "established": entry.established,
                     "lastScannedIndex": orNull(entry.lastScannedIndex.map(decimal)),
                     "source": balanceSource(entry.source),
@@ -217,6 +218,7 @@ enum DashSdkMarshal {
             return [
                 "kind": "ready",
                 "ordinarySpendableCredits": decimal(ready.ordinarySpendableCredits),
+                "ordinaryReservedCredits": decimal(ready.ordinaryReservedCredits),
                 "ordinaryBalanceEstablished": ready.ordinaryBalanceEstablished,
                 "accounts": accounts,
             ]
@@ -271,6 +273,37 @@ enum DashSdkMarshal {
         }
     }
 
+    /// `ReceivedShieldedPayments`.
+    static func receivedPayments(_ received: ReceivedShieldedPayments) -> [String: Any] {
+        [
+            "isEstablished": received.isEstablished,
+            "isAccountProved": received.isAccountProved,
+            "isEveryContactKnown": received.isEveryContactKnown,
+            "loneTransferFee": decimal(received.loneTransferFee),
+            "movableCredits": decimal(received.movableCredits),
+            "unspentFromContacts": decimal(received.unspentFromContacts),
+            "payments": received.payments.map(receivedPayment),
+        ]
+    }
+
+    private static func receivedPayment(_ payment: ReceivedShieldedPayment) -> [String: Any] {
+        let paidTo: [String: Any]
+        switch payment.paidTo {
+        case .other: paidTo = ["kind": "other"]
+        case .ofContact(let contactId): paidTo = ["kind": "contact", "contactId": hex(contactId)]
+        case .ofUnknownContact: paidTo = ["kind": "unknownContact"]
+        }
+        return [
+            "noteCommitment": hex(payment.noteCommitment),
+            "paidTo": paidTo,
+            "credits": decimal(payment.credits),
+            "seenAtHeight": decimal(payment.seenAtHeight),
+            "firstSeenMs": DashSdkSyncMarshal.unixMilliseconds(payment.firstSeen),
+            "isSpent": payment.isSpent,
+            "needsOthersToSpend": payment.needsOthersToSpend,
+        ]
+    }
+
     /// `PrivateContactInfo`.
     static func privateContact(_ info: PrivateContactInfo) -> [String: Any] {
         [
@@ -300,7 +333,14 @@ enum DashSdkMarshal {
             "counterparty": nonEmptyHex(row.counterparty),
             "memo": nonEmptyHex(row.memo),
             "memoText": orNull(PlatformWalletManager.shieldedMemoText(row.memo)),
+            "noteCommitments": hexes(of: row.noteCmxs, each: 32),
         ]
+    }
+
+    /// The whole parts of `count` bytes that `data` holds one after the other, as hex.
+    static func hexes(of data: Data, each count: Int) -> [String] {
+        let bytes = Data(data)
+        return (0..<bytes.count / count).map { hex(bytes.subdata(in: $0 * count..<($0 + 1) * count)) }
     }
 
     /// Hex of `data`, or `null` when it is empty.

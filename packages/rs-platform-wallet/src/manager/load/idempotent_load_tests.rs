@@ -1,6 +1,6 @@
 use crate::changeset::{UnaccountedHistory, WalletAccounting};
 use crate::test_support::prelude::*;
-use dashcore::{OutPoint, Transaction, Txid};
+use dashcore::{InstantLock, OutPoint, Transaction, Txid};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
@@ -14,7 +14,7 @@ use key_wallet::{test_utils::TestWalletContext, wallet::ManagedWalletInfo, Walle
 
 use crate::{
     changeset::{ClientWalletStartState, IdentityManagerStartState},
-    test_support::NoopTestEventHandler,
+    test_support::{NoopTestEventHandler, UnansweredBroadcaster},
 };
 
 /// Persister that hands back one wallet plus the outgoing sends the host still holds as unconfirmed
@@ -188,7 +188,7 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
+    let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
 
     let broadcaster = CountingBroadcaster::new();
     let sent = Arc::clone(&broadcaster.sent);
@@ -202,14 +202,7 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
         10_000,
     );
 
-    let outcome = super::resend_one(
-        &wallet_id,
-        &generation,
-        &manager.wallet_manager,
-        &broadcaster,
-        &tx,
-    )
-    .await;
+    let outcome = super::resend_one(&ledger, &broadcaster, &tx).await;
 
     assert_eq!(outcome, super::ResendOutcome::Dispatched);
     assert_eq!(*sent.lock().unwrap(), vec![tx.txid()]);
@@ -224,7 +217,7 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
+    let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
 
     let broadcaster = RejectingBroadcaster;
     let tx = spend_to(
@@ -237,16 +230,36 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
         10_000,
     );
 
-    let outcome = super::resend_one(
-        &wallet_id,
-        &generation,
-        &manager.wallet_manager,
-        &broadcaster,
-        &tx,
-    )
-    .await;
+    let outcome = super::resend_one(&ledger, &broadcaster, &tx).await;
 
     assert_eq!(outcome, super::ResendOutcome::NotSent);
+}
+
+/// The load records the send, and the wallet sweeps it while the resend still waits for a connection.
+#[tokio::test]
+async fn should_not_resend_what_was_swept_since_the_load() {
+    let (ctx, funding) = TestWalletContext::new_random()
+        .with_mempool_funding(100_000)
+        .await;
+    let wallet_id = ctx.wallet.compute_wallet_id();
+    let coin = OutPoint::new(funding.txid(), 0);
+    let spend = spend_to(coin, 74_000);
+    let manager = make_pending_manager(PendingSendPersister {
+        wallet: ctx.wallet,
+        managed: ctx.managed_wallet,
+        pending: vec![spend.clone()],
+    });
+    manager.load_from_persistor().await.unwrap();
+    let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
+    let winner = spend_to(coin, 50_000);
+    let locked = TransactionContext::InstantSend(InstantLock::default());
+    fixtures::observe(&ledger, &winner, locked).await;
+
+    let broadcaster = UnansweredBroadcaster::default();
+    let outcome = super::resend_one(&ledger, &broadcaster, &spend).await;
+
+    assert_eq!(outcome, super::ResendOutcome::Superseded);
+    assert_eq!(broadcaster.sent(), 0);
 }
 
 /// Broadcaster that refuses every send the way zero connected peers does.
@@ -277,7 +290,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
+    let ledger = Arc::clone(manager.registered_wallet(&wallet_id).await.core().ledger());
 
     manager
         .wallet_manager
@@ -298,14 +311,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         10_000,
     );
 
-    let outcome = super::resend_one(
-        &wallet_id,
-        &generation,
-        &manager.wallet_manager,
-        &broadcaster,
-        &tx,
-    )
-    .await;
+    let outcome = super::resend_one(&ledger, &broadcaster, &tx).await;
 
     assert_eq!(outcome, super::ResendOutcome::Abandoned);
     assert!(sent.lock().unwrap().is_empty());

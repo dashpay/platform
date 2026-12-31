@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import kotlinx.serialization.json.Json
@@ -139,6 +141,44 @@ sealed class DashSdkError(
      */
     val heldAssetLock: AssetLockBuiltOutPoint?
         get() = native?.heldAssetLock
+
+    /**
+     * The verified receipt of the refusal this error reports, `null` when the
+     * native layer verified none: a quorum-signed block at
+     * [VerifiedTransactionReceipt.blockHeight] holds the exact transition the
+     * SDK sent, refused with the nonzero [VerifiedTransactionReceipt.code],
+     * and [VerifiedTransactionReceipt.gasUsed] is the fee in credits that
+     * block's result records for it: what Platform charged for the refusal.
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_receipt`), never
+     * decided here.
+     *
+     * It settles nothing on its own. On a [StateTransitionResultUnconfirmed]
+     * the outcome is still unconfirmed, receipt or not: the kind's own flow
+     * accounts for the refusal, so reconcile the original operation before
+     * sending another. On any other error it comes with [consensusError],
+     * Platform's settled refusal. `null` for every platform-wallet result.
+     */
+    val refusalReceipt: VerifiedTransactionReceipt?
+        get() = native?.refusalReceipt
+
+    /**
+     * The verified state of the refused transition's keys around the block
+     * that refused it, `null` when the native layer verified none: what those
+     * keys held at the block before [refusalReceipt]'s block
+     * ([RefusalStateAroundBlock.before]) and at that block
+     * ([RefusalStateAroundBlock.after]). It comes only with [refusalReceipt].
+     * Read as rs-sdk-ffi wrote it (`DashSDKError.refusal_state_around_block`),
+     * never decided here.
+     *
+     * The pair shows what the block changed in those keys, the other
+     * transitions of that block included; the cost of the refusal alone is
+     * [VerifiedTransactionReceipt.gasUsed]. It settles nothing, as the receipt
+     * does not: on a [StateTransitionResultUnconfirmed] the outcome is still
+     * unconfirmed. `null` when the node sent no pair, which is an ordinary
+     * answer, and for every platform-wallet result.
+     */
+    val refusalStateAroundBlock: RefusalStateAroundBlock?
+        get() = native?.refusalStateAroundBlock
 
     class InvalidParameter(message: String, cause: Throwable? = null) :
         DashSdkError(message, cause)
@@ -1247,6 +1287,24 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedTransferUnresolved` (native code 133). A shielded
+         * transfer, or a payment into the pool for the recipient of one, was
+         * refused before anything was selected, built or sent: an earlier
+         * shielded transfer from this wallet is not settled. It is being
+         * sent, or it may have been sent and its outcome is not known, or a
+         * saved shielded spend of the wallet does not read. This call sent
+         * nothing. The hold is the wallet's own, read from the records it
+         * saved before sending, so a host keeps no record of its own. It
+         * ends when a shielded sync sees the earlier transfer executed or
+         * proves that it can never execute. Distinct from
+         * [ShieldedSpendUnconfirmed] (18), which the earlier transfer
+         * returned.
+         * ← Swift `PlatformWalletError.shieldedTransferUnresolved`.
+         */
+        class ShieldedTransferUnresolved(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedTipRecipientMismatch` (native code 86). A shielded
          * tip was started from a saved contact, and the contact's username
          * now belongs to another identity. Nothing was sent. Not retryable:
@@ -1550,6 +1608,32 @@ sealed class DashSdkError(
          * ← Swift `PlatformWalletError.contactInfoNotFullyReadable`.
          */
         class ContactInfoNotFullyReadable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedBalanceHeld` (native code 130). The account's free
+         * shielded notes do not cover the payment, and others are held by a
+         * payment that is not settled yet. The held amount is not gone
+         * (`ShieldedLocalAccountBalance.reservedCredits`). Nothing was sent;
+         * it is not retryable as it is: a shielded sync settles the earlier
+         * payment. Never offer to pay that one again.
+         * ← Swift `PlatformWalletError.shieldedBalanceHeld`.
+         */
+        class ShieldedBalanceHeld(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPublicContactRequestAlreadyDelivered` (native code 131). A
+         * private contact request was asked for while a public one to the
+         * same identity had no proved outcome, and the wallet's read proved
+         * the public one on Platform. It is recorded as sent, and nothing was
+         * signed or paid: the two identities are linked on chain already,
+         * which a private request cannot undo. Not retryable as it is. Say
+         * that the public request was delivered and let the user choose
+         * whether to send a private one too, with `ContactRequestIntent.AGAIN`.
+         * ← Swift `PlatformWalletError.publicContactRequestAlreadyDelivered`.
+         */
+        class PublicContactRequestAlreadyDelivered(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
 
         /**
@@ -2117,6 +2201,9 @@ sealed class DashSdkError(
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
             128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
             129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
+            130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
+            131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
+            133 -> PlatformWallet.ShieldedTransferUnresolved(message, cause) // ErrorShieldedTransferUnresolved
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

@@ -1,8 +1,9 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
-import org.dashfoundation.dashsdk.ffi.TokenPriceTiersNative
-import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 /**
  * One tier of a tiered direct-purchase price schedule
@@ -43,14 +44,49 @@ suspend fun Tokens.setPriceTiers(
     publicNote: String? = null,
     groupAction: GroupAction = GroupAction.None,
     signerHandle: Long,
-): Unit = gate.op {
+): Unit = gate.opReturningCompletedResult {
+    sendPriceTiers(identityId, tokenContractId, tokenPosition, tiers, publicNote, groupAction, signerHandle, false)
+}
+
+/**
+ * [setPriceTiers] with the evidence of its waits, or why the call handed out none: the same
+ * call, refusing, failing and succeeding exactly as it does. Its one step is
+ * [WriteStep.TokenSetPrice][org.dashfoundation.dashsdk.batch.WriteStep.TokenSetPrice]. Port of
+ * Swift's `ManagedPlatformWallet.tokenSetPriceTiersWithWaitResult`. See [Tokens] for what a
+ * returned result, a thrown error and an evidence with no steps mean.
+ */
+suspend fun Tokens.setPriceTiersWithWaitResult(
+    identityId: ByteArray,
+    tokenContractId: ByteArray,
+    tokenPosition: Int,
+    tiers: List<TokenPriceTier>,
+    publicNote: String? = null,
+    groupAction: GroupAction = GroupAction.None,
+    signerHandle: Long,
+): WalletWriteEvidenceResult = gate.opReturningCompletedResult {
+    walletWriteEvidenceResult(
+        sendPriceTiers(identityId, tokenContractId, tokenPosition, tiers, publicNote, groupAction, signerHandle, true),
+    )
+}
+
+@Suppress("LongParameterList")
+private fun Tokens.sendPriceTiers(
+    identityId: ByteArray,
+    tokenContractId: ByteArray,
+    tokenPosition: Int,
+    tiers: List<TokenPriceTier>,
+    publicNote: String?,
+    groupAction: GroupAction,
+    signerHandle: Long,
+    wantWaitResult: Boolean,
+): String? {
     val g = groupAction.flatten()
-    mapNativeErrors {
-        TokenPriceTiersNative.setPriceTiers(
+    return mapNativeErrors {
+        native.setPriceTiers(
             walletHandle, identityId, tokenContractId, tokenPosition,
             LongArray(tiers.size) { tiers[it].minimumAmount.toNativeLongBits() },
             LongArray(tiers.size) { tiers[it].pricePerToken.toNativeLongBits() },
-            publicNote, g.kind, g.position, g.actionId, g.actionIsProposer, signerHandle,
+            publicNote, g.kind, g.position, g.actionId, g.actionIsProposer, signerHandle, wantWaitResult,
         )
     }
 }

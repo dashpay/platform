@@ -12,6 +12,7 @@ use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
+use dpp::util::ecdsa_p384;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
 };
@@ -360,6 +361,43 @@ fn key_3() -> IdentityPublicKey {
         ..Default::default()
     }
     .into()
+}
+
+/// What the update's wait established reaches the caller whole, and the keys the update
+/// added are taken into the wallet's copy of the identity as before.
+#[tokio::test]
+async fn should_return_the_evidence_of_an_identity_updates_wait_and_take_its_keys() {
+    use crate::write_evidence::test_waits::{full_wait, identity_with_balance};
+
+    let identity_id = Identifier::default();
+    let added = key_3();
+    let wallet = wallet_at_revision(4).await;
+    let wallet = wallet.identity();
+
+    let written = wallet
+        .settle_landed_update(
+            full_wait(identity_with_balance(5)),
+            &identity_id,
+            Some(0),
+            5,
+            vec![added.clone()],
+            &[],
+            vec![],
+            None,
+        )
+        .await
+        .expect("the update is taken");
+
+    assert_eq!(
+        written,
+        Written {
+            value: (),
+            evidence: WriteEvidence::waited(WriteStep::IdentityUpdate, full_wait(())),
+        }
+    );
+    let identity = cached_identity(wallet, &identity_id).await;
+    assert_eq!(identity.revision(), 5);
+    assert_eq!(identity.public_keys().get(&3), Some(&added));
 }
 
 #[tokio::test]
@@ -1083,6 +1121,8 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
                 code: 40203,
                 message: cause.to_string(),
                 cause: Some(cause),
+                receipt: None,
+                state_around_block: None,
             },
         ),
         _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),
@@ -1212,9 +1252,25 @@ fn secp256k1_point() -> Vec<u8> {
     hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").expect("hex")
 }
 
-/// A HIGH `ECDSA_SECP256K1` authentication key with these limits: with an expiry, a temporary
-/// classical key from protocol version 16.
+/// A HIGH `ECDSA_P384` authentication key with these limits: with an expiry, a temporary
+/// classical key from protocol version 16, and without one a key that may not be added.
 fn limited_key(
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> IdentityPublicKey {
+    let mut key = key_3();
+    key.set_key_type(KeyType::ECDSA_P384);
+    key.set_data(
+        ecdsa_p384::public_key_from_private_key(&[3; 48])
+            .expect("a public key")
+            .into(),
+    );
+    key.with_limits(total_budget, expires_at)
+}
+
+/// A HIGH `ECDSA_SECP256K1` authentication key with these limits. Platform still takes one
+/// without an expiry below MASTER, so with an expiry it is no temporary key.
+fn secp256k1_key(
     total_budget: Option<Credits>,
     expires_at: Option<TimestampMillis>,
 ) -> IdentityPublicKey {
@@ -1253,7 +1309,7 @@ fn refused_added(
     refuse_added_keys_the_network_refuses(&[key], proved_time, platform_version)
 }
 
-fn assert_keys_update_refused(result: &WalletResult<()>, reason: &str) {
+fn assert_keys_update_refused<T: std::fmt::Debug>(result: &WalletResult<T>, reason: &str) {
     let error = result.as_ref().expect_err("the added key is refused");
     assert_matches!(
         error,
@@ -1295,13 +1351,28 @@ fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
         "classical key type ECDSA_HASH160, which may not be added",
     );
 
-    // An unlimited secp256k1 authentication key is one too from protocol version 16.
+    // An unlimited ECDSA_P384 authentication key above MEDIUM is one too from protocol version
+    // 16.
     let result = refused_added(
         limited_key(None, None),
         Some(PROVED_TIME),
         PlatformVersion::latest(),
     );
     assert_keys_update_refused(&result, "which may not be added");
+}
+
+/// The network still takes a secp256k1 key while identities move to post-quantum
+/// keys: without limits, and with limits beyond the bounds of a temporary key, which it is not.
+#[test]
+fn should_add_a_secp256k1_key_with_or_without_limits() {
+    let (most, longest) = temporary_key_bounds();
+    for key in [
+        secp256k1_key(None, None),
+        secp256k1_key(None, Some(PROVED_TIME + longest + 1)),
+        secp256k1_key(Some(most + 1), Some(PROVED_TIME + longest + 1)),
+    ] {
+        refused_added(key, Some(PROVED_TIME), PlatformVersion::latest()).unwrap();
+    }
 }
 
 #[test]
@@ -1373,9 +1444,9 @@ fn should_refuse_no_added_key_for_these_rules_before_protocol_version_16() {
     let before = PlatformVersion::get(15).expect("protocol version 15");
 
     for key in [
-        limited_key(None, None),
-        limited_key(Some(most + 1), Some(PROVED_TIME + 2 * longest)),
-        limited_key(None, Some(PROVED_TIME + 2 * longest)),
+        secp256k1_key(None, None),
+        secp256k1_key(Some(most + 1), Some(PROVED_TIME + 2 * longest)),
+        secp256k1_key(None, Some(PROVED_TIME + 2 * longest)),
     ] {
         refused_added(key.clone(), None, before).unwrap_or_else(|e| panic!("{key:?}: {e:?}"));
     }

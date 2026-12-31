@@ -12,19 +12,14 @@ struct KeyExchangeRotationSection: View {
     let contactName: String
     /// `lastPrivateAddressSentText` of the pair's stored rows.
     let lastSent: String?
-    /// What the wallet says of the latest requests between the two, which the page
-    /// reads.
-    let latest: LatestRequestsRead
-    /// Counts up to have the page read it again.
-    @Binding var latestReads: Int
-    /// Whether the wallet holds the pair for an earlier request, as it was
-    /// last read (`contactRequestHolds`). The page keeps it, to scroll to what
-    /// this section says (`bringsRotationAnswerIntoView`).
-    @Binding var holds: PrivateRepliesPendingSnapshot
+    /// What the section says and offers, which the page scrolls to
+    /// (`bringsRotationAnswerIntoView`).
+    let state: KeyExchangeRotationState
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
 
-    @State private var isSyncing = false
+    /// How far the requests were read, which **Pay privately** on this page goes by too.
+    @ObservedObject private var reads = ContactRequestReads.shared
 
     /// What runs and what the last rotation left to say. Not state of this
     /// view: a rotation takes a minute and goes on when the page is left, and
@@ -41,33 +36,20 @@ struct KeyExchangeRotationSection: View {
         ContactRequestPair(identityId: identity.identityId, contactId: contactId)
     }
 
-    private var state: KeyExchangeRotationState {
-        KeyExchangeRotationState(of: pair, activity: activity, holds: holds, latest: latest)
-    }
-
-    private func say(_ text: String?, isOfRead: Bool = false) {
-        activity.keep(
-            text.map { .init(text: $0, isOfRead: isOfRead) },
-            of: pair, at: .contactPage)
+    private func say(_ text: String) {
+        activity.keep(.init(text: text), of: pair, at: .contactPage)
     }
 
     var body: some View {
         Section {
             KeyExchangeRotationRows(
                 state: state, lastSent: lastSent, warning: Self.warning(contactName: contactName),
-                isSyncing: isSyncing, onRotate: rotate, onSync: syncRequests)
+                isSyncing: reads.state(of: identity.persistentModelID) == .reading,
+                onRotate: rotate, onSync: syncRequests)
         } header: {
             Text("Private address")
         } footer: {
-            if latest.last(of: pair) != nil {
-                Text("This contact pays you at a shielded address made for them. You can give them a new one.")
-            }
-        }
-        .task { reloadHolds() }
-        // One started before this page was left ends here
-        .onChange(of: activity.running) { _, _ in reloadHolds() }
-        .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
-            if !syncing { reloadHolds() }
+            Text("This contact pays you at a shielded address made for them. You can give them a new one.")
         }
     }
 
@@ -75,33 +57,11 @@ struct KeyExchangeRotationSection: View {
         identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
     }
 
-    /// Read again what the wallet waits for and holds. A DashPay sync ends
-    /// every few seconds on this tab, so a wait lifts without a tap.
-    private func reloadHolds() {
-        let read = privateContactReadiness(wallet: wallet, identityId: identity.identityId)
-        holds.recordReadiness(read.readiness, restoreFailure: read.restoreFailure)
-        holds.record(
-            contactRequestHolds(
-                wallet: wallet, identityId: identity.identityId, contactIds: [contactId]),
-            for: [contactId]
-        )
-    }
-
-    /// Read the private stores, which ends the hold of a request that landed.
+    /// Runs the syncs that settle a rotation. They read all that **Read now** on this page
+    /// and the refresh of the lists do.
     private func syncRequests() {
-        guard let wallet else { return }
-        isSyncing = true
         Task { @MainActor in
-            defer { isSyncing = false }
-            let start = activity.moment
-            let failure = await syncAllPrivateContactRequests(wallet)
-            activity.keep(
-                failure.map { .init(text: $0, asksForSync: true, isOfRead: true) },
-                of: pair, at: .contactPage, readAt: start)
-            if failure == nil { activity.endRefusals(of: pair.identityId, readAt: start) }
-            activity.noteCheck(of: pair, readAt: start)
-            reloadHolds()
-            latestReads += 1
+            await settleContactRequests(of: identity, with: pair, at: .contactPage, walletManager: walletManager)
         }
     }
 
@@ -112,9 +72,9 @@ struct KeyExchangeRotationSection: View {
             return
         }
         let rotation = ContactRequestActivity.Submission(
-            kind: .request, way: .privately, contactName: contactName)
+            kind: .request, way: .privately, contactName: contactName, isAnother: true)
         guard activity.begin(pair, .sending(rotation)) else { return }
-        say(nil)
+        activity.keep(nil, of: pair, at: .contactPage)
         Task { @MainActor in
             defer { activity.end(pair) }
             // The route the send takes, once it is one
@@ -135,24 +95,10 @@ struct KeyExchangeRotationSection: View {
                 case .alreadySent: ending = .rotationAlreadySent
                 }
                 activity.keep(ending, of: pair, at: .contactPage)
-                reloadHolds()
             } catch {
                 let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: sendingOn)
-                let now = contactHoldsNow(
-                    wallet: wallet, identityId: identity.identityId, contactId: contactId)
-                activity.keepRefusal(outcome, error: error, of: pair, holds: now, isRotation: true)
-                holds.recordOutcome(outcome, for: contactId)
-                reloadHolds()
-                // A hold the wallet reads speaks for itself, and must not
-                // leave this text behind once it ends. So does a refusal that is
-                // kept, or a rotation that may be paid for.
-                let isHeld = now.isPending(contactId) || now.isAwaitingOutcome(contactId)
-                    || outcome == .privatePaymentsNotRestored
-                if isHeld || now.unheldNotice(of: outcome, for: contactId) != nil {
-                    say(nil)
-                } else {
-                    say(outcome.text(for: error), isOfRead: outcome.isFailedRead(error))
-                }
+                activity.keep(
+                    .of(outcome, error: error, rotation, on: sendingOn), of: pair, at: .contactPage)
             }
         }
     }

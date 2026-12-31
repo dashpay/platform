@@ -415,7 +415,11 @@ mod tests {
                 AddressWitnessVerificationOperations::for_p2pqkh_stored_key(&public_key)
             );
         }
-        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65_HASH256] {
+        for key_type in [
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+        ] {
             assert_eq!(
                 AddressWitnessVerificationOperations::for_p2pqkh_of_key_type(key_type),
                 None

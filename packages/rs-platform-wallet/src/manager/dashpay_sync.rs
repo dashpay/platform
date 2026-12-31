@@ -161,6 +161,11 @@ impl DashPaySyncManager {
         self.identities_due().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_identities_marked_due(&self) {
+        self.identities_due().clear();
+    }
+
     /// Make the identity reads marked as due. One that fails, or is proved below the block of
     /// the match that asked for it, stays marked for the next pass, and so does every read a
     /// caller that drops this pass leaves unmade.

@@ -8,6 +8,9 @@ import SwiftDashSDK
 /// Plain-language text for a durable identity-funded shield (Type 21)
 /// record. The status itself is decided in Rust; this only labels it.
 ///
+/// Only an older build of the app writes these records. A shield this build
+/// sends is one of the wallet's pending operations (`PendingOperationsView`).
+///
 /// A record whose signed bytes do not decode has no `identityId`. The
 /// wallet cannot resend it, and until it is stopped it blocks new identity
 /// shields from every identity in the wallet, so it gets its own wording.
@@ -452,8 +455,8 @@ final class ShieldedIdentityDebitRecoveryModel: ObservableObject {
 
 // MARK: - Section
 
-/// "In-Progress Identity Shields": the durable Type 21 records, shown above
-/// Pending so an interrupted shield is visible after a restart. Renders
+/// "In-Progress Identity Shields": the durable Type 21 records of an older
+/// build of the app, shown above Pending until each is settled. Renders
 /// nothing when there are no records and nothing failed.
 struct ShieldedIdentityDebitRecoverySection: View {
     @ObservedObject var model: ShieldedIdentityDebitRecoveryModel

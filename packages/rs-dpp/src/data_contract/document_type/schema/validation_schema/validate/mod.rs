@@ -7,10 +7,16 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
 use platform_value::Value;
+#[cfg(feature = "validation")]
+use platform_version::version::fee::document_validation::FeeDocumentValidationVersion;
 use platform_version::version::FeatureVersion;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
+#[cfg(feature = "validation")]
+use std::collections::HashSet;
 use std::sync::Arc;
+#[cfg(feature = "validation")]
+use std::sync::OnceLock;
 
 mod pattern;
 mod v0;
@@ -49,6 +55,11 @@ pub struct DocumentSchemaValidator {
     schema: Arc<ValidationSchema>,
     /// Every `pattern` the schema holds, by the pattern as written.
     patterns: BTreeMap<String, PatternCell>,
+    /// The schemas a text can reach a `pattern` through, by where they are held in
+    /// `schema`, which every clone shares: unset until the charge for matching a
+    /// document's texts is first counted (`pattern_match_fee`).
+    #[cfg(feature = "validation")]
+    nodes_leading_to_a_pattern: OnceLock<HashSet<usize>>,
 }
 
 impl DocumentSchemaValidator {
@@ -71,6 +82,28 @@ impl DocumentSchemaValidator {
             0 => Ok(Self::with_patterns_v0(schema)?),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::with_patterns".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// The credits matching the texts of a document with these `properties` against the
+    /// patterns of the schema they reach is charged, or some number above `most` once the
+    /// count passes it, where counting stops. Nothing is matched or compiled. The
+    /// generation that built the validator counts, as it is the one that checks.
+    #[cfg(feature = "validation")]
+    pub(crate) fn pattern_match_fee(
+        &self,
+        properties: &BTreeMap<String, Value>,
+        fees: &FeeDocumentValidationVersion,
+        most: u64,
+        max_value_depth: Option<usize>,
+    ) -> Result<u64, ProtocolError> {
+        match self.generation {
+            0 => Ok(self.pattern_match_fee_v0(properties, fees, most, max_value_depth)),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentSchemaValidator::pattern_match_fee".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),

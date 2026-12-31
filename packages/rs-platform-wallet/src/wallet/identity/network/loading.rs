@@ -1,6 +1,7 @@
 //! Load identities by HD index / DPNS name, refresh state.
 
 use crate::WalletResult;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::Identity;
@@ -10,11 +11,10 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::BlockTime;
-use dash_sdk::platform::identity_keys::{look_up_identity_index, MasterKeyHash};
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::identity_keys::IdentityIndexLookup;
 
 use super::master_key_lookup::{
-    identity_for_index, seed_master_key_hashes, warn_of_identities_left_out, IdentityForIndex,
+    identity_for_index, look_up_by_seed, warn_of_identities_left_out, IdentityForIndex,
     ResidentMasterKeys,
 };
 use super::*;
@@ -49,14 +49,15 @@ enum ResolvedLoadKeys<'a> {
 }
 
 impl ResolvedLoadKeys<'_> {
-    fn into_hashes(
+    async fn look_up(
         self,
+        sdk: &dash_sdk::Sdk,
         network: key_wallet::Network,
         identity_index: u32,
-    ) -> WalletResult<Vec<MasterKeyHash>> {
+    ) -> WalletResult<IdentityIndexLookup> {
         match self {
-            Self::Resident(resident) => resident.into_hashes(network, identity_index),
-            Self::Seed(seed) => seed_master_key_hashes(seed, network, identity_index),
+            Self::Resident(resident) => resident.look_up(sdk, network, identity_index).await,
+            Self::Seed(seed) => look_up_by_seed(sdk, seed, network, identity_index).await,
         }
     }
 }
@@ -82,7 +83,7 @@ impl IdentityWallet {
     /// wallet has no private key`. The caller resolves the wallet's mnemonic into `seed` on demand
     /// (see the FFI resolver path) and hands it in here; the hashes are the ones a key-resident
     /// wallet with the same seed, and the discovery scan, look the index up by
-    /// (`master_key_lookup::seed_master_key_hashes`), so a load finds the same identity.
+    /// (`master_key_lookup::look_up_by_seed`), so a load finds the same identity.
     pub async fn load_identity_by_index_from_seed(
         &self,
         identity_index: u32,
@@ -116,19 +117,25 @@ impl IdentityWallet {
                 .identity_id_at_index(&wallet_id, identity_index);
             (keys, network, holder)
         };
-        let hashes = keys.into_hashes(network, identity_index)?;
-
-        let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
-        for (key_type, e) in &lookup.unanswered {
-            tracing::warn!(
-                "Failed to query identity at index {} by its {} master key: {}",
-                identity_index,
-                key_type,
-                e
-            );
-        }
+        let lookup = keys
+            .look_up(&self.core.sdk, network, identity_index)
+            .await?;
         if lookup.found.is_empty() {
             return match lookup.unanswered.into_iter().next() {
+                None if !lookup.unverified.is_empty() => {
+                    Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "the identity {} at identity index {identity_index} names this wallet's \
+                         master key but holds keys the wallet's seed does not give, so it is not \
+                         loaded as the wallet's",
+                        lookup.unverified[0]
+                    )))
+                }
+                None if lookup.too_many_holders => {
+                    Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "more identities hold a master key of identity index {identity_index} \
+                         than the wallet reads, and none of those it read is the wallet's"
+                    )))
+                }
                 None => {
                     self.ensure_current_generation().await?;
                     Ok(None)
@@ -223,14 +230,12 @@ impl IdentityWallet {
                 identity = managed.identity.clone();
             }
         }
-        self.watch_earlier_top_ups(
-            identity_index,
-            match source {
-                LoadKeyHashSource::Seed(seed) => Some(seed),
-                LoadKeyHashSource::ResidentWallet => None,
-            },
-        )
-        .await;
+        let seed = match source {
+            LoadKeyHashSource::Seed(seed) => Some(seed),
+            LoadKeyHashSource::ResidentWallet => None,
+        };
+        self.watch_earlier_top_ups(identity_index, seed).await;
+        self.watch_earlier_private_payments(seed).await;
         self.read_nonces_again(&identity_id).await;
 
         match self.fetch_owned_dpns_names(identity_id, None).await {
@@ -326,10 +331,9 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> Result<Identity, dash_sdk::Error> {
-        use dash_sdk::platform::Fetch;
-
-        Identity::fetch(&self.core.sdk, *identity_id)
+        fetch_large_identity(&self.core.sdk, *identity_id, None)
             .await?
+            .0
             .ok_or_else(|| {
                 dash_sdk::Error::Generic(format!("Identity {} not found on Platform", identity_id))
             })
@@ -381,14 +385,12 @@ impl IdentityWallet {
     /// Returns the identity if the name resolves successfully, or `None` if
     /// the name does not exist.
     pub async fn load_identity_by_dpns_name(&self, name: &str) -> WalletResult<Option<Identity>> {
-        use dash_sdk::platform::Fetch;
-
         let identity_id = match self.resolve_name(name).await? {
             Some(id) => id,
             None => return Ok(None),
         };
 
-        let identity = Identity::fetch(&self.core.sdk, identity_id)
+        let identity = fetch_large_identity(&self.core.sdk, identity_id, None)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -396,6 +398,7 @@ impl IdentityWallet {
                     identity_id, name, e
                 ))
             })?
+            .0
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "DPNS name '{}' resolved to identity {} but it was not found on Platform",
@@ -430,8 +433,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
 
-        let (identity, metadata) =
-            Identity::fetch_with_metadata(&self.core.sdk, *identity_id, None).await?;
+        let (identity, metadata) = fetch_large_identity(&self.core.sdk, *identity_id, None).await?;
         let mut identity = identity.ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Identity {} not found on Platform",

@@ -624,6 +624,7 @@ impl PlatformEventHandler for FFIEventHandler {
                 match snapshot.ordinary_balance() {
                     Ok(balance) => {
                         ffi.ordinary_spendable_credits = balance.spendable_credits;
+                        ffi.ordinary_reserved_credits = balance.reserved_credits;
                         ffi.ordinary_balance_established = balance.established;
                     }
                     // Still delivered, as not established: a host showing an
@@ -640,6 +641,7 @@ impl PlatformEventHandler for FFIEventHandler {
                     .map(|(account_index, balance)| ShieldedBalanceAccountFFI {
                         account_index: *account_index,
                         spendable_credits: balance.spendable_credits,
+                        reserved_credits: balance.reserved_credits,
                         established: balance.is_established(),
                         last_scanned_index: balance.last_scanned_index.unwrap_or(0),
                         has_last_scanned_index: balance.last_scanned_index.is_some(),
@@ -829,6 +831,7 @@ mod release_tests {
         revision: u64,
         status: ShieldedLocalBalanceStatusFFI,
         ordinary_spendable_credits: u64,
+        ordinary_reserved_credits: u64,
         ordinary_balance_established: bool,
         accounts: Vec<ShieldedBalanceAccountFFI>,
         accounts_null: bool,
@@ -846,6 +849,7 @@ mod release_tests {
             revision: update.revision,
             status: update.status,
             ordinary_spendable_credits: update.ordinary_spendable_credits,
+            ordinary_reserved_credits: update.ordinary_reserved_credits,
             ordinary_balance_established: update.ordinary_balance_established,
             accounts: if update.accounts.is_null() {
                 Vec::new()
@@ -874,6 +878,7 @@ mod release_tests {
     ) -> platform_wallet::wallet::shielded::ShieldedLocalAccountBalance {
         platform_wallet::wallet::shielded::ShieldedLocalAccountBalance {
             spendable_credits,
+            reserved_credits: spendable_credits / 10,
             last_scanned_index: (source == ShieldedBalanceSource::ScannedThisSession).then_some(9),
             source,
         }
@@ -930,6 +935,7 @@ mod release_tests {
                 revision: 1,
                 status: ShieldedLocalBalanceStatusFFI::RestoreIncomplete,
                 ordinary_spendable_credits: 0,
+                ordinary_reserved_credits: 0,
                 ordinary_balance_established: false,
                 accounts: Vec::new(),
                 accounts_null: true,
@@ -942,11 +948,13 @@ mod release_tests {
                 revision: 2,
                 status: ShieldedLocalBalanceStatusFFI::Ready,
                 ordinary_spendable_credits: 150,
+                ordinary_reserved_credits: 15,
                 ordinary_balance_established: true,
                 accounts: vec![
                     ShieldedBalanceAccountFFI {
                         account_index: 0,
                         spendable_credits: 100,
+                        reserved_credits: 10,
                         established: true,
                         last_scanned_index: 9,
                         has_last_scanned_index: true,
@@ -955,6 +963,7 @@ mod release_tests {
                     ShieldedBalanceAccountFFI {
                         account_index: 1,
                         spendable_credits: 50,
+                        reserved_credits: 5,
                         established: true,
                         last_scanned_index: 0,
                         has_last_scanned_index: false,
@@ -963,6 +972,7 @@ mod release_tests {
                     ShieldedBalanceAccountFFI {
                         account_index: identity_account,
                         spendable_credits: 900,
+                        reserved_credits: 90,
                         established: true,
                         last_scanned_index: 9,
                         has_last_scanned_index: true,
@@ -989,6 +999,7 @@ mod release_tests {
                 revision: 3,
                 status: ShieldedLocalBalanceStatusFFI::Unbound,
                 ordinary_spendable_credits: 0,
+                ordinary_reserved_credits: 0,
                 ordinary_balance_established: false,
                 accounts: Vec::new(),
                 accounts_null: true,
@@ -1021,6 +1032,7 @@ mod release_tests {
         assert_eq!(update.revision, 4);
         assert_eq!(update.status, ShieldedLocalBalanceStatusFFI::Ready);
         assert_eq!(update.ordinary_spendable_credits, 0);
+        assert_eq!(update.ordinary_reserved_credits, 0);
         assert!(!update.ordinary_balance_established);
         assert_eq!(update.accounts.len(), 2);
     }

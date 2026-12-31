@@ -53,6 +53,56 @@ final class ResolvedPendingOperationNoticeTests: XCTestCase {
         XCTAssertTrue(notice.contains("do not send it again"), notice)
     }
 
+    func testShouldNameTheSenderOfACreditTransferInItsNotice() throws {
+        let sender = Data(repeating: 5, count: 32)
+        let names: [(PendingOperationKind, String)] = [
+            (.identityCreditTransfer(identityId: sender), "Identity credit transfer"),
+            (
+                .identityCreditTransferToAddresses(identityId: sender),
+                "Identity credit transfer to Platform address"
+            ),
+        ]
+        for (transfer, name) in names {
+            let label = PendingOperationsView.kindLabel(transfer)
+            XCTAssertEqual(label, "\(name) ← \(sender.toBase58String().prefix(8))…")
+            let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+                operation(.cannotLand, kind: transfer)))
+            XCTAssertTrue(notice.hasPrefix(label), notice)
+            XCTAssertTrue(notice.contains("can be sent again"), notice)
+        }
+    }
+
+    func testShouldNameASpendFromPlatformAddressesInItsNotice() throws {
+        let names: [(PendingOperationKind, String)] = [
+            (.platformAddressTransfer, "Platform address transfer"),
+            (.platformAddressWithdrawal, "Platform address withdrawal to Core"),
+            (.shieldFromAddresses, "Shield from Platform addresses"),
+        ]
+        for (kind, name) in names {
+            let notice = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+                operation(.landed(height: 9), kind: kind)))
+
+            XCTAssertTrue(notice.hasPrefix("\(name) executed by block 9."), notice)
+            XCTAssertTrue(notice.contains("do not send it again"), notice)
+        }
+    }
+
+    func testShouldNameTheIdentityOfAShieldInItsNotice() throws {
+        let identityId = Data(repeating: 5, count: 32)
+        let shield = PendingOperationKind.shieldFromIdentity(identityId: identityId)
+
+        let label = PendingOperationsView.kindLabel(shield)
+        XCTAssertEqual(label, "Shield from identity ← \(identityId.toBase58String().prefix(8))…")
+        let executed = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.landed(height: 77), kind: shield)))
+        XCTAssertTrue(executed.hasPrefix(label), executed)
+        XCTAssertTrue(executed.contains("do not send it again"), executed)
+        let never = try XCTUnwrap(PendingOperationsView.resolvedNotice(
+            operation(.cannotLand, kind: shield)))
+        XCTAssertTrue(never.hasPrefix(label), never)
+        XCTAssertTrue(never.contains("can be sent again"), never)
+    }
+
     /// One text for every kind: it names what any operation may hold.
     func testShouldWarnThatStoppingIsNotACancelWhateverTheOperationHolds() {
         let warning = PendingOperationsView.abandonWarning

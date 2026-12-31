@@ -12,7 +12,9 @@
  * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. The fields of each
  * object argument are those of the public type named in the function's doc
  * comment in `identities.ts`. A raw query result is the SDK's JSON as text,
- * a `string`, never parsed natively.
+ * a `string`, never parsed natively. A `...WithWaitResult` method resolves
+ * with a `WalletWriteResult` or a `WalletWriteEvidenceResult` of `tokens.ts`,
+ * a union codegen cannot declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -204,11 +206,21 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  registerIdentityWithFundingWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   registerIdentityFromAddresses(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  registerIdentityFromAddressesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   trackedAssetLocks(
     managerId: string,
     walletId: string,
@@ -218,6 +230,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  resumeIdentityWithAssetLockWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 
   // Identities on the device
   storedIdentities(
@@ -254,29 +271,58 @@ export interface Spec extends TurboModule {
     identityId: string,
     inputs: Array<CodegenTypes.UnsafeObject>,
   ): Promise<string>;
+  topUpIdentityFromAddressesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    inputs: Array<CodegenTypes.UnsafeObject>,
+  ): Promise<CodegenTypes.UnsafeObject>;
   topUpIdentityFromAccountAddresses(
     managerId: string,
     walletId: string,
     identityId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  topUpIdentityFromAccountAddressesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   topUpIdentityFromCore(
     managerId: string,
     walletId: string,
     identityId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  topUpIdentityFromCoreWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   resumeTopUpWithAssetLock(
     managerId: string,
     walletId: string,
     identityId: string,
     outPoint: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  resumeTopUpWithAssetLockWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    outPoint: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   resumeTopUpToRecordedRecipient(
     managerId: string,
     walletId: string,
     outPoint: CodegenTypes.UnsafeObject,
   ): Promise<NativeIdentityTopUpResult>;
+  resumeTopUpToRecordedRecipientWithWaitResult(
+    managerId: string,
+    walletId: string,
+    outPoint: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   assignTopUpRecipient(
     managerId: string,
     walletId: string,
@@ -287,17 +333,33 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  transferCreditsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   transferCreditsToAddresses(
     managerId: string,
     walletId: string,
     fromIdentityId: string,
     destinations: Array<CodegenTypes.UnsafeObject>,
   ): Promise<string>;
+  transferCreditsToAddressesWithWaitResult(
+    managerId: string,
+    walletId: string,
+    fromIdentityId: string,
+    destinations: Array<CodegenTypes.UnsafeObject>,
+  ): Promise<CodegenTypes.UnsafeObject>;
   withdrawCredits(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  withdrawCreditsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   identityWithdrawals(
     managerId: string,
     walletId: string,
@@ -331,6 +393,12 @@ export interface Spec extends TurboModule {
     identityId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  updateIdentityWithWaitResult(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   previewIdentityKeyLimitsUpdate(
     managerId: string,
     walletId: string,
@@ -341,6 +409,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     preview: CodegenTypes.UnsafeObject,
   ): Promise<void>;
+  updateIdentityKeyLimitsAsReviewedWithWaitResult(
+    managerId: string,
+    walletId: string,
+    preview: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   fetchKeysRemainingBudgets(
     managerId: string,
     identityId: string,

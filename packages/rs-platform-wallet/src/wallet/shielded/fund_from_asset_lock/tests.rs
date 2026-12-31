@@ -454,6 +454,7 @@ impl PlatformWalletPersistence for RecordingPersistence {
 }
 
 struct ConsumptionReportContext {
+    sdk: dash_sdk::Sdk,
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -471,9 +472,9 @@ async fn consumption_report_context_for(
 ) -> ConsumptionReportContext {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
-    let sdk = Arc::new(mock_testnet());
+    let sdk = mock_testnet();
     let manager = AssetLockManager::new(
-        sdk,
+        Arc::new(sdk.clone()),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -520,6 +521,7 @@ async fn consumption_report_context_for(
     }
 
     ConsumptionReportContext {
+        sdk,
         manager,
         wallet_manager,
         wallet_id,
@@ -529,7 +531,7 @@ async fn consumption_report_context_for(
     }
 }
 
-fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
+pub(super) fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
             out_point.txid,
@@ -564,6 +566,16 @@ async fn drain_report_context() -> (
     (ctx, operation, registration)
 }
 
+/// Have Platform prove `state` for the lock; a read given no answer fails.
+async fn prove_lock_state(ctx: &ConsumptionReportContext, state: StoredAssetLockInfo) {
+    ctx.sdk
+        .clone()
+        .mock()
+        .expect_fetch(ctx.out_point, Some(state))
+        .await
+        .unwrap();
+}
+
 async fn live_lock(ctx: &ConsumptionReportContext) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
@@ -588,20 +600,12 @@ fn persisted_statuses(ctx: &ConsumptionReportContext) -> Vec<AssetLockStatus> {
 }
 
 #[tokio::test]
-async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
+async fn should_complete_a_drain_on_an_already_consumed_report_only_when_platform_proves_it() {
     let (ctx, operation, _registration) = drain_report_context().await;
-    let landed = ctx
-        .manager
-        .settle_asset_lock_submit_result::<()>(
-            Err(already_consumed_error(ctx.out_point)),
-            &ctx.out_point,
-            &ctx.proof,
-            None,
-            Some(DRAIN_OPERATION_ID),
-        )
-        .await
-        .unwrap();
-    assert!(landed.is_none());
+    prove_lock_state(&ctx, StoredAssetLockInfo::FullyConsumed).await;
+
+    assert!(settle_already_consumed(&ctx).await.unwrap().is_none());
+
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
     assert!(lock.proof.is_none());
@@ -614,6 +618,30 @@ async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
         AssetLockOperationState::Completed
     );
     assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
+}
+
+#[tokio::test]
+async fn should_keep_a_drain_pending_on_an_unproved_already_consumed_report() {
+    for proved in [None, Some(StoredAssetLockInfo::NotPresent)] {
+        let (ctx, operation, _registration) = drain_report_context().await;
+        if let Some(state) = proved {
+            prove_lock_state(&ctx, state).await;
+        }
+
+        let error = settle_already_consumed(&ctx).await.unwrap_err();
+
+        assert_matches!(
+            error,
+            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        let lock = live_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+        assert_eq!(lock.proof, Some(ctx.proof.clone()));
+        assert!(persisted_statuses(&ctx).is_empty());
+        assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+        assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
+    }
 }
 
 #[tokio::test]
@@ -698,8 +726,9 @@ async fn settle_already_consumed(ctx: &ConsumptionReportContext) -> WalletResult
 }
 
 #[tokio::test]
-async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
+async fn should_keep_a_drain_pending_when_its_proved_completion_is_not_stored() {
     let (ctx, operation, _registration) = drain_report_context().await;
+    prove_lock_state(&ctx, StoredAssetLockInfo::FullyConsumed).await;
     let settle = settle_already_consumed;
 
     ctx.persistence

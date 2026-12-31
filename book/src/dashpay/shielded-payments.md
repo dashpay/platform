@@ -117,6 +117,30 @@ Two results mean the payment may still happen. Treat them as pending, never as f
 
 Every other error means the call sent nothing.
 
+### After a transfer of unknown outcome, the wallet holds itself
+
+A shielded transfer that ended unconfirmed holds its wallet until it is settled. The wallet
+keeps this hold itself, from the record it saved before sending. An app shows it and keeps no
+record of its own.
+
+- **What is refused.** Another shielded transfer from the wallet, whoever it pays, and a payment
+  into the pool (from Platform addresses, an identity or a Core asset lock) for the address the
+  open transfer pays. Both fail with `shieldedTransferUnresolved` (code 133) and send nothing. A
+  payment into the pool for an address of the wallet itself goes through; a shielded transfer to
+  one does not.
+- **How to show it.** Read the hold (`shielded_transfer_hold` in Rust,
+  `platform_wallet_manager_shielded_transfer_hold` in C, `shieldedTransferHold` in Swift,
+  Kotlin and React Native). It lists each open transfer with its recipient, amount, start time
+  and history id. Read it again after a shielded sync and after every send.
+- **What ends it.** The wallet's own proof does, with nothing to tap: a sync sees the transfer
+  execute, or proves that it never can. The user can also release it
+  (`release_shielded_transfer_hold`, `releaseShieldedTransferHold` in the three SDKs) after
+  acknowledging that the transfer may have executed or may still. Ask for that only after a
+  sync. A release cancels nothing, so a payment made after it can pay twice.
+- **What does not end it.** A balance, a restart, or deleting the wallet. A wallet that is
+  deleted and added again from its phrase is still held, so read the hold before a wallet is
+  deleted and tell the user.
+
 ## Get funds into the pool
 
 A wallet that holds only Core funds shields some first. Each of these is one call in the
@@ -166,6 +190,55 @@ To be paid this way, the wallet's user publishes a shielded address in their pro
 - **The payer is not identified.** A shielded payment to the profile address carries no
   sender. A wallet that needs to tell payers apart gives each of them their own address,
   which is what a [contact](contacts.md#a-shielded-address-for-one-contact) does.
+
+### Show what an identity received
+
+The money of both kinds of payment, one to the profile's address and one to the address a
+contact was given, is in the identity's own shielded account. That account is not part of the
+wallet's shielded balance, and an ordinary shielded send does not spend from it, so a wallet has
+to show it on its own:
+
+- **The balance.** `shieldedIdentityBalance(walletId, identityId)` answers `unverified` until
+  `prepareShieldedIdentityAddress` has proved in this session which account is the identity's,
+  and `unavailable` until the account was scanned or restored. Neither means zero.
+- **The payments.** `receivedShieldedPayments(walletId, identityId)` lists each payment with its
+  credits, its note commitment, whether it was spent, and whom the address it was paid to was
+  given to: a contact, a contact the wallet cannot name, or nobody in particular, as the profile's
+  address. It reads local state only. Until `prepareShieldedIdentityAddress` has proved the
+  account in this session (`isAccountProved`) it has the payments to a known contact's address
+  only, so an empty list does not mean that nothing was received.
+
+What the list does not say:
+
+- **It names whom the address was given to, not who paid.** A contact can pass the address on.
+- **The height is when the wallet saw the payment**, not when it was made. The payment is in that
+  block or an earlier one, and a wallet restored later has another height for it.
+- **A contact can be missing for a while.** After a start the wallet knows the address in the
+  newest request it sent to each contact. The addresses of earlier requests sent through a key
+  exchange are known once those requests were read again
+  (`syncKeyExchangeContactRequests`). Of the older kinds of request only the newest is kept, so a
+  payment to the address of an earlier one stays without a name. `isEveryContactKnown` says whether
+  there is such a payment, also while the list leaves it out. While it is false, do not say that a
+  contact paid nothing.
+
+### Use what was received
+
+A shielded spend draws from one account. To make the money part of the wallet's shielded
+balance, plan a shielded transfer from the identity's account (`shieldedPlanSpend` with the
+`account` the balance names, for all of it), show its amount and fee, and send it to the wallet's
+own shielded address. That stays inside the pool. `movableCredits`, which comes with the list of
+payments, is 0 when there is nothing to move or the fee would take all of it. An unshield or a withdrawal from that account
+works too, and makes the amount and the destination public.
+
+A payment that holds no more than the fee of a shielded transfer cannot be spent on its own. The
+list marks each such payment and gives the fee. It can still be spent together with others that
+the same identity received.
+
+An identity a restored wallet finds after its shielded side was bound is watched from then on:
+the search that finds it adds its account, and the next shielded sync finds what it was paid
+before. For that the search needs the wallet's seed (its seed variants take one). Without a seed,
+or when adding the account fails, the search still finds the identity, and the next bind adds the
+account.
 
 The Rust wallet publishes one of its own shielded addresses only from the identity's
 dedicated account, after it has proved with the seed that the identity is the wallet's. This

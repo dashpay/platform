@@ -27,9 +27,11 @@ use crate::sqlite::schema::blob;
 use crate::sqlite::util::safe_cast::{i64_to_u64, u64_to_i64};
 
 use {
-    dashcore::OutPoint, platform_wallet::changeset::AssetLockEntry,
-    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock, rusqlite::Connection,
-    std::collections::BTreeMap,
+    dashcore::{OutPoint, Txid},
+    platform_wallet::changeset::AssetLockEntry,
+    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock,
+    rusqlite::Connection,
+    std::collections::{BTreeMap, HashSet},
 };
 
 use crate::sqlite::schema::blob::impl_persistable_blob;
@@ -433,6 +435,28 @@ fn status_str(s: &AssetLockStatus) -> &'static str {
         }
         AssetLockStatus::RecoveredFromChain => "recovered_from_chain",
     }
+}
+
+/// The transactions that fund an asset lock of the wallet the network has locked or a ChainLock has
+/// buried. Their own rows can stay without a lock and outside every block: a funding transaction
+/// often pays the wallet nothing, so the wallet does not see it again.
+pub(crate) fn finalized_funding_txids(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+) -> Result<HashSet<Txid>, WalletStorageError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT outpoint FROM asset_locks WHERE wallet_id = ?1 AND status NOT IN (?2, ?3)",
+    )?;
+    let mut rows = stmt.query(params![
+        wallet_id.as_slice(),
+        status_str(&AssetLockStatus::Built),
+        status_str(&AssetLockStatus::Broadcast),
+    ])?;
+    let mut txids = HashSet::new();
+    while let Some(row) = rows.next()? {
+        txids.insert(blob::decode_outpoint(&row.get::<_, Vec<u8>>(0)?)?.txid);
+    }
+    Ok(txids)
 }
 
 /// Per-wallet asset-lock slice as returned by the readers — outer-keyed
@@ -857,6 +881,18 @@ mod tests {
                 platform_address_recipients: tracked.platform_address_recipients.clone(),
             })
             .expect("stored asset lock must load back")
+    }
+
+    #[test]
+    fn should_keep_the_unknown_slot_of_a_rebuilt_registration_lock() {
+        let mut entry = entry_with_proof(
+            sample_outpoint(91),
+            AssetLockStatus::RecoveredFromChain,
+            None,
+        );
+        entry.funding_type = AssetLockFundingType::IdentityRegistration;
+        entry.identity_index = platform_wallet::UNKNOWN_REGISTRATION_SLOT;
+        assert_eq!(roundtrip_through_db(&entry), entry);
     }
 
     #[test]

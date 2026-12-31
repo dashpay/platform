@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::prelude::*;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use dpp::state_transition::unshield_transition::{v0::UnshieldTransitionV0, UnshieldTransition};
 
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -23,12 +24,12 @@ fn redrive_roundtrip_rehydration_and_resolution() {
     {
         let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
-        assert_eq!(
-            store
-                .bump_redrive_attempts(id, &redrive.activity_id)
-                .unwrap(),
-            1
-        );
+        assert!(store
+            .set_redrive_attempts(id, &redrive.activity_id, 1)
+            .unwrap());
+        assert_eq!(store.redrive_attempts(id, &redrive.activity_id), Some(1));
+        assert!(!store.set_redrive_attempts(id, &[9u8; 32], 1).unwrap());
+        assert_eq!(store.redrive_attempts(id, &[9u8; 32]), None);
     }
     {
         let store = fixtures::open_store(&path);
@@ -82,7 +83,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
             )
             .unwrap();
         store.arm_redrive(id, record(4, 6)).unwrap();
-        store.bump_redrive_attempts(id, &[1u8; 32]).unwrap();
+        store.set_redrive_attempts(id, &[1u8; 32], 1).unwrap();
     }
     {
         let mut store = fixtures::open_store(&path);
@@ -1040,8 +1041,19 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     let path = temp_tree_path("purge_redrive");
     let id_a = SubwalletId::new([0xA1; 32], 0);
     let id_b = SubwalletId::new([0xB2; 32], 0);
+    // An unshield: the one kind of spend a purge keeps is a shielded transfer.
+    let st_bytes = StateTransition::Unshield(UnshieldTransition::V0(UnshieldTransitionV0 {
+        output_address: PlatformAddress::P2pkh([1; 20]),
+        actions: Vec::new(),
+        unshielding_amount: 1,
+        anchor: [0x22; 32],
+        proof: Vec::new(),
+        binding_signature: [0; 64],
+    }))
+    .serialize_to_bytes()
+    .unwrap();
     let redrive = |activity: u8, nf: u8| {
-        fixtures::redrive([activity; 32], [0x22; 32], vec![[nf; 32]], vec![0xCD; 32])
+        fixtures::redrive([activity; 32], [0x22; 32], vec![[nf; 32]], st_bytes.clone())
     };
 
     {
@@ -1429,7 +1441,7 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     )
 }
 
-fn private_document_create_bytes_to(
+pub(in crate::wallet::shielded) fn private_document_create_bytes_to(
     contract_id: Identifier,
     document_type_name: &str,
     commitment: u8,
@@ -1463,6 +1475,81 @@ fn private_document_create_bytes_to(
     .unwrap()
     .serialize_to_bytes()
     .unwrap()
+}
+
+/// Whatever drops the record of a payment for a key exchange that executed, or may have, keeps the block
+/// of the latest scan in the same write. One that never executed, and any other payment, keeps none.
+#[test]
+fn should_keep_a_block_with_every_drop_of_a_key_exchange_payment_s_record() {
+    type Drops = fn(&mut FileBackedShieldedStore, SubwalletId);
+    let executed: Drops = |store, id| store.clear_redrive(id, &[0x11; 32]).unwrap();
+    let spent: Drops = |store, id| {
+        store.mark_spent(id, &[0x13; 32]).unwrap();
+    };
+    let never: Drops = |store, id| store.clear_unexecuted_redrive(id, &[0x11; 32]).unwrap();
+    let wallet = [0x5E; 32];
+    let id = SubwalletId::new(wallet, 0);
+    for (case, type_name, drops, kept) in [
+        (
+            "executed",
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            executed,
+            1_234,
+        ),
+        (
+            "spent",
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            spent,
+            1_234,
+        ),
+        (
+            "never",
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            never,
+            0,
+        ),
+        ("older", "privateContactRequest", executed, 0),
+    ] {
+        let path = temp_tree_path("key_exchange_drop");
+        {
+            let mut store = fixtures::open_store(&path);
+            let note = fixtures::note([0x12; 32], [0x13; 32], 1_000, vec![0u8; 115]);
+            store.save_note(id, &note).unwrap();
+            let dashpay = SystemDataContract::Dashpay.id();
+            let st_bytes = private_document_create_bytes_to(dashpay, type_name, 0xC5);
+            let record = fixtures::redrive([0x11; 32], [0x52; 32], vec![[0x13; 32]], st_bytes);
+            store.arm_redrive(id, record).unwrap();
+            store.note_spend_scan_height(1_234).unwrap();
+            drops(&mut store, id);
+        }
+        let store = fixtures::open_store(&path);
+        assert!(store.pending_redrives(id).unwrap().is_empty(), "{case}");
+        let settled = store.key_exchange_settled_height(wallet).unwrap();
+        assert_eq!(settled, kept, "{case}");
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The block a payment for a key exchange settled in outlives the store, only rises, and is the
+/// wallet's own. It goes with the wallet.
+#[test]
+fn should_keep_the_block_a_key_exchange_payment_settled_in() {
+    let path = temp_tree_path("key_exchange_settled");
+    let (wallet, other) = ([0x5E; 32], [0x5F; 32]);
+    {
+        let mut store = fixtures::open_store(&path);
+        assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 0);
+        store.note_key_exchange_settled(wallet, 1_234).unwrap();
+        store.note_key_exchange_settled(wallet, 1_000).unwrap();
+        store.note_key_exchange_settled(other, 7).unwrap();
+        store.note_spend_scan_height(9_999).unwrap();
+    }
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 1_234);
+    store.purge_wallet(wallet).unwrap();
+    assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 0);
+    assert_eq!(store.key_exchange_settled_height(other).unwrap(), 7);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -1641,12 +1728,9 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
                 )
                 .unwrap(),
             "re-broadcast claimed" => {
-                assert_eq!(
-                    store
-                        .bump_redrive_attempts(id, &redrive.activity_id)
-                        .unwrap(),
-                    1
-                );
+                assert!(store
+                    .set_redrive_attempts(id, &redrive.activity_id, 1)
+                    .unwrap());
             }
             _ => {}
         }
@@ -1829,8 +1913,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("clear_pending_reserved_by");
     store.arm_redrive(id, redrive(4, 1)).unwrap();
     assert_raised("arm_redrive");
-    store.bump_redrive_attempts(id, &[4; 32]).unwrap();
-    assert_raised("bump_redrive_attempts");
+    store.set_redrive_attempts(id, &[4; 32], 1).unwrap();
+    assert_raised("set_redrive_attempts");
     store.clear_redrive(id, &[4; 32]).unwrap();
     assert_raised("clear_redrive");
     store.arm_redrive(id, redrive(5, 1)).unwrap();

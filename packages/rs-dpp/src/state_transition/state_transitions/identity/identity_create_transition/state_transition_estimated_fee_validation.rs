@@ -119,8 +119,10 @@ impl IdentityCreateTransition {
     /// An estimate, for funding, of the credits an asset lock must hold for an identity create
     /// registering `public_keys`, submitted with `user_fee_increase`, at `platform_version` to
     /// succeed: the larger of the processing floor the lock must reach before Drive processes
-    /// the create ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee`], the
-    /// version's own rule, which no fee increase raises) and the fee Drive takes
+    /// the create
+    /// ([`StateTransitionEstimatedFeeValidation::calculate_min_required_fee_with_user_fee_increase`],
+    /// the version's own rule, which the fee increase raises from protocol version 16) and the
+    /// fee Drive takes
     /// ([`Self::estimated_fee_for_keys`]). The new identity holds what the lock has above the
     /// fee.
     ///
@@ -153,9 +155,10 @@ impl IdentityCreateTransition {
         let public_keys: Vec<&IdentityPublicKey> = public_keys.into_iter().collect();
         let floor = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
             public_keys: public_keys.iter().copied().map(Into::into).collect(),
+            user_fee_increase,
             ..Default::default()
         })
-        .calculate_min_required_fee(platform_version)?;
+        .calculate_min_required_fee_with_user_fee_increase(platform_version)?;
         let fee = Self::estimated_fee_for_keys_with_proof_bytes(
             public_keys,
             proof_bytes,
@@ -191,6 +194,33 @@ mod tests {
             disabled_at: None,
         }
         .into()
+    }
+
+    /// Drive holds the lock to its minimum raised by the increase from protocol version 16, so
+    /// a lock sized by this estimate has to hold that much.
+    #[test]
+    fn should_fund_the_minimum_raised_by_the_fee_increase_from_protocol_version_16() {
+        let public_key = key(0, KeyType::ECDSA_HASH160, None);
+        for (version, percent) in [
+            (PlatformVersion::get(15).unwrap(), 100),
+            (PlatformVersion::latest(), 200),
+        ] {
+            let fee = |increase| {
+                IdentityCreateTransition::estimated_fee_for_keys([&public_key], increase, version)
+                    .unwrap()
+            };
+            let funding = |increase| {
+                IdentityCreateTransition::estimated_funding_for_keys(
+                    [&public_key],
+                    increase,
+                    version,
+                )
+                .unwrap()
+            };
+            let minimum = 208_500_000;
+            assert_eq!(funding(0), minimum.max(fee(0)));
+            assert_eq!(funding(100), (minimum * percent / 100).max(fee(100)));
+        }
     }
 
     #[test]
@@ -306,42 +336,42 @@ mod tests {
         );
         assert!(estimate(2_000) > estimate(100));
         assert_eq!(
-            IdentityCreateTransition::estimated_funding_for_keys(&keys, 2_000, latest)
+            IdentityCreateTransition::estimated_funding_for_keys(&keys, 100, latest)
                 .expect("an estimate"),
-            estimate(2_000)
+            estimate(100)
         );
     }
 
     /// A key's proof of possession is counted at what execution charges for it
-    /// (`KeyType::proof_of_possession_verify_cost`): nothing for an `ML_DSA_65_HASH256` key,
-    /// which is added without a signature, though a signature made with one costs its full
-    /// rate.
+    /// (`KeyType::proof_of_possession_verify_cost`): nothing for an `ML_DSA_65_HASH256` or an
+    /// `ML_DSA_65_ECDSA_P384_HASH256` key, which is added without a signature, though a
+    /// signature made with one costs its full rate.
     #[test]
     fn should_count_no_proof_of_possession_for_a_key_added_without_one() {
         let latest = PlatformVersion::latest();
-        let hash_key = key(0, KeyType::ML_DSA_65_HASH256, None);
-        assert!(
-            KeyType::ML_DSA_65_HASH256
-                .signature_verify_cost(latest)
-                .expect("a cost")
-                > 0
-        );
-        let storage = &latest.fee_version.storage;
-        let stored_bytes = IDENTITY_STORAGE_BYTES
-            + ASSET_LOCK_OUTPOINT_STORAGE_BYTES
-            + hash_key.serialize_to_bytes().expect("serializes").len() as u64
-            + KEY_STORAGE_OVERHEAD_BYTES;
-        let fee = stored_bytes * storage.storage_disk_usage_credit_per_byte
-            + stored_bytes
-                * storage.storage_processing_credit_per_byte
-                * PROCESSING_CHARGES_PER_STORED_BYTE;
-        assert_eq!(
-            IdentityCreateTransition::estimated_fee_for_keys([&hash_key], 0, latest)
-                .expect("an estimate"),
-            fee + fee * ESTIMATE_MARGIN_PERCENT / 100
-                + (512 + hash_key.serialize_to_bytes().unwrap().len() as u64)
-                    * latest.fee_version.archive.transaction_credit_per_byte
-        );
+        for key_type in [
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256,
+        ] {
+            let hash_key = key(0, key_type, None);
+            assert!(key_type.signature_verify_cost(latest).expect("a cost") > 0);
+            let storage = &latest.fee_version.storage;
+            let stored_bytes = IDENTITY_STORAGE_BYTES
+                + ASSET_LOCK_OUTPOINT_STORAGE_BYTES
+                + hash_key.serialize_to_bytes().expect("serializes").len() as u64
+                + KEY_STORAGE_OVERHEAD_BYTES;
+            let fee = stored_bytes * storage.storage_disk_usage_credit_per_byte
+                + stored_bytes
+                    * storage.storage_processing_credit_per_byte
+                    * PROCESSING_CHARGES_PER_STORED_BYTE;
+            assert_eq!(
+                IdentityCreateTransition::estimated_fee_for_keys([&hash_key], 0, latest)
+                    .expect("an estimate"),
+                fee + fee * ESTIMATE_MARGIN_PERCENT / 100
+                    + (512 + hash_key.serialize_to_bytes().unwrap().len() as u64)
+                        * latest.fee_version.archive.transaction_credit_per_byte
+            );
+        }
     }
 
     /// The funding estimate is never below the version's processing floor, nor below the fee
@@ -364,9 +394,10 @@ mod tests {
                     .expect("an estimate");
                     let floor = IdentityCreateTransition::from(IdentityCreateTransitionV0 {
                         public_keys: keys.iter().map(Into::into).collect(),
+                        user_fee_increase,
                         ..Default::default()
                     })
-                    .calculate_min_required_fee(platform_version)
+                    .calculate_min_required_fee_with_user_fee_increase(platform_version)
                     .expect("a floor");
                     let fee = IdentityCreateTransition::estimated_fee_for_keys(
                         &keys,

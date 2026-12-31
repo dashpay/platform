@@ -1,17 +1,14 @@
-use super::super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
-use dpp::identifier::Identifier;
+use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult as Outcome;
 use drive::drive::Drive;
 use drive::grovedb::Transaction;
 
 pub(super) struct Trial<'a> {
     pub tx: &'a Transaction<'a>,
+    pub entry_depth: usize,
     pub drive: &'a Drive,
     pub proposer: bool,
     pub witness_budget_exceeded: bool,
-    pub owner: Identifier,
-    pub paid_limit: u16,
-    pub rewinds: &'a mut BatchRewinds,
     pub inner: bool,
     pub clean: bool,
 }
@@ -31,6 +28,16 @@ impl Trial<'_> {
         Ok(())
     }
 
+    pub fn exit(self, outcome: Outcome) -> Result<Outcome, Error> {
+        self.check()?;
+        // Positional closes can consume a caller's scope or leave one open
+        // without poisoning the transaction.
+        if self.tx.undo_scope_depth() != self.entry_depth {
+            return Err(fatal());
+        }
+        Ok(outcome)
+    }
+
     pub fn begin(&self) -> Result<(), Error> {
         self.tx.begin_undo_scope().map_err(|_| fatal())
     }
@@ -44,6 +51,15 @@ impl Trial<'_> {
     }
 
     pub fn finish(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        {
+            if super::tests::SKIP_FINISH.replace(false) {
+                return Ok(());
+            }
+            if super::tests::EXTRA_FINISH.replace(false) {
+                self.tx.finish_undo_scope().map_err(|_| fatal())?;
+            }
+        }
         self.tx.finish_undo_scope().map_err(|_| fatal())
     }
 
@@ -66,10 +82,6 @@ impl Trial<'_> {
             .data_contracts
             .drop_block_modified_entries();
         self.check()?;
-        if self.proposer {
-            self.rewinds.local = self.rewinds.local.checked_add(1).ok_or_else(fatal)?;
-            self.rewinds.owners.insert(self.owner);
-        }
         self.inner = false;
         self.clean = true;
         Ok(())

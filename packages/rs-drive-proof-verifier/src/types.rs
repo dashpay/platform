@@ -11,6 +11,9 @@
 
 /// Blocks of the Platform chain and the state transitions in them
 pub mod blocks;
+/// Contract fee shares: one identity's holding with what says what it is owed, and the holders
+/// of a contract, paged.
+pub mod contract_fee_shares;
 /// Contract groups: a group's information, its members and the groups a contract is in
 pub mod contract_groups;
 /// Contract moderation query results

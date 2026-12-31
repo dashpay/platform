@@ -28,6 +28,7 @@ use super::document::document_signing_key;
 use super::signing_key::SigningAttempts;
 use super::{IdentityWallet, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{split_typed_wait, WaitResult, WriteEvidence, WriteStep, Written};
 
 /// A proved lifecycle, or a read that could not establish one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +181,9 @@ impl IdentityWallet {
     /// outcome. When more than one revision remains, deleted histories with gaps or more than
     /// 65,536 retained revisions return `PreflightUnavailable` because the newest owner cannot be
     /// established. This operation does not walk history pages.
+    ///
+    /// The evidence is what the wait for the erase established ([`WriteStep::DocumentErase`])
+    /// when one was submitted, and has no step when none was: nothing was sent.
     pub async fn erase_document_and_observe_with_signer<S>(
         &self,
         submitting_identity_id: &Identifier,
@@ -187,7 +191,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<DocumentEraseOutcome>
+    ) -> WalletResult<Written<DocumentEraseOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -208,9 +212,9 @@ impl IdentityWallet {
                 );
                 self.core
                     .sdk
-                    .document_erase(builder, &key, &SignerRef(attempts))
+                    .document_erase_with_wait_result(builder, &key, &SignerRef(attempts))
                     .await
-                    .map(|_| ())
+                    .map(|waited| split_typed_wait(waited).1)
             },
         )
         .await
@@ -235,11 +239,11 @@ impl IdentityWallet {
         document_id: &Identifier,
         signer: &SigningAttempts<'_, S>,
         submit: F,
-    ) -> WalletResult<DocumentEraseOutcome>
+    ) -> WalletResult<Written<DocumentEraseOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         F: Fn(Arc<DataContract>, IdentityPublicKey) -> Fut,
-        Fut: Future<Output = Result<(), SdkError>>,
+        Fut: Future<Output = Result<WaitResult, SdkError>>,
     {
         let _guard = self
             .operations
@@ -296,7 +300,10 @@ impl IdentityWallet {
         if let DocumentEraseDecision::NotSubmitted(reason) =
             decide(&before, *submitting_identity_id, newest_owner)
         {
-            return Ok(DocumentEraseOutcome::NotSubmitted { reason, before });
+            return Ok(Written {
+                value: DocumentEraseOutcome::NotSubmitted { reason, before },
+                evidence: WriteEvidence::none(),
+            });
         }
         let select_key = || async {
             let identity = {
@@ -317,7 +324,7 @@ impl IdentityWallet {
             )
         };
         let (contract, submit) = (&contract, &submit);
-        signer
+        let wait = signer
             .sign_with_a_usable_key_after(select_key().await?, select_key, |key| async move {
                 submit(Arc::clone(contract), key).await.map_err(
                     PlatformWalletError::signed_write_failure("Failed to erase document"),
@@ -325,7 +332,10 @@ impl IdentityWallet {
             })
             .await?;
         let after = observation(self.read_erase_history(query).await.as_ref());
-        Ok(DocumentEraseOutcome::Submitted { before, after })
+        Ok(Written {
+            value: DocumentEraseOutcome::Submitted { before, after },
+            evidence: WriteEvidence::waited(WriteStep::DocumentErase, wait),
+        })
     }
 }
 

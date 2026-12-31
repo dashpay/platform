@@ -90,8 +90,17 @@ Swift and Kotlin SDKs, with the address read from the established contact). What
 payment needs is described in [Shielded Payments](shielded-payments.md).
 
 It gives the privacy of a shielded payment without publishing an address. The receiver
-never hands the same address to two contacts, so it can also tell who paid, which a payment
-to the profile's shielded address cannot.
+never hands the same address to two contacts, so it can also tell whose address was paid,
+which a payment to the profile's shielded address cannot. That is not proof of who paid:
+whoever has learned the address can pay it. `receivedShieldedPayments` lists each payment with
+its contact ([Show what an identity received](shielded-payments.md#show-what-an-identity-received)).
+
+The Rust wallet adds the address by itself, also in the first request of an identity that was
+just registered or found. It leaves the field out only for a wallet with no shielded side, for
+an identity the wallet's recovery phrase does not prove to be its own, and on a network whose
+contract does not have the field, or where the user
+[asks for a request without one](#a-request-without-a-shielded-address-on-purpose). If it
+cannot make an address the request should carry, it refuses the request and sends nothing.
 
 ### Requests nobody else can see
 
@@ -106,7 +115,7 @@ the entries of the type.
 
 | Step | Swift (`ManagedPlatformWallet`) | Kotlin (`ManagedPlatformWallet.dashpay`) |
 |---|---|---|
-| Send a request | `sendContactRequest(senderIdentityId:recipientIdentityId:...)` | `sendContactRequest(senderIdentityId, recipientIdentityId, ...)` |
+| Send a request | `sendContactRequest(senderIdentityId:recipientIdentityId:intent:...)` | `sendContactRequest(senderIdentityId, recipientIdentityId, intent, ...)` |
 | Read requests | `syncContactRequests()` | `syncContactRequests()`, then `contacts(identityId)` |
 | Accept | `acceptContactRequest(_:signer:)` | `acceptContactRequest(request, ...)` |
 | Pay | `sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)` | `sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, ...)` |
@@ -118,6 +127,92 @@ To accept an incoming request of either kind, both SDKs offer
 request came: privately, paid from a shielded account, to a private request without a
 reply, and with a `contactRequest` otherwise. The SDK decides which reply a request takes,
 so this is the accept a wallet calls.
+
+#### Sending a request again
+
+The sends of a `contactRequest` and of a `privateContactRequest` take an `intent`, which is
+the user's to say, and give an outcome (`ContactRequestIntent` and `ContactRequestOutcome`,
+in Rust, Swift, Kotlin and React Native):
+
+| Intent | A request from this identity to the contact exists | None exists |
+|---|---|---|
+| `first` | Nothing is published or paid: the outcome is `alreadySent`, with that request (React Native gives the outcome alone) | It is sent |
+| `again` | Another one is sent, and paid for each time. Where the wallet finds one that it did not know of when the call was made, that one is the answer, as `alreadySent`, and nothing is paid | It is sent |
+
+- The wallet reads, with a proof, what the identity sent before it decides. So `first` also
+  finds a request that another device with the same phrase sent, whichever type it has. Where
+  that cannot be read the call fails as not sent, and nothing is paid on a guess.
+- Two devices with the same phrase that send privately at about the same time can both pay: a
+  device cannot see the other one's request before it is on Platform, and proving a payment
+  takes a minute or two.
+- Of two calls of one wallet that overlap at most one is paid. The other one is refused, or answered with
+  the request the first one sent. `again` is answered the same way with a request that was
+  sent after the wallet last knew of one.
+- Once a request between the two went privately, in either direction, the next one goes privately
+  too: a public one is refused, as it would show that the two are connected.
+- Use `first` where a user adds a contact. Offer `again` as a button of its own, with its
+  price, for a contact whose payments do not arrive.
+- A repeated request carries the same Core key as the one before it, so the contact gets no
+  new Dash addresses. Only the shielded address in it is new.
+- The contact replaces the earlier request with the repeated one. A request without a shielded
+  address would take away the one an earlier public request gave them. So such a repeat is
+  refused, with nothing sent, while the wallet's shielded side is not bound, and in a build
+  without one.
+- While another request to the contact is being sent or may still land, neither intent is
+  answered with an older one: the call is refused, and a sync settles the other request.
+- In Rust, a private send takes what `ask_for_private_contact_request` gave. Call that as soon
+  as the user asked, before waiting for the wallet's seed: a request sent during that wait is
+  then the answer, and not paid for again. The C interface does it before it asks the host for
+  the mnemonic.
+- One case is refused instead of answered: a private send that finds that a public request, whose
+  outcome was open and which the caller does not know to have arrived, is on Platform. It gives
+  wallet code 131 (`PublicContactRequestAlreadyDelivered`), with nothing sent or paid, as the two
+  identities are linked on chain already. Tell the user; `again` then sends a private one as well.
+
+Before version 5.2 these calls had no `intent` and sent and paid again each time.
+
+#### When a request goes out without a shielded address
+
+The wallet puts [a shielded address for the contact](#a-shielded-address-for-one-contact) in every
+`contactRequest` and `privateContactRequest` it can, in a reply too. Where it cannot, the request
+is sent all the same, and the result says why. The contact then has no address of the sender's to
+pay them at privately. In Rust it is `missing_shielded_address` of `ContactRequestOutcome::Sent`
+and of `AcceptedContactRequest`, in Swift and Kotlin `missingShieldedAddress` of the outcome of a
+send and of what an accept returns, and in React Native `missingShieldedAddress` of what either
+resolves with. It is empty where the request carries the address, and where
+the call sent nothing because it found an earlier request.
+
+| Reason | Meaning | Tell the user? |
+|---|---|---|
+| Network does not carry it | The network's contact requests have no field for it yet | No |
+| Built without shielded | The library has no shielded support | No |
+| Shielded not set up | The wallet's shielded side was not bound when the request was sent. A request sent again after it is can carry the address | Yes |
+| Identity not proved | The wallet's seed derives none of the identity's master keys at the index the wallet holds it at. Finding the identity again helps where that index is wrong | Yes |
+| Identity changed | The identity moved to another index in the wallet while the address was derived. A request sent again carries the address | Yes |
+| No shielded account | The identity's index is past the ones that have a shielded account | Yes |
+| Not wanted | The caller [asked for none](#a-request-without-a-shielded-address-on-purpose) | No |
+
+Rust decides the last column and gives it with the reason (`is_expected`, `isExpected`): do not
+derive it from the reason. The reason names no identity, key or account.
+
+A request through a key exchange always carries the address. It is refused where there is none.
+
+#### A request without a shielded address on purpose
+
+A user who does not want a contact to pay them at a shielded address can say so for each request.
+The older sends and the accepts with an older reply take the choice: `ShieldedAddressChoice` in
+Rust, Swift and Kotlin (`Give` or `LeaveOut`) and `shieldedAddress` in React Native (`give` or
+`leaveOut`). The default gives one. The example apps show it as **Don't allow shielded payments**.
+
+- It is for that request alone. The wallet does not keep it: the next request, also one sent
+  again, gives an address unless the caller says otherwise.
+- It takes nothing back from a contact who read an address before, or who reads the one on the
+  user's profile: whoever has an address can pay it.
+- With `again` it replaces an earlier public request that gave an address. Without the choice
+  such a repeat is refused, as it would take the address away by accident.
+- A request through a key exchange has no such choice: the address is how the contact pays. An app
+  that learns only after the tap that the contact is reached that way says so and sends nothing.
+- The automatic answer to a request from a contact code gives an address.
 
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity
@@ -323,7 +418,7 @@ which kind of request it is for:
 | `0x00` | A secp256k1 private key (DIP-15) | A signature with it, 70 bytes | `contactRequest`, `privateContactRequest` |
 | `0x80` | A key derived for the identity that shows the code | An HMAC with it, 38 bytes | `privateContactRequestV2` |
 
-`P` is the private key at `m/9'/coin_type'/16'/expiry'` of the wallet that shows the code, and
+`P` is the private key at `m/9'/coin_type'/16'/expiry'/0'` of the wallet that shows the code, and
 `expiry` the Unix time in seconds the code is valid until. The sender is who scanned the code, the
 recipient who showed it:
 
@@ -337,6 +432,9 @@ proof    = 0x80 || expiry (4 bytes, big endian) || 0x20
 
 - A contact code belongs to the identity that showed it. A proof made from it verifies for no other
   identity.
+- A code of the first kind holds the private key at `m/9'/coin_type'/16'/expiry'`, one step above
+  `P`. It does not lead to `P`: a hardened child takes the chain code of its parent as well, which no
+  code holds. A wallet must not give that chain code away, as in an extended key of that path.
 - The account reference is that of the request the proof is in.
 - The proof compares in constant time, and counts only in a request sent before the code expired, by
   the time of the block that holds the request.
@@ -371,6 +469,14 @@ the expiry 1798243200 and the account reference `0x0000e3d9`:
 | Code | `806b2f038020` followed by the code key |
 | Proof | `806b2f038020af9323d33c03a737da73b1b99dc3071d9b79fd468b5282d9a3cda1bcb1127e59` |
 | Code key of the recipient ID 32 × `0x45` | `2c1c1e68694124c9d034dc36a4c34459a66119cbd38f64dc4d600302f079bdac` |
+
+With `P` from the path, for the recovery phrase `abandon` × 11 and `about` without a passphrase, the
+same recipient ID and expiry:
+
+| Coin type | Code key |
+|---|---|
+| `5'` (mainnet) | `27a4d4692fb61d952baa92ccfee0d7ba0f29e5954fc2d6ab2a08d7015d88ad74` |
+| `1'` (every other network) | `a7dc18b4354c963bd2ec45fb3a83b9ebb965812480b31c07a109f79b16f60414` |
 
 ### What stays
 
@@ -424,7 +530,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
 | Which kind of request an identity sends a contact now (`contact_request_route`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
-| How the latest requests between two identities went, and whether another one can follow (`latest_contact_requests`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
+| How the latest requests between two identities went, and whether another one can follow (`latest_contact_requests`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript. For many contacts at once (`latest_contact_requests_with`), and in a build without shielded support: in the Rust wallet, its C interface and the Swift and Kotlin SDKs |
 | Sending a first `privateContactRequestV2`, accepting a request with one, and sending another to give the contact a new shielded address (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | The same in an app | SwiftExampleApp and KotlinExampleApp: Add Contact, a scanned contact code, the contact step of an invitation, Accept, and a new shielded address on the contact's page. A request from a scanned code carries the code's proof, and its owner accepts it with a tap. The React Native example app: Add contact, a pasted contact code, Accept, and a new shielded address on the contact's page |
 | Showing a contact code for requests through a key exchange (`show_contact_code`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs, with its kind, its expiry and whether it is recorded (`showContactCode`). Not yet exposed to JavaScript |

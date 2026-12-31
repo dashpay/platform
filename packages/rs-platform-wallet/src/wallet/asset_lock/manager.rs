@@ -9,8 +9,8 @@ use tokio::sync::Notify;
 use tokio::sync::RwLock;
 
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::changeset::AssetLockChangeSet;
-use crate::changeset::DurableCursors;
+use crate::changeset::changeset::{AssetLockChangeSet, PlatformWalletChangeSet};
+use crate::changeset::{DurableCursors, Merge};
 use crate::wallet::core::CoreWallet;
 #[cfg(test)]
 use crate::wallet::core::WalletGeneration;
@@ -19,6 +19,7 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::platform_wallet::WalletId;
 
+use super::catch_up::InterruptedLocks;
 use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
 #[cfg(test)]
@@ -52,6 +53,13 @@ pub(super) struct AssetLockOperations {
     /// Locks whose refund is proved and not stored yet, see
     /// [`AssetLockManager::record_asset_lock_refund`].
     pub(super) refunds_awaiting_storage: std::sync::Mutex<BTreeSet<OutPoint>>,
+    /// Unfinished locks the user agreed to pay beside, see
+    /// [`IdentityWallet::acknowledge_unfinished_lock`](crate::IdentityWallet::acknowledge_unfinished_lock).
+    /// In memory only: a wallet loaded again asks again.
+    pub(super) acknowledged_locks: std::sync::Mutex<BTreeSet<OutPoint>>,
+    /// Locks a refusal has named since they were built: the ones the user can agree to pay beside.
+    /// In memory only, as the agreement is.
+    pub(super) refused_beside: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred
@@ -60,6 +68,8 @@ pub(super) struct AssetLockOperations {
     /// one retry per attempt: a second deferral while the first is still waiting is a no-op. Held
     /// only for set arithmetic, never across an await.
     pub(super) deferred_resumes: Arc<std::sync::Mutex<BTreeSet<OutPoint>>>,
+    /// The locks this wallet was loaded with that still need a proof, for the catch-up loop.
+    pub(super) interrupted_locks: InterruptedLocks,
     #[cfg(test)]
     pub(super) build_serial_gate: std::sync::atomic::AtomicUsize,
 }
@@ -120,16 +130,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     pub(crate) fn queue_asset_lock_changeset(&self, cs: AssetLockChangeSet) {
-        if <AssetLockChangeSet as crate::changeset::Merge>::is_empty(&cs) {
+        self.queue_changeset(PlatformWalletChangeSet {
+            asset_locks: Some(cs),
+            ..Default::default()
+        });
+    }
+
+    pub(super) fn queue_changeset(&self, changes: PlatformWalletChangeSet) {
+        if changes.is_empty() {
             return;
         }
-        if let Err(e) = self
-            .persister
-            .store_or_owe(crate::changeset::PlatformWalletChangeSet {
-                asset_locks: Some(cs),
-                ..Default::default()
-            })
-        {
+        if let Err(e) = self.persister.store_or_owe(changes) {
             tracing::error!(
                 error = %e,
                 "AssetLockManager: failed to store changeset"

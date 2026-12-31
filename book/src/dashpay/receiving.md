@@ -62,8 +62,8 @@ identity can pay for its name and its profile: the remainder is its balance.
   [contact requests](contacts.md) use.
 - At protocol version 16, six keys: four post-quantum keys for the identity itself and two
   for key exchanges, a post-quantum key exchanges are written to and a small classical key
-  (`ECDSA_P384`) that signs them. A new identity can no longer register a classical master key, and the
-  wallets leave the DashPay pair out.
+  (`ECDSA_P384`) that signs them. The wallets register a post-quantum master key on a new identity and
+  leave the DashPay pair out.
 
 The Swift and Kotlin SDKs read the network's version and return the set it takes. The
 JavaScript `newIdentityKeys` derives the post-quantum set, which a network takes from

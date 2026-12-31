@@ -31,6 +31,8 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V3: DriveVerifyMethodVersions = DriveVeri
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 1,
         verify_state_transition_prior_state_with_proof: None,
+        verify_fee_share_item: None,
+        verify_owner_pot_claim_shows_fee_shares: None,
     },
     composite_document: DriveVerifyCompositeDocumentMethodVersions {
         verify_composite_documents_proof: 1,

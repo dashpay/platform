@@ -1,5 +1,4 @@
-use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
-use super::broadcast_request::TransitionSubmission;
+use super::broadcast::TypedWaitResult;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
@@ -24,7 +23,6 @@ use dpp::state_transition::batch_transition::methods::{
     DocumentWriteKind, StateTransitionCreationOptions,
 };
 use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -157,20 +155,20 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error> {
-        let transition = prepare_document_state_transition(
-            self,
-            sdk,
-            document_type,
-            document_state_transition_entropy,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
         // response is empty for a broadcast, result comes from the stream wait for state transition result
-        transition.broadcast(sdk, settings).await?;
-        Ok(transition)
+        sdk.sign_and_broadcast(settings, || {
+            prepare_document_state_transition(
+                self,
+                sdk,
+                &document_type,
+                document_state_transition_entropy,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
+                settings,
+            )
+        })
+        .await
     }
 
     async fn put_to_platform_and_wait_for_response(
@@ -278,32 +276,19 @@ impl<S: Signer<IdentityPublicKey>> PutDocumentWithWaitResult<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Document>, Error> {
-        let state_transition = prepare_document_state_transition(
-            self,
-            sdk,
-            document_type,
-            document_state_transition_entropy,
-            identity_public_key,
-            token_payment_info,
-            signer,
-            settings,
-        )
-        .await?;
-
-        let (submission, broadcast) =
-            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
-        submission
-            .wait_after_broadcast(
+        sdk.sign_and_wait_for_document(settings, || {
+            prepare_document_state_transition(
+                self,
                 sdk,
+                &document_type,
+                document_state_transition_entropy,
+                identity_public_key.clone(),
+                token_payment_info.clone(),
+                signer,
                 settings,
-                broadcast,
-                submission.wait_for_document_with_wait_result(
-                    sdk,
-                    settings,
-                    StateTransitionProofGuarantee::AffectedState,
-                ),
             )
-            .await
+        })
+        .await
     }
 }
 
@@ -392,7 +377,7 @@ fn ensure_entropy_matches_document_id(
 pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     sdk: &Sdk,
-    document_type: DocumentType,
+    document_type: &DocumentType,
     document_state_transition_entropy: Option<[u8; 32]>,
     identity_public_key: IdentityPublicKey,
     token_payment_info: Option<TokenPaymentInfo>,
@@ -406,7 +391,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let document = prepare_document_for_transition(document, &document_type);
+    let document = prepare_document_for_transition(document, document_type);
     let is_replacement = is_replacement(&document);
     // A replace may be signed by an identity other than the document's owner, and reserves
     // that identity's nonce; a create naming one is refused
@@ -429,7 +414,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
     };
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    let identity_public_key = &identity_public_key;
     sdk.sign_with_identity_contract_nonce(
         signer_id,
         contract_id,
@@ -658,8 +643,8 @@ mod tests {
 mod submission_tests {
     use super::*;
     use crate::sdk::put_test_support::{
-        assert_answered_wait, batch_item_before, expect_executed, verify_receipts_of_test_quorum,
-        PutFixture, StateBefore,
+        assert_answered_wait, assert_refused_with_receipt, batch_item_before, expect_executed,
+        expect_refused, verify_receipts_of_test_quorum, PutFixture, StateBefore,
     };
     use dapi_grpc::tonic::Status;
     use dpp::state_transition::proof_result::{
@@ -685,7 +670,7 @@ mod submission_tests {
                 let prepared = prepare_document_state_transition(
                     &fixture.document,
                     &fixture.sdk,
-                    fixture.document_type.clone(),
+                    &fixture.document_type,
                     None,
                     fixture.key.clone(),
                     None,
@@ -805,7 +790,7 @@ mod submission_tests {
         let prepared = prepare_document_state_transition(
             &fixture.document,
             &fixture.sdk,
-            fixture.document_type.clone(),
+            &fixture.document_type,
             None,
             fixture.key.clone(),
             None,
@@ -901,5 +886,67 @@ mod submission_tests {
 
         assert_eq!(waited.value, fixture.document);
         assert_answered_wait(&waited, None);
+    }
+
+    /// A fixture whose put of its document is answered as a node that saw Platform refuse it in
+    /// its block, charging for it, answers ([`expect_refused`]).
+    async fn refused_put() -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_document_state_transition(
+            &fixture.document,
+            &fixture.sdk,
+            &fixture.document_type,
+            None,
+            fixture.key.clone(),
+            None,
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the put is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_refused(&mut fixture.sdk, &prepared).await;
+        fixture
+    }
+
+    /// A put is a batch, whose paid refusal settles: both the plain put and its
+    /// `_with_wait_result` twin end with Platform's refusal, carrying the receipt of it, the
+    /// block and the fee it charged.
+    #[tokio::test]
+    async fn should_return_the_receipt_of_a_refused_put_with_platforms_refusal() {
+        for with_wait_result in [true, false] {
+            let fixture = refused_put().await;
+            let put = &fixture.document;
+            let error = if with_wait_result {
+                put.put_to_platform_and_wait_for_response_with_wait_result(
+                    &fixture.sdk,
+                    fixture.document_type.clone(),
+                    None,
+                    fixture.key.clone(),
+                    None,
+                    &fixture.signer,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                put.put_to_platform_and_wait_for_response(
+                    &fixture.sdk,
+                    fixture.document_type.clone(),
+                    None,
+                    fixture.key.clone(),
+                    None,
+                    &fixture.signer,
+                    PutFixture::settings(),
+                )
+                .await
+                .map(|_| ())
+            }
+            .expect_err("the put is refused in its block");
+
+            assert_refused_with_receipt(&error, true);
+        }
     }
 }

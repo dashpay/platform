@@ -9,7 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.example.testing.nativeWalletError
 import org.dashfoundation.example.testing.spendUnconfirmed
+import org.dashfoundation.example.ui.wallet.ShieldedTransferHoldText
 import org.dashfoundation.example.testing.broadcastUnconfirmed
 
 /**
@@ -68,6 +71,18 @@ class ShieldedIdentityFlowsTest {
             val outcome = IdentityShieldMessages.outcome(error) as ShieldedPaymentOutcome.Failed
             assertTrue(outcome.message, outcome.message.endsWith("Nothing was sent."))
         }
+    }
+
+    /** The wallet's hold after a shielded transfer of unknown outcome to this recipient (code 133). */
+    @Test
+    fun `should report a shield the wallet refused for an unsettled transfer as not sent`() {
+        val outcome = IdentityShieldMessages.outcome(
+            nativeWalletError(133, "An earlier shielded transfer from this wallet is not settled", PaymentDelivery.NOT_SENT),
+        )
+        assertEquals(ShieldedPaymentOutcome.Failed(ShieldedTransferHoldText.POOL_PAYMENT_REFUSED), outcome)
+        val message = (outcome as ShieldedPaymentOutcome.Failed).message
+        assertTrue(message.startsWith("An earlier shielded transfer from this wallet is not settled, so this payment was not sent."))
+        assertFalse(message.contains("may have gone through"))
     }
 
     @Test

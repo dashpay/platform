@@ -1,5 +1,7 @@
 use super::*;
 
+mod zero_price;
+
 mod nft_tests {
     use super::*;
     use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;

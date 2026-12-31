@@ -62,6 +62,7 @@ import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
 import org.dashfoundation.dashsdk.wallet.pendingOperations
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -90,6 +91,7 @@ import org.dashfoundation.example.util.PostQuantumBalance
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.formatDuffs
+import org.dashfoundation.example.util.toHex
 import java.util.Date
 
 /**
@@ -186,6 +188,12 @@ fun WalletDetailScreen(
         container.shieldedService.ordinaryBalance(walletId)
     }.collectAsStateWithLifecycle(initialValue = null)
 
+    // Shielded credits held by payments that are not settled yet, which the
+    // balance above leaves out.
+    val shieldedHeld by remember(walletIdHex) {
+        container.shieldedService.ordinaryReservedCredits(walletId)
+    }.collectAsStateWithLifecycle(initialValue = 0L)
+
     // Whether the wallet holds any unspent shielded note, in any account.
     // Only the empty-wallet check reads it: notes in an identity's shielded
     // account leave the shielded balance at 0, and a balance not known yet
@@ -210,6 +218,13 @@ fun WalletDetailScreen(
     var revealedMnemonic by remember { mutableStateOf<String?>(null) }
     var isAuthorizingSeed by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    // What the Delete Wallet confirmation says of the wallet's shielded transfers: whether one
+    // was being sent, and the wallet's hold, both taken at the tap and kept while the dialog is
+    // open. Until the hold is read, and where it cannot be, the warning stays: not read is not none.
+    var shieldedTransferAtDelete by remember(manager, walletIdHex) { mutableStateOf(ShieldedTransferAtDelete()) }
+    val sessionShieldedTransfers by container.shieldedTransferCoordinator.states.collectAsStateWithLifecycle()
+    val sessionShieldedTransfer = sessionShieldedTransfers[walletId.toHex()]
+    val holdReads = remember(manager, walletIdHex) { LatestRead() }
     var isDeleting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -378,6 +393,19 @@ fun WalletDetailScreen(
                         onActivity = { navController.navigate(ShieldedActivity(walletIdHex)) },
                         onTokens = { navController.navigate(ShieldedTokens(walletIdHex)) },
                     )
+                    if (shieldedHeld > 0) {
+                        LabeledContent(
+                            "Shielded, Held",
+                            formatCredits(shieldedHeld),
+                            modifier = Modifier.testTag("balanceCard.shieldedHeld"),
+                        )
+                        Text(
+                            "Held by a payment that is not settled yet. The shielded sync settles " +
+                                "it. Do not pay it again.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -557,6 +585,23 @@ fun WalletDetailScreen(
                                 if (countReads.isLatest(read)) openPendingOperations = count
                             }
                         }
+                        // The same for a shielded transfer that may have been sent: the
+                        // wallet keeps its record through the deletion and stays held when
+                        // it is added again, which the confirmation says from this read.
+                        // A build without shielded support has nothing to read it with.
+                        if (hasShielded) {
+                            val holdRead = holdReads.begin()
+                            // A transfer this session is sending has no record yet while it proves.
+                            shieldedTransferAtDelete = ShieldedTransferAtDelete.atTap(sessionShieldedTransfer)
+                            manager?.let { current ->
+                                scope.launch {
+                                    val hold = shieldedTransferHoldOrNull(current, walletId)
+                                    if (holdReads.isLatest(holdRead)) {
+                                        shieldedTransferAtDelete = shieldedTransferAtDelete.answered(hold)
+                                    }
+                                }
+                            }
+                        }
                     },
                     enabled = !isDeleting,
                     colors = ButtonDefaults.buttonColors(
@@ -608,13 +653,30 @@ fun WalletDetailScreen(
     // On confirm: the manager's removeWallet handles the full wipe (Rust
     // unregister → Keystore key sweep → Room cascade → mnemonic delete),
     // then we pop back to the Wallets list.
+    // The transfer that was being sent at the tap ended while the confirmation is open. It may
+    // still go through, and the read from the tap may be from before the wallet saved its record:
+    // the hold is read again, and until that answer the confirmation says that it is not known.
+    LaunchedEffect(showDeleteConfirmation, sessionShieldedTransfer, manager) {
+        if (!showDeleteConfirmation) return@LaunchedEffect
+        val after = shieldedTransferAtDelete.afterTransferBecame(sessionShieldedTransfer)
+        if (after == shieldedTransferAtDelete) return@LaunchedEffect
+        val holdRead = holdReads.begin()
+        shieldedTransferAtDelete = after
+        val hold = manager?.let { shieldedTransferHoldOrNull(it, walletId) }
+        if (holdReads.isLatest(holdRead)) shieldedTransferAtDelete = shieldedTransferAtDelete.answered(hold)
+    }
+
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { if (!isDeleting) showDeleteConfirmation = false },
             title = { Text("Delete Wallet") },
             text = {
                 Text(
-                    PendingOperationText.deleteWalletMessage(openPendingOperations),
+                    PendingOperationText.deleteWalletMessage(
+                        openPendingOperations,
+                        // A build without shielded support has nothing to read the hold with.
+                        shieldedTransferAtDelete.paragraph.takeIf { hasShielded },
+                    ),
                     modifier = Modifier.testTag("walletDetail.deleteWalletMessage"),
                 )
             },
@@ -853,6 +915,16 @@ private fun ShieldedBalanceRow(
 private suspend fun openPendingOperationCount(manager: PlatformWalletManager, walletId: ByteArray): Int? =
     try {
         manager.pendingOperations(walletId).count { it.isOpen }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+/** What holds the wallet's shielded transfers, as the wallet says it; null when it could not be read. */
+private suspend fun shieldedTransferHoldOrNull(manager: PlatformWalletManager, walletId: ByteArray): ShieldedTransferHold? =
+    try {
+        manager.shieldedTransferHold(walletId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

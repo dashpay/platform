@@ -1,16 +1,21 @@
 //! Top up an identity from the platform addresses of an account, the wallet
 //! choosing the inputs among its P2PQKH addresses as well as its P2PKH ones.
 
+use std::os::raw::c_char;
+use std::ptr;
+
 use dpp::prelude::Identifier;
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
-use super::catch_address_top_up_panic;
+use super::ADDRESS_TOP_UP_PANIC_GUIDANCE;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 #[cfg(test)]
 mod tests;
@@ -21,7 +26,7 @@ mod tests;
 /// as well as its P2PKH ones.
 ///
 /// Wraps
-/// [`PlatformWallet::top_up_identity_from_account_addresses_with_p2pqkh_seed`](platform_wallet::PlatformWallet::top_up_identity_from_account_addresses_with_p2pqkh_seed).
+/// [`BegunAddressTopUp::send_with_p2pqkh_seed`](platform_wallet::wallet::platform_wallet::BegunAddressTopUp::send_with_p2pqkh_seed).
 /// `signer_address_handle` signs for the P2PKH addresses; the P2PQKH
 /// addresses the wallet holds are signed for in Rust, with keys derived from
 /// the wallet's seed, which is read through `mnemonic_resolver_handle` for
@@ -61,7 +66,10 @@ mod tests;
 /// `ErrorTransactionBroadcastUnconfirmed` (20) means the top-up may have
 /// executed or may still execute, as on
 /// [`platform_wallet_top_up_identity_from_addresses_with_signer`](super::platform_wallet_top_up_identity_from_addresses_with_signer):
-/// the host must not submit it again.
+/// the host must not submit it again. Nor after Platform's refusal from the
+/// first node the top-up reached, which comes back at once as described
+/// there: `ErrorUnknown` (99) with `consensus_code`, `platform_refusal` set
+/// and `payment_delivery` `MaybeSent`.
 ///
 /// Both input handles stay the caller's: this function destroys neither.
 ///
@@ -87,65 +95,134 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
+    guarded_write(
         "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
-        || {
-            check_ptr!(identity_id);
-            check_ptr!(signer_address_handle);
-            check_ptr!(mnemonic_resolver_handle);
-            check_ptr!(out_new_balance);
-            // Blocking on the runtime panics inside a Tokio context (a wallet
-            // callback runs on it): refused before anything is read or signed.
-            if let Err(result) = ensure_not_on_runtime("identity top-up from account addresses") {
-                return result;
-            }
-            let identity_id = Identifier::from(*identity_id);
-
-            // Take the wallet out of the registry in a short read, so the
-            // registry is not locked while the host signs.
-            let wallet = unwrap_option_or_return!(
-                PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone())
-            );
-
-            // Before the seed is read: a top-up that needs none, or is
-            // refused, leaves the host's keychain alone.
-            let asked = wallet.clone();
-            let needed = block_on_worker(async move {
-                asked
-                    .platform()
-                    .identity_funding_needs_p2pqkh_seed(account_index)
-                    .await
-            });
-            let seed = if unwrap_result_or_return!(needed) {
-                Some(unwrap_result_or_return!(resolve_seed_from_resolver(
-                    mnemonic_resolver_handle,
-                    &wallet.wallet_id()
-                )))
-            } else {
-                None
-            };
-
-            // The signer pointer goes through `usize` so the future's capture
-            // is `Send + 'static`; the caller guarantees the handle outlives
-            // this synchronously awaited call.
-            let signer_addr = signer_address_handle as usize;
-            let result = block_on_worker(async move {
-                let address_signer: &VTableSigner =
-                    unsafe { &*(signer_addr as *const VTableSigner) };
-                wallet
-                    .top_up_identity_from_account_addresses_with_p2pqkh_seed(
-                        &identity_id,
-                        account_index,
-                        amount,
-                        Some(fee_reserve),
-                        seed,
-                        address_signer,
-                        None,
-                    )
-                    .await
-            });
-            *out_new_balance = unwrap_result_or_return!(result);
-            PlatformWalletFFIResult::ok()
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            top_up_identity_from_account_addresses(
+                wallet_handle,
+                identity_id,
+                account_index,
+                amount,
+                fee_reserve,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
         },
     )
+}
+
+/// [`platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    account_index: u32,
+    amount: u64,
+    fee_reserve: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            top_up_identity_from_account_addresses(
+                wallet_handle,
+                identity_id,
+                account_index,
+                amount,
+                fee_reserve,
+                signer_address_handle,
+                mnemonic_resolver_handle,
+                out_new_balance,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn top_up_identity_from_account_addresses(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    account_index: u32,
+    amount: u64,
+    fee_reserve: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    check_ptr!(identity_id);
+    check_ptr!(signer_address_handle);
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(out_new_balance);
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it): refused before anything is read or signed.
+    if let Err(result) = ensure_not_on_runtime("identity top-up from account addresses") {
+        return result;
+    }
+    let identity_id = Identifier::from(*identity_id);
+
+    // Take the wallet out of the registry in a short read, so the
+    // registry is not locked while the host signs.
+    let wallet =
+        unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |w| w.clone()));
+
+    // The first step, before the seed question and the host's keychain are
+    // waited for: another top-up of this identity that is sent and settled
+    // meanwhile counts as an earlier one.
+    let begun = unwrap_result_or_return!(wallet.begin_top_up_from_account_addresses(
+        &identity_id,
+        account_index,
+        amount,
+        Some(fee_reserve),
+    ));
+
+    // Before the seed is read: a top-up that needs none, or is
+    // refused, leaves the host's keychain alone.
+    let (needed, begun) = block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
+    let seed = if unwrap_result_or_return!(needed) {
+        Some(unwrap_result_or_return!(resolve_seed_from_resolver(
+            mnemonic_resolver_handle,
+            &wallet.wallet_id()
+        )))
+    } else {
+        None
+    };
+
+    // The signer pointer goes through `usize` so the future's capture
+    // is `Send + 'static`; the caller guarantees the handle outlives
+    // this synchronously awaited call.
+    let signer_addr = signer_address_handle as usize;
+    let result = block_on_worker(async move {
+        let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        begun
+            .send_with_p2pqkh_seed(seed, address_signer, None)
+            .await
+    });
+    *out_new_balance = keep(evidence, unwrap_result_or_return!(result));
+    PlatformWalletFFIResult::ok()
 }

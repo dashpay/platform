@@ -47,14 +47,18 @@ pub struct TrackedAssetLockFFI {
     /// Funding type (0=IdentityRegistration, 1=IdentityTopUp, 2=IdentityTopUpNotBound,
     /// 3=IdentityInvitation, 4=AssetLockAddressTopUp, 5=AssetLockShieldedAddressTopUp).
     pub funding_type: u32,
-    /// Identity index.
+    /// Identity index as the row records it. `u32::MAX` for a registration
+    /// lock rebuilt from the chain, whose slot is not known;
+    /// `TrackedAssetLockEntryFFI::registration_index` names the slot to resume
+    /// it at.
     pub identity_index: u32,
     /// Amount in duffs.
     pub amount: u64,
     /// Status (0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
     /// 4=Consumed, 5=RecoveredFromChain — Core finality proven by restore
     /// reconstruction or live reconciliation, Platform-side consumption unknown;
-    /// 6=DrainCompleted — proven drain consumption and owned output recorded durably;
+    /// 6=DrainCompleted — the drain's asset lock was proved used up in full and that recorded
+    /// durably, which does not prove that the recipient was paid;
     /// 7=Refunded — the recorded Platform-address recipients were not paid and the value went
     /// back to this wallet).
     pub status: u32,

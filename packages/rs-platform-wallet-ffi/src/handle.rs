@@ -72,6 +72,13 @@ impl<T> HandleStorage<T> {
         self.items.try_read().is_none()
     }
 
+    /// Test probe: whether something holds the registry for all of `patience`, so that a call
+    /// that adds or removes a handle has to wait.
+    #[cfg(test)]
+    pub(crate) fn write_refused_for(&self, patience: std::time::Duration) -> bool {
+        self.items.try_write_for(patience).is_none()
+    }
+
     pub fn with_item<F, R>(&self, handle: Handle, f: F) -> Option<R>
     where
         F: FnOnce(&T) -> R,

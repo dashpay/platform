@@ -12,28 +12,19 @@ import { ActivityIndicator, View } from 'react-native';
 import { AnswerInView, useAnswers } from '../../components/answers';
 import { Button, Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
+import { AcceptQuestion } from './AcceptQuestion';
 import {
   Buttons,
-  HeldRequestRetry,
   Message,
-  Question,
   RequestSyncButton,
-  useHold,
   useIsMounted,
   useRequestSync,
   useUntilRead,
+  useWait,
 } from './ContactRequestParts';
-import {
-  answerTo,
-  asksForSync,
-  messageBesideHolds,
-  pendingMessage,
-  said,
-  toneOf,
-} from './contactRequestNotices';
+import { leftToSay } from './contactRequestNotices';
 import type { Said } from './contactRequestNotices';
 import { errorText, nothingSent } from './contactRequestOutcomes';
-import { isAwaitingOutcome, isPending } from './contactRequestHolds';
 import {
   contactRequestReads,
   useContactRequestReads,
@@ -41,17 +32,15 @@ import {
 import {
   contactRequests,
   endMessage,
-  holdsOf,
-  isRefusedForAnother,
-  isUnsettled,
   offersOf,
   pairKey,
   runningMessage,
-  useContactRequests,
+  standingOf,
   untilDeleted,
+  useContactRequests,
 } from './contactRequests';
+import { useAsksWallet } from './contactRequestWatch';
 import {
-  isAskedBy,
   nextStep,
   OLDER_ACCEPT_NOTE,
   readContactRequestRoute,
@@ -59,11 +48,11 @@ import {
 } from './contactRequestRoutes';
 import type { ContactPair } from './contactRequestRoutes';
 import {
-  askWalletAgain,
   contactNameInText,
   REQUEST_MISSING_MESSAGE,
   sendReply,
 } from './contactRequestRuns';
+import { speaksForEarlierRequest, waitOf } from './contactStanding';
 
 export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const key = pairKey(pair);
@@ -71,6 +60,7 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
   const reads = useContactRequestReads();
   const isMounted = useIsMounted();
   const requestSync = useRequestSync(pair);
+  useAsksWallet(pair);
   const scope = `${pair.managerId}\n${pair.walletId}\n${key}`;
   const [message, setMessage] = useUntilRead<Said & { isUnread?: boolean }>(
     scope,
@@ -85,15 +75,15 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     requests.ended[key]?.request.kind === 'rotation'
       ? undefined
       : requests.ended[key];
-  const holds = holdsOf(requests, key);
+  const standing = standingOf(requests, key);
   const offers = offersOf(requests, key);
   const contactName = contactNameInText(reads, pair);
   const isDelivered =
     ended?.isTold === false &&
     (ended.end.kind === 'sent' || ended.end.kind === 'alreadySent');
-  const isIdle = running === undefined && !isChecking && !requestSync.isSyncing;
+  const isWorking = running !== undefined || isChecking;
 
-  const answers = useAnswers(scope, !isIdle);
+  const answers = useAnswers(scope, isWorking || requestSync.isSyncing);
 
   // Finds out how the sender is reached and whether the request still waits.
   // Sends nothing: it ends with the question, or with why there is none.
@@ -101,16 +91,17 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     answers.tapped();
     setMessage(null);
     setIsAsking(null);
-    requestSync.clearNotice();
+    requestSync.clearFailure();
     contactRequests.forget(key);
     setIsChecking(true);
+    const isSameWallet = untilDeleted(pair.walletId);
     try {
-      const isSameWallet = untilDeleted(pair.walletId);
       const route = await readContactRequestRoute(pair);
       const theirs =
         route.kind === 'failed' ? 'waiting' : await requestFrom(pair);
-      await contactRequests.readHolds(pair, isAskedBy(route) && isSameWallet());
-      if (!isMounted.current) {
+      await contactRequests.ask(pair);
+      // What a deleted wallet was asked says nothing of one restored in its place.
+      if (!isMounted.current || !isSameWallet()) {
         return;
       }
       if (theirs === 'answered') {
@@ -124,7 +115,10 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         return;
       }
       if (theirs === 'missing') {
-        setMessage(said(nothingSent(REQUEST_MISSING_MESSAGE), 'error'));
+        setMessage({
+          text: nothingSent(REQUEST_MISSING_MESSAGE),
+          tone: 'error',
+        });
         return;
       }
       const step = nextStep(route, null);
@@ -135,12 +129,15 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           isUnread: route.kind === 'failed',
         });
       } else if (step.kind === 'go') {
-        setMessage(said(OLDER_ACCEPT_NOTE, 'plain'));
+        setMessage({ text: OLDER_ACCEPT_NOTE, tone: 'plain' });
       } else if (offersOf(contactRequests.current(), key).submit) {
         setIsAsking(true);
       }
     } catch (failure) {
-      setMessage(said(nothingSent(errorText(failure)), 'error'));
+      if (!isSameWallet()) {
+        return;
+      }
+      setMessage({ text: nothingSent(errorText(failure)), tone: 'error' });
     } finally {
       if (isMounted.current) {
         setIsChecking(false);
@@ -148,31 +145,21 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
     }
   };
 
-  const pending = pendingMessage(requests, key);
-  const answer =
-    ended === undefined || running !== undefined
-      ? null
-      : said(messageBesideHolds(ended, holds), toneOf(ended));
-  // What stands beside what the request waits for, which would not show it.
-  const beside = answerTo(
-    requests,
-    key,
-    said(requestSync.notice, 'waiting') ??
-      (ended?.request.isRetry === true ? answer : null),
-  );
-  // That another request may be on its way, before what the sync left.
-  const refusal = isRefusedForAnother(ended) ? answer : null;
-  const shown =
-    pending === null ? message ?? refusal ?? beside ?? answer : null;
-  const isSentShown =
-    running === undefined && ended !== undefined && isDelivered;
-  const isShownBeside =
-    running === undefined &&
-    beside !== null &&
-    beside.text !== (pending ?? shown?.text);
-  const { hold, view: holdView } = useHold(
+  const wait = isWorking ? null : waitOf(standing);
+  const left = leftToSay(ended, standing, requestSync.failure);
+  // What the contact waits for says enough beside an accept that sent nothing.
+  const answer = speaksForEarlierRequest(standing)
+    ? left?.offersSync === true
+      ? left
+      : null
+    : message ?? left;
+  const shown = isWorking ? null : answer;
+  const isSentShown = running === undefined && isDelivered;
+  const offersSync =
+    wait?.offersSync === true || (!isWorking && left?.offersSync === true);
+  const { wait: waitText, view: waitView } = useWait(
     'dashpay.request.message',
-    running === undefined ? pending : null,
+    wait?.text ?? null,
     answers,
   );
 
@@ -186,21 +173,12 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           <Button
             testID="dashpay.request.accept"
             title="Accept"
-            // Before the holds were read, Accept is what reads them, but not
-            // beside the text that a request may be in flight.
-            disabled={
-              !isIdle ||
-              isDelivered ||
-              isUnsettled(requests, key) ||
-              isPending(holds) ||
-              isAwaitingOutcome(holds) ||
-              (holds.read !== 'notRead' && !offers.submit)
-            }
+            disabled={isChecking || !offers.submit}
             onPress={accept}
           />
         </Buttons>
       </View>
-      {isChecking || running !== undefined ? (
+      {isWorking || wait?.offersSync === false ? (
         <ActivityIndicator testID="dashpay.request.busy" />
       ) : null}
       {running === undefined ? null : (
@@ -208,15 +186,11 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
           {runningMessage(running)}
         </Message>
       )}
-      {hold}
+      {waitText}
       <AnswerInView
-        to={hold === null ? answers : { ...answers, button: holdView }}
+        to={waitText === null ? answers : { ...answers, button: waitView }}
         text={
-          [
-            isSentShown ? endMessage(ended) : null,
-            shown?.text,
-            isShownBeside ? beside.text : null,
-          ]
+          [isSentShown ? endMessage(ended) : null, shown?.text]
             .filter(Boolean)
             .join('\n') || null
         }
@@ -224,66 +198,35 @@ export function AcceptRequest({ pair }: { pair: ContactPair }) {
         {isSentShown ? (
           <Message testID="dashpay.request.sent">{endMessage(ended)}</Message>
         ) : null}
-        {shown === null || running !== undefined ? null : (
-          <Message testID="dashpay.request.message" tone={shown.tone}>
+        {shown === null ? null : (
+          <Message
+            testID={`dashpay.request.${wait === null ? 'message' : 'answer'}`}
+            tone={shown.tone}
+          >
             {shown.text}
           </Message>
         )}
-        {isShownBeside ? (
-          <Message
-            testID={
-              requestSync.notice === null
-                ? 'dashpay.request.retryAnswer'
-                : 'dashpay.request.syncNotice'
-            }
-            tone={beside.tone}
-          >
-            {beside.text}
-          </Message>
-        ) : null}
       </AnswerInView>
-      {running === undefined &&
-      !isDelivered &&
-      asksForSync(ended, holds, isUnsettled(requests, key)) ? (
+      {offersSync ? (
         <RequestSyncButton
           testID="dashpay.request.syncPrivate"
           isSyncing={requestSync.isSyncing}
           onPress={() => {
             answers.tapped();
+            setMessage(null);
             requestSync.sync();
           }}
         />
       ) : null}
-      {isIdle && offers.retry ? (
-        <HeldRequestRetry
-          key={key}
-          testID="dashpay.request.retryHeld"
-          onConfirm={() => {
-            answers.tapped();
-            setMessage(null);
-            askWalletAgain(pair);
-          }}
-        />
-      ) : null}
       {isAsking === true && offers.submit ? (
-        <Question
-          title="Accept privately?"
-          text={`You answer ${contactName} with a private request. It is paid from this wallet's shielded balance.`}
-          answers={[
-            {
-              testID: 'dashpay.request.keyExchange.accept',
-              title: 'Accept',
-              onPress: () => {
-                setIsAsking(null);
-                sendReply(pair, contactName);
-              },
-            },
-            {
-              testID: 'dashpay.request.keyExchange.cancel',
-              title: 'Cancel',
-              onPress: () => setIsAsking(null),
-            },
-          ]}
+        <AcceptQuestion
+          testID="dashpay.request.keyExchange"
+          contactName={contactName}
+          onAccept={() => {
+            setIsAsking(null);
+            sendReply(pair, contactName);
+          }}
+          onCancel={() => setIsAsking(null)}
         />
       ) : null}
     </Section>

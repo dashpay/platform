@@ -1,8 +1,10 @@
 use super::*;
+use crate::error::{sdk_payment_delivery, PaymentDelivery};
 use crate::test_support::prelude::*;
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError, RequestSettings},
     dapi_grpc::tonic::{metadata::MetadataValue, Code, Status},
+    platform::transition::broadcast::BroadcastStateTransition,
 };
 use dpp::{
     consensus::state::{address_funds::AddressInvalidNonceError, state_error::StateError},
@@ -514,13 +516,6 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     .await;
     assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 1);
-    #[cfg(feature = "shielded")]
-    {
-        assert!(!broadcast_was_refused(&unconfirmed(rejection())));
-        assert!(!broadcast_was_refused(&unconfirmed(grpc(
-            Code::InvalidArgument
-        ))));
-    }
 }
 
 #[tokio::test]
@@ -785,4 +780,71 @@ async fn should_keep_the_refusal_of_a_node_behind_on_the_nonce_when_no_other_is_
         assert_eq!(broadcast.refusal.is_some(), reason, "budget {budget}");
         assert_eq!(dispatched, budget);
     }
+}
+
+/// A waited refusal is read inside the unconfirmed and retry envelopes whatever proof the SDK
+/// put on it: with its receipt and the state around the receipt's block, as without them.
+#[test]
+fn should_read_a_waited_refusal_that_carries_its_receipt_and_the_state_around_its_block() {
+    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dash_sdk::error::StateTransitionBroadcastError;
+    use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+    use dash_sdk::platform::transition::broadcast::{RefusalStateAroundBlock, StateBeforeBlock};
+    use dpp::identity::PartialIdentity;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::proof_result::StateTransitionProofResult;
+
+    let side = |height| StateBeforeBlock {
+        state: StateTransitionProofResult::VerifiedPartialIdentity(PartialIdentity {
+            id: Identifier::from([1; 32]),
+            loaded_public_keys: Default::default(),
+            balance: Some(height),
+            revision: None,
+            not_found_public_keys: Default::default(),
+        }),
+        owner_balance: None,
+        metadata: ResponseMetadata {
+            height,
+            ..Default::default()
+        },
+        proof: Proof::default(),
+    };
+    let cause = ConsensusError::StateError(StateError::AddressInvalidNonceError(
+        AddressInvalidNonceError::new(PlatformAddress::P2pkh([8; 20]), 1, 2),
+    ));
+    let refusal = dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+        code: 40000,
+        message: "refused".into(),
+        cause: Some(cause.clone()),
+        receipt: Some(VerifiedTransactionReceipt {
+            block_height: 42,
+            code: 40000,
+            gas_used: 7,
+        }),
+        state_around_block: Some(Box::new(RefusalStateAroundBlock {
+            before: side(41),
+            after: side(42),
+        })),
+    });
+    let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(
+        dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(refusal)),
+    ));
+
+    assert_eq!(wait_refusal_cause(&wrapped), Some(&cause));
+    assert!(wrapped.refusal_state_around_block().is_some());
+}
+
+/// A failed CheckTx is one node's word that it did not take this delivery, so it releases no
+/// inputs and authorizes no replacement.
+#[tokio::test]
+async fn should_keep_a_payment_maybe_sent_after_a_failed_check_tx() {
+    let transition = withdrawal();
+    let sdk = test_sdks::sdk_failing_check_tx(&transition, false);
+
+    let error = transition.broadcast(&sdk, None).await.unwrap_err();
+    assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+    assert_eq!(sdk_payment_delivery(&error), PaymentDelivery::MaybeSent);
+
+    let delivery = broadcast_tracking_delivery(&sdk, &transition, None).await;
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
 }

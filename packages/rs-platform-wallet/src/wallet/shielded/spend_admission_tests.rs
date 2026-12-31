@@ -94,19 +94,19 @@ async fn spend_from_credit_pool(
                     UnreachableProver,
                 )
                 .await
+                .map(drop)
         }
-        CreditPoolSpend::Unshield => {
-            wallet
-                .shielded_unshield_to(
-                    coordinator,
-                    &SEED,
-                    0,
-                    &platform_address.to_bech32m_string(network),
-                    1_000,
-                    UnreachableProver,
-                )
-                .await
-        }
+        CreditPoolSpend::Unshield => wallet
+            .shielded_unshield_to(
+                coordinator,
+                &SEED,
+                0,
+                &platform_address.to_bech32m_string(network),
+                1_000,
+                UnreachableProver,
+            )
+            .await
+            .map(drop),
         CreditPoolSpend::IdentityTopUp => wallet
             .shielded_identity_top_up_from_pool(
                 coordinator,
@@ -118,19 +118,18 @@ async fn spend_from_credit_pool(
             )
             .await
             .map(|_| ()),
-        CreditPoolSpend::Withdraw => {
-            wallet
-                .shielded_withdraw_to(
-                    coordinator,
-                    &SEED,
-                    0,
-                    &dashcore::Address::dummy(network, 1).to_string(),
-                    1_000,
-                    1,
-                    UnreachableProver,
-                )
-                .await
-        }
+        CreditPoolSpend::Withdraw => wallet
+            .shielded_withdraw_to(
+                coordinator,
+                &SEED,
+                0,
+                &dashcore::Address::dummy(network, 1).to_string(),
+                1_000,
+                1,
+                UnreachableProver,
+            )
+            .await
+            .map(drop),
         CreditPoolSpend::IdentityCreate => wallet
             .shielded_identity_create_from_pool(
                 coordinator,
@@ -145,11 +144,11 @@ async fn spend_from_credit_pool(
             )
             .await
             .map(|_| ()),
-        CreditPoolSpend::ShieldFromAccount => {
-            wallet
-                .shielded_shield_from_account(coordinator, 0, 0, 1_000, &signer, UnreachableProver)
-                .await
-        }
+        CreditPoolSpend::ShieldFromAccount => wallet
+            .begin_shield_from_account(0, 0, None, 1_000, [0; 36], None)?
+            .send_with_p2pqkh_seed(coordinator, None, &signer, UnreachableProver)
+            .await
+            .map(drop),
         CreditPoolSpend::ShieldFromIdentity => wallet
             .shielded_shield_from_identity(
                 coordinator,
@@ -364,58 +363,55 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
     }
 }
 
+/// A shield from an identity reads its identity under the gate that a removal waits for.
 #[tokio::test]
-async fn should_hold_removal_while_a_shield_runs() {
-    for spend in [
-        CreditPoolSpend::ShieldFromAccount,
-        CreditPoolSpend::ShieldFromIdentity,
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let coordinator = coordinator_at(dir.path());
-        let manager = manager();
-        let wallet = add_bound_wallet(&manager, &coordinator).await;
+async fn should_hold_removal_while_a_shield_reads_its_identity() {
+    let spend = CreditPoolSpend::ShieldFromIdentity;
+    let dir = tempfile::tempdir().unwrap();
+    let coordinator = coordinator_at(dir.path());
+    let manager = manager();
+    let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let config = wallet.shielded().config.lock().await;
-        let running = {
-            let wallet = Arc::clone(&wallet);
-            let coordinator = Arc::clone(&coordinator);
-            tokio::spawn(async move { spend_from_credit_pool(spend, &wallet, &coordinator).await })
-        };
-        payment_admitted(&wallet, spend).await;
-        let wallet_manager = wallet.wallet_manager().write().await;
-        drop(config);
-        let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shielded().funding.try_lock().is_ok() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "{spend:?}: never took its turn"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    let config = wallet.shielded().config.lock().await;
+    let running = {
+        let wallet = Arc::clone(&wallet);
+        let coordinator = Arc::clone(&coordinator);
+        tokio::spawn(async move { spend_from_credit_pool(spend, &wallet, &coordinator).await })
+    };
+    payment_admitted(&wallet, spend).await;
+    let wallet_manager = wallet.wallet_manager().write().await;
+    drop(config);
+    let deadline = tokio::time::Instant::now() + REACHED;
+    while wallet.shielded().funding.try_lock().is_ok() {
         assert!(
-            !running.is_finished(),
-            "{spend:?}: held at the wallet manager"
+            tokio::time::Instant::now() < deadline,
+            "{spend:?}: never took its turn"
         );
-        assert!(
-            removal_waits(&wallet).await,
-            "{spend:?}: a removal waits for the running shield"
-        );
-
-        drop(wallet_manager);
-        let returned = tokio::time::timeout(REACHED, running)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            !matches!(
-                returned,
-                Err(PlatformWalletError::WalletRemovedBeforeSend(_)
-                    | PlatformWalletError::ShieldedNotBound)
-            ),
-            "{spend:?}: the wallet was current and bound when it was checked: {returned:?}"
-        );
-        assert!(!removal_waits(&wallet).await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    assert!(
+        !running.is_finished(),
+        "{spend:?}: held at the wallet manager"
+    );
+    assert!(
+        removal_waits(&wallet).await,
+        "{spend:?}: a removal waits for the running shield"
+    );
+
+    drop(wallet_manager);
+    let returned = tokio::time::timeout(REACHED, running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !matches!(
+            returned,
+            Err(PlatformWalletError::WalletRemovedBeforeSend(_)
+                | PlatformWalletError::ShieldedNotBound)
+        ),
+        "{spend:?}: the wallet was current and bound when it was checked: {returned:?}"
+    );
+    assert!(!removal_waits(&wallet).await);
 }
 
 #[tokio::test]

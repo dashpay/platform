@@ -1695,6 +1695,11 @@ struct WalletStorageDetailView: View {
                     value: record.transactionAccountingBackfilled ? "Yes" : "No"
                 )
             }
+            Section("DashPay Backfill Record") {
+                FieldRow(label: "Floor", value: record.dashpayBackfillFloor.map { "\($0)" } ?? "None")
+                FieldRow(label: "Rewound From", value: record.dashpayBackfillRewoundFrom.map { "\($0)" } ?? "None")
+                FieldRow(label: "Covered", value: record.dashpayBackfillCovered.map { "\($0.count) bytes" } ?? "None")
+            }
             Section("Relationships") {
                 FieldRow(label: "Accounts", value: "\(record.accounts.count)")
                 // Inverse of `PersistentIdentity.wallet`. Surfaces
@@ -2964,7 +2969,10 @@ struct AssetLockStorageDetailView: View {
                 FieldRow(label: "Outpoint", value: record.outPointHex)
                 FieldRow(label: "Status", value: record.statusLabel)
                 FieldRow(label: "Funding Type", value: fundingTypeLabel(record.fundingTypeRaw))
-                FieldRow(label: "Identity Index", value: "\(record.identityIndexRaw)")
+                FieldRow(
+                    label: "Identity Index",
+                    value: PersistentAssetLock.identitySlotLabel(UInt32(bitPattern: record.identityIndexRaw))
+                )
                 FieldRow(label: "Amount (duffs)", value: "\(record.amountDuffs)")
                 FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }

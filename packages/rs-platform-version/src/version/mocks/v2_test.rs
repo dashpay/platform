@@ -191,6 +191,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         withdrawal_constants: DRIVE_ABCI_WITHDRAWAL_CONSTANTS_V1,
         query: DriveAbciQueryVersions {
                         max_returned_elements: 100,
+            max_whole_identity_keys: None,
             response_metadata: 0,
             proofs_query: 0,
             asset_lock_outpoint_info: FeatureVersionBounds {
@@ -540,6 +541,21 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                     max_version: 0,
                     default_current_version: 0,
                 },
+                contract_fee_share_holding: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                contract_fee_share_holders: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
+                contract_fee_share_offers: FeatureVersionBounds {
+                    min_version: 0,
+                    max_version: 0,
+                    default_current_version: 0,
+                },
             },
             shielded_queries: DriveAbciQueryShieldedVersions {
                 encrypted_notes: FeatureVersionBounds {
@@ -678,7 +694,6 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.
         max_transitions_in_documents_batch: 1,
-        max_paid_rewinds_per_block: None,
         max_batch_proof_keys: 0,
         max_batch_proof_bytes: 0,
         withdrawal_transactions_per_block_limit: 4,
@@ -755,6 +770,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_time_range_overlap_factor: None,
         max_time_range_ttl_seconds: None,
         min_time_range_ttl_drop_operations_per_write: None,
+        max_time_range_ttl_drops_per_block: None,
         min_document_ttl_seconds: None,
         max_document_ttl_seconds: None,
         max_document_expirations_per_block: 0,
@@ -777,6 +793,12 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
         max_temporary_classical_key_budget: None, // read only from protocol version 16
         max_document_generated_bytes: None, // read only from protocol version 16
+        max_state_transition_pattern_match_fee: None, // read only from protocol version 16
+        max_referenced_contracts_per_document: None, // read only from protocol version 16
+        max_contract_fee_shares: 1_000_000, // read only by validate_fee_shares 0
+        max_contract_fee_share_allocations: 64, // read only by validate_fee_shares 0
+        min_contract_fee_share_time_ms: None,
+        max_contract_fee_share_time_ms: None,
     },
     consensus: ConsensusVersions {
         segregated_witness_active: false,

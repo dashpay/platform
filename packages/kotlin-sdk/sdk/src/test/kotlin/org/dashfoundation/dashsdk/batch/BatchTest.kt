@@ -20,6 +20,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BatchTest {
@@ -164,9 +165,69 @@ class BatchTest {
             read,
         )
         assertNull(BatchJson.waitEvidence(evidence("""{"type":"not_readable","tag":1}""", "null")).receipt)
-        assertEquals(42, TypedWaitResult(42, read).value)
+        assertEquals(42, TypedWaitResult(42, WaitEvidenceResult.Available(read)).value)
         assertThrows(NoSuchElementException::class.java) {
             BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}""").replace(""""execution_proved":true,""", ""))
+        }
+    }
+
+    /**
+     * A typed write (a vote) that succeeded returns its evidence, or why there is none, and the
+     * reader never throws for it: no text is [WalletWriteEvidenceResult.NotWritten], text that is
+     * not the object is [WalletWriteEvidenceResult.Unreadable] with what did not read. These are
+     * the wallet writes' own reasons, read the same way for both families.
+     */
+    @Test
+    fun should_read_a_typed_writes_evidence_or_why_there_is_none_without_throwing() {
+        val text = evidence("""{"type":"not_in_response","tag":0}""")
+        val read = BatchJson.waitEvidence(text)
+        assertEquals(WaitEvidenceResult.Available(read), waitEvidenceResultOf(text))
+        assertEquals(WaitEvidenceResult.Available(read), waitEvidenceResult(text))
+
+        // Missing: the same reason a wallet write gives for none.
+        assertSame(WalletWriteEvidenceResult.NotWritten, waitEvidenceResultOf(null))
+        assertSame(walletWriteEvidenceOf(null), waitEvidenceResult(null))
+
+        // Unreadable: a field missing, a value of the wrong shape, text that is not JSON.
+        for (broken in listOf(
+            text.replace(""""execution_proved":true,""", ""),
+            text.replace(""""height":30""", """"height":"thirty""""),
+            "not json",
+        )) {
+            val unreadable = waitEvidenceResult(broken)
+            assertTrue("$broken -> $unreadable", unreadable is WalletWriteEvidenceResult.Unreadable)
+            assertTrue((unreadable as WalletWriteEvidenceResult.Unreadable).reason.isNotBlank())
+        }
+        assertTrue(
+            (waitEvidenceResult(text.replace(""""execution_proved":true,""", "")) as WalletWriteEvidenceResult.Unreadable)
+                .reason.startsWith("java.util.NoSuchElementException"),
+        )
+    }
+
+    /**
+     * [evidenceOrThrow] gives the evidence that read, and throws for none through the native
+     * handback failure. Without the native library (the plain JVM) that failure cannot load, so
+     * what is thrown is the linkage error of that path; with it (`-PhostJniLibs`) it is the
+     * handback failure, whose class is checked. Never an ordinary error: the instrumented
+     * `FfiSmokeTest.evidenceOrThrowThrowsTheHandbackFailure` checks the class on a device.
+     */
+    @Test
+    fun should_give_the_evidence_or_throw_as_the_votes_did_before() {
+        val read = BatchJson.waitEvidence(evidence("""{"type":"not_in_response","tag":0}"""))
+        assertSame(read, WaitEvidenceResult.Available(read).evidenceOrThrow())
+        for (none in listOf<WaitEvidenceResult>(
+            WalletWriteEvidenceResult.NotWritten,
+            WalletWriteEvidenceResult.Unreadable("broken"),
+        )) {
+            when (val thrown = assertThrows(Throwable::class.java) { none.evidenceOrThrow() }) {
+                is LinkageError -> Unit
+                is DashSdkError -> {
+                    assertEquals("$none", PaymentDelivery.MAYBE_SENT, thrown.delivery)
+                    assertFalse("$none", thrown.isRetryable)
+                    assertFalse("$none", thrown.isPlatformRefusal)
+                }
+                else -> throw AssertionError("$none threw $thrown, not the handback failure", thrown)
+            }
         }
     }
 
@@ -397,6 +458,26 @@ class BatchTest {
     }
 
     @Test
+    fun should_keep_the_index_and_amounts_of_an_admission_shortfall() {
+        val text = """
+            {"error":{"type":"refused","tag":1,"consensus_code":40210,"consensus_kind":"state",
+                      "consensus_detail":null,"message":"insufficient balance","item_index":1,
+                      "required":24000000,"found":23000000,"receipt":null,"proved_included_paid":false},
+             "intent":$pending}
+        """
+        val error = BatchJson.failure(text, "refused") as BatchError.Refused
+        assertEquals(BatchIntent.State.Unresolved, error.intent?.state)
+        assertNull(error.refusal.receipt)
+        assertFalse(error.refusal.provedIncludedPaid)
+        with(error.refusal.hints) {
+            assertEquals(40210u, consensusCode)
+            assertEquals(1u, itemIndex)
+            assertEquals(24_000_000uL, required)
+            assertEquals(23_000_000uL, found)
+        }
+    }
+
+    @Test
     fun should_read_a_refusal_with_consensus_detail() {
         val actor = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
         fun detail(reason: String) = """
@@ -415,6 +496,8 @@ class BatchTest {
                 assertEquals("state", it.consensusKind)
                 assertEquals("node hint", it.message)
                 assertEquals(3u, it.itemIndex)
+                assertNull(it.required)
+                assertNull(it.found)
             }
         }
         for ((name, reason) in listOf(
@@ -454,6 +537,54 @@ class BatchTest {
                 expected?.let { BatchIntent.State.Included("aa", it) } ?: BatchIntent.State.Unresolved,
                 error.intent?.state,
             )
+        }
+    }
+
+    /**
+     * A refused batch's typed error carries the state around its receipt's
+     * block as Rust wrote it, in both refusal forms, each side decoded as the
+     * state before a block is; a pair that does not decode, or none, leaves the
+     * refusal and its receipt as they are.
+     */
+    @Test
+    fun should_read_the_state_around_a_refused_batchs_block_beside_its_receipt() {
+        val paid = """{"block_height":42,"code":8,"gas_used":9}"""
+        fun side(height: Int, balance: Int) = """{"type":"verified","tag":2,"items":[],"batch_entries":[],
+            "owner_balance":$balance,"metadata":{"height":$height,"core_chain_locked_height":12,"epoch":2,
+            "time_ms":98,"protocol_version":16,"chain_id":"local"}}"""
+        val pairJson = """{"before":${side(41, 10000)},"after":${side(42, 9991)}}"""
+        fun verified(height: Int, balance: Int) = StateBeforeBlockVerification.Verified(
+            BatchStateBeforeBlock(
+                emptyList(), emptyList(), balance.toULong(),
+                BatchResponseMetadata(height.toULong(), 12u, 2u, 98u, 16u, "local"),
+            ),
+        )
+        val pair = RefusalStateAroundBlock(verified(41, 10000), verified(42, 9991))
+        fun refused(state: String) = """
+            {"error":{"type":"refused","tag":1,"consensus_code":40001,"consensus_kind":"state",
+                      "message":"node hint","item_index":3,"receipt":$paid,"state_around_block":$state,
+                      "proved_included_paid":true},"intent":$pending}
+        """
+        fun missingDetail(state: String) = """
+            {"error":{"type":"missing_detail","tag":2,"code":8,"message":"node hint","item_index":null,
+                      "receipt":$paid,"state_around_block":$state,"proved_included_paid":true},
+             "intent":$pending}
+        """
+
+        val refusal = (BatchJson.failure(refused(pairJson), "native") as BatchError.Refused).refusal
+        assertEquals(pair, refusal.stateAroundBlock)
+        assertEquals(VerifiedTransactionReceipt(42u, 8u, 9), refusal.receipt)
+        val missing = BatchJson.failure(missingDetail(pairJson), "native") as BatchError.MissingDetail
+        assertEquals(pair, missing.stateAroundBlock)
+        assertEquals(VerifiedTransactionReceipt(42u, 8u, 9), missing.receipt)
+
+        for (unreadable in listOf("null", "{}", "[]", """{"before":${side(41, 1)}}""")) {
+            val refused = BatchJson.failure(refused(unreadable), "native") as BatchError.Refused
+            assertNull(unreadable, refused.refusal.stateAroundBlock)
+            assertEquals(42uL, refused.refusal.receipt?.blockHeight)
+            val missingOne = BatchJson.failure(missingDetail(unreadable), "native") as BatchError.MissingDetail
+            assertNull(unreadable, missingOne.stateAroundBlock)
+            assertEquals(42uL, missingOne.receipt?.blockHeight)
         }
     }
 

@@ -67,7 +67,7 @@ use dpp::consensus::state::data_trigger::DataTriggerError::{
 };
 use wasm_bindgen::{JsError, JsValue};
 use dpp::consensus::basic::data_contract::{ContestedUniqueIndexOnMutableDocumentTypeError, InvalidDocumentTypeDefinitionError, DataContractCompiledMaxSizeExceededError, DataContractExpandedDefinitionsSizeExceededError, DataContractMaxSerializedSizeExceededError, ContestedUniqueIndexWithUniqueIndexError, DataContractInvalidRequiredFieldsUpdateError, DataContractTokenConfigurationUpdateError, DecimalsOverLimitError, DuplicateKeywordsError, GroupExceedsMaxMembersError, GroupHasTooFewMembersError, GroupMemberHasPowerOfZeroError, GroupMemberHasPowerOverLimitError, GroupNonUnilateralMemberPowerHasLessThanRequiredPowerError, GroupPositionDoesNotExistError, GroupRequiredPowerIsInvalidError, GroupTotalPowerLessThanRequiredError, InvalidDescriptionLengthError, InvalidDocumentTypeRequiredSecurityLevelError, InvalidKeywordCharacterError, InvalidKeywordLengthError, InvalidTokenBaseSupplyError, InvalidTokenDistributionFunctionDivideByZeroError, InvalidTokenDistributionFunctionIncoherenceError, InvalidTokenDistributionFunctionInvalidParameterError, InvalidTokenDistributionFunctionInvalidParameterTupleError, InvalidTokenLanguageCodeError, InvalidTokenNameCharacterError, InvalidTokenNameLengthError, MainGroupIsNotDefinedError, NewTokensDestinationIdentityOptionRequiredError, NonContiguousContractGroupPositionsError, NonContiguousContractTokenPositionsError, PreProgrammedDistributionAmountOverLimitError, NonTransferableTokenPaymentMustBurnError, NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError, RedundantDocumentPaidForByTokenWithContractId, TokenPaymentByBurningOnlyAllowedOnInternalTokenError, TokenShieldedPoolIncompatibleRulesError, TooManyKeywordsError, UnknownDocumentActionTokenEffectError, UnknownDocumentCreationRestrictionModeError, UnknownGasFeesPaidByError, UnknownSecurityLevelError, UnknownStorageKeyRequirementsError, UnknownTradeModeError, UnknownTransferableTypeError};
-use dpp::consensus::basic::document::{ContestedDocumentsTemporarilyNotAllowedError, DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError, DocumentGeneratedPropertiesTooLargeError, DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError, DocumentTypePrivateError, InvalidEncryptedPropertyShapeError, MaxDocumentsTransitionsExceededError, MissingPositionsInDocumentTypePropertiesError};
+use dpp::consensus::basic::document::{ContestedDocumentsTemporarilyNotAllowedError, DocumentCreationNotAllowedError, DocumentFieldMaxSizeExceededError, DocumentGeneratedPropertiesTooLargeError, DocumentPatternMatchFeeLimitExceededError, DocumentPropertyConstraintViolatedError, DocumentPropertyMaxBytesExceededError, DocumentPropertyNotDistinctError, DocumentPropertyNotGeneratedError, DocumentReferencePreimageInvalidError, DocumentTypePrivateError, InvalidEncryptedPropertyShapeError, MaxDocumentsTransitionsExceededError, MissingPositionsInDocumentTypePropertiesError};
 use dpp::consensus::basic::group::GroupActionNotAllowedOnTransitionError;
 use dpp::consensus::basic::identity::{DataContractBoundsNotPresentError, DisablingKeyIdAlsoBeingAddedInSameTransitionError, InvalidIdentityCreditWithdrawalTransitionAmountError, InvalidIdentityUpdateTransitionDisableKeysError, InvalidIdentityUpdateTransitionEmptyError, InvalidKeyPurposeForContractBoundsError, TooManyMasterPublicKeyError, WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError};
 use dpp::consensus::basic::overflow_error::OverflowError;
@@ -83,6 +83,7 @@ use dpp::consensus::state::document::referenced_document_requirement_not_met_err
 use dpp::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use dpp::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use dpp::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use dpp::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use dpp::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
@@ -117,7 +118,9 @@ use dpp::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationDocumentFieldsError,
     InvalidContractModerationReasonDocumentsError, ContractModerationSelfTargetError,
     DocumentActionFeesWithoutModerationError,
-    InvalidContractModerationConfigError,
+    FeeSharePurchaseFromOurselfError, FeeShareTransferToOurselfError,
+    InvalidContractFeeSharesError, InvalidContractModerationConfigError,
+    InvalidFeeShareAgreedPriceError, InvalidFeeShareAmountError, InvalidFeeSharePriceError,
 };
 use dpp::consensus::basic::moderation_charter::{
     ModerationCharterMalformedFieldError, ModerationCharterRewardSplitNotOneHundredError,
@@ -134,7 +137,10 @@ use dpp::consensus::state::contract_moderation::{
     SettledDeletionNotRestorableError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
     ContractModerationCounterpartyBarredError, ContractModerationTargetNotFoundError,
-    ContractModeratorIdentityNotFoundError,
+    ContractModeratorIdentityNotFoundError, ContractFeeShareIdentityNotFoundError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
     ContractSuspensionNotInFutureError,
     ContractUserAlreadyBannedError, ContractUserBannedError, ContractUserNotBannedError,
     ContractUserNotSuspendedError, ContractUserNotWarnedError, ContractUserSuspendedError,
@@ -155,7 +161,8 @@ use dpp::consensus::basic::identity::{
     ClassicalIdentityPublicKeyNotAllowedError, IdentityKeyLimitsUpdateEmptyError,
     IdentityPublicKeyLimitsNotAllowedError,
     IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError,
-    IdentityPublicKeyTypeNotAllowedForPurposeError, InvalidIdentityPublicKeyBudgetError,
+    IdentityPublicKeyTypeNotAllowedForMasterError, IdentityPublicKeyTypeNotAllowedForPurposeError,
+    InvalidIdentityPublicKeyBudgetError,
     TemporaryIdentityPublicKeyBudgetError,
 };
 use dpp::consensus::signature::{
@@ -716,6 +723,30 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         StateError::ContractModeratorIdentityNotFoundError(e) => {
             generic_consensus_error!(ContractModeratorIdentityNotFoundError, e).into()
         }
+        StateError::ContractFeeShareIdentityNotFoundError(e) => {
+            generic_consensus_error!(ContractFeeShareIdentityNotFoundError, e).into()
+        }
+        StateError::ContractFeeSharesNotDeclaredError(e) => {
+            generic_consensus_error!(ContractFeeSharesNotDeclaredError, e).into()
+        }
+        StateError::FeeShareHoldingInsufficientError(e) => {
+            generic_consensus_error!(FeeShareHoldingInsufficientError, e).into()
+        }
+        StateError::ContractFeeSharesLockedError(e) => {
+            generic_consensus_error!(ContractFeeSharesLockedError, e).into()
+        }
+        StateError::FeeSharesNotReleasedError(e) => {
+            generic_consensus_error!(FeeSharesNotReleasedError, e).into()
+        }
+        StateError::FeeShareOfferNotFoundError(e) => {
+            generic_consensus_error!(FeeShareOfferNotFoundError, e).into()
+        }
+        StateError::FeeShareOfferInsufficientError(e) => {
+            generic_consensus_error!(FeeShareOfferInsufficientError, e).into()
+        }
+        StateError::FeeSharePurchasePriceTooLowError(e) => {
+            generic_consensus_error!(FeeSharePurchasePriceTooLowError, e).into()
+        }
         StateError::ContractModerationCounterpartyBarredError(e) => {
             generic_consensus_error!(ContractModerationCounterpartyBarredError, e).into()
         }
@@ -853,6 +884,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::DecisionProposalEndDateOutOfRangeError(e) => {
             generic_consensus_error!(DecisionProposalEndDateOutOfRangeError, e).into()
+        }
+        StateError::DocumentReferencesTooManyContractsError(e) => {
+            generic_consensus_error!(DocumentReferencesTooManyContractsError, e).into()
         }
         StateError::ReferencedDocumentTypePrivateError(e) => {
             generic_consensus_error!(ReferencedDocumentTypePrivateError, e).into()
@@ -1500,6 +1534,24 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::InvalidContractModerationDocumentFieldsError(e) => {
             generic_consensus_error!(InvalidContractModerationDocumentFieldsError, e).into()
         }
+        BasicError::InvalidContractFeeSharesError(e) => {
+            generic_consensus_error!(InvalidContractFeeSharesError, e).into()
+        }
+        BasicError::InvalidFeeShareAmountError(e) => {
+            generic_consensus_error!(InvalidFeeShareAmountError, e).into()
+        }
+        BasicError::FeeShareTransferToOurselfError(e) => {
+            generic_consensus_error!(FeeShareTransferToOurselfError, e).into()
+        }
+        BasicError::InvalidFeeSharePriceError(e) => {
+            generic_consensus_error!(InvalidFeeSharePriceError, e).into()
+        }
+        BasicError::InvalidFeeShareAgreedPriceError(e) => {
+            generic_consensus_error!(InvalidFeeShareAgreedPriceError, e).into()
+        }
+        BasicError::FeeSharePurchaseFromOurselfError(e) => {
+            generic_consensus_error!(FeeSharePurchaseFromOurselfError, e).into()
+        }
         BasicError::DocumentReferencePreimageInvalidError(e) => {
             generic_consensus_error!(DocumentReferencePreimageInvalidError, e).into()
         }
@@ -1566,6 +1618,15 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         BasicError::DocumentGeneratedPropertiesTooLargeError(e) => {
             generic_consensus_error!(DocumentGeneratedPropertiesTooLargeError, e).into()
         }
+        BasicError::DocumentPatternMatchFeeLimitExceededError(e) => {
+            generic_consensus_error!(DocumentPatternMatchFeeLimitExceededError, e).into()
+        }
+        BasicError::IdentityPublicKeyTypeNotAllowedForMasterError(e) => generic_consensus_error!(
+            IdentityPublicKeyTypeNotAllowedForMasterError,
+            e,
+            public_key_id -> u32
+        )
+        .into(),
         BasicError::NonIncreasingBatchNonceError(e) => {
             generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()
         }

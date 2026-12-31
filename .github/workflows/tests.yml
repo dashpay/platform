@@ -116,19 +116,26 @@ jobs:
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
       swift-schema: ${{ steps.plan.outputs.swift-schema }}
       release-scripts: ${{ steps.plan.outputs.release-scripts }}
-      platform-e2e: ${{ steps.plan.outputs.platform-e2e }}
+      platform-test-suite: ${{ steps.plan.outputs.platform-test-suite }}
       dashmate-e2e: ${{ steps.plan.outputs.dashmate-e2e }}
       functional: ${{ steps.plan.outputs.functional }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # The merge-base diffs below need full history but not every past
-          # version of every file. A blobless clone downloads only the checked
-          # out tree up front and fetches the blobs a diff reads on demand,
-          # which keeps this frequent job light on the shared runner hosts.
-          fetch-depth: 0
-          filter: blob:none
+          # The first parent of a PR merge is its base. The steps below compare
+          # with that, because the event's base.sha can be an older commit that
+          # is missing here. Pushes still need history to find the last green
+          # ancestor. Git fetches changed blobs for the doctest diff on demand,
+          # including files outside this checkout.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /Cargo.toml
+            /packages/*/package.json
+            /packages/*/README.md
+            /packages/*/src/lib.rs
 
       - name: Verify self-hosted Swift runner policy
         run: python3 .github/scripts/check-swift-self-hosted-runner.py
@@ -136,21 +143,12 @@ jobs:
       - name: Verify the candidate-image manifest inputs
         run: python3 .github/scripts/runner-image.py env
 
-      # A change to either mobile SDK or to a Rust crate they name can leave the
-      # manifest out of date, so this runs here, for every change: it takes a
-      # second. The rendered summary is not committed; it is published in this
-      # job's summary instead. An invalid manifest still fails the step.
-      - name: Validate executable SDK parity manifest
-        run: |
-          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
-
       - name: Work out the tier, and what a push is compared with
         id: tier
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: HEAD^1
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 .github/scripts/ci-tier.py base
@@ -224,7 +222,7 @@ jobs:
       - name: Check for doctest changes
         id: filter-doctests
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.tier.outputs.base }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && 'HEAD^1' || steps.tier.outputs.base }}
           TIER: ${{ steps.tier.outputs.tier }}
         run: |
           if [ "$TIER" = daily ]; then
@@ -290,7 +288,7 @@ jobs:
 
           # --no-renames: a file moved out of another crate into a wallet
           # crate must still count as a change to the source crate.
-          if ! CHANGED=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}"...HEAD); then
+          if ! CHANGED=$(git diff --no-renames --name-only HEAD^1 HEAD); then
             echo "scope=full" >> "$GITHUB_OUTPUT"
             echo "Could not diff against the PR base — using full Rust workspace tests"
             exit 0
@@ -306,7 +304,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              packages/rs-platform-wallet/*|packages/rs-platform-wallet-ffi/*|packages/rs-platform-wallet-storage/*)
+              packages/rs-platform-wallet/*|packages/rs-platform-wallet-ffi/*|packages/rs-platform-wallet-storage/*|packages/rs-shielded-wallet-ffi/*)
                 has_wallet=true ;;
               packages/swift-sdk/*)
                 # Swift sources are not part of the Rust workspace and cannot
@@ -361,6 +359,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            packages/dashmate
+            scripts/release
 
       - name: Set up Node for release signature tests
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -376,28 +379,24 @@ jobs:
             --alone test_dashmate_apt_hook.AptHookFrontEndTests.test_should_answer_a_run_without_dashmate_quickly
 
   dashmate-debian-installer:
-    name: Dashmate Debian installer (${{ matrix.distro }})
+    name: Dashmate Debian installer
     needs: changes
     if: ${{ needs.changes.outputs.release-scripts == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        distro: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout: |
+            packages/dashmate/deb
+            packages/dashmate/src
+            scripts/release
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.14.1'
       - name: Exercise gpgv and install the verified archive alongside a signed repository
-        env:
-          DISTRO: ${{ matrix.distro }}
-        run: |
-          docker run --rm -v "$PWD:/source:ro" -v "$(command -v node):/usr/local/bin/node:ro" \
-            "$DISTRO" bash /source/scripts/release/test_dashmate_deb.sh
+        run: bash scripts/release/test_dashmate_installers.sh
 
   # Apart from `changes`, because every Rust, JS and E2E job waits for that one.
   # Same trigger and runner policy as that job.
@@ -421,13 +420,20 @@ jobs:
       - name: Test the CI scripts
         run: python3 -m unittest discover -s .github/scripts/tests -v
 
+      # The manifest refers to sources across the repository. Validate it
+      # in this full checkout, in parallel with planning the test jobs.
+      - name: Validate executable SDK parity manifest
+        run: |
+          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
   build-js:
     name: Build JS packages
     needs:
       - changes
     if: >-
       needs.changes.outputs.js-packages != '[]' ||
-      needs.changes.outputs.platform-e2e != '' ||
+      needs.changes.outputs.platform-test-suite != '' ||
       needs.changes.outputs.dashmate-e2e != '[]' ||
       needs.changes.outputs.functional == 'true'
     secrets: inherit
@@ -436,7 +442,7 @@ jobs:
       rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
       filter: >-
-        ${{ needs.changes.outputs.platform-e2e == '' &&
+        ${{ needs.changes.outputs.platform-test-suite == '' &&
             needs.changes.outputs.functional != 'true' &&
             needs.changes.outputs.js-build-filter || '' }}
 
@@ -447,7 +453,7 @@ jobs:
       - changes
     if: >-
       needs.check-secrets.outputs.can_build_images == 'true' &&
-      (needs.changes.outputs.platform-e2e != '' ||
+      (needs.changes.outputs.platform-test-suite != '' ||
        needs.changes.outputs.dashmate-e2e != '[]' ||
        needs.changes.outputs.functional == 'true')
     permissions:
@@ -469,9 +475,9 @@ jobs:
           - name: Dashmate helper
             image_name: dashmate-helper
             target: dashmate-helper
-          - name: Platform E2E
-            image_name: platform-e2e
-            target: platform-e2e
+          - name: Platform Test Suite
+            image_name: platform-test-suite
+            target: platform-test-suite
     uses: ./.github/workflows/tests-build-image.yml
     with:
       name: ${{ matrix.name }}
@@ -677,8 +683,8 @@ jobs:
       needs.build-images.result == 'success'
     uses: ./.github/workflows/tests-single-node.yml
 
-  platform-e2e:
-    name: Platform E2E
+  platform-test-suite:
+    name: Platform Test Suite
     needs:
       - changes
       - build-js
@@ -690,10 +696,10 @@ jobs:
       needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      needs.changes.outputs.platform-e2e != ''
-    uses: ./.github/workflows/tests-platform-e2e.yml
+      needs.changes.outputs.platform-test-suite != ''
+    uses: ./.github/workflows/tests-platform-test-suite.yml
     with:
-      tier: ${{ needs.changes.outputs.platform-e2e }}
+      tier: ${{ needs.changes.outputs.platform-test-suite }}
 
   test-functional:
     name: Packages functional tests
@@ -734,7 +740,7 @@ jobs:
       - js-packages
       - js-deps-versions
       - dashmate-e2e-tests
-      - platform-e2e
+      - platform-test-suite
       - test-functional
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
     # The same fork policy as `changes`: this runs the pull request's scripts.
@@ -746,6 +752,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^{tree} still identifies the entire tested tree.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /.github/scripts/check-release-full-ci.py
 
       - name: Name the record after the tested tree
         id: record
@@ -786,7 +796,7 @@ jobs:
       - js-deps-versions
       - dashmate-e2e-tests
       - single-node-test-suite
-      - platform-e2e
+      - platform-test-suite
       - test-functional
       - record-full-ci
     if: ${{ failure() }}

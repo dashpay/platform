@@ -1,21 +1,48 @@
 # Atomic Multi-Item Batches (PV16)
 
-A batch puts a list of document and token operations in one signed state
+A batch puts a list of document, token and fee share operations in one signed state
 transition. Platform executes the items in wire order. Each item reads the
 state left by the earlier items, so a later item sees their balance and
 document changes. A batch may carry at most one shielded bundle.
+
+## Mempool admission
+
+CheckTx evaluates each item in isolation against committed state. It cannot
+see earlier items' tentative writes, so it can miss conflicts or refuse a
+batch that depends on those writes. Unique indexes are checked in the block.
+Two creates that claim the same unique value can pass CheckTx. In the block,
+the second create causes a paid refusal of the whole batch. A delete followed
+by a create that reuses the freed value can pass CheckTx and succeed.
+
+Until Tenderdash supports multiple sender keys per transaction, the mempool
+uses only the first item's owner, contract and nonce to detect duplicates.
+Two concurrent batches from the same identity with different first keys
+can both enter the mempool even if they share a later contract nonce. Once
+one batch consumes that nonce during block execution, the proposer drops
+the other without charging a fee.
 
 ## Atomic execution
 
 Drive runs the items in GroveDB undo scopes. Once every item succeeds, Drive
 keeps all the writes. If an item is refused after earlier items have run,
-Drive rewinds the trial, discarding the earlier items' writes before settling a
-paid refusal. The refusal can still debit fees and consume the first nonce in
-each affected contract's reserved range.
+Drive rolls back the GroveDB undo scope and discards the earlier items'
+writes. The signer pays for metered processing through the refused item,
+the archive fee and storage for the first item's nonce. Only that nonce
+is consumed, even when the batch spans several contracts. An unpaid
+rejection before the first write leaves state unchanged.
 
-`SystemLimits::max_transitions_in_documents_batch` sets the item cap to
-`1` while the multi-item executor is inactive. Platform refuses batches
-above the cap at admission.
+Fee share items ([`share`](../data-model/fee-shares.md)) depend on this order more
+than the other kinds. A transfer or a purchase writes the holdings as it read and
+settled them, so each item has to see what the items before it left. A holder can
+transfer and then offer what is left, a buyer can resell what it just bought, and two
+purchases can take from one offer, all in one batch. A V0 batch holds document items
+only.
+
+PV16 raises `SystemLimits::max_transitions_in_documents_batch` from one
+item in PV1–15 to ten items for V1 batches. V0 batches still take one item.
+Platform refuses batches above the cap at admission. Paid refusals count
+toward the normal block gas limit. The next batch can run even if it
+comes from the same signer.
 
 ## Fees and gas sponsorship
 
@@ -29,8 +56,8 @@ shared processing charge (`O`) and the archive fee if its remaining balance
 covers both. Otherwise the signer pays both. The signer always pays the fee
 bid. Before execution, the signer must have enough to cover the archive fee
 and the refusal floor, even when a sponsor is expected to pay on success.
-This reserve lets Drive settle a late paid refusal after it has rewound the
-trial.
+Before applying each item, Drive checks that the signer can still fund a
+refusal covering the work so far.
 
 For a split-form batch, the bundle is verified once, after the first item
 is prepared and before any item writes, when witnesses are present.
@@ -52,6 +79,12 @@ detail can carry a zero-based `item_index` in wire order. The receipt
 authenticates the result code, and the index is detail supplied by the node.
 
 ## SDKs and recovery
+
+The Rust SDK checks the batch size against its stored protocol version before
+reading contracts or reserving nonces. By default an unpinned SDK starts at PV14.
+If a batch is the first operation, call `sdk.refresh_protocol_version().await?`
+and check the returned version before building it. A verified response can
+advance the SDK to PV16. A pinned SDK keeps its configured version.
 
 | Surface | Batch workflow |
 | --- | --- |

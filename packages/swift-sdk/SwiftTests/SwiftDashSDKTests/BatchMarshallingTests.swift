@@ -422,19 +422,28 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(list, try BatchJSONValue(json: BatchItem.wireJSON(items)).arrayElements)
         XCTAssertEqual(list.map { $0.objectFields?["kind"] }, ["token_transfer", "token_mint", "document_delete"])
 
-        // From the floor up to the reserve the node refuses the signed batch:
-        // the same typed error, with the batch that may still execute.
+        // CheckTx reports the first item whose running reserve exceeds the balance.
         calls.removeAll()
         let byNode = Self.envelope(
-            error: #"{"type": "insufficient_balance", "tag": 0, "required": 24000000, "found": 23000000}"#,
+            error: """
+            {"type": "refused", "tag": 1, "consensus_code": 40210, "consensus_kind": "state",
+             "consensus_detail": null, "message": "insufficient balance", "item_index": 1,
+             "required": 24000000, "found": 23000000, "receipt": null, "proved_included_paid": false}
+            """,
             intent: Self.intentJSON(state: Self.unresolved))
         XCTAssertThrowsError(try BatchExecution.run(items, shape: .outcome) { itemsJSON in
             calls.append(itemsJSON)
             return BatchNativeOutput(succeeded: false, resultJSON: nil, errorMessage: "refused", errorJSON: byNode)
         }) { error in
-            guard case .insufficientBalance(24_000_000, 23_000_000, let intent?) = error as? BatchError else {
-                return XCTFail("expected the node's insufficient balance with its intent, got \(error)")
+            guard case .refused(let refusal, let intent?) = error as? BatchError else {
+                return XCTFail("expected an indexed refusal with its intent, got \(error)")
             }
+            XCTAssertNil(refusal.receipt)
+            XCTAssertFalse(refusal.provedIncludedPaid)
+            XCTAssertEqual(refusal.hint.consensusCode, 40210)
+            XCTAssertEqual(refusal.hint.itemIndex, 1)
+            XCTAssertEqual(refusal.hint.required, 24_000_000)
+            XCTAssertEqual(refusal.hint.found, 23_000_000)
             XCTAssertEqual(intent.state, .unresolved)
             XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
         }
@@ -583,6 +592,74 @@ final class BatchMarshallingTests: XCTestCase {
             intent: "null")
         XCTAssertEqual(BatchError(nativeMessage: "x", envelopeJSON: strict),
                        .executionNotProved(message: "a batch proves affected state only", intent: nil))
+    }
+
+    /// A refused batch's typed error carries the state around its receipt's
+    /// block as rs-sdk-ffi wrote it, in both refusal forms, each side read as
+    /// the state before a block is. A pair that does not decode, or none,
+    /// leaves the refusal and its receipt as they are.
+    func testShouldDecodeTheStateAroundARefusedBatchsBlockBesideItsReceipt() throws {
+        func side(_ height: UInt64, _ balance: UInt64) -> String {
+            #"{"type": "verified", "tag": 2, "items": [], "batch_entries": [], "owner_balance": "#
+                + "\(balance)"
+                + #", "metadata": {"height": "#
+                + "\(height)"
+                + #", "core_chain_locked_height": 7, "epoch": 3, "time_ms": 1, "protocol_version": 16, "#
+                + #""chain_id": "c"}}"#
+        }
+        func verified(_ height: UInt64, _ balance: UInt64) -> StateBeforeBlockVerification {
+            .verified(BatchStateBeforeBlock(
+                items: [], batchEntries: [], ownerBalance: balance,
+                metadata: BatchResponseMetadata(
+                    height: height, coreChainLockedHeight: 7, epoch: 3, timeMs: 1,
+                    protocolVersion: 16, chainId: "c")))
+        }
+        let receipt = VerifiedTransactionReceipt(blockHeight: 42, code: 10431, gasUsed: 9)
+        let receiptJSON = #"{"block_height": 42, "code": 10431, "gas_used": 9}"#
+        func refused(_ state: String) -> String {
+            Self.envelope(
+                error: #"{"type": "refused", "tag": 1, "consensus_code": 10431, "consensus_kind": "basic", "#
+                    + #""consensus_detail": null, "message": "node hint", "item_index": 1, "receipt": "#
+                    + receiptJSON + #", "state_around_block": "# + state
+                    + #", "proved_included_paid": true}"#,
+                intent: "null")
+        }
+        func missingDetail(_ state: String) -> String {
+            Self.envelope(
+                error: #"{"type": "missing_detail", "tag": 2, "code": 10431, "message": "node hint", "#
+                    + #""item_index": null, "receipt": "# + receiptJSON + #", "state_around_block": "# + state
+                    + #", "proved_included_paid": true}"#,
+                intent: "null")
+        }
+        let valid = #"{"before": "# + side(41, 10_000) + #", "after": "# + side(42, 9_991) + "}"
+        let pair = RefusalStateAroundBlock(before: verified(41, 10_000), after: verified(42, 9_991))
+
+        guard case .refused(let refusal, _) = BatchError(nativeMessage: "refused", envelopeJSON: refused(valid)) else {
+            return XCTFail("expected a refusal")
+        }
+        XCTAssertEqual(refusal.stateAroundBlock, pair)
+        XCTAssertEqual(refusal.receipt, receipt)
+        XCTAssertEqual(
+            BatchError(nativeMessage: "refused", envelopeJSON: missingDetail(valid)),
+            .missingDetail(
+                code: 10431, message: "node hint", itemIndex: nil, receipt: receipt,
+                provedIncludedPaid: true, intent: nil, stateAroundBlock: pair))
+
+        let oneSide = #"{"before": "# + side(41, 1) + "}"
+        for unreadable in ["null", "{}", "[]", oneSide] {
+            guard case .refused(let refusal, _) = BatchError(
+                nativeMessage: "refused", envelopeJSON: refused(unreadable)) else {
+                return XCTFail("expected a refusal for \(unreadable)")
+            }
+            XCTAssertNil(refusal.stateAroundBlock, unreadable)
+            XCTAssertEqual(refusal.receipt, receipt, unreadable)
+            XCTAssertEqual(
+                BatchError(nativeMessage: "refused", envelopeJSON: missingDetail(unreadable)),
+                .missingDetail(
+                    code: 10431, message: "node hint", itemIndex: nil, receipt: receipt,
+                    provedIncludedPaid: true, intent: nil),
+                unreadable)
+        }
     }
 
     func testShouldReportAFailureBeforeSendingAsNotSent() {

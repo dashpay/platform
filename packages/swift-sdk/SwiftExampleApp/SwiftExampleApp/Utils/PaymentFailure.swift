@@ -5,7 +5,8 @@ import SwiftUI
 /// How the app presents a failed payment: the text to show and the one
 /// action Rust's class allows. Every payment screen builds its failed state
 /// from this, so none of them decides "retry", "resume" or "wait" from an
-/// error's case, code or text.
+/// error's case, code or text. One refusal has a way on that no class names,
+/// and is known by its case: `unfinishedLocks`.
 ///
 /// The class is the error's `payment` (delivery, `isRetryable`, the held
 /// lock), read through `Recovery`. The SDK only carries the class; this
@@ -111,19 +112,36 @@ struct PaymentFailure: Equatable {
     /// "Platform refused this" instead of "may have gone through". Read from
     /// the class, never derived; nothing else here reads it.
     let platformRefusal: Bool
+    /// The unfinished asset locks (`<txid>:<vout>`) beside which Rust refused
+    /// the payment (`PlatformWalletError.unfinishedAssetLocks`), else empty.
+    /// The one thing read from the error's case: the class cannot say it, and
+    /// the way on is a warning (`UnfinishedLockWarningView`), not the class's
+    /// action. The class still decides whether the failure holds its slot.
+    let unfinishedLocks: [String]
 
     init(_ error: Error, invitationVoucher: Bool = false) {
+        var unfinishedLocks: [String] = []
+        if case PlatformWalletError.unfinishedAssetLocks(let outPoints, _) = error {
+            unfinishedLocks = outPoints
+        }
         self.init(
             payment: Self.paymentClass(of: error),
             detail: PlatformRefusalText.detail(for: error),
-            invitationVoucher: invitationVoucher
+            invitationVoucher: invitationVoucher,
+            unfinishedLocks: unfinishedLocks
         )
     }
 
-    init(payment: PlatformPaymentClass?, detail: String, invitationVoucher: Bool = false) {
+    init(
+        payment: PlatformPaymentClass?,
+        detail: String,
+        invitationVoucher: Bool = false,
+        unfinishedLocks: [String] = []
+    ) {
         self.recovery = Recovery(payment)
         self.detail = detail
         self.invitationVoucher = invitationVoucher
+        self.unfinishedLocks = unfinishedLocks
         self.platformRefusal = payment?.isPlatformRefusal ?? false
     }
 
@@ -191,6 +209,7 @@ struct PaymentFailure: Equatable {
 
     /// A short heading for the failed state.
     var title: String {
+        guard unfinishedLocks.isEmpty else { return "Not sent" }
         switch recovery {
         case .retry: return "Failed"
         case .wait: return "Not sent"
@@ -203,8 +222,10 @@ struct PaymentFailure: Equatable {
 
     /// The class's text (or `PlatformRefusalText.platformRefusalNote` for a
     /// failure marked as Platform's refusal), the held lock when there is
-    /// one, then the detail.
+    /// one, then the detail. Beside unfinished locks the detail alone, which
+    /// says that nothing was sent and names them.
     var message: String {
+        guard unfinishedLocks.isEmpty else { return detail }
         if let heldLock, invitationVoucher {
             return "\(recovery.invitationVoucherSuggestion) Voucher lock \(heldLock.outPointHex) is "
                 + "listed under Sent invitations. \(detail)"

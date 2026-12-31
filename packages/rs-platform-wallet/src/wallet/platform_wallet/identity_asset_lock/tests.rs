@@ -20,6 +20,7 @@ use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
     CannotLandReason, DispatchState, IntentKey, LandedBy, NewOperation, OperationId,
+    PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
@@ -119,9 +120,16 @@ fn attempt(out_point: OutPoint) -> Attempt {
     }
 }
 
-fn partially_consumed() -> StoredAssetLockInfo {
+/// The lock with a rest, after it was charged for the failures of `failed`.
+fn charged_for<'a>(failed: impl IntoIterator<Item = &'a Attempt>) -> StoredAssetLockInfo {
+    let version = PlatformVersion::latest();
+    let tags = failed
+        .into_iter()
+        .map(|attempt| attempt.raw().asset_lock_usage_tag(version))
+        .map(|tag| tag.unwrap().unwrap())
+        .collect();
     StoredAssetLockInfo::PartiallyConsumed(
-        AssetLockValue::new(100, Vec::new(), 40, Vec::new(), PlatformVersion::latest()).unwrap(),
+        AssetLockValue::new(100, Vec::new(), 40, tags, version).unwrap(),
     )
 }
 
@@ -147,15 +155,14 @@ impl Sent {
         Self::stored_in(origin, RecordingPersister::new()).await
     }
 
-    async fn stored_in(origin: IdentityCreateOrigin, persister: RecordingPersister) -> Self {
-        Self::signed_as(origin, persister, attempt(out_point(1))).await
+    /// A registration whose record now holds `stored` as the bytes it sent.
+    async fn holding(stored: Attempt) -> Self {
+        let sent = Self::registration().await;
+        sent.operations.replace_sent_attempt(sent.operation, stored);
+        sent
     }
 
-    async fn signed_as(
-        origin: IdentityCreateOrigin,
-        persister: RecordingPersister,
-        attempt: Attempt,
-    ) -> Self {
+    async fn stored_in(origin: IdentityCreateOrigin, persister: RecordingPersister) -> Self {
         let persister = Arc::new(persister);
         let operations = Arc::new(InMemoryOutboxStore::new());
         let sdk = fixtures::latest_sdk();
@@ -172,7 +179,9 @@ impl Sent {
         let InsertOutcome::Inserted(operation) = inserted else {
             panic!("{inserted:?}");
         };
-        operations.record_attempt(operation, attempt).unwrap();
+        operations
+            .record_attempt(operation, attempt(out_point(1)))
+            .unwrap();
         operations.claim_dispatch(operation, now()).unwrap();
         persister.clear_stored();
         Self {
@@ -676,7 +685,9 @@ async fn should_close_as_not_executed_only_when_the_identity_is_absent_once_the_
 async fn should_stay_dispatched_while_the_lock_can_still_pay_or_cannot_be_read() {
     for state in [
         Some(StoredAssetLockInfo::NotPresent),
-        Some(partially_consumed()),
+        Some(charged_for(&[])),
+        // By another registration: one signed over another lock is one.
+        Some(charged_for(&[attempt(out_point(2))])),
         None,
     ] {
         let mut sent = Sent::registration()
@@ -709,7 +720,12 @@ async fn should_go_by_the_identity_alone_when_the_network_does_not_serve_the_sta
 
         let attribution = sent
             .wallet
-            .attribute_from_lock(&create(Registration), &signed, OutpointRead::NotServed)
+            .attribute_from_lock(
+                &create(Registration),
+                &sent.record(),
+                &signed,
+                OutpointRead::NotServed,
+            )
             .await;
 
         assert_eq!(attribution, expected);
@@ -748,7 +764,7 @@ async fn should_keep_the_record_open_when_it_cannot_read_which_keys_were_signed(
         ..attempt(out_point(1))
     };
     for unreadable in [of_a_later_protocol, attempt(out_point(2))] {
-        let sent = Sent::signed_as(Registration, RecordingPersister::new(), unreadable)
+        let sent = Sent::holding(unreadable)
             .await
             .proving_identity(Some(signed_identity()), USED_AT)
             .await;
@@ -783,6 +799,94 @@ async fn should_leave_the_lock_resumable_after_a_proved_paid_failure() {
     );
     assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
     assert!(sent.committed().is_empty());
+}
+
+/// Platform burns the rest of a lock with the last charge it takes. A row left as it is would offer
+/// a resume that can never go through.
+#[tokio::test]
+async fn should_record_a_lock_as_used_when_the_charge_of_a_paid_failure_used_it_up() {
+    let sent = Sent::registration().await.proving_lock_used().await;
+
+    let resolution = sent
+        .resolve_from(&ScriptedReads::in_block(40_207, USED_AT))
+        .await;
+
+    assert_matches!(
+        resolution,
+        Resolution::Closed(OperationState::FailedPaid { code: 40_207, .. })
+    );
+    assert_eq!(sent.lock_status().await, AssetLockStatus::Consumed);
+    assert_eq!(sent.identity_at_the_slot().await, None);
+    assert_eq!(sent.committed().len(), 1);
+}
+
+/// Platform keeps the tag of a registration it charged a lock for, so the failure shows long after
+/// no block with it can be found.
+#[tokio::test]
+async fn should_close_as_failed_paid_and_leave_the_lock_resumable_when_the_lock_records_it() {
+    for origin in [Registration, InvitationReclaim, InvitationClaim] {
+        let sent = Sent::from(origin)
+            .await
+            .proving_lock(charged_for(&[attempt(out_point(2)), attempt(out_point(1))]))
+            .await;
+        let failed = OperationState::FailedPaid {
+            height: USED_AT,
+            code: PAID_FAILURE_CODE_NOT_KNOWN,
+        };
+
+        assert_matches!(sent.resolve().await, Resolution::Closed(state) if state == failed);
+
+        assert!(!sent.record().is_open());
+        assert_eq!(sent.lock_status().await, AssetLockStatus::ChainLocked);
+        assert!(sent.committed().is_empty());
+        // The same registration can be sent again, over the same lock.
+        let again = sent.operations.insert(NewOperation {
+            wallet_id: sent.wallet.wallet_id(),
+            kind: OperationKind::IdentityCreateFromAssetLock(create(origin)),
+            intent_key: IntentKey::new("identity-create"),
+            gates: vec![Gate::AssetLockOutPoint(out_point(1))],
+            created_at: now(),
+        });
+        assert_matches!(again, Ok(InsertOutcome::Inserted(_)));
+    }
+}
+
+/// The lock can still pay for an attempt it was not charged for, so the failure is the
+/// registration's only when there is no such attempt that may have reached a node.
+#[tokio::test]
+async fn should_tell_a_failure_of_some_attempts_from_one_of_every_sent_attempt() {
+    let mut record = Sent::registration().await.record();
+    let failed = record.attempts[0].clone();
+    let not_sent = Attempt {
+        dispatch: DispatchState::NotYet,
+        ..failed.clone()
+    };
+    let other = |dispatch| Attempt {
+        dispatch,
+        ..attempt(out_point(2))
+    };
+    // Charged for too, and signed by the rules of a build this one does not know.
+    let unreadable = Attempt {
+        protocol_version: u32::MAX,
+        ..failed.clone()
+    };
+    let lock = charged_for([&failed]);
+    let every = Attribution::FailedPaid { by_height: USED_AT };
+    let some = Attribution::AttemptFailedPaid { by_height: USED_AT };
+
+    for (attempts, shown) in [
+        (vec![failed.clone()], every),
+        (vec![failed.clone(), other(DispatchState::NotYet)], every),
+        (vec![failed.clone(), other(DispatchState::MaybeSent)], some),
+        (vec![other(DispatchState::Admitted), failed.clone()], some),
+        (vec![unreadable.clone(), failed], some),
+        (vec![unreadable], Attribution::Unknown),
+        (vec![other(DispatchState::MaybeSent)], Attribution::Unknown),
+        (vec![not_sent], Attribution::Unknown),
+    ] {
+        record.attempts = attempts;
+        assert_eq!(attribute_charges(&record, &lock, USED_AT), shown);
+    }
 }
 
 #[tokio::test]
@@ -826,16 +930,12 @@ async fn should_leave_a_lock_that_ends_in_its_own_flow_as_it_is() {
 
 #[tokio::test]
 async fn should_not_judge_bytes_signed_over_another_lock() {
-    let sent = Sent::signed_as(
-        Registration,
-        RecordingPersister::new(),
-        attempt(out_point(2)),
-    )
-    .await
-    .proving_lock_used()
-    .await
-    .proving_identity(Some(signed_identity()), USED_AT)
-    .await;
+    let sent = Sent::holding(attempt(out_point(2)))
+        .await
+        .proving_lock_used()
+        .await
+        .proving_identity(Some(signed_identity()), USED_AT)
+        .await;
 
     assert_eq!(
         sent.attribute(Evidence::NoGenericAnswer).await,

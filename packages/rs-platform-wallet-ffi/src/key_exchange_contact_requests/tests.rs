@@ -55,6 +55,76 @@ fn assert_empty(
     assert_eq!(*report, PrivateContactRequestV2SyncReportFFI::default());
 }
 
+/// In every build, and for a wallet of a manager without a shielded store: the exports answer, and
+/// refuse what they cannot read.
+#[test]
+fn should_answer_for_the_latest_requests_without_a_shielded_store() {
+    use PlatformWalletFFIResultCode as Code;
+    let manager = mock_manager_over(dash_sdk::Sdk::new_mock(), noop_persister());
+    let wallet = runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            dashcore::Network::Testnet,
+            &[7; 64],
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    let wallet_id = wallet.wallet_id();
+    runtime().block_on(async {
+        let mut wm = wallet.wallet_manager().write().await;
+        let identities = &mut wm
+            .get_wallet_info_mut(&wallet_id)
+            .expect("the wallet's info")
+            .identity_manager;
+        let owner = dpp::identity::Identity::create_basic_identity(
+            Identifier::from(OWNER),
+            PlatformVersion::latest(),
+        );
+        identities
+            .add_identity(
+                owner.expect("an identity"),
+                0,
+                wallet_id,
+                wallet.persister(),
+            )
+            .expect("added");
+    });
+    let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(manager);
+    let contacts = [OTHER; 2];
+    let ask = |contacts: *const [u8; 32], out: *mut LatestContactRequestsFFI| unsafe {
+        platform_wallet_manager_get_latest_contact_requests_with(
+            handle,
+            wallet_id.as_ptr(),
+            OWNER.as_ptr(),
+            contacts,
+            2,
+            out,
+        )
+        .code
+    };
+    let mut latest = [LatestContactRequestsFFI::default(); 2];
+    assert_eq!(ask(contacts.as_ptr(), latest.as_mut_ptr()), Code::Success);
+    let mut one = LatestContactRequestsFFI::default();
+    let alone = unsafe {
+        platform_wallet_manager_get_latest_contact_requests(
+            handle,
+            wallet_id.as_ptr(),
+            OWNER.as_ptr(),
+            OTHER.as_ptr(),
+            &mut one,
+        )
+    };
+    assert_eq!(alone.code, Code::Success);
+    assert_eq!(latest, [one; 2]);
+    assert_eq!(one.sent, LATEST_CONTACT_REQUEST_NONE);
+    assert_eq!(one.rotation, KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW);
+
+    assert_eq!(ask(null(), latest.as_mut_ptr()), Code::ErrorNullPointer);
+    assert_eq!(latest, [LatestContactRequestsFFI::default(); 2]);
+    assert_eq!(ask(contacts.as_ptr(), null_mut()), Code::ErrorNullPointer);
+    PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
+}
+
 #[test]
 fn should_marshal_a_report_with_its_counts() {
     let report = PrivateContactRequestV2SyncReport {
@@ -1376,6 +1446,81 @@ mod paid {
         });
     }
 
+    /// The list form through the export: each contact's answer at its place, all of them zeros when the
+    /// call fails, and nothing to read or write for no contacts.
+    #[test]
+    fn should_give_the_latest_requests_with_each_of_many_contacts() {
+        const HELD: [u8; 32] = [0xc8; 32];
+        with_wallet(mock_sdk(), |send, wallet| {
+            let used = LatestContactRequestsFFI {
+                sent: 9,
+                received: 9,
+                rotation: 9,
+            };
+            let read = |contacts: &[[u8; 32]]| {
+                let mut latest = vec![used; contacts.len()];
+                let result = unsafe {
+                    platform_wallet_manager_get_latest_contact_requests_with(
+                        send.manager,
+                        send.wallet_id,
+                        OWNER.as_ptr(),
+                        contacts.as_ptr(),
+                        contacts.len(),
+                        latest.as_mut_ptr(),
+                    )
+                };
+                (result.code, latest)
+            };
+            let (unknown, latest) = read(&[OTHER, HELD]);
+            assert_eq!(unknown, PlatformWalletFFIResultCode::ErrorIdentityNotFound);
+            assert_eq!(latest, [LatestContactRequestsFFI::default(); 2]);
+
+            runtime().block_on(async {
+                let mut wm = wallet.wallet_manager().write().await;
+                let identities = &mut wm
+                    .get_wallet_info_mut(&wallet.wallet_id())
+                    .expect("the wallet's info")
+                    .identity_manager;
+                let owner = Identity::V0(IdentityV0 {
+                    id: Identifier::from(OWNER),
+                    public_keys: BTreeMap::new(),
+                    balance: 0,
+                    revision: 0,
+                });
+                identities
+                    .add_identity(owner, 0, wallet.wallet_id(), wallet.persister())
+                    .expect("the identity");
+                let owner = identities.managed_identity_mut(&Identifier::from(OWNER));
+                hold_for_key_exchange_request(owner.expect("added"), Identifier::from(HELD));
+            });
+            let (read_all, latest) = read(&[OTHER, HELD, OTHER]);
+            assert_eq!(read_all, PlatformWalletFFIResultCode::Success);
+            assert_eq!(
+                latest
+                    .iter()
+                    .map(|latest| latest.rotation)
+                    .collect::<Vec<_>>(),
+                [
+                    KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                    KEY_EXCHANGE_ROTATION_EARLIER_UNSETTLED,
+                    KEY_EXCHANGE_ROTATION_NOTHING_TO_FOLLOW,
+                ]
+            );
+
+            let none = unsafe {
+                platform_wallet_manager_get_latest_contact_requests_with(
+                    send.manager,
+                    send.wallet_id,
+                    OWNER.as_ptr(),
+                    null(),
+                    0,
+                    null_mut(),
+                )
+            };
+            assert_eq!(none.code, PlatformWalletFFIResultCode::Success);
+        });
+    }
+
     /// The numbers hosts read, and none of them the 0 of a failed call.
     #[test]
     fn should_number_the_latest_requests_and_the_rotation_as_hosts_read_them() {
@@ -1653,19 +1798,26 @@ mod paid {
         reference
     }
 
+    /// [`paying_for`] as an export runs it: under the guard both of its forms share.
+    fn paying_for_under_the_guard(
+        call: impl FnOnce(&Cell<bool>) -> PlatformWalletFFIResult,
+    ) -> PlatformWalletFFIResult {
+        unsafe { guarded_write("test", spend_panic(), ptr::null_mut(), |_| paying_for(call)) }
+    }
+
     /// Only a failure before the wallet is asked to pay is the boundary's to call not sent. After
     /// that the class is the wallet's, and a panic is never read as a refusal.
     #[test]
     fn should_call_a_failure_not_sent_only_before_the_wallet_is_asked_to_pay() {
         let failure =
             || PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorWalletOperation, "");
-        let before = paying_for("test", |_| failure());
+        let before = paying_for_under_the_guard(|_| failure());
         assert_eq!(
             before.payment_delivery,
             PlatformWalletFFIPaymentDelivery::NotSent
         );
 
-        let after = paying_for("test", |asked_to_pay| {
+        let after = paying_for_under_the_guard(|asked_to_pay| {
             asked_to_pay.set(true);
             failure()
         });
@@ -1674,7 +1826,7 @@ mod paid {
             PlatformWalletFFIPaymentDelivery::Unknown
         );
 
-        let paid_and_pending = paying_for("test", |asked_to_pay| {
+        let paid_and_pending = paying_for_under_the_guard(|asked_to_pay| {
             asked_to_pay.set(true);
             map_spend_result(
                 Err(PlatformWalletError::PaymentAlreadyDispatched {
@@ -1694,7 +1846,7 @@ mod paid {
             )
         );
 
-        let panicked = paying_for("test", |_| panic!("the proof panicked"));
+        let panicked = paying_for_under_the_guard(|_| panic!("the proof panicked"));
         assert_eq!(
             (panicked.code, panicked.payment_delivery),
             (
@@ -1704,7 +1856,7 @@ mod paid {
         );
         assert!(!panicked.retryable);
 
-        let done = paying_for("test", |_| PlatformWalletFFIResult::ok());
+        let done = paying_for_under_the_guard(|_| PlatformWalletFFIResult::ok());
         assert_eq!(
             done.payment_delivery,
             PlatformWalletFFIPaymentDelivery::None

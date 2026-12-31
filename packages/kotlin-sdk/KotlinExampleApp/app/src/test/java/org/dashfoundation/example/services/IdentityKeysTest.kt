@@ -96,8 +96,21 @@ class IdentityKeysTest {
         assertEquals("ML-KEM-768 ECDH P-384", IdentityKeys.keyTypeLabel("ml_kem_768_ecdh_p384"))
         assertEquals(13, KeyType.ML_KEM_768_ECDH_P384.ffiValue)
         assertEquals(KeyType.ML_KEM_768_ECDH_P384, KeyType.entries.single { it.ffiValue == 13 })
+    }
+
+    @Test
+    fun `should name the ML-DSA-65 ECDSA P-384 Hash256 key type by its rs-dpp number`() {
+        val hashed = KeyType.ML_DSA_65_ECDSA_P384_HASH256
+        assertEquals("ML_DSA_65_ECDSA_P384_HASH256", IdentityKeys.keyTypeName("14"))
+        assertEquals("ML-DSA-65 ECDSA P-384 Hash256", IdentityKeys.keyTypeLabel("14"))
+        assertEquals(
+            "ML-DSA-65 ECDSA P-384 Hash256",
+            IdentityKeys.keyTypeLabel("ml_dsa_65_ecdsa_p384_hash256"),
+        )
+        assertEquals(14, hashed.ffiValue)
+        assertEquals(hashed, KeyType.entries.single { it.ffiValue == 14 })
         // The next number names no key type yet.
-        assertEquals("Type 14", IdentityKeys.keyTypeLabel("14"))
+        assertEquals("Type 15", IdentityKeys.keyTypeLabel("15"))
     }
 
     @Test

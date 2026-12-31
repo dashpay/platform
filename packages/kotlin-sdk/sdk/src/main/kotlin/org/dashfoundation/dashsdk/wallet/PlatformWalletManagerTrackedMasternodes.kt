@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.TrackedMasternodesNative
 import org.dashfoundation.dashsdk.wallet.MasternodeCodec.hexBytes
@@ -377,20 +379,84 @@ suspend fun PlatformWalletManager.trackedMasternodeWithdraw(
     key: String,
     destinationAddress: String? = null,
 ): Long = teardownGate.opReturningCompletedResult {
+    sendTrackedMasternodeWithdraw(
+        managerHandle, proTxHash, amountCredits, role, key, destinationAddress, null,
+        TrackedMasternodeWithdrawNativeCall.Jni,
+    )
+}
+
+/**
+ * [trackedMasternodeWithdraw] with the evidence of its wait beside the new balance: the same
+ * call, refusing, failing and succeeding exactly as it does, and holding [key] as it does. Its
+ * one step,
+ * [WriteStep.IdentityCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditWithdrawal],
+ * always holds what the wait established: a withdrawal succeeds only with a result of its wait,
+ * so this write gives no absent reason. Port of Swift's
+ * `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`.
+ *
+ * A returned result means the write succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before running it
+ * again. A panic in the native call is such an error, classed as possibly sent. An evidence with
+ * no steps means this call holds no result of a wait; it never means that nothing was sent.
+ */
+suspend fun PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult(
+    proTxHash: ByteArray,
+    amountCredits: Long,
+    role: MasternodeKeyRole,
+    key: String,
+    destinationAddress: String? = null,
+): WalletWriteResult<Long> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        sendTrackedMasternodeWithdraw(
+            managerHandle, proTxHash, amountCredits, role, key, destinationAddress, out,
+            TrackedMasternodeWithdrawNativeCall.Jni,
+        )
+    }
+}
+
+/**
+ * The body [trackedMasternodeWithdraw] and its twin share, run inside the gate. The UTF-8 copy of
+ * [key] is zeroed before it returns, whether the call succeeded or threw.
+ */
+@Suppress("LongParameterList")
+internal fun sendTrackedMasternodeWithdraw(
+    managerHandle: Long,
+    proTxHash: ByteArray,
+    amountCredits: Long,
+    role: MasternodeKeyRole,
+    key: String,
+    destinationAddress: String?,
+    waitResultOut: Array<String?>?,
+    native: TrackedMasternodeWithdrawNativeCall,
+): Long {
     val keyUtf8 = key.toByteArray(Charsets.UTF_8)
     try {
-        mapNativeErrors {
-            TrackedMasternodesNative.withdraw(
-                managerHandle,
-                proTxHash,
-                amountCredits,
-                role.ffiValue,
-                keyUtf8,
-                destinationAddress,
-            )
+        return mapNativeErrors {
+            native.call(managerHandle, proTxHash, amountCredits, role.ffiValue, keyUtf8, destinationAddress, waitResultOut)
         }
     } finally {
         keyUtf8.fill(0)
+    }
+}
+
+/** The JNI call behind [trackedMasternodeWithdraw], a seam for the JVM tests. */
+internal fun interface TrackedMasternodeWithdrawNativeCall {
+    @Suppress("LongParameterList")
+    fun call(
+        managerHandle: Long,
+        proTxHash: ByteArray,
+        amountCredits: Long,
+        role: Int,
+        keyUtf8: ByteArray,
+        destinationAddress: String?,
+        waitResultOut: Array<String?>?,
+    ): Long
+
+    companion object {
+        /** [TrackedMasternodesNative.withdraw]. */
+        val Jni = TrackedMasternodeWithdrawNativeCall(TrackedMasternodesNative::withdraw)
     }
 }
 

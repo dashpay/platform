@@ -4,11 +4,10 @@
  * its contact code. ← KotlinExampleApp's `AddContactScreen`, SwiftExampleApp's
  * `AddContactView`.
  *
- * `Check` finds that out, as this app makes no call by itself: it reads the
- * requests through key exchanges, asks for the route, and reads what the wallet
- * holds for the contact. A request through a key exchange is then sent from
- * here. It runs in `contactRequests`, past this screen. One of the older kinds
- * is sent with its own button.
+ * `Check` finds that out: it reads the requests through key exchanges and asks for the
+ * route. A request through a key exchange is then sent from here, where the wallet's
+ * answer about the contact allows one (`offersOf`). It runs in `contactRequests`, past
+ * this screen. One of the older kinds is sent with its own button.
  */
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -17,47 +16,41 @@ import { Button, Section } from '../../components/fields';
 import { useScoped } from '../../scoped';
 import {
   Buttons,
-  HeldRequestRetry,
   Message,
   Question,
   RequestLines,
   RequestSyncButton,
-  useHold,
   useIsMounted,
   useRequestSync,
   useUntilRead,
+  useWait,
 } from './ContactRequestParts';
 import {
-  answerTo,
-  asksForSync,
-  besideSync,
+  answerBeside,
   finalNotice,
-  messageBesideHolds,
-  pendingMessage,
-  said,
-  toneOf,
+  leftToSay,
 } from './contactRequestNotices';
+import type { Notice } from './contactRequestNotices';
 import {
   CODE_OWNER_CHANGED_MESSAGE,
   errorText,
+  HAS_OUR_REQUEST_MESSAGE,
   nothingSent,
 } from './contactRequestOutcomes';
 import { useContactRequestReads } from './contactRequestReads';
 import {
   contactRequests,
-  holdsOf,
-  isUnsettled,
   offersOf,
   pairKey,
   readsOf,
-  saysThatCodeIsOver,
-  saysThatOneMayBeSent,
   runningMessage,
-  useContactRequests,
+  saysThatCodeIsOver,
+  standingOf,
   untilDeleted,
+  useContactRequests,
 } from './contactRequests';
+import { useAsksWallet } from './contactRequestWatch';
 import {
-  isAskedBy,
   missingKeysMessage,
   readContactRequestRoute,
   requestFrom,
@@ -65,12 +58,12 @@ import {
 } from './contactRequestRoutes';
 import type { ContactPair, RouteState } from './contactRequestRoutes';
 import {
-  askWalletAgain,
   contactNameInText,
   idInText,
   sendFirstRequest,
   sendReply,
 } from './contactRequestRuns';
+import { hasOurRequest, waitOf } from './contactStanding';
 
 /** What Send was tapped for. What the user changes meanwhile changes nothing of it. */
 interface Submission {
@@ -117,6 +110,7 @@ export function FirstRequestForm({
   const reads = useContactRequestReads();
   const isMounted = useIsMounted();
   const requestSync = useRequestSync(pair);
+  useAsksWallet(pair);
   const scope = `${managerId}\n${walletId}\n${key}`;
   const [route, setRoute] = useUntilRead<RouteState>(
     scope,
@@ -134,12 +128,11 @@ export function FirstRequestForm({
     requests.ended[key]?.request.kind === 'rotation'
       ? undefined
       : requests.ended[key];
-  const holds = holdsOf(requests, key);
+  const standing = standingOf(requests, key);
   const offers = offersOf(requests, key);
-  const final = running === undefined ? finalNotice(ended) : null;
+  const final = running === undefined ? finalNotice(ended, standing) : null;
   const isThroughKeyExchange =
     route?.kind === 'loaded' && route.route === 'keyExchange';
-  const isFree = final === null && !isLooking && !requestSync.isSyncing;
   // Its username belongs to somebody else by now. Only reading it again helps, which
   // opens another form, so this one keeps it: a check elsewhere forgets how it ended.
   const [endedAtOpen] = useState(ended);
@@ -152,12 +145,7 @@ export function FirstRequestForm({
   ) {
     setIsCodeOver(true);
   }
-  const canAct = isThroughKeyExchange && isFree && !isCodeOver;
-  // Also where the route could not be read, or was not: asking reads it first.
-  const canAskAgain =
-    isFree &&
-    offers.retry &&
-    (route === null || route.kind === 'failed' || isThroughKeyExchange);
+  const canAct = isThroughKeyExchange && !isLooking && !isCodeOver;
 
   const answers = useAnswers(
     scope,
@@ -176,26 +164,17 @@ export function FirstRequestForm({
   const check = async () => {
     setError(null);
     setCollision(null);
-    requestSync.clearNotice();
-    const before = requests.ended[key];
-    // What says that a request may be on its way stands until the wallet was asked.
-    const saysInFlight = before !== undefined && saysThatOneMayBeSent(before);
-    if (!saysInFlight) {
+    requestSync.clearFailure();
+    if (ended?.end.kind !== 'settled') {
       contactRequests.forget(key);
     }
     setRoute({ kind: 'loading' });
     const isSameWallet = untilDeleted(walletId);
+    // The wallet is asked again after the read that comes first.
     const read = await readContactRequestRoute(pair);
-    const isAsked = () => isAskedBy(read) && isSameWallet();
     const since = readsOf(contactRequests.current(), managerId, walletId);
-    // After the route: the read before it may have ended a hold.
-    await contactRequests.readHolds(pair, isAsked());
-    if (before !== undefined && (isAsked() || !saysInFlight)) {
-      // Unless that read found that it arrived, which is said now.
-      contactRequests.forget(key, before);
-    }
     if (isMounted.current) {
-      setRoute(read, since);
+      setRoute(isSameWallet() ? read : null, since);
     }
   };
 
@@ -208,18 +187,22 @@ export function FirstRequestForm({
 
   /**
    * Looks whether the contact sent a request that waits, then goes on. Nothing
-   * goes out past that look: where it failed, or this screen was left, nothing
-   * is sent.
+   * goes out past that look: where it failed, this screen was left, or the wallet was
+   * deleted meanwhile, nothing is sent.
    */
   const afterLook = async (goOn: (theirsWaits: boolean) => void) => {
     setError(null);
     setIsLooking(true);
+    const isSameWallet = untilDeleted(walletId);
     try {
       const theirs = await requestFrom(pair);
-      if (isMounted.current) {
+      if (isMounted.current && isSameWallet()) {
         goOn(theirs === 'waiting');
       }
     } catch (failure) {
+      if (!isSameWallet()) {
+        return;
+      }
       setError(
         'It could not be read whether this contact sent you a request, so nothing was sent. Try ' +
           `again. ${errorText(failure)}`,
@@ -248,37 +231,30 @@ export function FirstRequestForm({
     });
   };
 
-  const askAgain = () => {
-    answers.tapped();
-    setError(null);
-    if (route?.kind === 'failed') {
-      // Asking reads it again, and says itself how that went.
-      setRoute(null);
-    }
-    askWalletAgain(pair);
-  };
-
-  const pending = pendingMessage(requests, key);
-  const left = ended === undefined ? null : messageBesideHolds(ended, holds);
-  const message = answerTo(
-    requests,
-    key,
-    said(error, 'error') ??
-      besideSync(
-        ended,
-        // Said once: what the contact waits for says it already.
-        ended === undefined || left === pending
-          ? null
-          : said(left, toneOf(ended)),
-        requestSync.notice,
-      ) ??
-      (isCodeOver
-        ? said(nothingSent(CODE_OWNER_CHANGED_MESSAGE), 'error')
-        : null),
+  const wait = waitOf(standing);
+  const refused: Notice | null =
+    error === null ? null : { text: error, tone: 'error', offersSync: false };
+  const codeIsOver: Notice | null = isCodeOver
+    ? {
+        text: nothingSent(CODE_OWNER_CHANGED_MESSAGE),
+        tone: 'error',
+        offersSync: false,
+      }
+    : null;
+  const hasOurs: Notice | null = hasOurRequest(standing)
+    ? { text: HAS_OUR_REQUEST_MESSAGE, tone: 'plain', offersSync: false }
+    : null;
+  const message = answerBeside(
+    standing,
+    refused ??
+      leftToSay(ended, standing, requestSync.failure) ??
+      codeIsOver ??
+      hasOurs,
   );
-  const { hold, view: holdView } = useHold(
+  const isIdle = running === undefined && final === null;
+  const { wait: waitText, view: waitView } = useWait(
     `${testID}.pending`,
-    running === undefined && final === null ? pending : null,
+    isIdle ? wait?.text ?? null : null,
     answers,
   );
 
@@ -300,7 +276,7 @@ export function FirstRequestForm({
             onPress={check}
           />
         </Buttons>
-        {hold}
+        {waitText}
         {route?.kind === 'loading' ? (
           <Message testID={`${testID}.route.loading`} tone="muted">
             Checking how to reach this contact…
@@ -344,21 +320,24 @@ export function FirstRequestForm({
             {runningMessage(running)}
           </Message>
         )}
-        {running === undefined && final === null ? (
+        {isIdle ? (
           <AnswerInView
-            to={hold === null ? answers : { ...answers, button: holdView }}
+            to={waitText === null ? answers : { ...answers, button: waitView }}
             text={message?.text ?? null}
           >
             {message === null ? null : (
-              <Message testID={`${testID}.error`} tone={message.tone}>
+              <Message
+                testID={`${testID}.${
+                  message.tone === 'plain' ? 'arrived' : 'error'
+                }`}
+                tone={message.tone}
+              >
                 {message.text}
               </Message>
             )}
           </AnswerInView>
         ) : null}
-        {running === undefined &&
-        final === null &&
-        asksForSync(ended, holds, isUnsettled(requests, key)) ? (
+        {isIdle && (wait?.offersSync || message?.offersSync) ? (
           <RequestSyncButton
             testID={`${testID}.syncPrivate`}
             isSyncing={requestSync.isSyncing}
@@ -366,13 +345,6 @@ export function FirstRequestForm({
               answers.tapped();
               requestSync.sync();
             }}
-          />
-        ) : null}
-        {canAskAgain ? (
-          <HeldRequestRetry
-            key={key}
-            testID={`${testID}.retryHeld`}
-            onConfirm={askAgain}
           />
         ) : null}
       </Section>

@@ -7,9 +7,12 @@
  * resolves `nil`, which reaches JavaScript as `undefined`, and the Android
  * module resolves `null`. A failure is `{"call": n, "ok": false, "error": {...}}`.
  * `call` counts the presses of that one button, so a result can be told from
- * an earlier one.
+ * an earlier one. Either has a `note` where the raw answer could be misread alone.
  */
-import { isDashSdkError } from '@dashevo/react-native-sdk';
+import {
+  isDashSdkError,
+  SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE,
+} from '@dashevo/react-native-sdk';
 
 /** Every field a `DashSdkError` carries, as the package set them. */
 export interface DashSdkErrorJson {
@@ -113,6 +116,19 @@ export function platformRefusalNote(error: unknown): string | null {
   return `Platform refused this${code}. Check before trying again.`;
 }
 
+/**
+ * What stands beside the wallet's refusal of a payment for an earlier shielded transfer
+ * that is not settled (code 133), on every screen; `null` for every other error. The
+ * earlier transfer may have been sent. This payment was not.
+ */
+export function heldPaymentNote(error: unknown): string | null {
+  return isDashSdkError(error) &&
+    error.domain === 'wallet' &&
+    error.code === SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE
+    ? 'Not sent. An earlier shielded transfer from this wallet is not settled. Wallets > Shielded > Shielded pool shows it.'
+    : null;
+}
+
 /** JSON text, two-space indented. Falls back to `String(value)` for what JSON cannot hold (a cycle). */
 export function toJsonText(value: unknown): string {
   try {
@@ -136,6 +152,17 @@ export function successText(
   });
 }
 
-export function failureText(call: number, error: unknown): string {
-  return toJsonText({ call, ok: false, error: errorToJson(error) });
+/** `note`: words beside an error that could be misread alone. */
+export function failureText(
+  call: number,
+  error: unknown,
+  note: string | null = null,
+): string {
+  const shown = note ?? heldPaymentNote(error);
+  return toJsonText({
+    call,
+    ok: false,
+    error: errorToJson(error),
+    ...(shown === null ? {} : { note: shown }),
+  });
 }

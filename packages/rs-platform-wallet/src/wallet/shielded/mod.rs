@@ -17,6 +17,7 @@ pub(crate) mod contact_address;
 #[cfg(test)]
 mod contact_address_tests;
 pub mod coordinator;
+pub mod dispatch;
 pub mod file_store;
 #[cfg(test)]
 mod first_seen_activity_tests;
@@ -24,10 +25,17 @@ mod first_seen_activity_tests;
 mod fresh_address_scan_tests;
 pub mod fund_from_asset_lock;
 pub mod keys;
+#[cfg(test)]
+mod keyset_spend_tests;
 pub mod note_selection;
 pub mod operations;
 mod pending_batches;
+pub mod proposals;
 pub mod prover;
+mod rebroadcast_pace;
+pub mod received_payments;
+#[cfg(test)]
+mod received_payments_tests;
 #[cfg(test)]
 mod refused_pass_tests;
 #[cfg(test)]
@@ -45,6 +53,7 @@ pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 #[cfg(test)]
 mod token_pool_pass_tests;
+pub mod transfer_hold;
 mod tree_check;
 #[cfg(test)]
 mod tree_check_tests;
@@ -79,6 +88,10 @@ pub use balance::{
 };
 pub(crate) use contact_address::ContactShieldedAddresses;
 pub use coordinator::NetworkShieldedCoordinator;
+pub use dispatch::{
+    DispatchRefused, DispatchedNote, DispatchedTokenSpend, ShieldedDispatch, ShieldedDispatchKind,
+    ShieldedDispatchPayload,
+};
 pub use file_store::{FileBackedShieldedStore, FileShieldedStoreError};
 pub use keys::{AccountViewingKeys, OrchardKeySet};
 pub use note_selection::TokenPoolSpendKind;
@@ -86,7 +99,11 @@ pub use operations::{
     ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     ShieldedTokenSpendPreview,
 };
+pub use proposals::{SentShieldedTransfer, ShieldedProposalRefusal, ShieldedTransferProposal};
 pub use prover::CachedOrchardProver;
+pub use received_payments::{
+    PaidShieldedAddress, ReceivedShieldedPayment, ReceivedShieldedPayments,
+};
 pub use seed_pool::{SeedPoolOutcome, SeedPoolProgress, DEFAULT_SEED_POOL_TARGET_NOTES};
 pub use store::{
     ContactRequestPair, IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus,
@@ -95,5 +112,6 @@ pub use store::{
 };
 pub use sync::{ShieldedSyncSummary, SyncNotesResult};
 pub use token_pool::{ShieldedTokenPoolBalance, ShieldedTokenPoolWatch};
+pub use transfer_hold::{ShieldedTransferHold, UnresolvedShieldedTransfer};
 
 pub(super) const CAUGHT_UP_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);

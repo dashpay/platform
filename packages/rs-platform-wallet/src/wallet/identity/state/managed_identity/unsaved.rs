@@ -8,7 +8,9 @@
 //! the network's. What it must not do is forget that the store is behind.
 //!
 //! [`ManagedIdentity::save`] stores the identity's snapshot and the key rows
-//! it is given. When the store refuses them they stay owed, on the identity,
+//! it is given, and names the profile when that changed, since a snapshot
+//! without one reads the same for a removed profile and for one never read.
+//! When the store refuses them they stay owed, on the identity,
 //! and go with the next save of that identity or the next
 //! [`ManagedIdentity::save_owed`], which the wallet calls as it refreshes
 //! balances. What is owed is a list of what to store, never a copy of it: the
@@ -20,11 +22,14 @@
 //! through it, for that order, and stays owed here after either refusal until a store succeeds. A
 //! retry does not queue another copy ([`WalletPersister::store`]).
 //!
-//! Six paths store the snapshot themselves, because each answers for its own store. The balance
+//! Seven paths store the snapshot themselves, because each answers for its own store. The balance
 //! refresh and the contact-profile sweep keep a debt of their own. A DPNS give-up and a payment a
 //! sweep found take their change back when it is refused. A DPNS name update and a sent payment
 //! take it back when it is refused for good, and leave it to the commit queue when it is refused
 //! for now. An identity adopted from an asset lock is stored again while its lock stays unconsumed.
+//! A payment history stored again for a host reports a refusal to that host, and settles nothing.
+
+use std::collections::BTreeMap;
 
 use super::ManagedIdentity;
 use crate::changeset::{IdentityKeysChangeSet, Merge, PersistenceError, PlatformWalletChangeSet};
@@ -36,6 +41,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 pub(super) struct Unsaved {
     /// The store holds an older snapshot of the identity than the wallet, or none.
     record: bool,
+    /// The store was not told of the last change of the profile, which it hears of only from a
+    /// changeset that names it ([`PlatformWalletChangeSet::dashpay_profiles`]).
+    profile: bool,
     /// Key rows and key removals the store has not taken. A later row for the same key that
     /// carries no derivation breadcrumb (a disable, a raised limit) relies on the store already
     /// holding it, which it does not while the row is owed: merging the two keeps it.
@@ -44,7 +52,7 @@ pub(super) struct Unsaved {
 
 impl Unsaved {
     fn is_empty(&self) -> bool {
-        !self.record && self.keys.is_empty()
+        !self.record && !self.profile && self.keys.is_empty()
     }
 
     fn owe_keys(&mut self, keys: IdentityKeysChangeSet) {
@@ -65,7 +73,7 @@ impl ManagedIdentity {
     }
 
     /// The store took this identity's snapshot by a path of its own: the record is no longer owed,
-    /// the key rows still are.
+    /// the key rows and the change of the profile still are.
     pub(crate) fn note_snapshot_stored(&mut self) {
         self.unsaved.record = false;
     }
@@ -106,6 +114,12 @@ impl ManagedIdentity {
         }
     }
 
+    /// [`Self::save_or_log`] for a changed profile, which the changeset names.
+    pub(super) fn save_profile_or_log(&mut self, persister: &WalletPersister) {
+        self.unsaved.profile = true;
+        self.save_or_log(persister);
+    }
+
     /// Store what an earlier save was refused, if anything.
     pub(crate) fn save_owed(
         &mut self,
@@ -127,6 +141,10 @@ impl ManagedIdentity {
             identities: Some(self.snapshot_changeset()),
             identity_keys: (with_keys || !keys.upserts.is_empty() || !keys.removed.is_empty())
                 .then_some(keys),
+            dashpay_profiles: self
+                .unsaved
+                .profile
+                .then(|| BTreeMap::from([(self.id(), self.dashpay.profile.clone())])),
             ..Default::default()
         })?;
         self.unsaved = Unsaved::default();

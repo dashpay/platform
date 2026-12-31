@@ -15,9 +15,9 @@ import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
  *
  * The hazard: the JNI broadcast is uncancellable, so once `sendPayment`
  * returns the coin has left the wallet. If the coroutine is cancelled between
- * the broadcast and the durability bookkeeping (`onSent` →
- * `refreshDashPayPayments`), the app never records the payment and a retry
- * double-sends. The fake [PaymentSender] records the broadcast BEFORE
+ * the broadcast and the bookkeeping (`onSent` →
+ * `refreshDashPayPayments`), the app never says that the payment was sent and a
+ * retry double-sends. The fake [PaymentSender] records the broadcast BEFORE
  * suspending on a gate, modelling exactly "broadcast completed, bookkeeping
  * still pending" — then the test cancels the hosting Job before releasing it.
  *

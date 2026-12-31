@@ -70,6 +70,22 @@ sealed interface StateBeforeBlockVerification {
 }
 
 /**
+ * The state of a refused transition's keys around the block that refused it
+ * after its signer paid, as Rust verified it beside the refusal's receipt
+ * ([org.dashfoundation.dashsdk.errors.DashSdkError.refusalStateAroundBlock]).
+ * [before] is what those keys held at the block before the receipt's block,
+ * [after] what they held at the receipt's block, each one of the verified
+ * cases of [StateBeforeBlockVerification] with its own block's metadata. The
+ * pair shows what the block changed in those keys, the other transitions of
+ * that block included; the cost of the refusal alone is the receipt's
+ * [VerifiedTransactionReceipt.gasUsed]. This type only carries it.
+ */
+data class RefusalStateAroundBlock(
+    val before: StateBeforeBlockVerification,
+    val after: StateBeforeBlockVerification,
+)
+
+/**
  * The keys of a batch at the block before the one that executed it, in the
  * shape of [BatchResult]'s final state: one result per item in wire order,
  * the batch's own entries and the signer's balance. [metadata] is of that
@@ -108,8 +124,34 @@ data class WaitEvidence(
     val stateBeforeBlock: StateBeforeBlockVerification,
 )
 
-/** A typed write's value with the evidence of its wait, as Rust's `TypedWaitResult` returns it. */
-data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidence)
+/**
+ * What a typed write's `...WithWaitResult` call (the votes of [org.dashfoundation.dashsdk.Sdk])
+ * handed back of its evidence: the [WaitEvidence], or why there is none to read. Its two reasons
+ * are the wallet writes' own, [WalletWriteEvidenceResult.NotWritten] and
+ * [WalletWriteEvidenceResult.Unreadable], so both families of writes report a missing or broken
+ * evidence the same way; only the evidence differs (one wait here, a list of steps there).
+ *
+ * It never fails the write: the call's result code alone says that the write succeeded, and
+ * nothing about its evidence takes that back. Match it with all three cases (or an `else`):
+ *
+ * ```kotlin
+ * when (val evidence = sdk.decisionProposals.castVoteWithWaitResult(id, choice, proTxHash, key)) {
+ *     is WaitEvidenceResult.Available -> show(evidence.evidence)
+ *     WalletWriteEvidenceResult.NotWritten -> log("the vote went through; no evidence came back")
+ *     is WalletWriteEvidenceResult.Unreadable -> log("the vote went through; ${evidence.reason}")
+ * }
+ * ```
+ */
+sealed interface WaitEvidenceResult {
+    /** The evidence the call wrote. */
+    data class Available(val evidence: WaitEvidence) : WaitEvidenceResult
+}
+
+/**
+ * A typed write's value with the evidence of its wait, or why there is none, as Rust's
+ * `TypedWaitResult` returns it when the evidence reads.
+ */
+data class TypedWaitResult<T>(val value: T, val evidence: WaitEvidenceResult)
 
 /**
  * The response metadata of a proof. The quorum signature binds its height,

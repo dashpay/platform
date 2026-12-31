@@ -11,13 +11,15 @@
 import {
   contactLists,
   contactRequestRoute,
+  privateContact,
   syncKeyExchangeContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
   ContactRequestRoute,
   KeyExchangeContactSyncReport,
 } from '@dashevo/react-native-sdk';
-import { contactRequests } from './contactRequests';
+import { contactRequests, untilDeleted } from './contactRequests';
+import { thenAskShown } from './contactRequestWatch';
 import {
   addKeysFirstMessage,
   errorText,
@@ -46,15 +48,10 @@ export interface FailedRead {
 
 /** What one read of the route gave. */
 export type RouteRead =
-  /** `isUnread`: the read of the requests before it failed. */
-  | { kind: 'loaded'; route: ContactRequestRoute; isUnread?: true }
+  | { kind: 'loaded'; route: ContactRequestRoute }
   | ({ kind: 'failed' } & FailedRead);
 
 export type RouteState = { kind: 'loading' } | RouteRead;
-
-/** Whether nothing failed that was to bring the wallet up to date (`contactRequests.readHolds`). */
-export const isAskedBy = (read: RouteRead) =>
-  read.kind === 'loaded' && read.isUnread !== true;
 
 export const PRIVATE_AND_PAID_NOTE =
   "This request is private and paid from this wallet's shielded balance. Nothing on chain names " +
@@ -71,7 +68,7 @@ export const OLDER_REQUEST_FROM_CODE_NOTE =
 
 export const OLDER_ACCEPT_NOTE =
   'This request is answered with an older contact request. Nothing was sent. Accept it with ' +
-  'acceptContactRequest on DashPay > Contacts.';
+  'acceptContactRequest on DashPay > Contacts, which asks first where the answer is paid for.';
 
 /** Shown when the route right before a send is not the one the user saw. */
 export const ROUTE_CHANGED_MESSAGE =
@@ -197,18 +194,19 @@ export async function readContactRequestRoute(
   let unfinished: FailedRead | null;
   // Also on a network without key exchanges, where there is nothing to read.
   let gotAll = true;
-  let hasFailed = false;
+  const isSameWallet = untilDeleted(pair.walletId);
   try {
-    const report = await syncKeyExchangeContactRequests(
-      pair.managerId,
-      pair.walletId,
+    const report = await thenAskShown(() =>
+      syncKeyExchangeContactRequests(pair.managerId, pair.walletId),
     );
     unfinished = unfinishedRead(report);
     gotAll = report?.disposition === 'complete';
   } catch (error) {
     // A network without key exchanges is expected: the older requests go out.
-    hasFailed = walletCode(error) !== WALLET_CODES.protocolVersionNotActive;
-    unfinished = hasFailed ? couldNotBeRead(error) : null;
+    unfinished =
+      walletCode(error) === WALLET_CODES.protocolVersionNotActive
+        ? null
+        : couldNotBeRead(error);
   }
   try {
     const route = await contactRequestRoute(
@@ -217,12 +215,10 @@ export async function readContactRequestRoute(
       pair.identityId,
       pair.contactId,
     );
-    if (gotAll && unfinished === null) {
+    if (gotAll && unfinished === null && isSameWallet()) {
       contactRequests.wereRead(pair.managerId, pair.walletId);
     }
-    return hasFailed
-      ? { kind: 'loaded', route, isUnread: true }
-      : { kind: 'loaded', route };
+    return { kind: 'loaded', route };
   } catch (error) {
     return {
       kind: 'failed',
@@ -231,6 +227,24 @@ export async function readContactRequestRoute(
         : couldNotBeRead(error)),
     };
   }
+}
+
+/**
+ * Whether the wallet answers the contact's request privately, and so from the
+ * shielded balance, where the older requests go out: it says so of a request that
+ * came privately (`receivedPrivately`). It is what the wallet knows now. Where it
+ * finds a private request only later, `acceptPublicContactRequest` sends nothing.
+ */
+export async function walletRepliesPrivately(
+  pair: ContactPair,
+): Promise<boolean> {
+  const contact = await privateContact(
+    pair.managerId,
+    pair.walletId,
+    pair.identityId,
+    pair.contactId,
+  );
+  return contact?.receivedPrivately === true;
 }
 
 /**

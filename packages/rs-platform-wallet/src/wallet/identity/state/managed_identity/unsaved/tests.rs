@@ -6,7 +6,7 @@ use super::*;
 use crate::changeset::IdentityKeyDerivationIndices;
 use crate::test_support::{fixtures, prelude::*, RecordingPersister};
 use crate::wallet::identity::state::manager::IdentityManager;
-use crate::wallet::identity::{DpnsNameInfo, IdentityStatus, PaymentEntry};
+use crate::wallet::identity::{DashPayProfile, DpnsNameInfo, IdentityStatus, PaymentEntry};
 use crate::BlockTime;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
@@ -123,6 +123,45 @@ fn should_store_the_identity_as_it_is_when_the_retry_runs() {
         stored_entry(&last_committed(&recorder)).dpns_names,
         vec![name("alice"), name("bob")]
     );
+}
+
+/// A snapshot without a profile does not say that one was removed, so a refused removal has to be
+/// named again, also after the snapshot alone was stored.
+#[test]
+fn should_name_a_refused_change_of_the_profile_until_the_store_took_it() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+    let profile = DashPayProfile {
+        display_name: Some("Alice".to_string()),
+        ..Default::default()
+    };
+    managed.take_synced_dashpay_profile(Some(profile), 10, &writer);
+
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed.take_synced_dashpay_profile(None, 11, &writer);
+    assert!(managed.has_unsaved_changes());
+
+    managed
+        .persist_refreshed_balance(500, BlockTime::new(10, 10, 10), &writer)
+        .expect("the store takes the balance");
+    assert_eq!(last_committed(&recorder).dashpay_profiles, None);
+    assert!(managed.has_unsaved_changes());
+
+    // The next sync finds what the wallet already holds, so only the debt stores it.
+    managed.take_synced_dashpay_profile(None, 12, &writer);
+    assert!(managed.has_unsaved_changes());
+    managed.save_owed(&writer).expect("the store takes it now");
+
+    let stored = last_committed(&recorder);
+    assert_eq!(stored_entry(&stored).dashpay_profile, None);
+    assert_eq!(
+        stored.dashpay_profiles,
+        Some(BTreeMap::from([(owner(), None)]))
+    );
+    assert!(!managed.has_unsaved_changes());
+
+    managed.set_status(IdentityStatus::Active, &writer);
+    assert_eq!(last_committed(&recorder).dashpay_profiles, None);
 }
 
 #[test]
@@ -339,6 +378,8 @@ fn should_reach_the_store_with_an_identitys_snapshot_only_where_it_is_accounted_
                 "identity/network/dpns_marketplace/give_up.rs".to_string(),
                 1
             ),
+            // A payment history stored again for a host, which hears of a refusal and asks again.
+            ("identity/network/payments.rs".to_string(), 1),
             // The contact-profile sweep keeps its own debt.
             ("identity/network/profile.rs".to_string(), 1),
             // A payment entry is taken back when its store fails, so the sweep records it again.

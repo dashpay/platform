@@ -59,6 +59,8 @@ struct ContentView: View {
     @State private var recoveryInProgress = false
     @State private var recoveryError: String?
     @State private var orphanCheckDone = false
+    /// Wallets not offered again until their devnet's address is set.
+    @State private var devnetAddressWait = DevnetAddressWait()
 
     var body: some View {
         if !isInitialized {
@@ -162,6 +164,11 @@ struct ContentView: View {
             .onChange(of: persistentWallets.count) { _, _ in
                 checkForOrphanMnemonic()
             }
+            // The app moved onto a rebuilt SDK, for example to a devnet whose
+            // address was missing when a recovery failed: offer it again.
+            .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
+                checkForOrphanMnemonic()
+            }
             .alert(recoverAlertTitle, isPresented: $showRecoverAlert) {
                 Button("Authorize") {
                     showRecoverSheet = true
@@ -256,6 +263,11 @@ struct ContentView: View {
         orphanEntries.count <= 1 ? "Delete" : "Delete All"
     }
 
+    /// The devnet address saved in Settings.
+    private static var devnetQuorumURL: String? {
+        UserDefaults.standard.string(forKey: "platformQuorumURL")
+    }
+
     /// Detect keychain mnemonics with no matching `PersistentWallet`
     /// row and prime the recovery flow. Runs once per launch after
     /// the first tab becomes visible. Subsequent `persistentWallets`
@@ -268,12 +280,14 @@ struct ContentView: View {
         let storage = WalletStorage()
         let keychainIds = (try? storage.listWalletIdsWithMnemonic()) ?? []
         let localIds = Set(persistentWallets.map(\.walletId))
-        let orphans = keychainIds.filter { !localIds.contains($0) }
+        let orphans = devnetAddressWait.offerable(
+            keychainIds.filter { !localIds.contains($0) }, devnetQuorumURL: Self.devnetQuorumURL)
 
         guard !orphans.isEmpty else {
             // Nothing to do; mark the check done so we don't re-scan
-            // every time a wallet is added/removed mid-session.
-            orphanCheckDone = true
+            // every time a wallet is added/removed mid-session. A wallet
+            // still waiting for its devnet's address keeps the check open.
+            orphanCheckDone = devnetAddressWait.isEmpty
             return
         }
 
@@ -327,7 +341,7 @@ struct ContentView: View {
         // errors returned from `recoverWallet`) accumulate here so the
         // user sees every problem at the end rather than the last one
         // overwriting earlier messages.
-        var perWalletFailures: [String] = []
+        var perWalletFailures: [WalletRecoveryFailure] = []
 
         if !shared.isEmpty {
             let reason = shared.count == 1
@@ -394,17 +408,14 @@ struct ContentView: View {
             case .failed(let detail):
                 let entryFailure = "\(entry.displayName): \(detail)"
                 SDKLogger.error("Recovery: auth failed — \(entryFailure)")
-                perWalletFailures.append(entryFailure)
+                perWalletFailures.append(WalletRecoveryFailure(entryFailure))
                 continue
             }
         }
         if !perWalletFailures.isEmpty {
             // One combined prompt at the end, joining every wallet's
             // failure into one message so none get lost.
-            let prefix = perWalletFailures.count == 1
-                ? "Recovery failed: "
-                : "Recovery failed for \(perWalletFailures.count) wallets:\n"
-            let combined = prefix + perWalletFailures.joined(separator: "\n")
+            let combined = WalletRecoveryFailure.message(for: perWalletFailures)
             SDKLogger.error("Recovery: aggregated failures — \(combined)")
             recoveryError = combined
         }
@@ -414,7 +425,13 @@ struct ContentView: View {
         // stay queued — the next `checkForOrphanMnemonic()` (after
         // `persistentWallets` reactivity fires) will re-arm the
         // alert with the trimmed set.
-        orphanEntries.removeAll { recovered.contains($0.walletId) }
+        // A wallet whose devnet has no address leaves the set too: it would
+        // only fail again, and the alert would stand in the way of Settings.
+        // `checkForOrphanMnemonic()` offers it again once the address is set,
+        // or at the next launch.
+        orphanEntries.removeAll {
+            recovered.contains($0.walletId) || devnetAddressWait.contains($0.walletId)
+        }
         orphanCheckDone = false
         if !orphanEntries.isEmpty {
             // Small defer so the sheet dismiss has time to settle
@@ -451,12 +468,12 @@ struct ContentView: View {
 
     /// Read the keychain mnemonic + metadata for `entry`, then
     /// re-create the wallet. Returns `nil` on success or the
-    /// failure message on failure. The caller aggregates failures
+    /// failure on failure. The caller aggregates failures
     /// across multiple recoveries — relying on `recoveryError`
     /// (a single `String?`) loses every error but the last when a
     /// multi-wallet recovery has more than one failure.
     @MainActor
-    private func recoverWallet(entry: OrphanWalletEntry) async -> String? {
+    private func recoverWallet(entry: OrphanWalletEntry) async -> WalletRecoveryFailure? {
         let storage = WalletStorage()
         let mnemonic: String
         do {
@@ -465,7 +482,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\": failed to read stored mnemonic — "
                 + error.localizedDescription
             SDKLogger.error("Recovery: \(message)")
-            return message
+            return WalletRecoveryFailure(message)
         }
 
         // Re-fetch metadata at recovery time rather than relying on
@@ -504,10 +521,17 @@ struct ContentView: View {
         do {
             recoveryManager = try await walletManagerStore.backgroundManager(for: restoredNetwork)
         } catch {
-            let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
-                + "failed to prepare wallet manager — \(error.localizedDescription)"
-            SDKLogger.error("Recovery: \(message) (raw: \(error))")
-            return message
+            let failure = WalletRecoveryFailure(
+                walletName: entry.displayName,
+                network: restoredNetwork,
+                devnetQuorumURL: Self.devnetQuorumURL,
+                error: error
+            )
+            SDKLogger.error("Recovery: \(failure.text) (raw: \(error))")
+            if failure.needsDevnetAddress {
+                devnetAddressWait.add(entry.walletId)
+            }
+            return failure
         }
 
         do {
@@ -523,6 +547,9 @@ struct ContentView: View {
                 name: restoredName,
                 birthHeight: restoredBirthHeight ?? 0
             )
+            // The wallet may have used more post-quantum addresses than it
+            // derived now.
+            recoveryManager.p2pqkhDiscoveryCoordinator.startSearch(walletId: managed.walletId)
             let walletIdMatch = managed.walletId
             let descriptor = FetchDescriptor<PersistentWallet>(
                 predicate: #Predicate { $0.walletId == walletIdMatch }
@@ -572,7 +599,7 @@ struct ContentView: View {
             let message = "\"\(entry.displayName)\" (\(restoredNetwork.displayName)): "
                 + error.localizedDescription
             SDKLogger.error("Recovery: createWallet failed — \(message) (raw: \(error))")
-            return message
+            return WalletRecoveryFailure(message)
         }
     }
 

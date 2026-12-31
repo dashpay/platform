@@ -14,6 +14,7 @@ use super::super::{
 };
 use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::Fetch;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use dpp::ProtocolError;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
+use crate::write_evidence::{WriteStep, Written};
 
 const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
@@ -61,7 +63,8 @@ pub(super) fn check_token_signing_key(
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
 /// chosen key: [`check_token_signing_key`] asks it last, so a failure before that is the
-/// check's refusal (a key that expired since selection, say) and nothing was sent.
+/// check's refusal (a key that expired since selection, say) and nothing was sent. Each token
+/// operation runs that check after its own preparation, right before the SDK call.
 pub(super) struct KeyCheckWitness<'a, S> {
     signer: &'a S,
     key_checked: AtomicBool,
@@ -123,6 +126,21 @@ impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for KeyCheckWitness
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// Ends a token write whose wait answered `waited`: brings the credit balance of
+    /// `payer_id`, the identity that paid for it, up to date when it succeeded
+    /// ([`Self::refresh_balance_after_operation`]), and hands back the write's result with
+    /// what that wait established, as `step`.
+    pub(super) async fn settle_token_write<T>(
+        &self,
+        payer_id: &Identifier,
+        step: WriteStep,
+        waited: Result<TypedWaitResult<T>, dash_sdk::Error>,
+    ) -> Result<Written<T>, dash_sdk::Error> {
+        self.refresh_balance_after_operation(payer_id, waited.is_ok())
+            .await;
+        waited.map(|waited| Written::waited(step, waited))
+    }
+
     pub(crate) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
@@ -280,3 +298,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
 #[cfg(test)]
 mod signing_tests;
+
+#[cfg(test)]
+mod evidence_tests;

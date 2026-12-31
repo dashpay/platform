@@ -8,7 +8,7 @@ package org.dashfoundation.dashsdk.ffi
  * `platform_wallet_manager_list_tracked_masternodes`,
  * `platform_wallet_manager_refresh_tracked_masternode`,
  * `platform_wallet_masternode_capabilities`,
- * `platform_wallet_manager_tracked_masternode_withdraw`,
+ * `platform_wallet_manager_tracked_masternode_withdraw_with_wait_result`,
  * `platform_wallet_manager_locate_masternode`,
  * `platform_wallet_manager_masternode_verify_key`), implemented in
  * `rs-unified-sdk-jni/src/tracked_masternodes.rs`. The method descriptors
@@ -22,6 +22,11 @@ package org.dashfoundation.dashsdk.ffi
  * caller's to zero. The wallet function behind an export copies the text
  * once more for the call and does not zero that copy. An error's message
  * never contains either.
+ *
+ * [withdraw] takes the evidence of its wait as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): `waitResultOut` is null for none
+ * or a one-element array that receives the text on success. No text means
+ * none was asked for or none was written.
  */
 internal object TrackedMasternodesNative {
     init { NativeLoader.ensureLoaded() }
@@ -59,6 +64,7 @@ internal object TrackedMasternodesNative {
         role: Int,
         keyUtf8: ByteArray,
         destinationAddress: String?,
+        waitResultOut: Array<String?>?,
     ): Long
 
     /**

@@ -106,9 +106,11 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         loaded: [Data]? = [Data([1]), Data([2])],
         missed: PublicRequestsMissed = .init(),
         publicError: Error? = nil,
-        privateIssues: [ContactRequestReadIssue] = [],
+        privateIssue: ContactRequestReadIssue? = nil,
+        settles: Bool = false,
+        settleFailure: String? = nil,
         in reads: ContactRequestReads? = nil
-    ) async -> (states: [AnyHashable: State], calls: [String]) {
+    ) async -> (states: [AnyHashable: State], calls: [String], outcome: ContactRequestReads.Outcome) {
         let reads = reads ?? ContactRequestReads()
         var made: [String] = []
         let calls = ContactRequestReadCalls(
@@ -123,9 +125,59 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
                 if let publicError { throw publicError }
                 return missed
             },
-            syncPrivateRequests: { made.append("private"); return privateIssues })
-        await reads.read(for: Set(identities.keys)) { await calls.read(for: identities) }
-        return (identities.keys.reduce(into: [:]) { $0[$1] = reads.state(of: $1) }, made)
+            syncOlderPrivateRequests: { made.append("older"); return nil },
+            settleByShieldedSync: settles ? { @MainActor in made.append("shielded"); return settleFailure } : nil,
+            syncKeyExchangeRequests: { made.append("key exchanges"); return privateIssue })
+        let outcome = await reads.read(for: Set(identities.keys)) { await calls.read(for: identities) }
+        return (identities.keys.reduce(into: [:]) { $0[$1] = reads.state(of: $1) }, made, outcome)
+    }
+
+    /// The syncs that can settle a request, in the order each needs: a request that the older
+    /// store gave back is settled by the shielded sync after it, and the read of the key
+    /// exchanges has to reach the payments that sync found.
+    func testShouldRunEverySyncThatCanSettleARequestInOrder() async {
+        let settled = await refresh(settles: true)
+        XCTAssertEqual(settled.calls, ["loaded", "every", "older", "shielded", "key exchanges", "public"])
+        XCTAssertNil(settled.outcome.settleFailure)
+        XCTAssertEqual(settled.outcome.readPrivately, Set(identities.keys))
+
+        let failed = await refresh(settles: true, settleFailure: "still running")
+        XCTAssertEqual(failed.calls, settled.calls, "the reads go on")
+        XCTAssertEqual(failed.outcome.settleFailure, "still running")
+        XCTAssertEqual(failed.states, ["row a": .complete, "row b": .complete], "the requests were read")
+
+        let read = await refresh()
+        XCTAssertEqual(read.calls, ["loaded", "every", "older", "key exchanges", "public"], "nothing waits")
+    }
+
+    /// **Check again** beside a public request says why that could not be checked. Beside a
+    /// private one a public read that failed says nothing.
+    func testShouldSayWhyWhatTheContactWaitsForWasNotSettled() async {
+        for read in [
+            await refresh(publicError: offline, settles: true),
+            await refresh(missed: .init(notRead: [Data([1])]), settles: true),
+        ] {
+            XCTAssertNotNil(read.outcome.settleFailure(of: "row a", isPublic: true))
+            XCTAssertNil(read.outcome.settleFailure(of: "row a", isPublic: false))
+        }
+        let stopped = await refresh(settles: true, settleFailure: "still running")
+        for isPublic in [true, false] {
+            XCTAssertEqual(stopped.outcome.settleFailure(of: "row a", isPublic: isPublic), "still running")
+        }
+    }
+
+    /// Public requests that could not be read are no word about the private ones.
+    func testShouldTellTheReadOfThePrivateRequestsFromThatOfThePublicOnes() async {
+        for read in [
+            await refresh(), await refresh(publicError: offline), await refresh(missed: .init(notRead: [Data([1])])),
+            await refresh(missed: .init(notSaved: [Data([1])])), await refresh(missed: .init(isAll: true)),
+        ] {
+            XCTAssertNil(read.outcome.textOfPrivateRead(of: "row a"), "\(read.states)")
+        }
+        let failed = await refresh(privateIssue: .known("left some"))
+        XCTAssertEqual(failed.outcome.textOfPrivateRead(of: "row a"), "left some")
+        let notLoaded = await refresh(loaded: [Data([2])])
+        XCTAssertFalse(notLoaded.outcome.readPrivately.contains("row a"), "read for another identity")
     }
 
     /// Rust answers a read that had no identity to read for as one that left
@@ -160,7 +212,7 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
         XCTAssertEqual(none.states, ["row a": .failed(noneRead), "row b": .failed(noneRead)])
 
         // Beside what the private stores left
-        let both = await refresh(missed: .init(notRead: [Data([2])]), privateIssues: [.known("left some")])
+        let both = await refresh(missed: .init(notRead: [Data([2])]), privateIssue: .known("left some"))
         XCTAssertEqual(both.states, ["row a": .incomplete("left some"), "row b": .failed("\(notRead)\nleft some")])
 
         let notLoaded = await refresh(loaded: [Data([1])], missed: .init(notRead: [Data([2])]))
@@ -171,9 +223,9 @@ final class KeyExchangeContactRequestsTests: XCTestCase {
     /// every refresh reads the public requests of this wallet, also after a
     /// private read that failed.
     func testShouldReadThePublicRequestsInEveryRefresh() async {
-        for issues in [[], [.failed("x", reading: "y")]] as [[ContactRequestReadIssue]] {
-            let ran = await refresh(privateIssues: issues)
-            XCTAssertEqual(ran.calls, ["loaded", "every", "private", "public"])
+        for issue in [nil, .failed("x", reading: "y")] as [ContactRequestReadIssue?] {
+            let ran = await refresh(privateIssue: issue)
+            XCTAssertEqual(ran.calls, ["loaded", "every", "older", "key exchanges", "public"])
         }
         let failed = await refresh(publicError: offline)
         XCTAssertEqual(

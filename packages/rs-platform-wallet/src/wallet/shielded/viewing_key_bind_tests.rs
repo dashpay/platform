@@ -58,7 +58,10 @@ impl CapturingPersistence {
         *self.serve.lock().unwrap() = rows;
     }
 
-    fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
+    pub(super) fn serve_subwallets(
+        &self,
+        rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
+    ) {
         *self.serve_subwallets.lock().unwrap() = rows;
     }
 
@@ -66,7 +69,7 @@ impl CapturingPersistence {
         *self.load_calls.lock().unwrap()
     }
 
-    fn stored_count(&self) -> usize {
+    pub(super) fn stored_count(&self) -> usize {
         self.stored.lock().unwrap().len()
     }
 
@@ -163,9 +166,19 @@ pub(super) async fn platform_wallet_with<P>(persister: Arc<P>) -> PlatformWallet
 where
     P: PlatformWalletPersistence + 'static,
 {
+    platform_wallet_on(persister, Arc::new(mock_testnet())).await
+}
+
+/// [`platform_wallet_with`] over the caller's `sdk`.
+pub(super) async fn platform_wallet_on<P>(
+    persister: Arc<P>,
+    sdk: Arc<dash_sdk::Sdk>,
+) -> PlatformWallet
+where
+    P: PlatformWalletPersistence + 'static,
+{
     let (wallet_manager, wallet_id, balance, _signer) =
         funded_wallet_manager_from_seed(BIND_SEED, StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
@@ -206,6 +219,10 @@ mod zero_amount_tests {
         Unshield,
         Withdraw,
         IdentityTopUp,
+        /// With a keyset of the bound account, or of another seed.
+        IdentityTopUpWithKeyset {
+            matching: bool,
+        },
         IdentityCreate,
     }
 
@@ -252,44 +269,41 @@ mod zero_amount_tests {
             };
             let result = async {
                 match spend {
-                    Spend::Transfer => {
-                        wallet
-                            .shielded_transfer_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &recipient,
-                                0,
-                                [0; 36],
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Unshield => {
-                        wallet
-                            .shielded_unshield_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &platform_address,
-                                0,
-                                PanicProver,
-                            )
-                            .await
-                    }
-                    Spend::Withdraw => {
-                        wallet
-                            .shielded_withdraw_to(
-                                &coordinator,
-                                &seed,
-                                0,
-                                &core_address,
-                                0,
-                                1,
-                                PanicProver,
-                            )
-                            .await
-                    }
+                    Spend::Transfer => wallet
+                        .shielded_transfer_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &recipient,
+                            0,
+                            [0; 36],
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Unshield => wallet
+                        .shielded_unshield_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &platform_address,
+                            0,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
+                    Spend::Withdraw => wallet
+                        .shielded_withdraw_to(
+                            &coordinator,
+                            &seed,
+                            0,
+                            &core_address,
+                            0,
+                            1,
+                            PanicProver,
+                        )
+                        .await
+                        .map(drop),
                     Spend::IdentityTopUp => wallet
                         .shielded_identity_top_up_from_pool(
                             &coordinator,
@@ -301,6 +315,20 @@ mod zero_amount_tests {
                         )
                         .await
                         .map(|_| ()),
+                    Spend::IdentityTopUpWithKeyset { matching } => {
+                        let keyset_seed = if matching { seed } else { [0x43; 64] };
+                        wallet
+                            .shielded_identity_top_up_from_pool_with_keyset(
+                                &coordinator,
+                                &OrchardKeySet::from_seed(&keyset_seed, network, 0).unwrap(),
+                                0,
+                                &identity_id,
+                                0,
+                                PanicProver,
+                            )
+                            .await
+                            .map(|_| ())
+                    }
                     Spend::IdentityCreate => wallet
                         .shielded_identity_create_from_pool(
                             &coordinator,
@@ -360,34 +388,27 @@ mod zero_amount_tests {
             refusals.push(
                 wallet
                     .shielded_unshield_to(&coordinator, &seed, 0, address, 1, PanicProver)
-                    .await,
+                    .await
+                    .map(drop),
             );
         }
         for address in [foreign_core.as_str(), "no address"] {
             refusals.push(
                 wallet
                     .shielded_withdraw_to(&coordinator, &seed, 0, address, 1, 1, PanicProver)
-                    .await,
+                    .await
+                    .map(drop),
             );
         }
         refusals.push(
             wallet
-                .shielded_shield_from_account(&coordinator, 0, 0, 0, &address_signer, PanicProver)
-                .await,
+                .begin_shield_from_account(0, 0, None, 0, [0; 36], None)
+                .map(drop),
         );
         refusals.push(
             wallet
-                .shielded_shield_from_account_to_recipient(
-                    &coordinator,
-                    0,
-                    0,
-                    &invalid_orchard,
-                    1,
-                    [0; 36],
-                    &address_signer,
-                    PanicProver,
-                )
-                .await,
+                .begin_shield_from_account(0, 0, Some(&invalid_orchard), 1, [0; 36], None)
+                .map(drop),
         );
         refusals.push(
             wallet
@@ -450,6 +471,15 @@ mod zero_amount_tests {
     #[tokio::test]
     async fn should_reject_zero_amount_identity_top_up_before_reserving_notes() {
         assert_zero_amount_rejected(Spend::IdentityTopUp).await;
+    }
+
+    /// The amount is looked at first: a zero top-up neither waits for a shielded operation nor is
+    /// reported as a keyset mismatch.
+    #[tokio::test]
+    async fn should_reject_zero_amount_keyset_top_up_before_checking_its_keyset() {
+        for matching in [true, false] {
+            assert_zero_amount_rejected(Spend::IdentityTopUpWithKeyset { matching }).await;
+        }
     }
 
     #[tokio::test]

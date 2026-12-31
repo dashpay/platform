@@ -320,8 +320,10 @@ pub(in crate::execution::validation::state_transition) fn archive_pair(
         [SlotDeclaration::Address(AddressSlot::P2pkh), SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
             66 + 1_671
         }
-        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] => {
-            2 * 3_312 + 1_671
+        [SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::ProofOfPossession { .. }, SlotDeclaration::Address(AddressSlot::P2sh { .. })] =>
+        {
+            // The proofs of a composite master key and of an ML-DSA-65 key
+            3_408 + 3_312 + 1_671
         }
         _ => RawStateTransition::split(&complete.transition, None, version)
             .unwrap()
@@ -420,6 +422,7 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
         KeyType::ML_DSA_65_HASH256,
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_ECDSA_P384,
+        KeyType::ML_DSA_65_ECDSA_P384_HASH256,
     ]
     .into_iter()
     .enumerate()
@@ -436,6 +439,15 @@ async fn should_authorize_and_commit_transfers_for_each_signing_scheme() {
                 let secret = [34; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
                 (
                     ml_dsa_65_ecdsa_p384::public_key_from_private_key(&secret).unwrap(),
+                    secret.to_vec(),
+                )
+            }
+            KeyType::ML_DSA_65_ECDSA_P384_HASH256 => {
+                let secret = [35; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+                (
+                    ml_dsa_65_ecdsa_p384::public_key_hash_from_private_key(&secret)
+                        .unwrap()
+                        .to_vec(),
                     secret.to_vec(),
                 )
             }
@@ -671,6 +683,7 @@ fn paid_refusal(platforms: &[Platform; 2], control: &Platform, st: &StateTransit
     let keys = match st {
         StateTransition::IdentityCreate(create) => {
             free.fee_version.signature.verify_signature_ecdsa_secp256k1 = 0;
+            free.fee_version.signature.verify_signature_bls12_381 = 0;
             create.public_keys()
         }
         StateTransition::IdentityUpdate(update) => {
@@ -772,7 +785,7 @@ async fn create_expiring_at(seed: u64, ty: KeyType, expires_at: Option<u64>) -> 
         unreachable!()
     };
     for (index, key) in create.public_keys_mut().iter_mut().enumerate() {
-        if ty.is_unique_key_type() {
+        if key.key_type().is_unique_key_type() {
             let public = identity.get_public_key_by_id(key.id()).unwrap();
             key.set_signature(
                 signer
@@ -883,7 +896,7 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
     let (bad_pop, _) = pair(&with_tampered_proof(create.clone()));
     assert_matches!(
         assert_unpaid(&platforms[0], &bad_pop),
-        ConsensusError::SignatureError(SignatureError::BasicMLDSAError(_))
+        ConsensusError::SignatureError(SignatureError::BasicMLDSAECDSAP384Error(_))
     );
     let top_up = sign_lock(top_up(&owner.identity, 903), 903);
     for (st, seed) in [(create, 902), (top_up, 903)] {
@@ -986,11 +999,13 @@ async fn should_commit_identity_create_and_top_up_and_check_only_the_split_repla
 #[tokio::test]
 async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_its_replay() {
     let platforms = [platform(), platform()];
-    let st = create(904, KeyType::ECDSA_SECP256K1).await;
+    // BLS12_381 keys: a classical type a new identity may no longer register, whose keys
+    // carry proofs of possession. (An ECDSA_SECP256K1 key set is still taken.)
+    let st = create(904, KeyType::BLS12_381).await;
     let (tampered, _) = pair(&with_tampered_proof(st.clone()));
     assert_matches!(
         assert_unpaid(&platforms[0], &tampered),
-        ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
+        ConsensusError::SignatureError(SignatureError::BasicBLSError(_))
     );
     let (complete, _) = pair(&st);
     let charged = paid_refusal(&platforms, &platform(), &st);
@@ -1010,6 +1025,12 @@ async fn should_store_the_signed_part_tag_on_a_paid_identity_create_and_refuse_i
         assert_eq!(
             value.used_tags_ref(),
             &[Bytes32::new(hash_double(&complete.signed_part))]
+        );
+        // What a client computes from the bytes it sent.
+        let sent = RawStateTransition::split(&st, None, VERSION).unwrap();
+        assert_eq!(
+            value.used_tags_ref(),
+            &[sent.asset_lock_usage_tag(VERSION).unwrap().unwrap()]
         );
         assert_matches!(
             assert_unpaid(p, &complete),
@@ -1124,7 +1145,7 @@ async fn should_reject_an_extra_possession_on_a_hash_key() {
     let StateTransition::IdentityCreate(st) = &mut split.transition else {
         unreachable!()
     };
-    st.public_keys_mut()[0].set_signature(vec![1; 65].into());
+    st.public_keys_mut()[1].set_signature(vec![1; 65].into());
     assert_matches!(
         verify(&split).errors.as_slice(),
         [ConsensusError::SignatureError(

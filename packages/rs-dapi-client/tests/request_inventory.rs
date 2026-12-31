@@ -61,6 +61,9 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
     ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
     ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareHolding GetContractFeeShareHoldingRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareHolders GetContractFeeShareHoldersRequest", Verdict::Gate(16)),
+    ("rpc getContractFeeShareOffers GetContractFeeShareOffersRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     // Added in 5.2 inside a method 5.1 added: request V1 names a bucket, and a node before
     // protocol 16 refuses it as a version it does not take, which gets it banned.
@@ -229,6 +232,9 @@ requests!(
     GetContractTeamActionSignersRequest,
     GetContractModerationActionCountsRequest,
     GetContractFeePotsRequest,
+    GetContractFeeShareHoldingRequest,
+    GetContractFeeShareHoldersRequest,
+    GetContractFeeShareOffersRequest,
     GetDocumentHistoryRequest,
     GetDocumentsRequest,
     GetIdentityByPublicKeyHashRequest,

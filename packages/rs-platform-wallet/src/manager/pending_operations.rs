@@ -35,6 +35,7 @@ use crate::manager::{PlatformWalletManager, QuiesceGuard, WalletWorker, COORDINA
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::OperationId;
+use crate::outbox::resolve::GiveUpError;
 #[cfg(test)]
 use crate::outbox::resolve::OutcomeSource;
 use crate::outbox::store::OutboxStoreError;
@@ -46,8 +47,10 @@ use crate::wallet::PlatformWallet;
 /// The stack of the loop thread: a pass verifies proofs, as a sync pass does.
 const RESUME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// How often a pass that reads the asset locks looks whether a drain waits for it.
-const DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// How long giving up on an operation waits for the wallet. A host may call it
+/// on its UI thread, and the work itself is short. It does not cut off a write
+/// to a store that has started.
+const GIVE_UP_WAIT: Duration = Duration::from_secs(1);
 
 /// The operations a pass found still open, wallet by wallet, and whether
 /// every wallet could be listed.
@@ -177,16 +180,9 @@ impl PendingOperationsManager {
             .iter()
             .map(|wallet| Arc::clone(wallet.asset_locks()))
             .collect();
-        // A drain waits for this pass for less time than a read of an unreachable network takes.
         tokio::select! {
             () = self.recovered_locks.settle(&asset_locks, &self.policy, clock) => {}
-            () = self.drain_begins() => {}
-        }
-    }
-
-    async fn drain_begins(&self) {
-        while !self.sync.admission_closed() {
-            tokio::time::sleep(DRAIN_CHECK_INTERVAL).await;
+            () = self.sync.drain_begins() => {}
         }
     }
 
@@ -304,12 +300,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// known, and without the acknowledgement. The wallet never abandons an
     /// operation by itself.
     ///
+    /// The record is closed only once what giving up leaves in the wallet's
+    /// state is written: the activity row of a shield from an identity then
+    /// reads as unknown, not as pending. While that cannot be written (the
+    /// wallet is not loaded or its shielded keys are not bound, the host
+    /// refuses the change, or the wallet stays busy for a second) this is
+    /// refused and the operation stays open, to be given up on again.
+    ///
     /// Should the abandoned operation execute after all, the wallet's
     /// ordinary sync shows its effect on the balances; its record stays
     /// closed. An operation a host's storage holds in a form this build
     /// cannot decode at all (a later build wrote it) is removed from the
     /// storage instead of closed.
-    pub fn abandon_pending_operation(
+    pub async fn abandon_pending_operation(
         &self,
         wallet_id: &WalletId,
         operation_id: [u8; 16],
@@ -327,26 +330,36 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         }
-        self.outbox
-            .abandon(*wallet_id, id)
+        let Some(wallet) = self.get_wallet_blocking(wallet_id) else {
+            return Err(refused("its wallet is not loaded".to_string()));
+        };
+        tokio::time::timeout(GIVE_UP_WAIT, self.outbox.give_up(&wallet, id))
+            .await
+            .map_err(|_| refused("the wallet is busy; try again".to_string()))?
             .map_err(|error| match error {
-                OutboxStoreError::NotFound(_) => {
+                GiveUpError::NotWritten(error) => refused(format!(
+                    "the wallet could not write what giving up leaves: {error}; try again"
+                )),
+                GiveUpError::Store(OutboxStoreError::NotFound(_)) => {
                     refused("the wallet has no such operation".to_string())
                 }
-                OutboxStoreError::NotAllowed { state, .. } => refused(format!(
-                    "it is {state:?}; only an operation that was sent and whose outcome is not \
-                     known can be given up on"
+                GiveUpError::Store(OutboxStoreError::NotAllowed { state, .. }) => refused(format!(
+                    "it is {state:?}; only an operation that was sent and whose outcome is \
+                         not known can be given up on"
                 )),
-                OutboxStoreError::Unreadable(_) => refused("it is already closed".to_string()),
-                other @ OutboxStoreError::Storage(_) => {
+                GiveUpError::Store(OutboxStoreError::Unreadable(_)) => {
+                    refused("it is already closed".to_string())
+                }
+                GiveUpError::Store(other @ OutboxStoreError::Storage(_)) => {
                     PlatformWalletError::PendingOperationStore(other.to_string())
                 }
             })
     }
 }
 
-/// Whether the resume loop can run on the runtime this is called from: it is
-/// a registry worker, which needs a multi-thread Tokio runtime.
-fn resume_loop_can_run() -> bool {
+/// Whether a loop the manager starts by itself can run on the runtime this is
+/// called from: it is a registry worker, which needs a multi-thread Tokio
+/// runtime.
+pub(super) fn resume_loop_can_run() -> bool {
     Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
 }

@@ -84,6 +84,8 @@ thread_local! {
     pub(super) static FAIL_REFUSAL: Cell<bool> = const { Cell::new(false) };
     pub(super) static REPORT_POISON: Cell<bool> = const { Cell::new(false) };
     pub(super) static FAIL_INNER_REWIND: Cell<bool> = const { Cell::new(false) };
+    pub(super) static SKIP_FINISH: Cell<bool> = const { Cell::new(false) };
+    pub(super) static EXTRA_FINISH: Cell<bool> = const { Cell::new(false) };
     /// Extra raw processing measured on the next applied batch member.
     static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
 }
@@ -133,7 +135,6 @@ fn should_disarm_a_process_batch_overrun_after_an_early_exit() {
 pub(crate) fn version() -> PlatformVersion {
     let mut v = TEST_PLATFORM_V8;
     v.system_limits.max_transitions_in_documents_batch = 4;
-    v.system_limits.max_paid_rewinds_per_block = Some(1);
     v.drive_abci
         .methods
         .state_transition_processing
@@ -334,6 +335,18 @@ impl Fixture {
             .unwrap_or_default()
     }
 
+    fn trial<'a>(&'a self, tx: &'a Transaction<'a>) -> Trial<'a> {
+        Trial {
+            tx,
+            entry_depth: tx.undo_scope_depth(),
+            drive: &self.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            inner: false,
+            clean: true,
+        }
+    }
+
     fn run(
         &self,
         raw: &[Vec<u8>],
@@ -480,171 +493,84 @@ async fn should_restore_clean_and_dirty_proposer_drops_with_exact_rewind_counts(
 }
 
 #[tokio::test]
-async fn should_not_rewind_an_unpaid_trial_or_delay_unrelated_single_items() {
-    let mut f = Fixture::new();
-    let mut bad = f.batch([1, 2], 2).await;
+async fn should_stop_validation_on_an_unpaid_batch_without_rewinding() {
+    let f = Fixture::new();
+    let good = f.batch([1, 2], 2).await;
+    let mut bad = good.clone();
     *bad.last_mut().unwrap() ^= 1;
+    let raw = [bad, good];
     let tx = f.platform.drive.grove.start_transaction();
     let before = f.root(&tx);
-    let results = f.run(&[bad], &tx, true.into(), &version()).unwrap();
+    let results = f
+        .run(&raw, &tx, false.into(), PlatformVersion::latest())
+        .unwrap();
     assert!(
         matches!(results.as_slice(), [Outcome::UnpaidConsensusError(_)]),
         "{results:?}"
     );
     assert_eq!(REWINDS.get(), 0);
     assert_eq!(f.root(&tx), before);
-    drop(tx);
-    f.platform.config.abci.proposer_batch_rewind_limit = 1;
-    let raw = [
-        f.batch([1, 2], 2).await,
-        f.transfer(8, 2).await.serialize_to_bytes().unwrap(),
-    ];
-    let tx = f.platform.drive.grove.start_transaction();
-    let results = f.run(&raw, &tx, true.into(), &version()).unwrap();
+
+    let results = f
+        .run(&raw, &tx, true.into(), PlatformVersion::latest())
+        .unwrap();
     assert!(
         matches!(
             results.as_slice(),
             [
-                Outcome::NotExecuted(NotExecutedReason::ProposerRewindCapReached),
+                Outcome::UnpaidConsensusError(_),
                 Outcome::SuccessfulExecution { .. }
             ]
         ),
         "{results:?}"
     );
-    assert_eq!(f.received(&tx), 8);
+    assert_eq!(REWINDS.get(), 0);
+    assert_eq!(f.received(&tx), 3);
 }
 
 #[tokio::test]
-async fn should_stop_the_validator_after_one_excess_rewind_and_delay_on_the_proposer() {
-    let f = Fixture::new();
-    let first = f.batch([1, 100_001], 2).await;
-    let second = f.batch([1, 100_001], 3).await;
-    let success = f.batch([2, 3], 3).await;
-    for proposer in [true, false] {
-        let tx = f.platform.drive.grove.start_transaction();
-        let raw = [first.clone(), second.clone(), second.clone()];
-        let results = f.run(&raw, &tx, proposer.into(), &version()).unwrap();
-        assert!(
-            matches!(
-                results.first(),
-                Some(Outcome::PaidConsensusError {
+async fn should_only_rewind_a_prefix_with_a_funded_refusal() {
+    let v = PlatformVersion::latest();
+    let balance = 100_000_000_000;
+    for budget in [1, balance] {
+        let f = Fixture::funded(balance, Some(budget));
+        let raw = [f.batch([50_001, 50_000], 2).await];
+        for proposer in [true, false] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let before = f.root(&tx);
+            let results = f.run(&raw, &tx, proposer.into(), v).unwrap();
+            if budget == 1 {
+                // The first item's reserve must cover archive and nonce storage
+                // before the trial can write even one transfer.
+                assert!(
+                    matches!(
+                        results.as_slice(),
+                        [Outcome::UnpaidConsensusError(ConsensusError::StateError(
+                            StateError::IdentityPublicKeyBudgetExceededError(_)
+                        ))]
+                    ),
+                    "{results:?}"
+                );
+                assert_eq!(REWINDS.get(), 0);
+                assert_eq!(f.root(&tx), before);
+            } else {
+                let [Outcome::PaidConsensusError {
+                    actual_fees,
                     item_index: Some(1),
                     ..
-                })
-            ),
-            "{results:?}"
-        );
-        if proposer {
-            assert_eq!(results.len(), 3);
-            assert_eq!(
-                results[1],
-                Outcome::NotExecuted(NotExecutedReason::ProposerRewindCapReached)
-            );
-            assert_eq!(REWINDS.get(), 1);
-        } else {
-            assert_eq!(results.len(), 2);
-            assert_eq!(
-                results[1],
-                Outcome::NotExecuted(NotExecutedReason::PaidRewindLimitReached)
-            );
-            assert_eq!(REWINDS.get(), 2);
+                }] = results.as_slice()
+                else {
+                    panic!("{results:?}");
+                };
+                let debit = actual_fees.checked_total_fee().unwrap();
+                assert!(debit > 0);
+                assert_eq!(REWINDS.get(), 1);
+                assert_eq!(f.nonce(f.contract, &tx), 2);
+                assert_eq!(f.balance(&tx) as u64, balance - debit);
+                assert_eq!(f.budget(&tx), budget - debit);
+            }
+            assert_eq!(f.received(&tx), 0);
         }
-    }
-    let tx = f.platform.drive.grove.start_transaction();
-    let before = f.root(&tx);
-    let mut v = version();
-    v.system_limits.max_paid_rewinds_per_block = Some(0);
-    assert_eq!(
-        f.run(std::slice::from_ref(&first), &tx, true.into(), &v)
-            .unwrap(),
-        [Outcome::NotExecuted(
-            NotExecutedReason::PaidRewindLimitReached
-        )]
-    );
-    assert_eq!(REWINDS.get(), 1);
-    assert_eq!(f.root(&tx), before);
-    let results = f
-        .run(&[first, success], &tx, false.into(), &version())
-        .unwrap();
-    assert!(
-        matches!(
-            results.as_slice(),
-            [
-                Outcome::PaidConsensusError { .. },
-                Outcome::SuccessfulExecution { .. }
-            ]
-        ),
-        "{results:?}"
-    );
-    assert_eq!(f.received(&tx), 5);
-    assert_eq!(f.nonce(f.contract, &tx), 4);
-}
-
-#[tokio::test]
-async fn should_delay_a_second_proposer_identity_at_the_paid_rewind_limit() {
-    let mut f = Fixture::new();
-    let first = f.batch([1, 100_001], 2).await;
-    let (other, signer, key) = setup_identity(&mut f.platform, 723, 100_000_000_000);
-    let (contract, token) = create_token_contract_with_owner_identity(
-        &mut f.platform,
-        other.id(),
-        None::<fn(&mut TokenConfiguration)>,
-        None,
-        None,
-        None,
-        PlatformVersion::latest(),
-    );
-    f.owner = other.id();
-    f.key = key;
-    f.signer = signer;
-    f.contract = contract.id();
-    f.token = token;
-    let second = f.batch([1, 100_001], 2).await;
-    let tx = f.platform.drive.grove.start_transaction();
-    let control = f
-        .run(std::slice::from_ref(&first), &tx, true.into(), &version())
-        .unwrap();
-    let root = f.root(&tx);
-    drop(tx);
-    let tx = f.platform.drive.grove.start_transaction();
-    let results = f
-        .run(&[first, second], &tx, true.into(), &version())
-        .unwrap();
-    assert!(matches!(
-        control.as_slice(),
-        [Outcome::PaidConsensusError {
-            item_index: Some(1),
-            ..
-        }]
-    ));
-    assert_eq!(
-        results,
-        [
-            control[0].clone(),
-            Outcome::NotExecuted(NotExecutedReason::PaidRewindLimitReached)
-        ]
-    );
-    assert_eq!(REWINDS.get(), 2);
-    assert_eq!(f.root(&tx), root);
-}
-
-#[tokio::test]
-async fn should_require_a_paid_rewind_limit_before_any_trial_writes() {
-    let f = Fixture::new();
-    let raw = [f.batch([1, 2], 2).await];
-    let mut v = version();
-    v.system_limits.max_paid_rewinds_per_block = None;
-    for proposer in [false, true] {
-        let tx = f.platform.drive.grove.start_transaction();
-        let before = f.root(&tx);
-        assert!(matches!(
-            f.run(&raw, &tx, proposer.into(), &v),
-            Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "batch rewind limit is unset"
-            )))
-        ));
-        assert_eq!(f.root(&tx), before);
-        assert_eq!(REWINDS.get(), 0);
     }
 }
 
@@ -664,6 +590,74 @@ async fn should_abort_before_a_trial_when_the_transaction_reports_poison() {
         ));
         assert_eq!(REWINDS.get(), 0);
         assert_eq!(before, f.root(&tx));
+    }
+}
+
+#[tokio::test]
+async fn should_reject_excess_undo_scope_depth_after_a_missing_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    // On an apply error the proposer finishes its outer scope after rewinding the inner one.
+    for (proposer, fail_apply) in [(false, false), (true, false), (true, true)] {
+        let tx = f.platform.drive.grove.start_transaction();
+        FAIL_APPLY.set(fail_apply);
+        SKIP_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_reject_reduced_undo_scope_depth_after_an_extra_close() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        f.trial(&tx).begin().unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        EXTRA_FINISH.set(true);
+        let result = f.run(&raw, &tx, proposer.into(), &version());
+        assert_eq!(tx.undo_scope_depth(), 0);
+        assert!(!tx.is_poisoned());
+        assert!(
+            matches!(
+                result,
+                Err(Error::Execution(
+                    ExecutionError::CandidateStateUnrecoverable
+                ))
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_the_callers_undo_scope_depth() {
+    let f = Fixture::new();
+    let raw = [f.batch([1, 2], 2).await];
+    for proposer in [false, true] {
+        let tx = f.platform.drive.grove.start_transaction();
+        let outer = f.trial(&tx);
+        outer.begin().unwrap();
+        assert_eq!(tx.undo_scope_depth(), 1);
+        let results = f.run(&raw, &tx, proposer.into(), &version()).unwrap();
+        assert!(matches!(
+            results.as_slice(),
+            [Outcome::SuccessfulExecution { .. }]
+        ));
+        assert_eq!(tx.undo_scope_depth(), 1);
+        assert!(!tx.is_poisoned());
+        outer.finish().unwrap();
     }
 }
 
@@ -991,9 +985,11 @@ async fn should_keep_shipped_and_cap_one_paths_inert_and_refuse_genesis_unpaid()
     let raw = [f.batch([1, 2], 2).await];
     let shipped = PlatformVersion::get(15).unwrap();
     let latest = PlatformVersion::latest();
-    for (version, floor, execute, validate) in [(shipped, 1, 2, 1), (latest, 2, 3, 2)] {
+    for (version, floor, execute, validate, batch) in
+        [(shipped, 1, 2, 1, None), (latest, 2, 3, 2, Some(0))]
+    {
         let processing = &version.drive_abci.methods.state_transition_processing;
-        assert_eq!(processing.process_batch, None);
+        assert_eq!(processing.process_batch, batch);
         assert_eq!(processing.execute_event, execute);
         assert_eq!(processing.validate_fees_of_event, validate);
         assert_eq!(
@@ -1005,7 +1001,6 @@ async fn should_keep_shipped_and_cap_one_paths_inert_and_refuse_genesis_unpaid()
                 .identity_minimum_balance_pre_check,
             floor
         );
-        assert_eq!(version.system_limits.max_transitions_in_documents_batch, 1);
     }
     assert_eq!(shipped.dpp.methods.archive_fee, None);
     assert_eq!(shipped.fee_version, FEE_VERSION4);
@@ -1013,12 +1008,7 @@ async fn should_keep_shipped_and_cap_one_paths_inert_and_refuse_genesis_unpaid()
     assert_eq!(latest.fee_version, FEE_VERSION5);
     let mut capped = version();
     capped.system_limits.max_transitions_in_documents_batch = 1;
-    f.platform.config.abci.proposer_batch_rewind_limit = 0;
-    for v in [
-        PlatformVersion::get(15).unwrap(),
-        PlatformVersion::latest(),
-        &capped,
-    ] {
+    for v in [shipped, &capped] {
         for proposer in [true, false] {
             let tx = f.platform.drive.grove.start_transaction();
             let before = f.root(&tx);
@@ -1311,17 +1301,7 @@ async fn should_charge_shared_overhead_to_a_sole_sponsor_only_when_fully_covered
         };
         let opening = 2 * metered + overhead - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut trial = f.trial(&tx);
         let mut context =
             StateTransitionExecutionContext::default_for_platform_version(&v).unwrap();
         context.set_archive_bytes(bytes);
@@ -1397,17 +1377,7 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
     for (shortfall, fixed) in [(0, fixed), (1, fixed), (1, 0)] {
         let opening = fixed + 2 * metered - shortfall;
         let tx = f.platform.drive.grove.start_transaction();
-        let mut trial = Trial {
-            tx: &tx,
-            drive: &f.platform.drive,
-            proposer: false,
-            witness_budget_exceeded: false,
-            owner: f.owner,
-            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
-            rewinds: &mut BatchRewinds::default(),
-            inner: false,
-            clean: true,
-        };
+        let mut trial = f.trial(&tx);
         let first = item(opening, Some(fixed));
         let ExecutionEvent::Paid { identity, .. } = &first else {
             panic!()
@@ -1578,8 +1548,7 @@ async fn should_charge_archive_bytes_once_on_batch_success_and_refusal() {
 
 #[tokio::test]
 async fn should_charge_up_to_the_balance_when_the_refused_item_costs_more_than_was_reserved() {
-    let mut v = version();
-    v.fee_version.batch_rewind_fee = 17;
+    let v = version();
     let control = Fixture::funded(100_000_000_000, Some(100_000_000_000));
     let raw = [control.batch([1, 100_001], 2).await];
     let tx = control.platform.drive.grove.start_transaction();
@@ -1653,41 +1622,6 @@ async fn should_require_storage_and_archive_before_charging_processing_to_debt()
                 assert_eq!(f.root(&tx), before);
             }
         }
-    }
-}
-
-#[tokio::test]
-async fn should_charge_only_a_rewound_prefix_the_flat_fee_and_raise_it_once() {
-    let f = Fixture::new();
-    for (first, second, expected) in [(100_001, 1, 0), (1, 100_001, 1)] {
-        let mut st = f
-            .pair(f.transfer(first, 2).await, f.transfer(second, 3).await)
-            .await;
-        let StateTransition::Batch(BatchTransition::V1(batch)) = &mut st else {
-            panic!()
-        };
-        batch.user_fee_increase = 100;
-        let raw = [signed_with(st, &f.signer, &f.key)
-            .await
-            .serialize_to_bytes()
-            .unwrap()];
-        let prices = [0, 293].map(|rewind| {
-            let mut v = version();
-            v.fee_version.batch_rewind_fee = rewind;
-            let tx = f.platform.drive.grove.start_transaction();
-            let results = f.run(&raw, &tx, true.into(), &v).unwrap();
-            let [Outcome::PaidConsensusError {
-                actual_fees,
-                item_index: Some(index),
-                ..
-            }] = results.as_slice()
-            else {
-                panic!("{results:?}")
-            };
-            assert_eq!(*index, expected);
-            actual_fees.processing_fee
-        });
-        assert_eq!(prices[1] - prices[0], 2 * 293 * u64::from(expected));
     }
 }
 
@@ -1822,3 +1756,4 @@ fn should_settle_payers_in_wire_order_when_one_refunds_another() {
 }
 
 pub(crate) mod check_tx;
+mod replay;

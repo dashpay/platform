@@ -280,7 +280,11 @@ async function coreAddressOf(name: string) {
   or 33 for a post-quantum one; a profile that publishes both carries the post-quantum one
   here, so the SDK makes the
   [choice between the two fields](usernames-and-profiles.md#when-a-profile-publishes-several-addresses).
-- `getOwnProfile` and `getContactProfile` read an empty cache until the DashPay sync has run.
+- `getOwnProfile` and `getContactProfile` read a cache. `loadWallets` brings back the last
+  known profiles, and the DashPay sync refreshes them. Until a sync has read a profile,
+  `null` does not say that there is none: ask with `fetchProfile` before offering to create
+  one. A `createProfile` for an identity that already has a profile document fails; use
+  `updateProfile` then.
 - A payment goes to the identity, and the name is its label: resolve the name again before
   each payment and compare (see [A name can move](usernames-and-profiles.md#a-name-can-move)).
   The shielded tip calls compare for the wallet. For a Core payment the wallet compares, and
@@ -374,8 +378,9 @@ an asset lock, a payment to a contact) is paid from it.
 ## DashPay sync
 
 Neither SDK starts a sync by itself. The DashPay sync fetches public contact requests and
-profiles for every loaded wallet, and fills the cache that `getOwnProfile`,
-`getContactProfile` and `contactLists` read. It does not read private contact requests:
+profiles for every loaded wallet, and refreshes the cache that `getOwnProfile`,
+`getContactProfile` and `contactLists` read; `loadWallets` fills it with what an earlier
+sync stored. It does not read private contact requests:
 `syncPrivateContactRequests` does.
 
 ```typescript
@@ -550,8 +555,27 @@ only when `memoText` is `null`. Do not decode `memo` in the app.
   `prepareShieldedIdentityAddress` has proved in this session which account is the
   identity's, `unavailable` (not a zero) while that account's ledger is not established, and
   `available` with its `account` and `credits`.
+- `receivedShieldedPayments(manager, walletId, identityId)` lists what the identity was paid
+  in that account, tips and contacts' payments alike, from the SDK's own store. Each payment
+  has its `credits`, its `noteCommitment` and `paidTo`: `contact` with a `contactId`,
+  `unknownContact`, or `other` for the address in the profile. A contact is the one the paid
+  address was **given to**, which does not prove who paid. An entry of `shieldedActivity`
+  with the same commitment in `noteCommitments` is the same payment.
+- `movableCredits` of that answer is the most that one transfer can bring to the wallet's
+  ordinary shielded balance: `shieldedTransfer` of exactly that amount, from the
+  `account` of `shieldedIdentityBalance` to `shieldedDefaultAddress(manager, walletId, 0)`.
+  Payments can stay behind: those that cost more to move than they hold, and those beyond what
+  one transfer takes. So the balance less `movableCredits` is the fee and what stays, not the
+  fee alone. Read it again right before the transfer, as nothing is reserved. It
+  is `"0"` when the fee would take everything, when pending spends hold the notes, and while the
+  account is not proved. Only while `shieldedIdentityBalance` is `available` and more than `"0"`
+  is it the fee, and `loneTransferFee` is then the amount to name. Do not offer an unshield or a
+  withdrawal for this: both make the amount public.
 - `shieldedDefaultAddress(manager, walletId, account)` is the default address of a bound
   account, or `null` when the account is not bound.
+
+What these answers do and do not promise is in
+[Shielded payments](shielded-payments.md).
 
 ## Contacts
 
@@ -562,8 +586,8 @@ requests through a key exchange of version 16.
 |---|---|
 | Fetch incoming requests | `syncContactRequests(manager, walletId)`, `syncContactRequestsReporting(manager, walletId)`, which names the identities it did not cover, or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read. At protocol version 16 also `syncKeyExchangeContactRequests(manager, walletId)`, for those that came through a key exchange |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
-| Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
-| Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
+| Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, intent, accountLabel, autoAcceptProof })` |
+| Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, intent, account, accountLabel, autoAcceptProof })` |
 | Accept a request | `acceptContactRequest(manager, walletId, ourIdentityId, senderIdentityId, account)` |
 | Ask which kind of request goes to a contact now | `contactRequestRoute(manager, walletId, identityId, contactId)`, after `syncKeyExchangeContactRequests` |
 | Send, or rotate, through a key exchange | `sendKeyExchangeContactRequest(manager, walletId, { account, senderId, recipientId, intent, accountLabel })` |
@@ -580,6 +604,16 @@ requests through a key exchange of version 16.
   `prepareClassicalDashPayKeys(manager, walletId, identityId)` to `updateIdentity` unchanged
   (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
+- `intent` of both, and of `sendContactRequestFromQr`, is the user's to say
+  ([Sending again](contacts.md#sending-a-request-again)). They resolve with an `outcome`,
+  `sent` or `alreadySent`; with the second one nothing was sent or paid.
+- They, `acceptContactRequest`, `acceptPrivateContactRequest` and `acceptPublicContactRequest`
+  also give `missingShieldedAddress`: why the request or the reply that was sent carries no
+  shielded address, or `null`
+  ([the reasons](contacts.md#when-a-request-goes-out-without-a-shielded-address)). Tell the user
+  unless its `isExpected` is true. With `shieldedAddress` `'leaveOut'` they give none on purpose
+  ([the choice](contacts.md#a-request-without-a-shielded-address-on-purpose)): a field of the two
+  sends' arguments, and the last argument of `sendContactRequestFromQr` and of the three accepts.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
   wallet holds no incoming request from that sender it rejects with a `bridge` error and
@@ -722,7 +756,12 @@ those calls:
     replying publicly) has no shielded entry. The wallet holds it until a public contact
     request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
     and until then refuses any other request to the same recipient, public or private, with
-    wallet code 76 (`PublicContactRequestUnconfirmed`).
+    wallet code 76 (`PublicContactRequestUnconfirmed`). A `sendPrivateContactRequest` makes
+    that read itself: when it finds the public request on Platform it records it, signs and
+    pays for nothing, and rejects with wallet code 131
+    (`PublicContactRequestAlreadyDelivered`, `notSent`), because the two identities are
+    linked on chain already. Tell the user; a call with `intent: 'again'` sends a private
+    request as well.
   - A request through a key exchange is settled by `syncKeyExchangeContactRequests`, which
     reads it back. One whose payment never lands is given up only by a shielded sync
     (`syncShieldedNow`): run it before that read, then ask `latestContactRequests`. A first

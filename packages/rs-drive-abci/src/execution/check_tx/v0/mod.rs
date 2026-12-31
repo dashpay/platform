@@ -2501,7 +2501,10 @@ mod tests {
             // and stored
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+415_100 in fees).
-            33004094670
+            // and the update pays for looking up the search entries of its contract, which
+            // lists no keywords and has no description: the keyword entries, the short and
+            // the full description, three lookups that find nothing (+9_600)
+            33004104270
         );
 
         let check_result = platform
@@ -3317,7 +3320,7 @@ mod tests {
             )
             .expect("expected to get key pair");
 
-        signer.add_identity_public_key(key.clone(), private_key);
+        signer.add_identity_public_key(key.clone(), &private_key);
 
         let (_, pk) = ECDSA_SECP256K1
             .random_public_and_private_key_data(&mut rng, platform_version)

@@ -91,6 +91,7 @@ use std::sync::Arc;
 use url::Url;
 
 mod keyword;
+pub(crate) mod pattern_size;
 #[cfg(test)]
 mod tests;
 mod v0;

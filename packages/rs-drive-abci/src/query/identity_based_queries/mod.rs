@@ -12,3 +12,6 @@ mod key_selection;
 mod key_selection_tests;
 mod keys;
 mod keys_remaining_budgets;
+mod whole_identity;
+#[cfg(test)]
+mod whole_identity_tests;

@@ -40,7 +40,7 @@
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
 import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
-import type { WaitEvidence } from './tokens';
+import type { WaitEvidenceResult, WalletWriteResult } from './tokens';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -758,6 +758,35 @@ export function createDecisionProposal(
 }
 
 /**
+ * {@link createDecisionProposal}, returning the proposal with the evidence of
+ * the write's wait: one `waited` step, `document_create` (a proposal is a
+ * document).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.createDecisionProposalWithWaitResult`.
+ * Android: `PlatformWalletManager.decisionProposals.createWithWaitResult`.
+ */
+export function createDecisionProposalWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  params: DecisionProposalParams,
+): Promise<WalletWriteResult<CreatedProposalDocument>> {
+  return call(
+    () => NativeDashSdkVoting.createDecisionProposalWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        params,
+      ) as Promise<WalletWriteResult<CreatedProposalDocument>>,
+  );
+}
+
+/**
  * Gives the decision proposal `proposalId` the text `edit` sets and
  * broadcasts the replace; returns the confirmed document's canonical JSON.
  * rs-sdk refuses an edit that changes nothing; Platform refuses one more than
@@ -775,6 +804,37 @@ export function editDecisionProposal(
   edit: DecisionProposalEdit,
 ): Promise<string> {
   return call(() => NativeDashSdkVoting.editDecisionProposal(managerId, walletId, ownerIdentityId, proposalId, edit));
+}
+
+/**
+ * {@link editDecisionProposal}, returning the confirmed document's canonical
+ * JSON with the evidence of the write's wait: one `waited` step,
+ * `document_replace`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.editDecisionProposalWithWaitResult`.
+ * Android: `PlatformWalletManager.decisionProposals.editWithWaitResult`.
+ */
+export function editDecisionProposalWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  proposalId: Base58Id,
+  edit: DecisionProposalEdit,
+): Promise<WalletWriteResult<string>> {
+  return call(
+    () => NativeDashSdkVoting.editDecisionProposalWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        proposalId,
+        edit,
+      ) as Promise<WalletWriteResult<string>>,
+  );
 }
 
 /**
@@ -797,26 +857,36 @@ export function castDecisionProposalVote(
 }
 
 /**
- * {@link castDecisionProposalVote}, returning what the native SDK verified
- * of the vote's wait: the receipt, the proof's guarantee and the state
- * before the vote's block.
+ * {@link castDecisionProposalVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified (the receipt, the proof's guarantee and the state before the
+ * vote's block), or the reason there is none, `notWritten` or `unreadable`.
+ * A vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castDecisionProposalVoteWithWaitResult`. Android:
- * `Sdk.castDecisionProposalVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castDecisionProposalVoteWithWaitResult(proposalId:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `Sdk.decisionProposals.castVoteWithWaitResult(proposalId, choice, proTxHash, voter)`.
  */
 export function castDecisionProposalVoteWithWaitResult(
   managerId: ManagerId,
   proposalId: Base58Id,
   choice: YesNoAbstainVoteChoice,
   voter: MasternodeVoter,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
     () => NativeDashSdkVoting.castDecisionProposalVoteWithWaitResult(
         managerId,
         proposalId,
         choice,
         voter,
-      ) as Promise<WaitEvidence>,
+      ) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -962,6 +1032,34 @@ export function createMultipleChoiceProposal(
 }
 
 /**
+ * {@link createMultipleChoiceProposal}, returning the proposal with the
+ * evidence of the write's wait: one `waited` step, `document_create`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.createMultipleChoiceProposalWithWaitResult`.
+ * Android: `PlatformWalletManager.multipleChoiceProposals.createWithWaitResult`.
+ */
+export function createMultipleChoiceProposalWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  params: MultipleChoiceProposalParams,
+): Promise<WalletWriteResult<CreatedProposalDocument>> {
+  return call(
+    () => NativeDashSdkVoting.createMultipleChoiceProposalWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        params,
+      ) as Promise<WalletWriteResult<CreatedProposalDocument>>,
+  );
+}
+
+/**
  * Gives a multiple choice proposal what `edit` changes and broadcasts the
  * replace; returns the confirmed document's canonical JSON. Platform refuses
  * an edit more than two hours after the proposal was created, and one that
@@ -987,6 +1085,37 @@ export function editMultipleChoiceProposal(
     );
     return result;
   });
+}
+
+/**
+ * {@link editMultipleChoiceProposal}, returning the confirmed document's
+ * canonical JSON with the evidence of the write's wait: one `waited` step,
+ * `document_replace`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.editMultipleChoiceProposalWithWaitResult`.
+ * Android: `PlatformWalletManager.multipleChoiceProposals.editWithWaitResult`.
+ */
+export function editMultipleChoiceProposalWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  proposalId: Base58Id,
+  edit: MultipleChoiceProposalEdit,
+): Promise<WalletWriteResult<string>> {
+  return call(
+    () => NativeDashSdkVoting.editMultipleChoiceProposalWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        proposalId,
+        edit,
+      ) as Promise<WalletWriteResult<string>>,
+  );
 }
 
 /**
@@ -1017,6 +1146,37 @@ export function enterMultipleChoiceProposalChoice(
 }
 
 /**
+ * {@link enterMultipleChoiceProposalChoice}, returning the choice with the
+ * evidence of the write's wait: one `waited` step, `document_create` (a
+ * choice is a document).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.enterMultipleChoiceProposalChoiceWithWaitResult`.
+ * Android: `PlatformWalletManager.multipleChoiceProposals.enterChoiceWithWaitResult`.
+ */
+export function enterMultipleChoiceProposalChoiceWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  proposalId: Base58Id,
+  params: ProposalChoiceParams,
+): Promise<WalletWriteResult<CreatedProposalDocument>> {
+  return call(
+    () => NativeDashSdkVoting.enterMultipleChoiceProposalChoiceWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        proposalId,
+        params,
+      ) as Promise<WalletWriteResult<CreatedProposalDocument>>,
+  );
+}
+
+/**
  * Votes among a proposal's choices for a masternode, signed with its stored
  * voting key, and waits for Platform's response.
  *
@@ -1035,25 +1195,35 @@ export function castMultipleChoiceProposalVote(
 }
 
 /**
- * {@link castMultipleChoiceProposalVote}, returning what the native SDK
- * verified of the vote's wait.
+ * {@link castMultipleChoiceProposalVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified, or the reason there is none, `notWritten` or `unreadable`. A
+ * vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castMultipleChoiceProposalVoteWithWaitResult`. Android:
- * `Sdk.castMultipleChoiceProposalVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castMultipleChoiceProposalVoteWithWaitResult(proposalId:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `Sdk.multipleChoiceProposals.castVoteWithWaitResult(proposalId, choice, proTxHash, voter)`.
  */
 export function castMultipleChoiceProposalVoteWithWaitResult(
   managerId: ManagerId,
   proposalId: Base58Id,
   choice: MultipleChoiceVoteChoice,
   voter: MasternodeVoter,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
     () => NativeDashSdkVoting.castMultipleChoiceProposalVoteWithWaitResult(
         managerId,
         proposalId,
         choice,
         voter,
-      ) as Promise<WaitEvidence>,
+      ) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -1124,18 +1294,28 @@ export function castContestedResourceVote(managerId: ManagerId, args: CastContes
 }
 
 /**
- * {@link castContestedResourceVote}, returning what the native SDK verified
- * of the vote's wait.
+ * {@link castContestedResourceVote}, resolving with the evidence of the
+ * vote's wait ({@link WaitEvidenceResult}): `available` with what the native
+ * SDK verified, or the reason there is none, `notWritten` or `unreadable`. A
+ * vote returns no value, so that is the whole result.
  *
- * iOS: `SDK.castContestedResourceVoteWithWaitResult`. Android:
- * `Sdk.castContestedResourceVoteWithWaitResult`.
+ * A resolved promise means the vote went through, whatever it holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). It votes and fails exactly as the plain form
+ * does: a rejection is the plain form's, and does not by itself mean that the
+ * vote was not sent (see `DashSdkError`'s `delivery`).
+ *
+ * iOS: inside `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`,
+ * `SDK.castContestedResourceVoteWithWaitResult(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)`.
+ * Android: inside `PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`,
+ * `PlatformWalletManager.voteCasting.castVoteWithWaitResult(sdk, ..., voter)`.
  */
 export function castContestedResourceVoteWithWaitResult(
   managerId: ManagerId,
   args: CastContestedResourceVoteArgs,
-): Promise<WaitEvidence> {
+): Promise<WaitEvidenceResult> {
   return call(
-    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidence>,
+    () => NativeDashSdkVoting.castContestedResourceVoteWithWaitResult(managerId, args) as Promise<WaitEvidenceResult>,
   );
 }
 
@@ -1156,6 +1336,35 @@ export function castMasternodeContestedResourceVote(
   args: CastMasternodeContestedResourceVoteArgs,
 ): Promise<number> {
   return call(() => NativeDashSdkVoting.castMasternodeContestedResourceVote(managerId, walletId, args));
+}
+
+/**
+ * {@link castMasternodeContestedResourceVote}, returning the index of the
+ * key that signed with the evidence of the vote's wait: one `waited` step,
+ * `masternode_vote`. Unlike {@link castContestedResourceVoteWithWaitResult},
+ * which resolves with the vote's {@link WaitEvidenceResult} alone, this is a
+ * wallet write and resolves with a {@link WalletWriteResult}.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.castMasternodeContestedResourceVoteWithWaitResult`.
+ * Android: `PlatformWalletManager.castMasternodeContestedResourceVoteWithWaitResult`.
+ */
+export function castMasternodeContestedResourceVoteWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: CastMasternodeContestedResourceVoteArgs,
+): Promise<WalletWriteResult<number>> {
+  return call(
+    () => NativeDashSdkVoting.castMasternodeContestedResourceVoteWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<number>>,
+  );
 }
 
 // ---------------------------------------------------------------------------

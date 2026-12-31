@@ -9,7 +9,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::{
     document_transition::DocumentTransitionV0Methods, BatchedTransition,
     DocumentPurchaseTransition, DocumentTransferTransition, DocumentTransition,
-    DocumentUpdatePriceTransition, TokenTransition,
+    DocumentUpdatePriceTransition, ShareTransition, TokenTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
@@ -33,7 +33,7 @@ pub enum DocumentAction {
     Purchase { price: Credits },
 }
 
-/// One item in wire order. Token actions retain all their kind-specific fields.
+/// One item in wire order. Token and fee share actions retain all their kind-specific fields.
 /// The builder supplies the contract nonce. A nonzero nonce asserts the expected
 /// reservation and is never silently replaced with another number.
 #[derive(Debug)]
@@ -46,6 +46,11 @@ pub enum BatchItem<'a> {
         options: StateTransitionCreationOptions,
     },
     Token(TokenTransition),
+    /// A transfer of fee shares of a contract, the setting of a price or a purchase, as the
+    /// builders of [`fee_shares`](crate::platform::transition::fee_shares) make it
+    /// (`item(0)`). A batch carrying one takes a CRITICAL key, and its result is the final
+    /// state of the keys every item names, not evidence that the item executed.
+    Share(ShareTransition),
 }
 
 pub(super) type Requirements = BTreeMap<(Identifier, String), SecurityLevel>;
@@ -59,6 +64,7 @@ impl BatchItem<'_> {
     ) -> Result<BatchedTransition, BatchError> {
         let (action, document, ty, payment, options) = match self {
             Self::Token(token) => return Ok(token.into()),
+            Self::Share(share) => return Ok(BatchedTransition::Share(share)),
             Self::Document {
                 action,
                 document,

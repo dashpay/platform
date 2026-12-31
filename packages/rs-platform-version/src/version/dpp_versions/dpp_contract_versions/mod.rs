@@ -84,6 +84,11 @@ pub struct DataContractMethodVersions {
     /// rule: the method refuses nothing there, so the shipped
     /// `create_document_types_from_document_schemas` 1 that calls it is inert.
     pub validate_schema_patterns: OptionalFeatureVersion,
+    /// `DataContract::document_pattern_match_fee`: what matching a document's texts against
+    /// the patterns of its document type is charged, counted before anything is matched, or
+    /// some number above the most the caller allows once it passes that. `None` on versions
+    /// that predate the charge: the method counts nothing there and returns 0.
+    pub document_pattern_match_fee: OptionalFeatureVersion,
     /// `DataContract::validate_no_transient_summed_property` and the same method of a
     /// `DocumentTypeRef`: refuses a document type that sums a property it lists as transient.
     /// Contract registration and update run it on the contract they would store, and a document
@@ -94,6 +99,21 @@ pub struct DataContractMethodVersions {
     /// Registration and update require each property to appear once per index.
     /// `None` leaves the contract unchanged.
     pub validate_distinct_index_properties: OptionalFeatureVersion,
+    /// `DataContract::validate_added_tokens`: holds the tokens a contract update adds to the
+    /// rules of a new token that a stored token may not meet. The state validation of an update
+    /// runs it, with basic structure 3, which leaves those rules out. `None` on versions that
+    /// predate it, where basic structure holds every token to them: the method refuses nothing
+    /// there, so the shipped state validation that calls it is inert.
+    pub validate_added_tokens: OptionalFeatureVersion,
+    /// `ContractFeeShares::validate`: the pure-data rules of a contract's fee shares declaration
+    /// (`config.feeShares`). `None` where fee shares are not active: a contract create or update
+    /// declaring them is refused there, unpaid, as not active
+    /// (`StateTransition::check_active_version`). Selected from protocol version 16.
+    pub validate_fee_shares: OptionalFeatureVersion,
+    /// `DataContract::validate_other_contracts_named`: registration and update refuse a
+    /// document type naming more other contracts, in its references and roles, than
+    /// `max_referenced_contracts_per_document`. `None` refuses nothing.
+    pub validate_other_contracts_named: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness
@@ -192,6 +212,15 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_property_constraints: OptionalFeatureVersion,
+    /// `property_constraint_list_reads` and the counts beside it
+    /// (`referencing_property_constraint_list_reads`,
+    /// `property_constraint_list_reads_for_system_change`, `delete_constraint_list_reads`,
+    /// `condition_list_reads`): the list elements the `contains` conditions of the rules a
+    /// write is judged against may look through, which the write is charged for
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`). `None` before protocol
+    /// version 16: every count is 0 there, so nothing is charged and the shipped validation
+    /// that asks for one is inert.
+    pub property_constraint_list_reads: OptionalFeatureVersion,
     /// `Index::extract_contested_values`: writes a contest's index values one way, so every
     /// contender names one contest with one poll. Generation 0 writes an identifier property
     /// given as bytes or as an array of byte values as `Value::Identifier`; generation 1 writes

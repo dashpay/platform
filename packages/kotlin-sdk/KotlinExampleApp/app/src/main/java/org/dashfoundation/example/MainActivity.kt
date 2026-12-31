@@ -30,6 +30,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Before any wallet code runs: Rust reads what this sets once.
+        DebugLaunchHooks.apply(intent, savedInstanceState)
         enableEdgeToEdge()
 
         val container: AppContainer = (application as ExampleApplication).container
@@ -62,6 +64,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as ExampleApplication).container.p2pqkhDiscoveryCoordinator.setInBackground(false)
+    }
+
+    /** This is the app's only activity: stopped, and not to be recreated, the app is in the background. */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            (application as ExampleApplication).container.p2pqkhDiscoveryCoordinator.setInBackground(true)
         }
     }
 

@@ -12,6 +12,7 @@ mod consensus_detail;
 mod contested_resource;
 mod context_callbacks;
 pub mod context_provider;
+mod contract_fee_shares;
 mod contract_moderation;
 mod crypto;
 mod data_contract;
@@ -52,6 +53,7 @@ pub use consensus_detail::{consensus_error_detail, consensus_error_detail_c_stri
 pub use contested_resource::*;
 pub use context_callbacks::*;
 pub use context_provider::*;
+pub use contract_fee_shares::*;
 pub use contract_moderation::*;
 pub use crypto::*;
 pub use data_contract::*;

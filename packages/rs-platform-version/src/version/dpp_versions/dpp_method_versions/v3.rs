@@ -13,6 +13,7 @@ pub const DPP_METHOD_VERSIONS_V3: DPPMethodVersions = DPPMethodVersions {
     max_withdrawal_amount_with_core_fee: None,
     deduct_fee_from_outputs_or_remaining_balance_of_inputs: 0,
     compute_minimum_shielded_fee: 0,
+    compute_shielded_withdrawal_fee: 0,
     shielded_extra_sighash_data: 0,
     core_credit_pool_unlock_limit: Some(0),
     credit_pool_bundle_binding: Some(0),

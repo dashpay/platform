@@ -1682,6 +1682,154 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 
+    /// The list elements the `contains` conditions of the rules
+    /// [`Self::validate_property_constraints`] judges a document against may look through:
+    /// for every `contains` of every such rule, the elements of the array it looks in, as
+    /// `data` holds it, or, through `$old.`, as the stored version `system` gives holds it
+    /// (`PropertyConstraint::list_elements_read`). The same `data` and `system` select the
+    /// same rules, so a write is charged for the lists of exactly the rules that judge it
+    /// (`FeeDocumentValidationVersion::rule_list_credits_per_element`), before they do. Of
+    /// `system`, the count reads what selects the rules and the stored version alone
+    /// (`stored`, `changed_fields`, `referenced_documents`, `decided_by_moderation` and
+    /// `consensus`). 0 for a type none of whose rules holds a `contains`, whose data is not
+    /// copied. An array counts at most `max_typed_array_items` elements: a longer one is
+    /// refused by the schema check, so no rule looks through it.
+    ///
+    /// `None` in the version table (protocol versions before 16) counts nothing: no write is
+    /// charged for its lists there.
+    fn property_constraint_list_reads(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.property_constraint_list_reads_v0(
+                data,
+                system,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "property_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_referencing_property_constraints`] judges: those reading a document
+    /// one of the type's references points at, counted over the document's own lists, the
+    /// stored version's and, in `referenced`, those of the documents referenced. Versioned
+    /// with it.
+    fn referencing_property_constraint_list_reads(
+        &self,
+        data: &BTreeMap<String, Value>,
+        referenced: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => self.referencing_property_constraint_list_reads_v0(
+                data,
+                referenced,
+                system,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            ),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "referencing_property_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_property_constraints_for_system_change`] judges: those `change` can
+    /// break. Versioned with it.
+    fn property_constraint_list_reads_for_system_change(
+        &self,
+        data: &BTreeMap<String, Value>,
+        system: &DocumentSystemValues,
+        change: SystemChange,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.property_constraint_list_reads_for_system_change_v0(
+                data,
+                system,
+                change,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "property_constraint_list_reads_for_system_change".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::property_constraint_list_reads`] for the rules
+    /// [`Self::validate_delete_constraints`] judges: every rule of `deleteConstraints`,
+    /// counted over the stored document's `data` (a map). Versioned with it.
+    fn delete_constraint_list_reads(
+        &self,
+        data: &Value,
+        platform_version: &PlatformVersion,
+    ) -> Result<u64, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .methods
+            .property_constraint_list_reads
+        {
+            None => Ok(0),
+            Some(0) => Ok(self.delete_constraint_list_reads_v0(
+                data,
+                u64::from(platform_version.system_limits.max_typed_array_items),
+            )),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "delete_constraint_list_reads".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
     fn sanitize_document_properties(&self, properties: &mut BTreeMap<String, Value>) {
         // Iterate through each property in the document
         for (field_name, field_value) in properties.iter_mut() {
@@ -1695,6 +1843,9 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
         }
     }
 }
+
+#[cfg(test)]
+mod list_reads_tests;
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,23 @@ so far:
   example's screens have Jest tests, and the iOS module builds in the
   example's Debug build for the iOS Simulator. The Android module compiles
   against the Kotlin SDK and its JVM tests pass.
+- **The evidence of the wallet writes' waits** (the `...WithWaitResult`
+  forms of the identity credit, token, document, contract, identity key,
+  name, proposal, moderation, masternode, fee share, shielded, token pool,
+  asset-lock shielded, Platform address funding and DashPay writes; see
+  [Evidence of a write's wait](#evidence-of-a-writes-wait)): not run yet on
+  either platform. The TypeScript layer and the example's screens have Jest
+  tests, and the iOS module builds in the example's Debug build for the iOS
+  Simulator. The Android module compiles against the Kotlin SDK and its JVM
+  tests check its shapes against
+  `android/src/test/resources/wallet-write-evidence.json`. The iOS
+  conversion was checked against the same file once, on macOS, by hand: no
+  test of the package runs it.
+- **The search for post-quantum addresses** (`discoverPostQuantumAddresses`):
+  not run yet on either platform. The TypeScript layer and the example's
+  screen have Jest tests, and the iOS module builds in the example's Debug
+  build for the iOS Simulator. The Android module compiles against the Kotlin
+  SDK and its JVM tests pass.
 - **Packaging:** the release workflow publishes this package to npm with each
   Platform release
   ([#7193](https://github.com/dashpay/platform/pull/7193)); the 5.2
@@ -566,9 +583,15 @@ no `dashPaySyncing` event. `stopDashPaySync` does not stop the read.
 
 Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
 pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
-refreshes the cached profiles and contact lists: until it runs, or
-`dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
-cache.
+refreshes the cached profiles and contact lists. `loadWallets` brings back what
+an earlier sync stored, so after a restart `getOwnProfile` and
+`getContactProfile` give the last known profiles, also offline. A profile no
+sync has read yet is `null` until `startDashPaySync` or `dashPaySyncNow` has
+run: before that, `null` does not say that the identity has no profile. Before
+an app offers to create one, it asks Platform with `fetchProfile`. A profile
+there rules creating out. `null` there means no usable profile: a profile
+document with no field the SDK keeps reads the same, and `createProfile` then
+fails because the identity already has one, so use `updateProfile`.
 
 `dashPaySyncing` events depend on a separate read of the syncing flag. On
 iOS the Swift SDK reads it from `openManager` on, so a pass of either call
@@ -599,8 +622,25 @@ if (route === 'keyExchange') {
 }
 ```
 
+- The older sends take an `intent` too, and resolve with an `outcome`, `'sent'` or `'alreadySent'`.
+  `'first'` finds a request that this identity sent before, from any device, and sends and
+  pays nothing then. `'again'` sends another one, which is paid for again: the repair for a
+  contact whose payments do not arrive. It also gives `'alreadySent'`, and pays nothing, where
+  the wallet only now finds a request that was sent since it last looked. It carries the same Dash addresses as before; only
+  the shielded address in it is new.
+- An older request normally carries a shielded address of the sender, for the contact to pay
+  them at privately. Where the wallet could give none, the request goes out without it, and the
+  older sends and accepts say why in `missingShieldedAddress` (`null` otherwise). Tell the user
+  unless its `isExpected` is true: then it is so for every request, on this network or with this
+  library, or your app asked for it. `shieldedNotSetUp` is the one an app can avoid: call `bindShielded` for the wallet
+  before it sends.
+- For a user who does not want a contact to pay them at a shielded address, pass
+  `shieldedAddress: 'leaveOut'` to `sendContactRequest` and `sendPrivateContactRequest`, or
+  `'leaveOut'` as the last argument of `sendContactRequestFromQr` and of the older accepts. It is
+  for that request alone, and an address the contact has from before can still be paid.
 - `classical` names the older calls: `sendContactRequest`,
-  `sendPrivateContactRequest`, `acceptContactRequest`. `keyExchangeKeysMissing`
+  `sendPrivateContactRequest`, `acceptContactRequest`, `acceptPublicContactRequest`,
+  `acceptPrivateContactRequest`. `keyExchangeKeysMissing`
   and `classicalKeysMissing` name keys the identity has to add first
   (`prepareKeyExchangeKeys`, `prepareClassicalDashPayKeys`). Pass the prepared
   rows to `updateIdentity` unchanged, one kind at a time: until one update has
@@ -608,6 +648,13 @@ if (route === 'keyExchange') {
 - To accept, call `acceptContactRequestThroughKeyExchange` where the route is
   `keyExchange`. Look at `contactLists` after the sync first: a sender who is
   `established` by then was answered before, and there is nothing to pay.
+- Where the route is `classical`, the answer to a request that came privately is
+  paid from the shielded balance too: `privateContact` says so
+  (`receivedPrivately`). Ask the user, then call `acceptPrivateContactRequest`.
+  Else call `acceptPublicContactRequest`, which never pays from the shielded
+  balance: it rejects with `wallet` code 68 and nothing sent where the wallet finds
+  a private request only then. `acceptContactRequest` picks the reply itself, and
+  pays for a private one.
 - `intent: 'rotation'` gives a contact a new shielded address. Offer it only
   where `latestContactRequests` says `rotation: 'possible'`. `notReadYet` asks for
   a sync first; the other values name why none can follow. Every call can pay, a
@@ -654,6 +701,9 @@ stuck: it reads the chain again and deletes nothing.
 `resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
 the SDK's stored rows as they are: both SDKs leave those to the host, and this
 package never writes the SDKs' stores.
+It ends every `discoverPostQuantumAddresses` of the manager first. When one does
+not end within half a minute it rejects, and earlier wallets may already have
+been reset: call it again until it succeeds before clearing rows of your own.
 The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
@@ -672,6 +722,42 @@ The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
 stores such addresses. From protocol version 16 they are the only addresses
 of the wallet that can receive credits.
+
+These addresses derive from the mnemonic, which the wallet does not keep, so a
+balance sync can find one used but cannot derive the ones after it. Call
+`discoverPostQuantumAddresses` once when a wallet is restored and once each
+time it is unlocked (after `loadWallets` at an app start, or after
+`unlockWalletWithMnemonic` for a `hostHeld` wallet). Rust then derives what is
+missing and syncs until no further address is used, in that one call. Do not
+loop over `derivePostQuantumAddresses` and a sync instead:
+
+```typescript
+const stop = new PostQuantumDiscoveryStop(); // stop.stop() ends the search early
+const found = await discoverPostQuantumAddresses(manager, walletId, { stop });
+if (!found.showsEveryCredit) {
+  // The post-quantum balance may be missing credits: say so, and search again later.
+}
+```
+
+Only `isComplete` (`end` is `complete`) says that every address was found.
+Decide the warning from `showsEveryCredit`, never from a list of ends, and show
+it after a rejection too. Both speak for every key type a post-quantum address
+may use: the first search looks at the ones the wallet does not hold, and keeps
+one that was used. Make a new stop for each search. On iOS
+`deleteWallet` and `removeIdentityFromDevice` are refused while a search runs:
+stop it and wait for it first. On Android `deleteWallet` stops the wallet's
+search itself and waits for it, 30 seconds at most.
+
+`lockWallet` stops the wallet's searches and does not wait for them. The step
+under way, such as a balance pass, is finished first and can still end or fail
+a search in its own way. The seed is gone once the search settled.
+
+A search may hold the wallet's seed until it ends, so stop it when the app goes
+to the background and call it again when the app returns, also when it failed
+meanwhile. With SPV as the only quorum source (`setQuorumMode` `spv`) a search
+fails until SPV can serve the quorum keys. A `platformAddressSyncWalletResult`
+event with `success` says that proofs were just verified for its wallet: call a
+search that failed again then, once. The example app does both (`example/src/screens/addresses/postQuantumSearches.ts`).
 
 `transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
@@ -860,6 +946,594 @@ tells the nodes streamed from which addresses belong together (see its doc
 comment): a host that keeps the choice sets it again on each manager it
 opens.
 
+## Evidence of a write's wait
+
+A write that waits for Platform's response can also return what the SDK
+verified of that wait: the proof's guarantee, the owner's balance, the
+response metadata, the verified receipt and, from protocol version 16, the
+state before the block. Ask for it by calling the write's `...WithWaitResult`
+form instead of its plain form; it takes the same arguments, signs and sends
+the same transition and fails the same way. Rust verifies everything and
+gives every reason; the native modules only convert it, on both platforms
+into the same shape (`src/tokens.ts`), and nothing is read from the network
+again to fill it in.
+
+- The votes signed with a stored voting key
+  (`castDecisionProposalVoteWithWaitResult`,
+  `castMultipleChoiceProposalVoteWithWaitResult`,
+  `castContestedResourceVoteWithWaitResult`), the native SDKs' own typed
+  writes, resolve with a `WaitEvidenceResult`: `available` with the vote's
+  `WaitEvidence`, or the reason there is none, `notWritten` or `unreadable`,
+  as a wallet write's evidence gives it. A vote returns no value, so that is
+  the whole result. A resolved promise means the vote went through: a
+  missing or unreadable evidence never rejects it, and is no reason to vote
+  again (decision D-100 = A).
+- The wallet's writes resolve with a `WalletWriteResult<T>`: `value`, what
+  the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
+  These are the identity credit, token, document, contract, identity key,
+  name, proposal, moderation and fee share writes, the masternode vote the
+  wallet signs with its own key (`castMasternodeContestedResourceVoteWithWaitResult`),
+  the masternode withdrawals, the shielded spends and shields, the token
+  pool writes, the asset-lock shielded writes (the funding, its resume and
+  the seed pool run), the Platform address funding to typed destinations, and
+  the DashPay writes that publish a document (the public contact request
+  sends, the public accept, contact info and the profile writes) with the
+  invitation claim, and the DashPay writes paid from the shielded pool (the
+  private contact request and its accept, the requests through a key
+  exchange and their accept, and a private document entry).
+  Those whose plain form returns nothing (the credit transfer and
+  withdrawal, the two identity key updates, the token writes that resolve
+  `void`, the shielded spends and the tip, the token pool writes but the
+  shield from an identity, the asset-lock shielded writes, and the accept
+  through a key exchange) resolve with the `WalletWriteEvidenceResult` alone.
+- The wallet drain (`shieldedFundFromWalletDrainWithWaitResult`) resolves
+  with a `WalletDrainWithEvidence`: `outcome`, exactly what the plain form
+  resolves with, and `evidence`, `null` whenever the outcome has an error
+  and otherwise a `WalletWriteEvidenceResult`. A drain reports a failure the
+  SDK sees in its outcome instead of rejecting, and a `WalletWriteResult`
+  means the write succeeded, so the drain does not use that type.
+
+```typescript
+const { value: identityId, evidence } = await resumeIdentityWithAssetLockWithWaitResult(
+  manager, walletId, { outPointTxid, outPointVout, keySet },
+);
+showIdentity(identityId); // the registration succeeded, whatever `evidence` says
+if (evidence.kind === 'available') {
+  for (const { step, wait } of evidence.steps) {
+    if (wait.kind === 'waited') {
+      showReceipt(step, wait.evidence.receipt); // `null` when the node sent none
+    } else {
+      showWhyNoWait(step, wait.reason.type); // here earlierResultAdopted (see the table); other for a newer reason
+    }
+  }
+}
+```
+
+| Call | Resolves with | Its step | When the step is `absent`, today |
+|---|---|---|---|
+| `registerIdentityWithFundingWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
+| `registerIdentityFromAddressesWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create_from_addresses` | never |
+| `resumeIdentityWithAssetLockWithWaitResult` | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted`, `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
+| `topUpIdentityFromAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromAccountAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up_from_addresses` | never |
+| `topUpIdentityFromCoreWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpWithAssetLockWithWaitResult` | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `resumeTopUpToRecordedRecipientWithWaitResult` | `WalletWriteResult<IdentityTopUpResult>` | `identity_top_up` | never |
+| `transferCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_transfer` | `provedByLaterRead` only |
+| `transferCreditsToAddressesWithWaitResult` | `WalletWriteResult<Credits>` | `identity_credit_transfer_to_addresses` | `provedByLaterRead` only |
+| `withdrawCreditsWithWaitResult` | `WalletWriteEvidenceResult` | `identity_credit_withdrawal` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
+| `reclaimInvitationAsTopUpWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<Credits>` | `identity_top_up` | never |
+| `reclaimInvitationAsNewIdentityWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted`, `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
+| `tokenTransferWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_transfer` | never |
+| `tokenMintWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_mint` | never |
+| `tokenBurnWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenBalances \| null>` | `token_burn` | never |
+| `tokenFreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_freeze` | never |
+| `tokenUnfreezeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_unfreeze` | never |
+| `tokenDestroyFrozenFundsWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_destroy_frozen_funds` | never |
+| `tokenPauseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_pause` | never |
+| `tokenResumeWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_resume` | never |
+| `tokenClaimWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_claim` | never |
+| `tokenSetPriceWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenSetPriceTiersWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_set_price` | never |
+| `tokenPurchaseWithWaitResult` (`tokens.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase` | never |
+| `tokenUpdateConfigWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `tokenCoSignConfigUpdateWithWaitResult` (`tokens.ts`) | `WalletWriteResult<TokenConfigUpdateOutcome>` | `token_config_update` | never |
+| `createDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_create` | never |
+| `updateDataContractWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `data_contract_update` | never |
+| `createDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_create` | never |
+| `replaceDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `deleteDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<Hex>` | `document_delete` | never |
+| `eraseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<DocumentEraseOutcome>` | `document_erase` | never; no steps when it submitted nothing |
+| `transferDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_transfer` | never |
+| `setDocumentPriceWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_set_price` | never |
+| `purchaseDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<string>` | `document_purchase` | never |
+| `claimContractFeesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ClaimedContractFees>` | `contract_fee_claim` | never |
+| `updateIdentityWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_update` | never |
+| `updateIdentityKeyLimitsAsReviewedWithWaitResult` (`identities.ts`) | `WalletWriteEvidenceResult` | `identity_key_limits_update` | never |
+| `registerDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<string>` | up to three, in this order: `dpns_expiring_preorder_delete` (only when it deleted a pending preorder about to expire), `dpns_preorder`, `dpns_domain` | `dpns_preorder`: `earlierResultAdopted` when it revealed a pending preorder an earlier registration left; the others never |
+| `giveUpDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsNameGivenUp>` | `dpns_name_delete` or `dpns_name_tombstone`, by `method` | never |
+| `setDpnsNamePriceWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_set_price` | never |
+| `delistDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_transfer` (a delist is a transfer to the owner) | never |
+| `transferDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_transfer` | never |
+| `purchaseDpnsNameWithWaitResult` (`names.ts`) | `WalletWriteResult<DpnsMarketplaceName>` | `document_purchase` | never |
+| `createDecisionProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `editDecisionProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `createMultipleChoiceProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `editMultipleChoiceProposalWithWaitResult` (`voting.ts`) | `WalletWriteResult<string>` | `document_replace` | never |
+| `enterMultipleChoiceProposalChoiceWithWaitResult` (`voting.ts`) | `WalletWriteResult<CreatedProposalDocument>` | `document_create` | never |
+| `castMasternodeContestedResourceVoteWithWaitResult` (`voting.ts`) | `WalletWriteResult<number>` | `masternode_vote` | never |
+| `masternodeWithdrawWithWaitResult` (`sync.ts`) | `WalletWriteResult<Credits>` | `identity_credit_withdrawal` | never |
+| `trackedMasternodeWithdrawWithWaitResult` (`sync.ts`) | `WalletWriteResult<Credits>` | `identity_credit_withdrawal` | never |
+| `transferFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareTransferState>` | `fee_share_transfer` | never |
+| `offerFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareOfferState>` | `fee_share_offer` | never |
+| `withdrawFeeShareOfferWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeShareOfferState>` | `fee_share_offer_withdrawal` | never |
+| `purchaseFeeSharesWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractFeeSharePurchaseState>` | `fee_share_purchase` | never |
+| `moderateContractUserWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ModeratedContractUser>` | `contract_user_moderation` | never |
+| `deleteContractDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentDeletion>` | `contract_user_moderation` | never |
+| `restoreContractDocumentWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentRestore>` | `contract_user_moderation` | never |
+| `changeContractDocumentFieldsWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractDocumentFieldsChange>` | `contract_user_moderation` | never |
+| `proposeSettledContractDocumentDeletionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+| `approveContractTeamActionWithWaitResult` (`contracts.ts`) | `WalletWriteResult<ContractTeamActionSignature>` | `contract_user_moderation` | never |
+| `sendShieldedTipWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldedTransferWithWaitResult` (`core.ts`) | `WalletWriteEvidenceResult` | `shielded_transfer` | never |
+| `shieldFromIdentityWithWaitResult` (`core.ts`) | `WalletWriteResult<Credits>` | `shield_from_identity` | `provedByLaterRead` or `effectProvedByLaterRead` (see below) |
+| `shieldedUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `unshield` | never |
+| `shieldedWithdrawWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shielded_withdrawal` | never |
+| `shieldedIdentityTopUpFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `identity_top_up_from_shielded_pool` | never |
+| `shieldedIdentityCreateFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteResult<IdentityId>` | `identity_create_from_shielded_pool` | `effectProvedByLaterRead` when its wait returned nothing and proved reads found an identity at its id holding every submitted key (see below) |
+| `shieldedFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | never |
+| `shieldedResumeFundFromAssetLockWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock` | for a drain's lock: `earlierResultAdopted` or `effectProvedByLaterRead` (see below) |
+| `seedShieldedPoolNotesWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `shield_from_asset_lock`, one per batch, in the order they were sent; none when the pool was at its target | never |
+| `shieldedFundFromWalletDrainWithWaitResult` (`shielded.ts`) | `WalletDrainWithEvidence` | `shield_from_asset_lock` | `earlierResultAdopted` or `effectProvedByLaterRead` (see below) |
+| `shieldedTokenTransferWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_shielded_transfer_with_shielded_fee` | never |
+| `shieldedTokenUnshieldWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_unshield_with_shielded_fee` | never |
+| `shieldedTokenPurchaseFromPoolWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_purchase_from_shielded_pool` | never |
+| `shieldedTokenTransferFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_shielded_transfer` | never |
+| `shieldedTokenUnshieldFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_unshield` | never |
+| `shieldedTokenBurnFromPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_burn_from_pool` | never |
+| `shieldedTokenShieldFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteResult<UInt64String>` | `token_shield` | never |
+| `shieldedTokenPurchaseToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_direct_purchase_to_pool` | never |
+| `shieldedTokenMintToPoolFromIdentityWithWaitResult` (`shielded.ts`) | `WalletWriteEvidenceResult` | `token_mint_to_pool` | never |
+| `fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
+| `sendContactRequestWithWaitResult` (`core.ts`) | `WalletWriteResult<ContactRequestResult>` | `dashpay_contact_request`, or none (see below) | `earlierResultAdopted` for a request this call found on Platform with a proved read (see below) |
+| `sendContactRequestFromQrWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<ContactRequestResult>` | as `sendContactRequestWithWaitResult` | as `sendContactRequestWithWaitResult` |
+| `acceptPublicContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<AcceptedContactRequest>` | `dashpay_contact_request` (the reply), or none when the wallet tracked a reply already | `earlierResultAdopted` for a reply this call found on Platform |
+| `setContactInfoWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<ContactInfoPublishOutcome>` | `dashpay_contact_info_create` or `dashpay_contact_info_replace`; none when it published nothing | never |
+| `createProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_create` | never |
+| `updateProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_replace` | never |
+| `claimInvitationWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` or `effectProvedByLaterRead` for a claim the wallet adopted (see below) |
+| `sendPrivateContactRequestWithWaitResult` (`core.ts`) | `WalletWriteResult<ContactRequestResult>` | `dashpay_private_contact_request` for a request it paid for; `dashpay_contact_request` or none when it paid for nothing (see below) | `earlierResultAdopted` for a public request this call found on Platform with a proved read (see below) |
+| `acceptPrivateContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<AcceptedContactRequest>` | `dashpay_private_contact_request` for a reply it paid for; `dashpay_contact_request` or none when it paid for nothing | as `sendPrivateContactRequestWithWaitResult` |
+| `sendKeyExchangeContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<KeyExchangeRequestOutcome>` | `dashpay_key_exchange_contact_request` for `sent`; none for `alreadySent` | never |
+| `sendKeyExchangeContactRequestFromCodeWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<KeyExchangeRequestFromCode>` | as `sendKeyExchangeContactRequestWithWaitResult` | never |
+| `acceptContactRequestThroughKeyExchangeWithWaitResult` (`dashpay.ts`) | `WalletWriteEvidenceResult` | `dashpay_key_exchange_contact_request` for a reply it paid for; `dashpay_contact_request` or none when it took a request the wallet had sent as the reply | `earlierResultAdopted` for a public request this call found on Platform with a proved read |
+| `createPrivateDocumentEntryWithWaitResult` (`contracts.ts`) | `WalletWriteResult<PrivateDocumentEntryCreated>` | `private_document_create` | never |
+| `resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
+
+The last column is what the wallet (Rust, beneath both SDKs) gives today; a
+later version may give a step another reason, so handle `absent` for any
+step. Every write but a DPNS registration and a seed pool run is one step. A
+DPNS registration sends up to three transitions, and its evidence lists them
+in the order they were sent; how many depends on the call, so find a step by
+its name, never by its position:
+
+```typescript
+const { value: fullName, evidence } = await registerDpnsNameWithWaitResult(manager, walletId, identityId, 'alice');
+if (evidence.kind === 'available') {
+  const domain = evidence.steps.find((s) => s.step === 'dpns_domain');
+  const preorder = evidence.steps.find((s) => s.step === 'dpns_preorder');
+  // preorder?.wait.kind is 'absent' (earlierResultAdopted) when an earlier call sent the preorder
+}
+```
+
+A seed pool run is the one write whose steps share a name: it sends one
+shield per batch, and its evidence has one `shield_from_asset_lock` step per
+batch, in the order the batches were sent. Read the whole list; a lookup by
+name finds the first batch only. A run that fails rejects and hands out no
+evidence, also when earlier batches succeeded.
+
+Some writes can give evidence with no steps, `{ kind: 'available', steps:
+[] }`, never `notWritten` or `unreadable`:
+
+- When the erase submits nothing, its value (`DocumentEraseOutcome`,
+  `notSubmitted`) says why, and there no steps do mean that nothing was
+  sent.
+- A seed pool run that found the pool at its target, and a contact info save
+  that stored the edit and published nothing (`deferredUntilTwoContacts`,
+  `skippedWatchOnly`): there no steps do mean that nothing was sent.
+- A DashPay send whose request the wallet tracked as sent already, and an
+  accept whose reply it tracked already: the call holds no result of a wait,
+  and no more. That never says that nothing was sent, nor that any call
+  waited for the request, which the wallet may track from a proved read
+  alone, as one another device sent. The writes paid from the shielded pool
+  give it so too: a private send or accept the wallet tracked already, a
+  send through a key exchange whose value is `alreadySent` (the wallet had
+  sent the request), and an accept through a key exchange that took a
+  request the wallet had sent as its reply. A private document entry never
+  has empty steps: one that resolves always paid and waited.
+
+A DashPay send or accept that found its request (or reply) on Platform with
+a proved read of this same call, and took it over, names its step instead:
+`dashpay_contact_request`, `absent` with `earlierResultAdopted`. The public
+sends and accept give it, and so do the private send and accept and the
+accept through a key exchange, for a public request a proved read of this
+call returned; the sends through a key exchange never do. Only a request
+that is the very one the read found (the same sender, recipient, account
+reference and kind) is reported so. The read shows a `contactRequest`
+document of the sender, to the recipient, with that account reference, on
+Platform at its height; it does not show which transition created it. In
+both cases the value is `alreadySent` for a send. The value's
+`missingShieldedAddress` is the plain form's, unchanged.
+
+A DashPay write paid from the shielded pool is one state transition, a
+private document create that appends what the write sends:
+`dashpay_private_contact_request` for a private request or reply,
+`dashpay_key_exchange_contact_request` for a request through a key exchange
+or its accept (with the key exchange where the request starts one: one step,
+not two), and `private_document_create` for a private document entry. A
+result is a payment this call made only when its evidence has a step under
+the write's own name holding a wait; tell the user that a fee was paid only
+then. The wait proves the notes the payment spent; that alone does not prove
+that its transition executed, and a verified receipt of its success, when
+the node sent one, does (`executionProved`). So such a result means the
+payment was submitted and its wait came back. After that wait the wallet
+marks the notes spent; they stay reserved until a later shielded sync
+settles them only where the confirmed activity row did not reach the host or
+the local spent-state update failed. None of these writes gives
+`provedByLaterRead` or `effectProvedByLaterRead`.
+
+Two reasons say that this call sent the transition, its wait returned no
+verified result, and proved reads made afterwards showed that it landed.
+They differ in what the read pins. `provedByLaterRead` is the strong one: a
+proved block holds exactly the transition this call sent, with result code
+0, so it executed and no other transition can be meant.
+`effectProvedByLaterRead` says less: the reads show the state the
+transition writes, and cannot tell this call's transition from another that
+writes the same state, such as another device with the same seed or an
+earlier attempt. A write gives the one its landing was shown by:
+
+- A credit transfer, between identities or to Platform addresses:
+  `provedByLaterRead` only, as only a proved block that holds the transfer
+  shows it executed.
+- A credit withdrawal: `provedByLaterRead` for the block, or
+  `effectProvedByLaterRead` where the nonce it signed is used and Platform
+  stores a withdrawal document with its amount and script.
+- A shield from an identity: `provedByLaterRead` for the block, or
+  `effectProvedByLaterRead` where the nonce it signed is used and the pool
+  records the nullifiers of its bundle as spent.
+- An identity registration paid by an asset lock (the registration, its
+  resume and the reclaim of an invitation as a new identity):
+  `provedByLaterRead` for the block, or `effectProvedByLaterRead` where an
+  identity at the lock's id holds a key this call signed, which another
+  registration the same lock paid for would leave as well. A resume or a
+  reclaim that signed an open registration again gives
+  `effectProvedByLaterRead` for a proved block too: that block can hold an
+  attempt an earlier call sent. A registration paid by a new lock never
+  adopts an earlier one.
+- The identity create from the shielded pool, the wallet drain and the
+  resume of a drain's lock, and the invitation claim:
+  `effectProvedByLaterRead` only (below).
+
+An invitation claim the wallet adopted (Platform refused this claim because
+the voucher is spent, and a proved read found, at the invitation's id, an
+identity carrying exactly the keys submitted) gives its `identity_create`
+step `absent`: `earlierResultAdopted` where this call's one submission was
+refused outright, `effectProvedByLaterRead` where the refusal came after a
+submission of this call whose result is not known. Either read shows that
+such an identity exists, not which transition created it, so with
+`effectProvedByLaterRead` the identity may still be an earlier call's. A
+resumed top-up never takes over an earlier result: when its lock was
+already used, the wallet refuses the resume before sending anything
+(`AssetLockAlreadyConsumed`, Rust's wallet code 24). Its `delivery` is
+`maybeSent`, as an earlier attempt may have paid: do not top up again.
+
+An identity create from the shielded pool gives its step `absent` with
+`effectProvedByLaterRead` when its wait returned nothing and proved reads then
+found an identity at the id the create derives holding every submitted key.
+That read does not show which transition created the identity: the id
+commits to the spent notes, so another device with the same seed spending the
+same notes for the same keys makes the same identity.
+
+A wallet drain, or a resume of a drain's lock, can complete with no wait of
+this call, and its `shield_from_asset_lock` step is then `absent`.
+`earlierResultAdopted`: before anything was priced, proved or sent, Platform
+proved the drain's lock consumed by an earlier attempt; this call sent
+nothing. `effectProvedByLaterRead`: this call submitted the shield, a node
+refused it as spending a lock that is already consumed, and a proved read
+made afterwards showed the lock consumed. That read proves the lock is
+consumed; it does not say which submission consumed it, this call's or an
+earlier attempt's.
+
+A token pool write carries the wait of its one transition as it came. A
+resolved promise means the write was submitted and its wait came back, not
+that it executed: the proof in that wait shows the state the transition
+affects, which alone does not prove that this transition executed, and a
+verified receipt of its success, when the node sent one, does. The step's
+`executionProved` says which. The wallet keeps the write pending until a
+shielded sync settles it either way. The asset-lock shielded writes' step
+holds what the wait established in the same way: the lock, consumed, with
+`executionProved` saying whether a receipt showed the shield executed.
+
+What a rejection asks of you differs by write:
+
+- **A spend from the shielded pool** (the transfer, the tip, the unshield,
+  the withdrawal, the top-up and the identity create from the pool) that
+  rejects with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may
+  still execute: never send it again. Its notes stay reserved until a
+  shielded sync settles them.
+- **An identity create from the pool whose inputs are consumed** (wallet code
+  91) is also `maybeSent` and also never sent again, but it can no longer
+  execute: proved reads showed every note it spends already spent and the
+  identity absent. Do not show an identity as pending for it.
+- **A shield from an identity** spends no notes. One that may have been sent
+  leaves the identity's debit to reconcile, which a sync may not do: read
+  `shieldedIdentityDebitRecoveryRecords` before shielding again.
+- **A token pool write paid from the credit pool** (the transfer, the
+  unshield and the purchase from the pool) that rejects with `delivery:
+  'maybeSent'` (`shieldedSpendUnconfirmed`, wallet code 18) may have
+  executed: never send it again. The credit notes of its fee stay reserved
+  until a shielded sync settles it, and the transfer's and the unshield's
+  token notes too.
+- **A token pool write an identity pays for that spends token notes** (the
+  transfer, the unshield and the burn from an identity) that rejects with
+  `maybeSent` may have executed: never send it again. Its token notes stay
+  reserved until a shielded sync settles it.
+- **A token pool deposit an identity signs** (the shield of an identity's
+  tokens, the purchase into the pool and the mint into the pool) spends no
+  notes. One that rejects with `maybeSent` (`shieldedSpendUnconfirmed`,
+  wallet code 18) may have executed: do not repeat it blindly. The wallet
+  keeps a record of it under the identity contract nonce it was signed with,
+  and judges that record when the next deposit of that token from that
+  identity is prepared, from what shielded syncs have scanned of the token's
+  pool and a fresh proof of the nonce. That next deposit:
+  - goes out on the same nonce, so that at most one of the two executes,
+    while the earlier deposit is unresolved, its nonce is proved unused and
+    no scan is outstanding;
+  - is refused before anything is sent, with `shieldedIdentityDebitPending`
+    (wallet code 55, `notSent`), while it is unresolved and that cannot be
+    shown;
+  - is a new payment on a fresh nonce that executes on its own, in addition
+    to the first if that one landed, once the earlier deposit is settled (its
+    note found in the scanned pool, or its nonce proved used while its note
+    never arrived).
+
+  So after a `maybeSent` deposit, a later deposit that goes through does not
+  tell whether the first one executed. Only the settled state does, and no
+  SDK exposes the record yet: show the first as possibly executed, and do not
+  make a second deposit to retry it. Decide whether to pay again neither from
+  a balance read nor from a second call going through
+  (`shieldedIdentityDebitRecoveryRecords` lists the credit shields from an
+  identity, not these deposits). On Android a panic in the native call comes
+  back as code 18, never as code 55.
+- **A funding of the pool from an asset lock, or its resume,** holds a lock.
+  One that rejects with `delivery: 'lockHeld'` names it in `heldAssetLock`:
+  resume that outpoint (`shieldedResumeFundFromAssetLock`, or its
+  `...WithWaitResult` form), never fund again. A rejected resume is resumed
+  again only when it is `lockHeld` too. On Android a panic in the native
+  call comes back as `transactionBroadcastUnconfirmed` (wallet code 20,
+  `maybeSent`, not retryable) with no lock named: reconcile the stored locks
+  (`shieldedAssetLocks`) before sending a replacement.
+- **A seed pool run** is classified as a whole and never names a lock, even
+  when the batch that failed holds one. It rejects with `notSent` only when
+  it failed before anything was sent; any other failure is `maybeSent` with
+  no `heldAssetLock`, and the batches before the failing one, or that one,
+  may have executed. Before another run, list the stored locks
+  (`shieldedAssetLocks`) and finish a batch's lock that is still held with
+  `shieldedResumeFundFromAssetLock` rather than funding it again. A new run
+  reads the pool's note count first and seeds only what is still missing.
+- **A wallet drain** does not reject for a failure the SDK reports: it
+  resolves with an outcome, and one that is not completed goes on only as
+  the drain rules say for its operation id, never as a new drain. It rejects
+  only in the bridge, before the native drain is entered: for an argument
+  the module cannot read, a manager id that names no open manager (closed or
+  removed), or on Android a module torn down before the call started. That
+  call started nothing, but an earlier attempt with the same operation id
+  may have run: keep the id, read its status (`shieldedWalletDrainStatus`)
+  and do what the drain rules say before starting another drain.
+- **A DashPay contact request send** (`sendContactRequest`,
+  `sendContactRequestFromQr`) **or public accept** that rejects with
+  `maybeSent` may have published the request or the reply: do not write it
+  again before contact requests are synced (`syncContactRequests`) or the
+  contact is read. While a public request is broadcast with no proof of its
+  outcome, the wallet refuses every request or acceptance to that recipient
+  (wallet code 76, `publicContactRequestUnconfirmed`); the DashPay sync
+  settles it.
+- **A contact info save** that rejects with `maybeSent` may have published
+  the document. The wallet stores the edit locally before it sends and keeps
+  it when the send fails, so the contact shows the edit whether or not
+  Platform has the document, and a sync that could not read the document
+  leaves it so. Run a DashPay sync and read the contact before deciding to
+  save again, and do not take matching details alone as proof that the
+  document was published.
+- **A profile write** that rejects with `maybeSent` may have written the
+  profile: sync profiles (`syncProfiles`) before writing it again.
+- **An invitation claim** that rejects with `maybeSent` may have claimed the
+  invitation: read its claim status before claiming again, as the identity
+  it names is there once a claim went through. Both SDKs have that read
+  (Swift `invitationClaimStatus(uri:)`, Kotlin
+  `Dashpay.invitationClaimStatusForThisWallet(uri)`), which this package
+  does not bridge yet.
+- On Android a panic in one of these DashPay writes rejects with `maybeSent`
+  (`transactionBroadcastUnconfirmed`, wallet code 20, for all but the
+  profile write); the iOS library aborts on a panic.
+- **A DashPay write paid from the shielded pool** (the private request and
+  its accept, the requests through a key exchange and their accept, a
+  private document entry) that rejects with `maybeSent`
+  (`shieldedSpendUnconfirmed`, wallet code 18) may be on chain: do not start
+  another write for it, as not seeing it after a shielded sync does not
+  prove that it failed. The wallet saved the transition before broadcasting
+  it and may broadcast the same saved bytes again during a later shielded
+  sync while the spend is still eligible, so the write can still land later;
+  that is not a second payment. Where no panic caused it, the wallet keeps
+  the payment's notes reserved until a shielded sync settles it. On Android
+  a panic in one of these writes rejects with `shieldedSpendUnconfirmed` and
+  `maybeSent` too; the iOS library aborts on a panic.
+- **A Platform address funding from an asset lock** that rejects with
+  `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
+  outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
+  `...WithWaitResult` form) rather than funding again. A rejected resume is
+  resumed again only when it is `lockHeld` too: the wallet refuses a lock it
+  does not track (wallet code 23) and a lock that cannot be used again
+  (wallet code 24, `maybeSent`, which does not say whether the funding went
+  through).
+
+A shielded write proves its spend before sending it, which takes tens of
+seconds; the `...WithWaitResult` forms wait for exactly what the plain forms
+wait for, no more.
+
+How to read a wallet write's result:
+
+- **A resolved promise means the write succeeded**, whether or not its
+  evidence could be read. Broken or missing evidence never rejects it:
+  `evidence.kind` is then `notWritten` (the call wrote none, a bug on the
+  Rust side) or `unreadable` (this version of the SDK cannot read what was
+  written, or the native module could not convert what it read; `reason` is
+  for people and differs between the platforms). The value stands either
+  way.
+- **An `available` evidence with no steps** is evidence, not missing
+  evidence: the call holds no result of a wait. It never says that nothing
+  was sent, except from an erase whose value is `notSubmitted`, from a seed
+  pool run, which sends nothing when the pool is at its target, and from a
+  contact info save whose value says it published nothing.
+- Each step is named as Rust writes it (`step`, for example
+  `identity_top_up`), in the order the transitions were sent. A step's
+  `wait` is `waited`, with its `WaitEvidence`, or `absent`, with why this
+  call holds no result of a wait for it: `earlierResultAdopted` (a resumed
+  registration found, with a proved read, the identity an earlier attempt
+  with the same lock had registered, and took it in, a DPNS registration
+  revealed a preorder an earlier call had sent, a drain found its lock
+  consumed by an earlier attempt, a DashPay send or accept found its
+  request on Platform, or a claim's one submission was refused because an
+  earlier claim had created the identity: either way this call sent nothing
+  for that step, or nothing that executed, and waited for nothing),
+  `provedByLaterRead` (this call's wait returned no verified result, and a
+  proved block then found holds exactly the transition it sent: a transfer,
+  a withdrawal, a shield from an identity or a registration paid by an
+  asset lock) or `effectProvedByLaterRead` (this call's wait returned no
+  verified result, and proved reads then showed the state its transition
+  writes, not which transition wrote it: a withdrawal, a shield from an
+  identity or a registration whose effect was read (or, for a registration
+  signed again, whose block was found), an identity create from
+  the shielded pool, a drain refused as spending a consumed lock, or a claim
+  whose identity a read found after a submission of this call whose result
+  is not known). A step name or a reason this version
+  does not know passes on as written: the name as it is, the reason as a
+  `BatchOtherValue`.
+- A `WaitEvidence` with no receipt or no balance has the field set to
+  `null` on both platforms, never left out.
+- **A rejected promise does not by itself mean that nothing was sent.** It
+  is the plain form's error: read `delivery` (`maybeSent`: show the write as
+  pending and never make it again), `heldAssetLock` (resume the funding from
+  that lock, which `trackedAssetLocks` lists, instead of paying again) and
+  `retryable` first (see [Errors](#errors)). Both SDKs keep a credit
+  transfer or withdrawal whose outcome is not known as a pending operation
+  (`PlatformWalletManager.pendingOperations`), which this package does not
+  bridge yet. On Android a panic in the native code of one of these writes,
+  plain form and twin alike, rejects too, with `delivery: 'maybeSent'`; the
+  iOS library is built to abort on a panic, which ends the app.
+- On Android a write whose native call is running when React Native tears
+  the module down (a JavaScript reload) still resolves its promise with its
+  result, as long as React Native can still deliver it: the Kotlin SDK
+  hands a completed write back to a cancelled caller, and the module does
+  not suspend before settling. It is never turned into a rejection. The
+  plain forms of the DPNS registration, the four name marketplace writes,
+  the masternode vote, the shielded spends and shields, the token pool
+  writes, the asset-lock funding of the pool, its resume, the seed pool run,
+  the wallet drain, the Platform address fundings to typed destinations, the
+  DashPay contact request sends, the public accept, contact info, the profile
+  writes, the invitation claim and the DashPay writes paid from the shielded
+  pool do the same.
+
+The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
+the rule for every wallet write: the value always comes back, with the
+evidence or the reason there is none (decision D-100 = A).
+
+These wallet writes have no `...WithWaitResult` form in this package. The
+package calls them, and one of the two SDKs has no form for the call:
+
+- The accept that replies in kind (`acceptContactRequest`, `core.ts`): the
+  Swift SDK has the form (`acceptContactRequestReplyingInKindWithWaitResult`);
+  the Kotlin SDK has none, which waits on decision D-86. The accepts that
+  reply one way have it: `acceptPublicContactRequestWithWaitResult`,
+  `acceptPrivateContactRequestWithWaitResult` and
+  `acceptContactRequestThroughKeyExchangeWithWaitResult`.
+- `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
+  does not yet.
+- The shield from Platform addresses (`shieldFromPlatformAddress`): the
+  package calls it without a fee limit, and the Kotlin SDK's form for that
+  call waits on decision D-86.
+- The Platform address transfers and withdrawals, and the fundings to fixed
+  recipients (`fundPlatformAddressesFromAssetLock`,
+  `resumeFundPlatformAddressesFromAssetLock`): the Swift SDK has the forms;
+  the Kotlin SDK has no form of them yet (its `withdrawWithP2pqkh` overloads
+  the package calls wait on D-86).
+
+These have the form in an SDK, and this package has no call for them on
+either platform:
+
+- A key exchange sent alone (the Swift SDK's `sendKeyExchangeWithWaitResult`).
+  The Kotlin SDK has no call that sends one alone, and a request through a
+  key exchange writes its key exchange in the same transition.
+- The shields to a recipient (the Swift SDK's
+  `shieldedShieldToRecipientWithWaitResult`,
+  `shieldedShieldToRecipientWithP2pqkhWithWaitResult` and
+  `shieldedShieldFromIdentityToRecipientWithWaitResult`) and the shield from
+  P2PKH addresses alone (`shieldedShieldWithWaitResult`).
+- The Platform address fundings for an external recipient and their refund
+  (the Swift SDK's `fundFromAssetLockExternalWithWaitResult`,
+  `resumeFundFromAssetLockExternalWithWaitResult`,
+  `refundUnpayableExternalFundingWithWaitResult` and
+  `resumeFundFromAssetLockToRecordedRecipientsWithWaitResult`; the Kotlin SDK
+  has the last two).
+- The top-up of an identity the wallet does not hold (the Swift SDK's
+  `topUpExternalIdentityWithFundingWithWaitResult`).
+- The app transition submit (the Swift SDK's
+  `submitAppTransitionWithWaitResult`).
+- The CoinJoin drain into the pool (the Swift SDK's
+  `shieldedFundFromCoinJoinDrainWithWaitResult`); the Kotlin SDK's form
+  waits on D-86.
+
+The SDKs' typed writes outside the wallet (in the Swift SDK the document
+and credit transitions and the emergency switch vote on `SDK`, and the
+writes of `Addresses`) are not wallet writes; of those this package bridges
+the three votes above.
+
+## The hold after a shielded transfer
+
+A `shieldedTransfer` that rejected with `maybeSent` (code 18) holds its wallet
+until it is settled. The wallet keeps this hold itself, from the record it
+saved before sending, so an app shows it and keeps no record of its own.
+
+- **Read it** with `shieldedTransferHold(managerId, walletId)`: `transfers`,
+  each open transfer with its `account`, `activityId` (its `entryId` in
+  `shieldedActivity`), `recipient`, `amount`, `fee`, `startedAtMs` and
+  `rebroadcasts`, and `unreadable`, which is `true` when a saved shielded spend
+  does not read back. `recipient`, `amount`, `fee` and `startedAtMs` are `null`
+  on both platforms where the wallet cannot read them. `rebroadcasts` is `0`
+  until a shielded sync claimed the first re-broadcast, and it is not a number
+  of sendings: a sync after a long absence sends once and moves it past every
+  sending it missed. Read the hold when a screen opens, after every shielded
+  sync (the `shieldedSyncCompleted` event) and after every send.
+- **What is refused** while `transfers` is not empty or `unreadable` is `true`:
+  another shielded transfer, whoever it pays, and a payment into the pool for
+  the recipient of a listed transfer (for anyone, when that recipient is `null`
+  or `unreadable` is `true`). Both reject with wallet code 133
+  (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`), `notSent` and not `retryable`:
+  show it as not sent, never as a payment that may have gone through. A payment
+  into the pool for an address of the wallet itself goes through.
+- **What ends it:** a shielded sync that sees the transfer executed or proves
+  that it never can, with nothing to call. The user can also release it:
+  `releaseShieldedTransferHold` for a listed transfer, and
+  `releaseUnreadableShieldedTransferHold` for what does not read back, which no
+  sync can settle. That one covers the records that hold the wallet at that
+  moment. Ask the user first, after a sync: a release cancels nothing, so a
+  payment made after it can pay twice. `acknowledgePossibleExecution` is
+  required, has no default, and Rust refuses `false`. Both are refused while a
+  shielded transfer or a tip from the wallet is being sent.
+- **What does not end it:** a balance, a restart, or `deleteWallet`. A wallet
+  added again from its phrase is still held, so read the hold before a wallet
+  is deleted and tell the user.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -940,7 +1614,7 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 
 | Code | Name | What to do |
 |---|---|---|
-| 120 | `noShieldedFunds` | Wait for pending spends to settle, or shield funds into the account |
+| 120 | `noShieldedFunds` | Shield funds into the account |
 | 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
 | 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
 | 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
@@ -949,6 +1623,25 @@ one, was not written, each with `notSent`. `sendKeyExchangeContactRequest`,
 | 126 | `readNotSettled` | Call again when `retryable` is `true` |
 | 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
 | 128 | `requestsUsedUp` | Nothing: the identity can send this contact no further request. The contact stays as it is |
+
+Every payment from the shielded pool, these calls included, can also give code
+130 (`SHIELDED_BALANCE_HELD_ERROR_CODE`) with `notSent`: the free notes of the
+account do not cover it, and others are held by an earlier payment that is not
+settled yet. The held amount is not gone. `shieldedBalance` gives it as
+`ordinaryReservedCredits`, and per account as `reservedCredits`. A shielded sync
+settles the earlier payment. Never offer to pay that one again.
+
+Code 133 (`SHIELDED_TRANSFER_UNRESOLVED_ERROR_CODE`), `notSent` too, refuses a
+shielded transfer or a payment into the pool because an earlier shielded
+transfer from the wallet is not settled: see
+[The hold after a shielded transfer](#the-hold-after-a-shielded-transfer).
+
+`sendPrivateContactRequest` gives code 131 with `notSent` when a public request
+to the recipient was awaiting its outcome (code 76) and the wallet now finds it
+on Platform. The wallet records that request and signs and pays for nothing: the
+two identities are linked on chain already, which a private request cannot undo.
+Say so, and send one with `intent: 'again'` only when the user asks for a private
+request as well.
 
 The three calls also give code 71, which `delivery` tells apart. With `notSent`
 another private request to the contact is being sent, or may already be paid
@@ -987,23 +1680,25 @@ batch error other than a failed resolution has no Rust `code` and no
 `delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
 other fields are those of the SDK error the batch error wraps.
 
-No batch executes today. No protocol version released so far accepts a
-documents batch of more than one transition, and neither does the one in
-development (`max_transitions_in_documents_batch` is 1 in every protocol
-version), while both SDKs take at least two items. So the SDK refuses every
-`executeBatch` before signing anything, until a protocol version raises that
-limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
-`null`, and, in the order Rust checks: for no item or more than 64 the
-parser's refusal, for one item the two-item minimum, for two or more without
-a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
-(`MaxDocumentsTransitionsExceededError`). The package passes the list on and
-checks neither count. The three batch calls also need the wallet's durable
+On PV16, `executeBatch` can sign and send 2 to 10 items. A paid refusal
+rolls back item writes but charges fees and consumes only the first item's
+nonce. After an uncertain submission, check `listPendingBatches` for the
+original wallet and signer, including after a restart. The example screen's
+local guard cannot establish that an earlier attempt has settled.
+
+PV1–15 allow one item, below the SDK's two-item minimum. Rust checks the count
+against the SDK's current protocol version. An over-limit batch within the
+parser's 64-item limit and with a store available fails before signing
+with `consensusCode` 10412 (`MaxDocumentsTransitionsExceededError`),
+`batchMayStillExecute` set to `false` and `batchIntent` set to `null`.
+
+The three batch calls need the wallet's durable
 pending-batch store, which every wallet of a manager has once
 `configureShielded` has run on that manager: call it once per manager, in
 every process. No `bindShielded` and no seed is needed. Without the store
 they reject with wallet code 110
 (`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
-`null` code). The doc comment of `executeBatch` lists every refusal.
+`null` code). The doc comment of `executeBatch` lists the pre-signing checks.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
@@ -1013,7 +1708,8 @@ Where the two SDKs differ, the difference is passed on, not hidden:
 
 - For an identity the wallet does not hold, `getOwnProfile`, `contactLists`,
   `privateContact` and `keyExchangeRequestPending` reject on iOS and resolve
-  `null`, `false` or empty lists on Android. `acceptContactRequest` and
+  `null`, `false` or empty lists on Android. `acceptContactRequest`,
+  `acceptPublicContactRequest` and
   `acceptContactRequestThroughKeyExchange` reject on both, with the SDK's
   `wallet` error on iOS and a `bridge` error on Android.
 - An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
@@ -1038,7 +1734,7 @@ The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, an argument or
 field that is missing, `null` or of the wrong type, a number that is not a
 whole number in range, a value that is not hex of the length its type has or
-not a decimal number, and `acceptContactRequest` when the wallet holds no
+not a decimal number, and the accept calls when the wallet holds no
 incoming request from that sender.
 
 On iOS:

@@ -31,7 +31,7 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
 #[cfg(feature = "mocks")]
-use drive_proof_verifier::StateBeforeBlockVerification;
+use drive_proof_verifier::{RefusalStateVerification, StateBeforeBlockVerification};
 pub use http::Uri;
 #[cfg(feature = "mocks")]
 use rs_dapi_client::mock::MockDapiClient;
@@ -353,8 +353,7 @@ pub struct Sdk {
     pub(crate) own_submissions: Arc<OwnSubmissions>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
-    /// when a node refuses a state transition by the switch of a key type. Shared between
-    /// clones.
+    /// when a node refuses a broadcast by the switch of a key type. Shared between clones.
     pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
     /// Context provider used by the SDK. All clones share it, so
@@ -394,7 +393,7 @@ pub struct Sdk {
     inside_version_probe: bool,
 
     /// Enforce the protocol version gate on a mock SDK, as on a network one.
-    #[cfg(all(test, feature = "mocks"))]
+    #[cfg(feature = "mocks")]
     enforce_protocol_gate_on_mock: bool,
 
     /// Last seen height; used to determine if the remote node is stale.
@@ -439,7 +438,7 @@ impl Clone for Sdk {
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
-            #[cfg(all(test, feature = "mocks"))]
+            #[cfg(feature = "mocks")]
             enforce_protocol_gate_on_mock: self.enforce_protocol_gate_on_mock,
             metadata_last_seen_height: Arc::clone(&self.metadata_last_seen_height),
             metadata_height_tolerance: self.metadata_height_tolerance,
@@ -1087,6 +1086,34 @@ impl Sdk {
             SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
             SdkInstance::Dapi { .. } => None,
         }
+    }
+
+    /// The stubbed reading of the state around the block of the refusal of transaction `id`,
+    /// when a test stubbed it: the two state proofs are not read, while the receipt and the
+    /// block ids the pair names still are.
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_refusal_state(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<RefusalStateVerification> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.refusal_states.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
+    /// Stub the reading of the state around the block of the refusal of transaction `id` with
+    /// `state`, for one wait ([`Self::take_mock_refusal_state`]).
+    #[cfg(all(test, feature = "mocks"))]
+    pub(crate) async fn stub_mock_refusal_state(
+        &self,
+        id: [u8; 32],
+        state: RefusalStateVerification,
+    ) {
+        let SdkInstance::Mock { mock, .. } = &self.inner else {
+            panic!("not a mock")
+        };
+        lock_mock(mock).await.refusal_states.insert(id, state);
     }
 
     /// The mock DAPI client, for tests that answer a request with an error, which
@@ -2108,7 +2135,7 @@ impl SdkBuilder {
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(
                         self.trusted_initial_height.unwrap_or(0),
@@ -2160,7 +2187,7 @@ impl SdkBuilder {
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
@@ -3974,7 +4001,7 @@ mod nonce_give_back_tests {
     /// * `sdk.rs`, twice: the public `Sdk::get_identity_nonce` and
     ///   `Sdk::get_identity_contract_nonce`, for callers outside the SDK's builders, which the
     ///   window recovery covers.
-    /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
+    /// * `platform/transition/vote.rs`, once: masternode votes, kept on their own path, which
     ///   refreshes the nonce when a send fails.
     ///
     /// A builder added later that reads the cache directly fails this test: route it through
@@ -3989,7 +4016,10 @@ mod nonce_give_back_tests {
                 let path = entry.expect("a directory entry").path();
                 if path.is_dir() {
                     rust_files(&path, files);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if path.extension().is_some_and(|extension| extension == "rs")
+                    // A module of tests alone.
+                    && path.file_name().is_some_and(|name| name != "tests.rs")
+                {
                     files.push(path);
                 }
             }
@@ -4034,7 +4064,7 @@ mod nonce_give_back_tests {
         assert_eq!(
             readers,
             BTreeMap::from([
-                ("platform/transition/vote.rs".to_string(), 2),
+                ("platform/transition/vote.rs".to_string(), 1),
                 ("sdk.rs".to_string(), 2),
             ])
         );

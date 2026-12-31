@@ -1904,6 +1904,72 @@ mod document_permissions_tests {
         );
     }
 
+    /// The author's badge or item, priced at `price` when there is one
+    async fn priced(setup: &mut Setup, type_name: &str, price: Option<Credits>) -> Document {
+        let properties: &[(&str, Value)] = match type_name {
+            "badge" => &[("name", "Gold".into())],
+            _ => &[("name", "Lamp".into()), ("notes", "new".into())],
+        };
+        let (document, result) = setup.create(Who::Author, type_name, properties).await;
+        assert_successful(&result, "anyone creates it");
+        if let Some(price) = price {
+            let result = setup
+                .update_price_of(Who::Author, type_name, &document, price)
+                .await;
+            assert_successful(&result, "its owner prices it");
+        }
+        setup
+            .stored(type_name, document.id())
+            .expect("the document")
+    }
+
+    /// A badge names the editors as buyers and no rule of an item grants a purchase. A price of 0
+    /// is a listing like any other: it is free to those the rules let buy, and to no one else.
+    /// Without a price, a stranger who may turn out to be an editor is told that a badge is not
+    /// for sale, as the roles are read after the listing.
+    #[tokio::test]
+    async fn should_sell_at_zero_only_to_those_a_purchase_rule_permits() {
+        const NOT_FOR_SALE: u32 = 40108;
+        const NOT_PERMITTED: u32 = 40156;
+
+        for (type_name, price, who, refusal) in [
+            ("badge", Some(0), Who::Editor, None),
+            ("badge", Some(0), Who::Stranger, Some(NOT_PERMITTED)),
+            ("badge", None, Who::Editor, Some(NOT_FOR_SALE)),
+            ("badge", None, Who::Stranger, Some(NOT_FOR_SALE)),
+            ("item", Some(0), Who::Editor, Some(NOT_PERMITTED)),
+            ("item", Some(0), Who::Stranger, Some(NOT_PERMITTED)),
+            ("item", None, Who::Editor, Some(NOT_PERMITTED)),
+        ] {
+            let mut setup = Setup::new().await;
+            let document = priced(&mut setup, type_name, price).await;
+            let buyer = setup.member(who).id;
+
+            let result = setup
+                .purchase(who, type_name, &document, price.unwrap_or_default())
+                .await;
+
+            let case = format!("a {type_name} priced at {price:?} for {buyer}");
+            let stored = setup
+                .stored(type_name, document.id())
+                .expect("the document");
+            match (result.execution_results().as_slice(), refusal) {
+                ([StateTransitionExecutionResult::SuccessfulExecution { .. }], None) => {
+                    assert_eq!(stored.owner_id(), buyer, "{case}");
+                    assert_eq!(stored.get("$price"), None, "{case}");
+                }
+                (
+                    [StateTransitionExecutionResult::PaidConsensusError { error, .. }],
+                    Some(refusal),
+                ) => {
+                    assert_eq!(error.code(), refusal, "{case}: {error}");
+                    assert_eq!(stored, document, "{case}");
+                }
+                (other, _) => panic!("{case}: got {other:?}"),
+            }
+        }
+    }
+
     /// Check tx validates no state of an unsponsored price update, so the role lookup the
     /// block's decision makes is not in its estimate: check tx reserves an allowance for the
     /// one leaf of `@editors`, which `editorsBroker` names. An editor holding the estimate but
@@ -2138,7 +2204,9 @@ mod document_permissions_tests {
     /// A replace whose rule reads a total is reserved one read of it for each pass of the
     /// decision whose rules read it: the rules granting the replace read their totals after it
     /// and those granting a price update before it. A memo's total is read by the replace's
-    /// pass alone, a ticket's by both.
+    /// pass alone, a listed ticket's by both when its owner replaces it. The listing's pass is
+    /// reserved only where it may read the total: not for a stranger, whom its one rule does
+    /// not name, nor for a ticket that is not listed.
     #[tokio::test]
     async fn should_reserve_a_total_once_for_each_pass_of_the_decision_that_reads_it() {
         let mut setup = Setup::new().await;
@@ -2168,15 +2236,44 @@ mod document_permissions_tests {
             .create(Who::Author, "ticket", &[("seat", "A1".into())])
             .await;
         assert_successful(&result, "anyoneIssues");
+        let result = setup
+            .update_price_of(Who::Author, "ticket", &ticket, 500)
+            .await;
+        assert_successful(&result, "ownerPricesWhileFew");
+        let listed = setup.stored("ticket", ticket.id()).expect("the ticket");
+        for (who, reads, why) in [
+            (
+                Who::Author,
+                2,
+                "the same total, read by the replace's pass and by the listing's",
+            ),
+            (Who::Stranger, 1, "no rule lets a stranger reprice"),
+        ] {
+            let reseating = setup
+                .replace_transition(who, "ticket", &listed, &[("seat", "B2".into())])
+                .await;
+            let (errors, fees) = setup.check_tx(&reseating);
+            assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+            assert_eq!(
+                fees.expect("expected an estimated fee").1,
+                reads * allowance,
+                "{why}"
+            );
+        }
+
+        let (unlisted, result) = setup
+            .create(Who::Author, "ticket", &[("seat", "C3".into())])
+            .await;
+        assert_successful(&result, "anyoneIssues");
         let reseating = setup
-            .replace_transition(Who::Stranger, "ticket", &ticket, &[("seat", "B2".into())])
+            .replace_transition(Who::Author, "ticket", &unlisted, &[("seat", "D4".into())])
             .await;
         let (errors, fees) = setup.check_tx(&reseating);
-        assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+        assert_eq!(errors, Vec::<u32>::new(), "only the total decides it");
         assert_eq!(
             fees.expect("expected an estimated fee").1,
-            2 * allowance,
-            "the same total, read by the replace's pass and by the listing's"
+            allowance,
+            "a ticket that is not listed has no listing to decide on"
         );
     }
 

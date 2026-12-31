@@ -3,7 +3,8 @@ use crate::fee::Credits;
 use crate::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 use crate::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use crate::state_transition::{
-    StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
+    validate_identity_balance_covers, StateTransitionEstimatedFeeValidation,
+    StateTransitionIdentityEstimatedFeeValidation,
 };
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
@@ -25,7 +26,7 @@ impl StateTransitionEstimatedFeeValidation for IdentityCreditTransferToAddresses
 }
 
 impl StateTransitionIdentityEstimatedFeeValidation for IdentityCreditTransferToAddressesTransition {
-    fn validate_estimated_fee(
+    fn validate_estimated_fee_v0(
         &self,
         identity_known_balance: Credits,
         platform_version: &PlatformVersion,
@@ -50,5 +51,24 @@ impl StateTransitionIdentityEstimatedFeeValidation for IdentityCreditTransferToA
         }
 
         Ok(SimpleConsensusValidationResult::new())
+    }
+
+    fn validate_estimated_fee_v1(
+        &self,
+        identity_known_balance: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let amount = self
+            .recipient_addresses()
+            .values()
+            .fold(0u64, |acc, &val| acc.saturating_add(val));
+        let required_fee =
+            self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
+
+        Ok(validate_identity_balance_covers(
+            self.identity_id(),
+            identity_known_balance,
+            amount.saturating_add(required_fee),
+        ))
     }
 }

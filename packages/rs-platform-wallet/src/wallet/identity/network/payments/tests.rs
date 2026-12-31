@@ -2,8 +2,8 @@
 
 use crate::{
     test_support::{
-        prelude::*, NoopTestEventHandler as NoopEventHandler,
-        RecordingPersister as SharedRecordingPersister, WalletSigner,
+        prelude::*, GatedPersister, NoopTestEventHandler as NoopEventHandler,
+        RecordingPersister as SharedRecordingPersister, UnansweredBroadcaster, WalletSigner,
     },
     wallet::identity::{
         crypto::dip14::{derive_contact_xpub, ContactXpubData},
@@ -35,13 +35,14 @@ use crate::{
     broadcaster::{SpvBroadcaster, TransactionBroadcaster},
     changeset::{
         core_bridge::sent_payment_verdicts, traits::ListedCoreTxid, AccountAddressPoolEntry,
-        DurableCursor,
+        ChainTruncation, CommitQueue, DurableCursor, WalletCommits,
     },
     manager::restore_account_address_pools,
     wallet::identity::{
         network::{DashPayView, SeedCryptoProvider},
         ContactRequest, EstablishedContact, IdentityWallet,
     },
+    wallet::persister::WalletPersister,
     CoreWallet, PaymentDelivery, PreparedDashPayPayment,
 };
 use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
@@ -343,8 +344,10 @@ struct RecordStorePersister {
     not_wallet_funded: Mutex<BTreeSet<dashcore::Txid>>,
     allow_stores_then_fail: Mutex<Option<usize>>,
     enumeration_unsupported: Mutex<bool>,
+    store_failure_kind: Mutex<Option<PersistenceErrorKind>>,
     list_wallet_core_txids_calls: Mutex<usize>,
     get_core_tx_record_calls: Mutex<usize>,
+    during_next_record_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl PlatformWalletPersistence for RecordStorePersister {
@@ -355,7 +358,13 @@ impl PlatformWalletPersistence for RecordStorePersister {
     ) -> Result<(), PersistenceError> {
         let mut budget = self.allow_stores_then_fail.lock().unwrap();
         match budget.as_mut() {
-            Some(0) => Err(PersistenceError::backend("injected store failure")),
+            Some(0) => Err(PersistenceError::backend_with_kind(
+                self.store_failure_kind
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(PersistenceErrorKind::Fatal),
+                "injected store failure",
+            )),
             Some(remaining) => {
                 *remaining -= 1;
                 Ok(())
@@ -373,6 +382,9 @@ impl PlatformWalletPersistence for RecordStorePersister {
         PersistenceError,
     > {
         *self.get_core_tx_record_calls.lock().unwrap() += 1;
+        if let Some(meanwhile) = self.during_next_record_read.lock().unwrap().take() {
+            meanwhile();
+        }
         if let Some(kind) = *self.read_error_kind.lock().unwrap() {
             return Err(PersistenceError::backend_with_kind(
                 kind,
@@ -4908,18 +4920,172 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         PaymentStatus::Pending
     );
 
-    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, 0).await;
     let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
     assert_eq!(entry.status, PaymentStatus::Confirmed);
     assert_eq!(entry.direction, PaymentDirection::Sent);
     assert_eq!(entry.amount_duffs, 50_000);
     assert_eq!(entry.memo.as_deref(), Some("dinner"));
 
-    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid).await;
+    super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, 0).await;
     assert_eq!(
         read_entry(iw, &wallet_id, &owner, &txid).await.status,
         PaymentStatus::Confirmed
     );
+}
+
+/// The records of a store that is behind the wallet may be of blocks a fork has dropped.
+#[tokio::test]
+async fn should_read_no_payment_evidence_from_a_store_that_is_behind_the_wallet() {
+    use crate::wallet::identity::types::dashpay::payment::PaymentEntry;
+    use key_wallet::managed_account::transaction_record::{
+        TransactionDirection, TransactionRecord,
+    };
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+
+    let persister = Arc::new(RecordStorePersister::default());
+    let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let record = TransactionRecord::new(
+        fixtures::transaction(2, Vec::new(), Vec::new()),
+        fixtures::BIP44,
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&identifier(0xAA))
+            .record_dashpay_payment(
+                record.txid.to_string(),
+                PaymentEntry::new_sent(identifier(0xBB), 1, None),
+                &p,
+            )
+            .unwrap();
+    }
+    persister
+        .records
+        .lock()
+        .unwrap()
+        .insert(record.txid, record);
+
+    // Owed, then refused for good: the store never catches up, and takes later writes again.
+    for refusal in [PersistenceErrorKind::Transient, PersistenceErrorKind::Fatal] {
+        *persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+        *persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+        wallet
+            .persister()
+            .store_or_owe(PlatformWalletChangeSet {
+                core: Some(crate::changeset::CoreChangeSet {
+                    last_processed_height: Some(1),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        *persister.store_failure_kind.lock().unwrap() = Some(refusal);
+        assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+        *persister.allow_stores_then_fail.lock().unwrap() = None;
+        if refusal == PersistenceErrorKind::Transient {
+            wallet.persister().settle().unwrap();
+        }
+    }
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+    assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
+}
+
+/// The wallet has left a branch, and the fork has not reached the store yet, or has only just: the
+/// payments still wait for the answer.
+#[tokio::test]
+async fn should_read_no_payment_evidence_before_the_store_has_answered_a_fork() {
+    use crate::changeset::core_bridge::RewindBarrier;
+    use crate::wallet::identity::types::dashpay::payment::PaymentEntry;
+    use key_wallet::managed_account::transaction_record::{
+        TransactionDirection, TransactionRecord,
+    };
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+
+    let persister = Arc::new(RecordStorePersister::default());
+    let (manager, wallet_id) = make_wallet_with(Arc::clone(&persister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let record = TransactionRecord::new(
+        fixtures::transaction(2, Vec::new(), Vec::new()),
+        fixtures::BIP44,
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    let barrier = |answer: fn(&mut RewindBarrier)| {
+        let manager = Arc::clone(&iw.core.wallet_manager);
+        async move { answer(&mut manager.write().await.info_mut(&wallet_id).rewind_barrier) }
+    };
+    {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&identifier(0xAA))
+            .record_dashpay_payment(
+                record.txid.to_string(),
+                PaymentEntry::new_sent(identifier(0xBB), 1, None),
+                &p,
+            )
+            .unwrap();
+    }
+    persister
+        .records
+        .lock()
+        .unwrap()
+        .insert(record.txid, record);
+
+    barrier(|barrier| barrier.note_truncated()).await;
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 0);
+    assert_eq!(*persister.get_core_tx_record_calls.lock().unwrap(), 0);
+
+    barrier(|barrier| barrier.note_fork_answered()).await;
+    assert_eq!(iw.dashpay().reconcile_sent_payments().await.unwrap(), 1);
+}
+
+/// The evidence for a confirmation is read before the wallet is locked. A fork in between may have
+/// dropped the block it stands on.
+#[tokio::test]
+async fn should_not_confirm_a_sent_payment_on_evidence_from_before_a_fork() {
+    use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
+
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
+    let txid = "a".repeat(64);
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let iw = wallet.identity();
+    let p = fixtures::writer(wallet_id, &persister);
+    let read_at = {
+        let mut wm = iw.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(identifier(0xAA), wallet_id, &p);
+        info.managed_mut(&owner)
+            .record_dashpay_payment(txid.clone(), PaymentEntry::new_sent(contact, 1, None), &p)
+            .unwrap();
+        let read_at = info.rewind_barrier.truncations();
+        info.core_wallet.metadata.last_processed_height = 101;
+        key_wallet_manager::WalletInterface::truncate_above(&mut *wm, 100).unwrap();
+        read_at
+    };
+
+    assert!(!super::confirm_sent_payment_by_txid(iw.core.ledger(), &p, &txid, read_at).await);
+
+    let wm = iw.core.wallet_manager.read().await;
+    let payments = &wm.info(&wallet_id).managed(&owner).dashpay().payments;
+    assert_eq!(payments[&txid].status, PaymentStatus::Pending);
 }
 
 #[tokio::test]
@@ -5475,6 +5641,38 @@ async fn reconcile_sent_payments_from_tx_history_reconstructs_around_an_unreadab
     assert!(!payments.contains_key(&corrupt_txid.to_string()));
 }
 
+/// The stored records may be of blocks the fork replaced.
+#[tokio::test]
+async fn should_rebuild_no_payment_from_history_until_the_store_answered_a_fork() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(55, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 50_000, OutputRole::Sent)],
+    ));
+    let barrier = async |change: fn(&mut crate::changeset::core_bridge::RewindBarrier)| {
+        let mut wm = iw.core.wallet_manager.write().await;
+        change(&mut wm.info_mut(&history.wallet_id).rewind_barrier);
+    };
+
+    barrier(|barrier| barrier.note_truncated()).await;
+    assert_eq!(reconcile_history(iw).await, 0);
+    assert_eq!(
+        *history
+            .persister
+            .list_wallet_core_txids_calls
+            .lock()
+            .unwrap(),
+        0
+    );
+
+    barrier(|barrier| barrier.note_fork_answered()).await;
+    assert_eq!(reconcile_history(iw).await, 1);
+}
+
 #[tokio::test]
 async fn reconcile_sent_payments_from_tx_history_does_not_overwrite_existing_entry() {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
@@ -5639,6 +5837,82 @@ async fn reconcile_sent_payments_from_tx_history_keeps_mempool_entries_pending()
             .status,
         PaymentStatus::Pending
     );
+}
+
+/// The records are read before the wallet is locked. A fork in between may have dropped the block one
+/// stands on, so nothing is rebuilt from them. Once the store has answered the fork, the next sweep
+/// reads them again.
+#[tokio::test]
+async fn reconcile_sent_payments_from_tx_history_rebuilds_nothing_from_before_a_fork() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 11_000, OutputRole::Sent)],
+    ));
+    let (wallet_manager, wallet_id) = (Arc::clone(&iw.core.wallet_manager), history.wallet_id);
+    let fork = move || {
+        let mut wm = wallet_manager.try_write().unwrap();
+        let metadata = &mut wm.info_mut(&wallet_id).core_wallet.metadata;
+        metadata.last_processed_height = 101;
+        key_wallet_manager::WalletInterface::truncate_above(&mut *wm, 100).unwrap();
+    };
+    *history.persister.during_next_record_read.lock().unwrap() = Some(Box::new(fork));
+
+    assert_eq!(reconcile_history(iw).await, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let behind = async || {
+            let wm = iw.core.wallet_manager.read().await;
+            wm.info(&wallet_id).rewind_barrier.store_is_behind_a_fork()
+        };
+        while behind().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the adapter offers the store the fork");
+    assert_eq!(reconcile_history(iw).await, 1);
+}
+
+/// While the store owes a write it may still hold the blocks a fork replaced.
+#[tokio::test]
+async fn reconcile_sent_payments_from_tx_history_waits_for_a_store_that_is_behind_the_wallet() {
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+    let history = History::new().await;
+    let iw = history.wallet.identity();
+    let contact_address = history.install_account().await.remove(0);
+    history.store(tx_record_with_outputs(
+        TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 0)),
+        vec![(contact_address, 11_000, OutputRole::Sent)],
+    ));
+    *history.persister.store_failure_kind.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+    *history.persister.allow_stores_then_fail.lock().unwrap() = Some(0);
+    history
+        .wallet
+        .persister()
+        .store_or_owe(PlatformWalletChangeSet {
+            core: Some(crate::changeset::CoreChangeSet {
+                last_processed_height: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+
+    assert_eq!(reconcile_history(iw).await, 0);
+    let listings = *history
+        .persister
+        .list_wallet_core_txids_calls
+        .lock()
+        .unwrap();
+    assert_eq!(listings, 0);
+
+    *history.persister.allow_stores_then_fail.lock().unwrap() = None;
+    assert_eq!(reconcile_history(iw).await, 1);
 }
 
 #[tokio::test]
@@ -9211,6 +9485,44 @@ async fn should_return_inputs_and_address_when_a_prepared_payment_is_rejected() 
     iw.dashpay().send_prepared_payment(retry).await.unwrap();
 }
 
+/// Both ways to pay a contact give the coins and the address back once another transaction won.
+#[tokio::test]
+async fn should_return_inputs_and_address_of_a_superseded_payment() {
+    let winner = dashcore::Txid::from_byte_array([0xee; 32]);
+    for prepared in [false, true] {
+        let sender = FundedSender::new(0xD4).await;
+        let broadcaster = UnansweredBroadcaster::default();
+        broadcaster.sweep_meanwhile(sender.wallet.core().generation(), winner);
+        let iw = with_identity_broadcaster(sender.wallet.identity(), broadcaster);
+
+        let sent = if prepared {
+            let payment = sender.prepare(&iw.core, 100_000).await.unwrap();
+            iw.dashpay().send_prepared_payment(payment).await.map(drop)
+        } else {
+            let (owner, contact) = (&sender.owner_id, &sender.contact_id);
+            iw.dashpay()
+                .send_payment(
+                    owner,
+                    contact,
+                    100_000,
+                    None,
+                    &sender.signer,
+                    &sender.provider,
+                )
+                .await
+                .map(drop)
+        };
+
+        assert_matches!(
+            sent,
+            Err(PlatformWalletError::TransactionSuperseded { by, .. }) if by == winner
+        );
+        assert!(sender.used_indices().await.is_empty());
+        let next = sender.prepare(&iw.core, 100_000).await.unwrap();
+        iw.dashpay().abandon_prepared_payment(next).await;
+    }
+}
+
 #[tokio::test]
 async fn should_keep_address_and_inputs_when_a_prepared_payment_maybe_sent() {
     let sender = FundedSender::new(0xD9).await;
@@ -10830,4 +11142,142 @@ async fn should_pay_inside_the_contacts_window_when_only_a_high_row_was_restored
     assert_eq!(sender.used_indices().await, (0..=10).collect::<Vec<_>>());
 
     assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
+}
+
+/// A wallet whose memory still holds a sent payment as confirmed, writing through commits of its
+/// own to a store that takes `txid` out with a fork.
+async fn confirmed_payment_before_a_fork(
+    txid: dashcore::Txid,
+) -> (
+    IdentityWallet,
+    Identifier,
+    Arc<WalletCommits>,
+    Arc<GatedPersister<SharedRecordingPersister>>,
+) {
+    let (manager, _, wallet_id, owner, contact) = payment_pair().await;
+    let store = Arc::new(GatedPersister::new(
+        SharedRecordingPersister::new().following_forks(vec![txid]),
+    ));
+    let queue = CommitQueue::new(Arc::clone(&store) as Arc<dyn PlatformWalletPersistence>);
+    let commits = queue.register(wallet_id);
+    let mut identity = manager
+        .registered_wallet(&wallet_id)
+        .await
+        .identity()
+        .clone();
+    identity.persister = WalletPersister::on(Arc::clone(&commits));
+    {
+        let mut wm = identity.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.add_owner(owner, wallet_id, &fixtures::writer(wallet_id, &store));
+        let mut payment = PaymentEntry::new_sent(contact, 1, Some("rent".into()));
+        payment.status = PaymentStatus::Confirmed;
+        info.managed_mut(&owner)
+            .dashpay_payments_mut()
+            .insert(txid.to_string(), payment);
+    }
+    store.inner().clear_stored();
+    (identity, owner, commits, store)
+}
+
+/// The status each stored round gave the payment `txid`.
+fn stored_statuses(
+    store: &GatedPersister<SharedRecordingPersister>,
+    txid: dashcore::Txid,
+) -> Vec<PaymentStatus> {
+    store
+        .inner()
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|round| round.dashpay_payments_overlay)
+        .flat_map(BTreeMap::into_values)
+        .map(|payments| payments[&txid.to_string()].status)
+        .collect()
+}
+
+#[tokio::test]
+async fn should_store_the_payment_history_again_as_the_wallet_holds_it() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, _, store) = confirmed_payment_before_a_fork(txid).await;
+
+    identity
+        .dashpay()
+        .store_payments_again(&owner)
+        .await
+        .unwrap();
+
+    let rounds = store.inner().stored_changesets();
+    let [round] = &rounds[..] else {
+        panic!("one round, got {}", rounds.len());
+    };
+    let payment = &round.dashpay_payments_overlay.as_ref().unwrap()[&owner][&txid.to_string()];
+    assert_eq!(payment.status, PaymentStatus::Confirmed);
+    assert_eq!(payment.memo.as_deref(), Some("rent"));
+    let identities = &round.identities.as_ref().unwrap().identities;
+    assert!(identities.contains_key(&owner), "the host may lack its row");
+
+    assert_matches!(
+        identity
+            .dashpay()
+            .store_payments_again(&identifier(0xEE))
+            .await,
+        Err(PlatformWalletError::IdentityNotFound(_))
+    );
+}
+
+/// The store has followed the fork and the wallet has not yet, so the wallet still reads the
+/// payment as confirmed.
+#[tokio::test]
+async fn should_not_store_a_confirmation_again_that_a_fork_took_from_the_store() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, commits, store) = confirmed_payment_before_a_fork(txid).await;
+    commits
+        .commit_or_owe_truncation(ChainTruncation::default())
+        .unwrap();
+
+    identity
+        .dashpay()
+        .store_payments_again(&owner)
+        .await
+        .unwrap();
+
+    assert_eq!(stored_statuses(&store, txid), [PaymentStatus::Pending]);
+}
+
+/// The payments are read while the store is taking the fork, and written after it. The wallet
+/// cannot follow the fork in between, which would end the commit queue's watch over them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_let_a_fork_come_between_reading_the_payments_and_storing_them() {
+    let txid = dashcore::Txid::from_byte_array([7; 32]);
+    let (identity, owner, commits, store) = confirmed_payment_before_a_fork(txid).await;
+    let gate = store.gate();
+    gate.close();
+    let fork = tokio::task::spawn_blocking(move || {
+        commits
+            .commit_or_owe_truncation(ChainTruncation::default())
+            .unwrap()
+    });
+    let held = gate.clone();
+    tokio::task::spawn_blocking(move || held.wait_for_held(1))
+        .await
+        .unwrap();
+
+    let manager = Arc::clone(&identity.core.wallet_manager);
+    let refresh =
+        tokio::spawn(async move { identity.dashpay().store_payments_again(&owner).await });
+    let wallet_is_held = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while manager.try_write().is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Still held once the read is long done.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        manager.try_write().is_err()
+    })
+    .await;
+    gate.open();
+
+    assert_eq!(wallet_is_held, Ok(true), "the wallet can follow in between");
+    fork.await.unwrap();
+    refresh.await.unwrap().unwrap();
+    assert_eq!(stored_statuses(&store, txid), [PaymentStatus::Pending]);
 }

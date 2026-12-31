@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     test_support::{
-        cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, platform_address_wallet_in,
+        cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, platform_wallet_with_sdk,
         prelude::*, test_platform_wallet_manager_with, P2pqkhStoringTestPersister,
     },
     wallet::{
@@ -718,22 +718,33 @@ impl Signer<PlatformAddress> for SignsP2pqkhOnly {
     }
 }
 
+/// The addresses of [`full_wallet_on`], for a test that sends nothing: a send needs the wallet
+/// they are a part of.
 pub(in crate::wallet::platform_addresses) async fn wallet_on(
     sdk: impl FnOnce(&[PlatformAddress]) -> dash_sdk::Sdk,
 ) -> (PlatformAddressWallet, Vec<PlatformAddress>) {
+    let (wallet, addresses) = full_wallet_on(sdk).await;
+    (wallet.platform().clone(), addresses)
+}
+
+/// A wallet holding `P2pqkh` addresses, on the SDK `sdk` makes for them.
+pub(in crate::wallet::platform_addresses) async fn full_wallet_on(
+    sdk: impl FnOnce(&[PlatformAddress]) -> dash_sdk::Sdk,
+) -> (PlatformWallet, Vec<PlatformAddress>) {
     let (manager, wallet_id) =
         test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
-    let wallet = manager.registered_wallet(&wallet_id).await;
-    let held = wallet.platform().p2pqkh_book().clone();
+    let registered = manager.registered_wallet(&wallet_id).await;
+    let held = registered.platform().p2pqkh_book().clone();
     let addresses: Vec<PlatformAddress> = held.records().map(|record| record.address()).collect();
     assert!(!addresses.is_empty());
-    let platform = platform_address_wallet_in(
-        Arc::new(sdk(&addresses)),
-        Arc::clone(wallet.wallet_manager()),
+    let wallet = platform_wallet_with_sdk(
+        Arc::clone(registered.wallet_manager()),
         wallet_id,
-    );
-    platform.hold_p2pqkh_addresses(&held);
-    (platform, addresses)
+        sdk(&addresses),
+    )
+    .await;
+    wallet.platform().hold_p2pqkh_addresses(&held);
+    (wallet, addresses)
 }
 
 #[tokio::test]
@@ -905,9 +916,10 @@ async fn should_refuse_a_transfer_that_names_a_post_quantum_address_until_the_ne
     };
 
     for (network, refused) in [(since - 1, true), (since, false)] {
-        let (platform, _) = wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
+        let (wallet, _) = full_wallet_on(|_| cold_mock_sdk_on_network_at(network)).await;
         for (case, input_selection, outputs) in transfers() {
-            let error = platform
+            let error = wallet
+                .platform()
                 .transfer(
                     0,
                     input_selection,
@@ -965,8 +977,9 @@ async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_s
             for (sdk_case, sdk_on) in sdks {
                 // Before the network has the type, the same transfer is not refused for its
                 // destination.
-                let (earlier, _) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+                let (earlier, _) = full_wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
                 let error = earlier
+                    .platform()
                     .transfer(
                         0,
                         input_selection(),
@@ -987,8 +1000,9 @@ async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_s
                     "{destination} before the type: {error:?}"
                 );
 
-                let (platform, _) = wallet_on(|_| sdk_on(since)).await;
-                let error = platform
+                let (wallet, _) = full_wallet_on(|_| sdk_on(since)).await;
+                let error = wallet
+                    .platform()
                     .transfer(
                         0,
                         input_selection(),

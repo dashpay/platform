@@ -9,7 +9,9 @@
  * (their fields are those of the public type named in the function's doc
  * comment in `dashpay.ts`), required numbers are nullable (native refuses
  * `null`), results are plain shapes, and every promise rejects with code
- * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
+ * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A `...WithWaitResult`
+ * method resolves with a `WalletWriteResult` of `tokens.ts`, a union codegen
+ * cannot declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -97,6 +99,23 @@ export type NativeShownContactCode = {
   recorded: boolean;
 };
 
+/** Plain shape of `MissingShieldedAddress`. */
+export type NativeMissingShieldedAddress = {
+  reason: string;
+  isExpected: boolean;
+};
+
+/** Plain shape of `ContactRequestResult`. */
+export type NativeContactRequestResult = {
+  outcome: string;
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
+/** Plain shape of `AcceptedContactRequest`. */
+export type NativeAcceptedContactRequest = {
+  missingShieldedAddress: NativeMissingShieldedAddress | null;
+};
+
 /** Plain shape of `KeyExchangeRequestFromCode`. */
 export type NativeKeyExchangeRequestFromCode = {
   outcome: string;
@@ -181,16 +200,41 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDashPayProfileResult>;
+  createProfileWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   updateProfile(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeDashPayProfileResult>;
+  updateProfileWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   syncProfiles(managerId: string, walletId: string): Promise<number>;
   paymentAddressSupport(managerId: string, walletId: string): Promise<NativeDashPayPaymentAddressSupport>;
   paymentAddressBytes(kind: string, text: string, network: string): Promise<string>;
   buildAutoAcceptQr(managerId: string, walletId: string, identityId: string, username: string): Promise<string>;
-  sendContactRequestFromQr(managerId: string, walletId: string, senderIdentityId: string, uri: string): Promise<void>;
+  sendContactRequestFromQr(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    uri: string,
+    intent: string,
+    shieldedAddress: string | null,
+  ): Promise<NativeContactRequestResult>;
+  sendContactRequestFromQrWithWaitResult(
+    managerId: string,
+    walletId: string,
+    senderIdentityId: string,
+    uri: string,
+    intent: string,
+    shieldedAddress: string | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
   showContactCode(
     managerId: string,
     walletId: string,
@@ -204,6 +248,11 @@ export interface Spec extends TurboModule {
   // Contacts and requests
   dashPayContactRequests(managerId: string, ownerIdentityId: string): Promise<Array<NativeStoredContactRequest>>;
   setContactInfo(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  setContactInfoWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   ignoreContactSender(
     managerId: string,
     walletId: string,
@@ -229,11 +278,21 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  sendKeyExchangeContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   sendKeyExchangeContactRequestFromCode(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<NativeKeyExchangeRequestFromCode>;
+  sendKeyExchangeContactRequestFromCodeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   acceptContactRequestThroughKeyExchange(
     managerId: string,
     walletId: string,
@@ -241,6 +300,13 @@ export interface Spec extends TurboModule {
     senderIdentityId: string,
     account: number | null,
   ): Promise<void>;
+  acceptContactRequestThroughKeyExchangeWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
   keyExchangeRequestPending(
     managerId: string,
     walletId: string,
@@ -260,7 +326,30 @@ export interface Spec extends TurboModule {
     ourIdentityId: string,
     senderIdentityId: string,
     account: number | null,
-  ): Promise<void>;
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
+  acceptPrivateContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    account: number | null,
+    shieldedAddress: string | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
+  acceptPublicContactRequest(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    shieldedAddress: string | null,
+  ): Promise<NativeAcceptedContactRequest>;
+  acceptPublicContactRequestWithWaitResult(
+    managerId: string,
+    walletId: string,
+    ourIdentityId: string,
+    senderIdentityId: string,
+    shieldedAddress: string | null,
+  ): Promise<CodegenTypes.UnsafeObject>;
   privateContactReadiness(
     managerId: string,
     walletId: string,
@@ -301,12 +390,27 @@ export interface Spec extends TurboModule {
   parseInvitation(managerId: string, walletId: string, uri: string): Promise<NativeInvitationPreview>;
   invitations(managerId: string, walletId: string): Promise<Array<NativeStoredInvitation>>;
   claimInvitation(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  claimInvitationWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   reclaimInvitationAsTopUp(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
+  reclaimInvitationAsTopUpWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   reclaimInvitationAsNewIdentity(
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<string>;
+  reclaimInvitationAsNewIdentityWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkDashPay');

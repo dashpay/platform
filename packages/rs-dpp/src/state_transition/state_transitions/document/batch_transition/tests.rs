@@ -259,8 +259,7 @@ mod batch_transition_tests {
 
     #[test]
     fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 101;
+        let v = PlatformVersion::latest();
         let bytes = ArchiveBytes {
             tx_bytes: 200,
             declared_witness_bytes: 5191,
@@ -297,11 +296,11 @@ mod batch_transition_tests {
             .state_transition_min_fees
             .document_batch_sub_transition
             + 62_000_000;
-        let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
+        let required = raw + raw * 17 / 100 + archive_fee(bytes, v).unwrap();
         for balance in [0, required - 1, required] {
             assert_eq!(
                 batch
-                    .validate_batch_fee_floor_v2(balance, bytes, &v)
+                    .validate_batch_fee_floor_v2(balance, bytes, v)
                     .unwrap()
                     .is_valid(),
                 balance == required
@@ -310,9 +309,8 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn should_keep_purchase_principal_and_rewind_out_of_the_floor_increase() {
-        let mut v = PlatformVersion::latest().clone();
-        v.fee_version.batch_rewind_fee = 31;
+    fn should_keep_purchase_principal_out_of_the_floor_increase() {
+        let v = PlatformVersion::latest();
         let mut batch = make_batch_v1(vec![
             BatchedTransition::Document(make_purchase_transition(1, 101)),
             BatchedTransition::Document(make_purchase_transition(2, 103)),
@@ -320,17 +318,16 @@ mod batch_transition_tests {
         batch.user_fee_increase = 100;
         let batch = BatchTransition::V1(batch);
         let required = 204
-            + 31
             + 4 * v
                 .fee_version
                 .state_transition_min_fees
                 .document_batch_sub_transition;
         assert!(!batch
-            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
         assert!(batch
-            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), &v)
+            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), v)
             .unwrap()
             .is_valid());
     }
@@ -466,24 +463,38 @@ mod batch_transition_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn v0_set_transitions_filters_out_token_transitions() {
+    fn should_refuse_to_set_transitions_a_version_0_batch_cannot_hold() {
         let mut batch = make_batch_v0(vec![make_delete_transition(1)]);
         let mixed = vec![
             BatchedTransition::Document(make_delete_transition(2)),
             BatchedTransition::Token(make_token_burn_transition(3, 100)),
         ];
-        batch.set_transitions(mixed);
-        // Token transitions should be filtered out, only document kept
+        let before = batch.clone();
+        // Refused as a whole, rather than keeping the document and dropping the token
+        assert!(matches!(
+            batch.set_transitions(mixed),
+            Err(ProtocolError::NotSupported(_))
+        ));
+        assert_eq!(batch, before);
+
+        batch
+            .set_transitions(vec![BatchedTransition::Document(make_delete_transition(2))])
+            .expect("a version 0 batch holds documents");
         assert_eq!(batch.transitions.len(), 1);
     }
 
     #[test]
-    fn v0_set_identity_contract_nonce_updates_all_transitions() {
-        let mut batch = make_batch_v0(vec![make_delete_transition(1), make_delete_transition(2)]);
-        use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-        batch.set_identity_contract_nonce(42);
-        for t in &batch.transitions {
-            assert_eq!(t.identity_contract_nonce(), 42);
+    fn should_set_scalar_nonce_on_singletons() {
+        for mut batch in [
+            BatchTransition::V0(make_batch_v0(vec![make_delete_transition(1)])),
+            BatchTransition::V1(make_batch_v1(vec![make_delete_transition(1).into()])),
+            BatchTransition::V1(make_batch_v1(vec![
+                make_token_burn_transition(1, 100).into()
+            ])),
+        ] {
+            assert_eq!(batch.identity_contract_nonce(), Some(1));
+            batch.try_set_identity_contract_nonce(42).unwrap();
+            assert_eq!(batch.identity_contract_nonce(), Some(42));
         }
     }
 
@@ -664,29 +675,31 @@ mod batch_transition_tests {
             BatchedTransition::Document(make_delete_transition(1)),
             BatchedTransition::Token(make_token_burn_transition(2, 100)),
         ];
-        batch.set_transitions(transitions);
+        batch
+            .set_transitions(transitions)
+            .expect("a version 1 batch holds every kind");
         assert_eq!(batch.transitions.len(), 2);
     }
 
     #[test]
-    fn v1_set_identity_contract_nonce_updates_both_types() {
-        let mut batch = make_batch_v1(vec![
-            BatchedTransition::Document(make_delete_transition(1)),
-            BatchedTransition::Token(make_token_burn_transition(2, 100)),
-        ]);
-        batch.set_identity_contract_nonce(99);
-        for t in &batch.transitions {
-            match t {
-                BatchedTransition::Document(doc) => {
-                    use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-                    assert_eq!(doc.identity_contract_nonce(), 99);
-                }
-                BatchedTransition::Token(tok) => {
-                    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
-                    assert_eq!(tok.identity_contract_nonce(), 99);
-                }
-            }
-        }
+    #[allow(deprecated)]
+    fn should_preserve_multi_item_batch_on_scalar_nonce_write() {
+        let mut batch = BatchTransition::V1(make_batch_v1(vec![
+            make_delete_transition(1).into(),
+            make_delete_transition(2).into(),
+        ]));
+        let original = batch.clone();
+        assert_eq!(batch.identity_contract_nonce(), None);
+        let error = batch.try_set_identity_contract_nonce(1).unwrap_err();
+        assert!(error.to_string().contains("per-item"));
+        assert!(error.to_string().contains("rebuild document creates"));
+        assert_eq!(batch, original);
+        batch.set_identity_contract_nonce(1);
+        assert_eq!(batch, original);
+        let validation = batch
+            .validate_base_structure(PlatformVersion::latest())
+            .unwrap();
+        assert!(validation.is_valid(), "{:?}", validation.errors);
     }
 
     #[test]
@@ -1163,6 +1176,39 @@ mod batch_transition_tests {
                 .expect("the levels"),
             vec![CRITICAL, HIGH, MEDIUM]
         );
+    }
+
+    /// Two documents in either order: the batch takes the levels of the stronger requirement,
+    /// `MASTER` alone when either requires `MASTER`.
+    #[test]
+    fn should_take_the_levels_of_the_stronger_of_two_document_requirements() {
+        let documents = make_batch_v1(vec![
+            BatchedTransition::Document(make_delete_transition(1)),
+            BatchedTransition::Document(make_delete_transition(2)),
+        ]);
+        for first in SecurityLevel::full_range() {
+            for second in SecurityLevel::full_range() {
+                let calls = std::cell::Cell::new(0);
+                let levels = documents
+                    .combined_security_level_requirement(Some(
+                        |_: Identifier, _: String| -> Result<SecurityLevel, ProtocolError> {
+                            calls.set(calls.get() + 1);
+                            Ok(if calls.get() == 1 { first } else { second })
+                        },
+                    ))
+                    .expect("the levels");
+                let stronger = if second.stronger_security_than(first) {
+                    second
+                } else {
+                    first
+                };
+                assert_eq!(
+                    levels,
+                    stronger.document_signing_levels(),
+                    "{first} {second}"
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -2274,11 +2320,10 @@ mod batch_transition_tests {
     }
 
     fn check_both_bodies(batch: BatchTransition, expected: Option<(u32, Option<u16>)>) {
-        let mut version = PlatformVersion::latest().clone();
-        version.system_limits.max_transitions_in_documents_batch = 4;
+        let version = PlatformVersion::latest();
         for digests in [None, Some(&BTreeMap::new())] {
             let result = batch
-                .validate_base_structure_with_group_digests(digests, &version)
+                .validate_base_structure_with_group_digests(digests, version)
                 .unwrap();
             assert_eq!(
                 result.errors.len(),
@@ -2289,23 +2334,9 @@ mod batch_transition_tests {
             for error in result.errors {
                 let (code, index) = expected.unwrap();
                 assert_eq!(error.code(), code);
-                let ConsensusError::BasicError(basic) = &error else {
-                    panic!("expected a basic error, got {error:?}")
-                };
-                let actual_index = match (code, basic) {
-                    (10429, BasicError::NonIncreasingBatchNonceError(e)) => Some(e.item_index()),
-                    (10430, BasicError::MultipleBatchShieldedBundlesError(e)) => {
-                        Some(e.item_index())
-                    }
-                    (10431, BasicError::BatchDocumentEraseError(e)) => Some(e.item_index()),
-                    (10432, BasicError::BatchMintMissingRecipientError(e)) => Some(e.item_index()),
-                    (10401, BasicError::DuplicateDocumentTransitionsWithIdsError(_))
-                    | (10412, BasicError::MaxDocumentsTransitionsExceededError(_)) => None,
-                    _ => panic!("unexpected batch error: {error:?}"),
-                };
-                assert_eq!(actual_index, index);
+                assert_eq!(error.batch_item_index(), index);
                 let bytes = error
-                    .serialize_to_bytes_with_platform_version(&version)
+                    .serialize_to_bytes_with_platform_version(version)
                     .unwrap();
                 let decoded = ConsensusError::deserialize_from_bytes_untrusted(&bytes).unwrap();
                 assert_eq!(decoded, error);
@@ -2314,19 +2345,26 @@ mod batch_transition_tests {
     }
 
     #[test]
-    fn should_reject_empty_and_oversized_v1_batches_at_a_raised_cap() {
-        let mut version = PlatformVersion::latest().clone();
-        let cap = 2;
-        version.system_limits.max_transitions_in_documents_batch = cap;
+    fn should_enforce_the_active_v1_batch_limit() {
+        let version = PlatformVersion::latest();
+        let cap = version.system_limits.max_transitions_in_documents_batch;
         let empty = BatchTransition::V1(make_batch_v1(vec![]));
-        let oversized = BatchTransition::V1(make_batch_v1(
-            (1..=u64::from(cap) + 1)
-                .map(|nonce| make_delete_transition(nonce).into())
-                .collect(),
-        ));
+        let batch = |count| {
+            BatchTransition::V1(make_batch_v1(
+                (1..=count)
+                    .map(|nonce| make_delete_transition(nonce).into())
+                    .collect(),
+            ))
+        };
+        let full = batch(u64::from(cap));
+        let oversized = batch(u64::from(cap) + 1);
         for digests in [None, Some(&BTreeMap::new())] {
+            assert!(full
+                .validate_base_structure_with_group_digests(digests, version)
+                .unwrap()
+                .is_valid());
             let result = empty
-                .validate_base_structure_with_group_digests(digests, &version)
+                .validate_base_structure_with_group_digests(digests, version)
                 .unwrap();
             assert!(matches!(
                 result.errors.as_slice(),
@@ -2335,7 +2373,7 @@ mod batch_transition_tests {
                 )]
             ));
             let result = oversized
-                .validate_base_structure_with_group_digests(digests, &version)
+                .validate_base_structure_with_group_digests(digests, version)
                 .unwrap();
             assert!(matches!(result.errors.as_slice(), [
                 ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))
@@ -2423,7 +2461,7 @@ mod batch_transition_tests {
         let duplicate: BatchTransition = make_batch_v1(vec![delete.clone(), delete]).into();
         assert!(matches!(
             duplicate
-                .validate_base_structure(PlatformVersion::latest())
+                .validate_base_structure(PlatformVersion::get(15).unwrap())
                 .unwrap()
                 .errors
                 .as_slice(),

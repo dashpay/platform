@@ -53,8 +53,10 @@ are data encrypted under Keystore-wrapped AES keys).
 - Screens read Room `Flow`s or snapshot data copied at the JNI boundary. They
   never hold a native handle wrapper in composition: `NativeCleaner` can free
   it in the middle of a read.
-- Bridge an FFI function only when the reference Swift app has a caller for
-  it.
+- Bridge an FFI function only for a named caller: an example app, another
+  package in this repository such as the React Native SDK, or a host wallet.
+  The rule is the same for the Swift SDK. It is in
+  [the book's coding conventions](../../book/src/contributing/coding-conventions.md#an-sdk-bridges-an-ffi-function-only-for-a-named-caller).
 
 ## Building
 
@@ -82,6 +84,9 @@ are data encrypted under Keystore-wrapped AES keys).
 ## Testing
 
 - JVM/Robolectric unit tests: Room DAOs, converters, error mapping.
+- `sdk/src/sharedTest`: store cases that run in both suites. The JVM answers from
+  `golden/store_rules.txt`, which `rs-unified-sdk-jni` writes from the real rules;
+  the emulator, or the JVM with `-PhostJniLibs` (see `sdk/build.gradle.kts`), asks Rust.
 - Instrumented tests (`sdk/src/androidTest`): FFI smoke test
   (`FfiSmokeTest`) is the A-M1 gate — library loads, version resolves, SDK
   handle round-trips.
@@ -118,3 +123,8 @@ changed packages" job of the Tests CI run, or render it locally with `--print-su
   must be `tested`.
 - Differences in visual layout are not parity failures when the capability,
   accessibility identifiers and behavior match.
+- When a host's SDK bridges a capability (`sdk` is `supported` or `partial`)
+  and its example app has no full screen for it (`example_app` is not
+  `supported`), the host's optional `caller` field (`hosts.kotlin.caller`,
+  `hosts.swift.caller`) names who calls the bridge. The checker refuses the
+  field on any other host. Rows written before the field may still lack one.

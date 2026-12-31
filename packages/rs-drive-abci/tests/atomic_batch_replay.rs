@@ -1,4 +1,4 @@
-//! Drive the split atomic batch through the ABCI handlers while the production cap is closed.
+//! Drive the split atomic batch through the ABCI handlers at the latest protocol version.
 
 #[allow(dead_code)]
 #[path = "strategy_tests/witness_blocks.rs"]
@@ -52,7 +52,7 @@ use drive_abci::test::helpers::execution_proofs::{
 use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use rand::{rngs::StdRng, SeedableRng};
 use simple_signer::signer::SimpleSigner;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use tenderdash_abci::proto::abci::{
     response_process_proposal::ProposalStatus, tx_record::TxAction, ExecTxResult,
     RequestPrepareProposal, RequestProcessProposal,
@@ -65,7 +65,7 @@ type App<'a> = FullAbciApplication<'a, MockCoreRPCLike>;
 type Platform = TempPlatform<MockCoreRPCLike>;
 
 fn setup(
-    owner: &Identity,
+    owners: &[&Identity],
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> Platform {
@@ -101,25 +101,26 @@ fn setup(
         }),
     );
     platform.drive.set_genesis_time(GENESIS_MS);
-    platform
-        .drive
-        .add_new_identity(
-            owner.clone(),
-            false,
-            &BlockInfo::default(),
-            true,
-            None,
-            platform_version,
-        )
-        .unwrap();
+    for &owner in owners {
+        platform
+            .drive
+            .add_new_identity(
+                owner.clone(),
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .unwrap();
+        platform
+            .drive
+            .add_to_system_credits(owner.balance(), None, platform_version)
+            .unwrap();
+    }
     platform
         .drive
         .insert_contract(contract, BlockInfo::default(), true, None, platform_version)
-        .unwrap();
-
-    platform
-        .drive
-        .add_to_system_credits(owner.balance(), None, platform_version)
         .unwrap();
 
     let epoch = Epoch::new(0).unwrap();
@@ -317,23 +318,6 @@ fn refusal_item_index(result: &ExecTxResult) -> ciborium::Value {
         .clone()
 }
 
-/// The split version with the cap on a batch's items opened and its execution enabled. The
-/// tests of this file share it: the mock versions of a process are replaced once.
-fn open_cap_version() -> &'static PlatformVersion {
-    static REPLACED: Once = Once::new();
-    REPLACED.call_once(|| {
-        let mut version = witness_blocks::VERSION.clone();
-        version.system_limits.max_transitions_in_documents_batch = 10;
-        version
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_batch = Some(0);
-        PlatformVersion::replace_test_versions(vec![version]);
-    });
-    PlatformVersion::get(witness_blocks::VERSION.protocol_version).unwrap()
-}
-
 fn committed_root(platform: &Platform, platform_version: &PlatformVersion) -> [u8; 32] {
     platform
         .drive
@@ -374,11 +358,11 @@ fn note_states(result: StateTransitionProofResult, contract: &DataContract) -> V
 
 #[tokio::test]
 async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch_of_two_items() {
-    let platform_version = open_cap_version();
-    let (mut owner, signer, _) = witness_blocks::create(12).await;
+    let platform_version = PlatformVersion::latest();
+    let (mut owner, signer, _) = witness_blocks::create_for_version(12, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
-    let platform = setup(&owner, &contract, platform_version);
+    let platform = setup(&[&owner], &contract, platform_version);
 
     let batch = signed_batch(
         &owner,
@@ -402,7 +386,12 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
     register_state_transition_execution_proof(&platform, hash, [9; 16]);
 
     let height = 3;
-    let request = witness_blocks::proposal(height, GENESIS_MS + 3000 * 2, vec![batch]);
+    let request = witness_blocks::proposal_for_version(
+        height,
+        GENESIS_MS + 3000 * 2,
+        vec![batch],
+        platform_version,
+    );
     let root_before = committed_root(&platform, platform_version);
     let prepared = {
         let app = App::new(&platform.platform);
@@ -505,19 +494,23 @@ async fn should_prove_the_state_before_and_after_the_block_of_a_registered_batch
 
 #[tokio::test]
 async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witnesses() {
-    let platform_version = open_cap_version();
-    let (mut owner, signer, _) = witness_blocks::create(11).await;
+    let platform_version = PlatformVersion::latest();
+    let (mut owner, signer, _) = witness_blocks::create_for_version(11, platform_version).await;
     owner.set_balance(START_BALANCE);
     let contract = contract(&owner, platform_version);
-    let platform = setup(&owner, &contract, platform_version);
+    let platform = setup(&[&owner], &contract, platform_version);
 
     for (height, nonce, tags, code, expected_contract_nonce) in [
         (3, 1, ["first", "second"], 0, 2),
         (4, 3, ["conflict", "conflict"], 40105, 3),
     ] {
         let batch = signed_batch(&owner, &signer, &contract, tags, nonce, platform_version).await;
-        let request =
-            witness_blocks::proposal(height, GENESIS_MS + 3000 * (height as u64 - 1), vec![batch]);
+        let request = witness_blocks::proposal_for_version(
+            height,
+            GENESIS_MS + 3000 * (height as u64 - 1),
+            vec![batch],
+            platform_version,
+        );
         let before = outcome(&platform, None, &owner, &contract, platform_version);
 
         let (prepared, expected) = {
@@ -588,5 +581,96 @@ async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witn
             outcome(&platform, None, &owner, &contract, platform_version),
             expected
         );
+    }
+}
+
+#[tokio::test]
+async fn should_finalize_a_block_of_interleaved_paid_refusals_and_successes() {
+    let v = PlatformVersion::latest();
+    let (mut first, signer_a, _) = witness_blocks::create_for_version(13, v).await;
+    let (mut second, signer_b, _) = witness_blocks::create_for_version(14, v).await;
+    first.set_balance(START_BALANCE);
+    second.set_balance(START_BALANCE);
+    let owners = [&first, &second];
+    let signers = [&signer_a, &signer_b];
+    let contract = contract(&first, v);
+    let mut pairs = vec![];
+    let mut successes = vec![];
+    let mut nonce = 1;
+    // Each owner submits 26 duplicate-tag pairs and two successful pairs.
+    for round in 0..28 {
+        let success = round % 14 == 13;
+        for i in 0..2 {
+            let tag = format!("{round}-{i}");
+            let other = format!("{tag}-other");
+            let tags = [tag.as_str(), if success { &other } else { &tag }];
+            pairs.push(signed_batch(owners[i], signers[i], &contract, tags, nonce, v).await);
+            successes.push(success);
+        }
+        nonce += if success { 2 } else { 1 };
+    }
+    let request = witness_blocks::proposal_for_version(3, GENESIS_MS + 6000, pairs, v);
+    let platform = setup(&owners, &contract, v);
+    let prepared = {
+        let app = App::new(&platform.platform);
+        let mut proposal = prepare(&request);
+        proposal.max_witness_bytes = 1_000_000;
+        app.prepare_proposal(proposal).unwrap()
+    };
+    assert_eq!(prepared.tx_records.len(), request.txs.len());
+    assert_eq!(prepared.tx_results.len(), request.txs.len());
+    let mut balances = [START_BALANCE; 2];
+    for (i, record) in prepared.tx_records.iter().enumerate() {
+        assert_eq!(record.action(), TxAction::Unmodified, "batch {i}");
+        assert_eq!(record.tx, request.txs[i]);
+        assert_eq!(record.witness, request.witnesses[i]);
+        let result = &prepared.tx_results[i];
+        assert!(result.gas_used > 0);
+        balances[i % 2] -= u64::try_from(result.gas_used).unwrap();
+        if successes[i] {
+            assert_eq!(result.code, 0, "{result:?}");
+        } else {
+            assert_eq!(result.code, 40105, "{result:?}");
+            assert_eq!(refusal_item_index(result), ciborium::Value::from(1));
+        }
+    }
+
+    // Commit a witnessed validation and independently force a cold finalizer
+    // to replay from just the block, which never carries a witness sidecar.
+    for omitted in [false, true] {
+        let replica = setup(&owners, &contract, v);
+        let app = App::new(&replica.platform);
+        let mut proposal = request.clone();
+        if omitted {
+            proposal.witnesses.clear();
+            proposal.witnesses_omitted = true;
+        }
+        let processed = app.process_proposal(proposal).unwrap();
+        assert_eq!(processed.status(), ProposalStatus::Accept);
+        assert_eq!(processed.app_hash, prepared.app_hash);
+        assert_eq!(processed.tx_results, prepared.tx_results);
+        let finalizer = if omitted {
+            App::new(&replica.platform)
+        } else {
+            app
+        };
+        finalizer
+            .finalize_block(witness_blocks::finalize(
+                &replica.config.abci.chain_id,
+                &request,
+                prepared.app_hash.clone(),
+            ))
+            .unwrap();
+        assert_eq!(committed_root(&replica, v), prepared.app_hash.as_slice());
+        for (owner, balance) in owners.into_iter().zip(balances) {
+            assert_eq!(
+                outcome(&replica, None, owner, &contract, v),
+                BatchOutcome {
+                    balance,
+                    document_count: 8,
+                    contract_nonce: nonce - 1
+                }
+            );
+        }
     }
 }

@@ -379,8 +379,8 @@ Rules that fall out of the table:
 - Preserve mempool coverage. `Batch` runs advanced structure with state during
   `check_tx`, while full state validation is skipped there
   (`validates_full_state_on_check_tx` defaults to `false`; masternode votes
-  are the one transition that opts in, because a block refuses them unpaid,
-  and they run advanced structure with state there too). Moving a
+  and identity credit transfers opt in, because a block refuses them unpaid,
+  and votes run advanced structure with state there too). Moving a
   contract-dependent structural check into state validation would remove that
   rejection from mempool admission.
 - Validation outcomes are `ConsensusValidationResult`, returned as `Ok`. A
@@ -418,6 +418,69 @@ Rules that fall out of the table:
   in its band and is appended to its enum. See
   [Consensus Errors](../error-handling/consensus-errors.md) and
   [Error Codes](../error-handling/error-codes.md).
+
+### Paid and unpaid refusals
+
+A refusal reaches a block in one of two forms:
+
+- **Unpaid**: errors and no action (`ConsensusValidationResult::new_with_errors`),
+  reported as `UnpaidConsensusError`. Nobody is charged and no nonce moves. A
+  proposer drops the transition and validators reject a block that holds it.
+- **Paid**: errors and an action that settles a fee
+  (`ConsensusValidationResult::new_with_data_and_errors`), reported as
+  `PaidConsensusError`. The transition stays in the block and its payer pays.
+  For a transition an identity signs, the action also uses its nonce: the
+  identity nonce (`BumpIdentityNonceAction`) or, for a `Batch` and other
+  transitions that carry one, the identity's nonce for the contract
+  (`BumpIdentityDataContractNonceAction`). An identity created from addresses
+  uses the nonces of its inputs (`BumpAddressInputNoncesAction`). A transition
+  funded by an asset lock has no nonce, and pays from the lock
+  (`PartiallyUseAssetLockAction`).
+
+The checks up to the balance pre-checks (is allowed, signature, emergency
+switches, witnesses, nonces, basic structure and the balance pre-checks) are
+unpaid whatever they read: until they pass, nothing shows that the payer
+signed the transition, has not sent it before and can pay for it. From
+advanced structure onwards a new refusal follows one line:
+
+- **Decided by the transition and its contract alone, whatever update the
+  contract gets: unpaid.** `check_tx` gives the same refusal, so no honest
+  proposer holds such a transition, and charging for it would pay a proposer
+  to add what `check_tx` refused. Make sure `check_tx` runs the check. The
+  refusal of a byte array the document serializer cannot read (batch
+  `advanced_structure` 2) is the model: no update changes the `type` or the
+  `byteArray` of a property.
+- **Depends on stored data that can change between a node's first check and
+  the block: paid.** An honest proposer can hold such a transition, so the
+  payer covers the reads it caused and its nonce moves on. The refusal of a
+  withdrawal over its identity's TRANSFER keys from protocol version 16
+  (withdrawal `transform_into_action` 2) is the model: Core can change a
+  payout key in the block that executes the withdrawal.
+
+"Its contract" is the data contract the transition names, as
+`transform_into_action` fetched it. It is stored data too: an update can add a
+required property (`requiredSince`), and a document create that `check_tx`
+admitted is then refused in the block. A refusal an update can bring about is
+on the paid side. Balances, keys, documents, tokens and totals always are.
+
+The line is for new refusals. An existing refusal keeps what it does, and
+these known ones sit on the other side of it:
+
+| Refusal | Reads | In a block |
+|---|---|---|
+| Most advanced structure failures that no change of stored data can bring about (the two advanced structure rows of the table above) | The transition, and its contract for a `Batch` | Paid |
+| A document that leaves out more generated text than `max_document_generated_bytes` (`DocumentGeneratedPropertiesTooLargeError`, protocol version 16) | The document and its contract | Paid |
+| A transition whose documents would be charged more than `max_state_transition_pattern_match_fee` for matching their texts against patterns (`DocumentPatternMatchFeeLimitExceededError`, protocol version 16) | The documents and their contracts | Paid |
+| A `MasternodeVote` refused at any stage | The vote poll, its fund, the voter | Unpaid: the voter does not pay for a vote, so `check_tx` runs its full state validation |
+| An `IdentityCreditTransfer` to a recipient that does not exist (`state` 0) | Whether the recipient exists | Unpaid |
+| A withdrawal above the floor of the Core-anchored limit while Platform holds too few credits (`LargeWithdrawalTotalCreditsTooLowError`, protocol version 16) | Platform's total credits | Unpaid; `check_tx` gives it too |
+| A withdrawal refused over its identity's TRANSFER keys through protocol version 15 (withdrawal `transform_into_action` 0 and 1) | The identity's keys | Unpaid |
+
+The table is what was known at protocol version 16. It is not an audit of
+every refusal, and it does not cover the transitions funded by an asset lock,
+by address inputs or from the shielded pool. Add a row when you find another.
+A new refusal on the other side of the line needs its reason in the code and
+a row here.
 
 ## Errors, panics, and arithmetic
 
@@ -618,6 +681,50 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### An SDK bridges an FFI function only for a named caller
+
+The Swift and Kotlin SDKs follow one rule. Wrap an FFI function (one that
+`rs-sdk-ffi` or `rs-platform-wallet-ffi` exports over the C interface) only
+when something calls the wrapper. That caller is one of the example apps
+(`SwiftExampleApp`, `KotlinExampleApp`), another package in this repository
+such as `@dashevo/react-native-sdk`, which calls both SDKs, or an outside host
+wallet built on the SDK. Do not bridge a function because it might be needed
+later.
+
+Why: nobody runs a wrapper that has no caller, but it is still reviewed, and
+it still has to follow every change to its Rust function. A named caller keeps
+each SDK's public calls to the ones an app uses. The SDKs serve the React
+Native package and host wallets as well as their own example apps. So a caller
+outside the example apps counts, on both platforms alike.
+
+How: when a host's example app has no full screen for a capability (its
+`example_app` in `docs/sdk/sdk-parity-manifest.json` is anything but
+`supported`), name the caller in that host's `caller` field, `hosts.swift.caller`
+or `hosts.kotlin.caller`. For an outside host wallet, say what the wallet uses
+the call for. `scripts/check_sdk_parity_manifest.py` refuses a `caller` on a
+host whose SDK bridges nothing, and on one whose example app has the full
+screen. Calls bridged before this rule may have no `caller` yet. Their callers
+are filled in over time.
+
+No example app screen runs such a bridge, so automatic checks hold it to its
+Rust side where those checks exist. Swift calls the C header that cbindgen
+writes, so the Swift SDK build fails on a wrong signature. JNI binds an export
+by its name only when the app runs, so on Android a mismatch builds without
+error. Today, the binding check in `rs-unified-sdk-jni` holds every Kotlin
+`external fun` to its frozen `kotlin_abi.txt` entry (a changed descriptor under
+an existing name fails and requires a rename); it does not yet compare every
+Kotlin declaration with the Rust export of that name.
+
+### Native bindings are our own, never UniFFI's
+
+Do not use [UniFFI](https://mozilla.github.io/uniffi-rs/) in any crate or
+package, a small or separate library included. Swift calls a C interface whose
+header cbindgen writes (`rs-platform-wallet-ffi`, `rs-sdk-ffi`), and Kotlin calls
+JNI functions (`rs-unified-sdk-jni`). The reasons: one way to write bindings
+across the repository, no code generator and no JNA library to carry on Android,
+and our own say in what crosses the boundary and how a failure does.
+`rs-shielded-wallet-ffi` shows the two side by side for a small library.
+
 ## Commits, pull requests, and what to run before pushing
 
 - **Conventional Commits, with the repository's own scope list.** Types and
@@ -706,6 +813,10 @@ now does.
 5. If the condition only shows when the write is applied, find what validation
    can read to refuse it first. Never roll the write back and run the
    transition again as a refusal.
+6. Decide whether the refusal is paid from
+   [Paid and unpaid refusals](#paid-and-unpaid-refusals), and assert
+   `PaidConsensusError` or `UnpaidConsensusError` in the block test. For an
+   unpaid one, also test that `check_tx` gives it.
 
 **Adding GroveDB structure**
 

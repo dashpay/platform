@@ -36,27 +36,6 @@ impl IdentityWallet {
             .map(|managed| managed.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
-
-    pub(super) async fn record_credit_balance(
-        &self,
-        identity_id: &Identifier,
-        balance: Credits,
-        metadata: ResponseMetadata,
-    ) -> WalletResult<Credits> {
-        let mut info = self.core.ledger().write().await.map_err(|_| {
-            PlatformWalletError::WalletNotFound(
-                "Wallet info not found in wallet manager".to_string(),
-            )
-        })?;
-        Ok(match info.identity_manager.identity_mut(identity_id) {
-            Some(managed) => managed.persist_confirmed_balance(
-                balance,
-                BlockTime::from(metadata),
-                &self.persister,
-            ),
-            None => balance,
-        })
-    }
 }
 
 /// How many times a balance is read after an operation while the answers are older than it or the

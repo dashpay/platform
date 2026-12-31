@@ -2131,10 +2131,11 @@ fn should_read_a_stored_permission_contract_from_pinned_bytes() {
     assert_eq!(
         (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
         // The club's `startsAt` names the type it is stored as, `u64`, where it said
-        // `integer`: four bytes fewer
+        // `integer`: four bytes fewer. The config V3 ends with the fee shares it does not
+        // declare: one byte more
         (
-            2653,
-            "6dd55f30f97bfd9f05bd925c3a85b6bf8d28e1d5430ce1e67e98e8598bfec2b3"
+            2654,
+            "e2f8502fdcc11212390da8612313e87ba81fc69f9232a5455090b6767a180c03"
         ),
         "stored bytes changed"
     );
@@ -3193,6 +3194,98 @@ fn should_count_the_leaves_of_named_roles_against_the_reference_budget() {
         ),
         "{refusal}"
     );
+}
+
+/// The other contracts a type names in its references and in the roles its rules name are at
+/// most `max_referenced_contracts_per_document`, each counted once however often it is named,
+/// and the contract's own id is none of them. Creating and updating a contract check it; the
+/// parse does not, so a contract registered before the rule reads as it did.
+#[test]
+fn should_limit_the_other_contracts_a_type_names() {
+    let limit = PlatformVersion::latest()
+        .system_limits
+        .max_referenced_contracts_per_document
+        .expect("expected the latest version to limit the contracts a type names");
+    let reference = |position: usize, contract_id: String| {
+        json!({
+            "type": "identifier",
+            "position": position,
+            "refersTo": {
+                "type": "deletableDocument",
+                "contractId": contract_id,
+                "documentType": "admin"
+            }
+        })
+    };
+    // The contract parses from its schemas and from its definitions, and the rule judges both
+    // alike
+    let judged = |contract: &Value| {
+        let from_definitions = registered_from_definitions(contract)
+            .expect("the contract converts to definitions")
+            .expect("the contract parses from its definitions");
+        let verdict = |contract: &DataContract| {
+            contract
+                .validate_other_contracts_named(PlatformVersion::latest())
+                .map_err(|error| error.to_string())
+        };
+        let from_schemas = verdict(&accepted(contract));
+        assert_eq!(verdict(&from_definitions), from_schemas);
+        from_schemas
+    };
+    let assert_refused = |contract: &Value, fragment: String| {
+        let refusal = judged(contract).expect_err("one contract too many is refused");
+        assert!(refusal.contains(&fragment), "{refusal}");
+    };
+    // The event names two roles, and references one document of each of `count` contracts,
+    // then of the first again and of its own contract
+    let naming = |count: u16| {
+        let mut contract = club();
+        let properties = &mut contract["documentSchemas"]["event"]["properties"];
+        let ids = (1..=count).map(|index| base58_of(1000 + index));
+        for (index, id) in ids.chain([base58_of(1001), base58(7)]).enumerate() {
+            properties[format!("ref{index}")] = reference(2 + index, id);
+        }
+        contract
+    };
+    assert_eq!(judged(&naming(limit)), Ok(()));
+    assert_refused(
+        &naming(limit + 1),
+        format!(
+            "document type \"event\" names {} other contracts in its references and the roles of \
+             its permission rules, above the maximum of {limit}",
+            limit + 1
+        ),
+    );
+
+    // A role finding its document in another contract names that contract for the type
+    let with_role = |count: u16, role_contract: u16| {
+        let mut contract = naming(count);
+        contract["config"]["roles"]["member"]["contractId"] = json!(base58_of(role_contract));
+        contract
+    };
+    assert_eq!(judged(&with_role(limit, 1001)), Ok(()));
+    assert_eq!(judged(&with_role(limit - 1, 2000)), Ok(()));
+    assert_refused(
+        &with_role(limit, 2000),
+        format!("names {} other contracts", limit + 1),
+    );
+
+    // Each leaf of a reference expression names its own contract
+    let mut expression = naming(limit - 1);
+    let leaf = |seed: u16| {
+        json!({
+            "type": "deletableDocument",
+            "contractId": base58_of(seed),
+            "documentType": "admin",
+            "findBy": { "identityId": "." }
+        })
+    };
+    expression["documentSchemas"]["event"]["properties"]["either"] = json!({
+        "type": "identifier",
+        "position": 2 + limit + 1,
+        "refersTo": { "anyOf": [leaf(2001), leaf(2002)] }
+    });
+    assert_refused(&expression, format!("names {} other contracts", limit + 1));
 }
 
 /// A commitment naming the contract's own id is a commitment within it, judged as one that

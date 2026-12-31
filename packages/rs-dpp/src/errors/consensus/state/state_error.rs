@@ -20,7 +20,11 @@ use crate::consensus::state::contract_moderation::{
     DocumentTypeNotDeletableOnceSettledError, SettledDeletionNotRestorableError,
     ModerationCharterAddedModeratorLimitReachedError, ModerationReasonNotListedError,
     ContractModerationNotEnabledError, ContractModerationTargetNotAllowedError,
-    ContractFeeClaimNotAllowedError, ContractFeesAlreadyClaimedThisEpochError,
+    ContractFeeClaimNotAllowedError, ContractFeeShareIdentityNotFoundError,
+    ContractFeeSharesLockedError, ContractFeeSharesNotDeclaredError,
+    FeeShareHoldingInsufficientError, FeeSharesNotReleasedError,
+    FeeShareOfferInsufficientError, FeeShareOfferNotFoundError, FeeSharePurchasePriceTooLowError,
+    ContractFeesAlreadyClaimedThisEpochError,
     ContractFeesNothingToClaimError, ContractModerationCounterpartyBarredError,
     ContractModerationTargetNotFoundError,
     ContractModeratorIdentityNotFoundError,
@@ -83,6 +87,7 @@ use crate::consensus::state::document::referenced_document_requirement_not_met_e
 use crate::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use crate::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
 use crate::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
+use crate::consensus::state::document::document_references_too_many_contracts_error::DocumentReferencesTooManyContractsError;
 use crate::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
@@ -839,6 +844,47 @@ pub enum StateError {
     // (protocol version 16).
     #[error(transparent)]
     TemporaryIdentityPublicKeyLimitExceededError(TemporaryIdentityPublicKeyLimitExceededError),
+
+    // The references of a document write name more different contracts than one write reads
+    // (protocol version 16).
+    #[error(transparent)]
+    DocumentReferencesTooManyContractsError(DocumentReferencesTooManyContractsError),
+
+    // A contract's fee shares declaration (`config.feeShares`) allocating shares to an
+    // identity that does not exist. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeShareIdentityNotFoundError(ContractFeeShareIdentityNotFoundError),
+
+    // A fee share transition (the `share` kind of a batch) on a contract that declares no fee
+    // shares. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeSharesNotDeclaredError(ContractFeeSharesNotDeclaredError),
+
+    // A fee share transition moving more shares than the signer holds. From protocol version 16.
+    #[error(transparent)]
+    FeeShareHoldingInsufficientError(FeeShareHoldingInsufficientError),
+
+    // A fee share transition before the time the contract locks every share until. From protocol version 16.
+    #[error(transparent)]
+    ContractFeeSharesLockedError(ContractFeeSharesLockedError),
+
+    // A fee share transition moving shares the release rule of the signer's original
+    // allocation still locks. From protocol version 16.
+    #[error(transparent)]
+    FeeSharesNotReleasedError(FeeSharesNotReleasedError),
+
+    // A fee share transition naming an offer that does not exist: a purchase from an identity
+    // that offers nothing, or the withdrawal of an offer the signer does not have. From protocol version 16.
+    #[error(transparent)]
+    FeeShareOfferNotFoundError(FeeShareOfferNotFoundError),
+
+    // A purchase of more fee shares than the seller offers. From protocol version 16.
+    #[error(transparent)]
+    FeeShareOfferInsufficientError(FeeShareOfferInsufficientError),
+
+    // A purchase of fee shares agreeing to less than the shares cost at the seller's price. From protocol version 16.
+    #[error(transparent)]
+    FeeSharePurchasePriceTooLowError(FeeSharePurchasePriceTooLowError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1900,6 +1946,73 @@ mod tests {
                 TemporaryIdentityPublicKeyLimitExceededError::new(1, KeyLimit::Expiry, Some(3), 2)
             )),
             194
+        );
+        // The contracts the references of one document write read (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentReferencesTooManyContractsError(
+                DocumentReferencesTooManyContractsError::new(
+                    "note".to_string(),
+                    "reasons[16]".to_string(),
+                    16
+                )
+            )),
+            195
+        );
+        // A fee shares declaration allocating shares to an identity that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeShareIdentityNotFoundError(
+                ContractFeeShareIdentityNotFoundError::new(group_id, identity_id)
+            )),
+            196
+        );
+        // A fee share transition on a contract that declares no fee shares.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesNotDeclaredError(
+                ContractFeeSharesNotDeclaredError::new(group_id)
+            )),
+            197
+        );
+        // A fee share transition moving more shares than the signer holds.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareHoldingInsufficientError(
+                FeeShareHoldingInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            198
+        );
+        // A fee share transition before the contract's lock has passed.
+        assert_eq!(
+            discriminant_of(StateError::ContractFeeSharesLockedError(
+                ContractFeeSharesLockedError::new(group_id, 2, 1)
+            )),
+            199
+        );
+        // A fee share transition moving shares a release rule still locks.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharesNotReleasedError(
+                FeeSharesNotReleasedError::new(group_id, identity_id, 3, 2, 2)
+            )),
+            200
+        );
+        // A fee share transition naming an offer that does not exist.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferNotFoundError(
+                FeeShareOfferNotFoundError::new(group_id, identity_id)
+            )),
+            201
+        );
+        // A purchase of more fee shares than the seller offers.
+        assert_eq!(
+            discriminant_of(StateError::FeeShareOfferInsufficientError(
+                FeeShareOfferInsufficientError::new(group_id, identity_id, 1, 2)
+            )),
+            202
+        );
+        // A purchase of fee shares agreeing to less than the seller's price.
+        assert_eq!(
+            discriminant_of(StateError::FeeSharePurchasePriceTooLowError(
+                FeeSharePurchasePriceTooLowError::new(group_id, identity_id, 1, 2)
+            )),
+            203
         );
     }
 }

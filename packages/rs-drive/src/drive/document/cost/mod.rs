@@ -24,6 +24,7 @@ pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWith
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
+use crate::drive::document::cost::document::{as_stored, keep_stored_fields, sized_sent_document};
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -31,6 +32,9 @@ use crate::drive::document::expiration::pricing::{
 };
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
+use crate::drive::document::time_range_ttl_windows::paths::{
+    time_range_ttl_window_key_len, window_start_of_key, TIME_RANGE_TTL_WINDOWS_PATH_LEVELS,
+};
 use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -40,6 +44,13 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::permissions::{
+    DocumentAction, DocumentTypePermissionsGetters,
+};
+use dpp::data_contract::document_type::property_constraints::{
+    condition_list_reads, most_condition_list_reads, DocumentSystemValues, PropertyConstraint,
+    StoredVersion,
+};
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -291,10 +302,36 @@ impl DocumentCreateCost {
 /// It builds no batch, so it leaves out the archive fee and, from protocol
 /// version 16, the hash of the batch's signable bytes:
 /// [`document_type_create_cost_with_archive`] prices both.
+///
+/// From protocol version 16 it needs this crate's `server` or `document-create-cost`
+/// feature, which build in the document validator the charge for matching a document's
+/// texts against patterns is counted by, and is refused without either. That charge covers
+/// the texts `document` holds, so for a create that also sends transient texts, which a stored
+/// document does not hold, it is too low: [`document_type_create_cost`] samples those too.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
     document: &Document,
+    assumptions: &CostAssumptions,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentCreateCost, Error> {
+    document_create_cost_validated_as(
+        contract,
+        document_type,
+        document,
+        document,
+        assumptions,
+        platform_version,
+    )
+}
+
+/// [`document_create_cost`] of `document`, the document as it is stored, where `sent` is the
+/// document its create carries: validation checks that one, transient fields included.
+fn document_create_cost_validated_as(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    document: &Document,
+    sent: &Document,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
@@ -346,6 +383,19 @@ pub fn document_create_cost(
         };
         if write.ephemeral {
             ephemeral_bytes.add(scenarios);
+            // A new window joins the queue of windows with an entry of its own.
+            if queues_time_windows(platform_version)
+                && write.path.len() == 1
+                && matches!(write.element, PricedElement::Tree { .. })
+                && time_window_start(write).is_some()
+            {
+                let entry_bytes =
+                    time_window_queue_entry_bytes(document_type.name(), write, platform_version)?;
+                ephemeral_bytes.add(Scenarios {
+                    new_values: entry_bytes,
+                    known_values: if known { entry_bytes } else { 0 },
+                });
+            }
         } else {
             storage_bytes.add(scenarios);
             if write.referring_type.is_some() {
@@ -379,6 +429,8 @@ pub fn document_create_cost(
         &known,
         ephemeral_bytes,
         document_bytes,
+        pattern_match_fee(contract, document_type, sent, platform_version)?,
+        rule_list_fee(document_type, sent, platform_version)?,
         assumptions,
         platform_version,
     )?;
@@ -425,6 +477,249 @@ pub fn document_create_cost(
         refund_after_one_year,
         fields: Vec::new(),
     })
+}
+
+/// What a create of `sent` is charged for matching its texts against the patterns of its
+/// document type (protocol version 16, `DataContract::document_pattern_match_fee`), 0 at a
+/// protocol version that charges nothing for it. A create of a document charged more than
+/// `max_state_transition_pattern_match_fee` is priced all the same, though it is refused.
+#[cfg(any(feature = "server", feature = "document-create-cost"))]
+fn pattern_match_fee(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    Ok(contract.document_pattern_match_fee(
+        document_type.name(),
+        sent.properties(),
+        true,
+        Credits::MAX,
+        platform_version,
+    )?)
+}
+
+/// Without the document validator the charge can not be counted, so a protocol version that
+/// makes it is refused rather than priced too low.
+#[cfg(not(any(feature = "server", feature = "document-create-cost")))]
+fn pattern_match_fee(
+    _contract: &DataContract,
+    _document_type: DocumentTypeRef,
+    _sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .methods
+        .document_pattern_match_fee
+    {
+        None => Ok(0),
+        Some(_) => Err(Error::Drive(DriveError::NotSupported(
+            "pricing a document create at this protocol version needs drive's \
+             `document-create-cost` feature",
+        ))),
+    }
+}
+
+/// What a create is charged for the list elements the rules of its document type look through
+/// (protocol version 16).
+#[derive(Clone, Copy)]
+struct RuleListFee {
+    credits: Credits,
+    /// Whether a create pays exactly this.
+    exact: bool,
+}
+
+/// What a create of `sent` is charged for the list elements the rules of its document type
+/// look through (protocol version 16, `DocumentTypeV0Methods::property_constraint_list_reads`
+/// and the counts beside it), 0 at a protocol version that charges nothing for them and for a
+/// type whose rules look through no list. It counts the lists `sent` holds, for:
+///
+/// - the rules of `propertyConstraints`, those reading a document a reference points at
+///   included. A list of that document is not counted, since its length is not known here: the
+///   fee is then not exact, also when nothing else is counted;
+/// - the `when` of every permission rule granting a create. Which of them a create is judged
+///   by depends on who signs it, so this is the most they are charged, and not exact.
+fn rule_list_fee(
+    document_type: DocumentTypeRef,
+    sent: &Document,
+    platform_version: &PlatformVersion,
+) -> Result<RuleListFee, Error> {
+    // As batch advanced structure validation counts a create: consensus judges it, and it
+    // replaces no stored version
+    let system = DocumentSystemValues {
+        consensus: true,
+        stored: Some(StoredVersion::Absent),
+        ..Default::default()
+    };
+    let properties = sent.properties();
+    let mut elements =
+        document_type.property_constraint_list_reads(properties, &system, platform_version)?;
+    elements = elements.saturating_add(document_type.referencing_property_constraint_list_reads(
+        properties,
+        &BTreeMap::new(),
+        &system,
+        platform_version,
+    )?);
+    let mut exact = true;
+    for rule in document_type.property_constraints().values() {
+        // 0 at a protocol version that charges nothing for a list
+        if rule.looks_through_a_referenced_list()
+            && most_condition_list_reads(rule, platform_version)? > 0
+        {
+            exact = false;
+        }
+    }
+
+    let conditions: Vec<&PropertyConstraint> = document_type
+        .permissions()
+        .into_iter()
+        .flat_map(|permissions| permissions.rules_granting(DocumentAction::Create))
+        .filter_map(|(_, rule)| rule.when.as_ref())
+        .filter(|when| when.looks_through_a_list())
+        .collect();
+    if !conditions.is_empty() {
+        let data = Value::from(properties);
+        for when in conditions {
+            let read = condition_list_reads(when, &data, platform_version)?;
+            exact &= read == 0;
+            elements = elements.saturating_add(read);
+        }
+    }
+    Ok(RuleListFee {
+        credits: elements.saturating_mul(
+            platform_version
+                .fee_version
+                .document_validation
+                .rule_list_credits_per_element,
+        ),
+        exact,
+    })
+}
+
+/// The trees from the root of the state down to a document type's tree: the documents
+/// root, the contract, its documents and the type.
+const DOCUMENT_TYPE_PATH_LEVELS: u64 = 4;
+
+/// Whether the protocol version queues time windows with a `ttl` and has their writes prepay
+/// their removal (protocol version 16, `Drive::add_time_range_ttl_write_operations`).
+fn queues_time_windows(platform_version: &PlatformVersion) -> bool {
+    platform_version
+        .drive
+        .methods
+        .document
+        .time_range_ttl
+        .add_time_range_ttl_write_operations
+        .is_some()
+}
+
+/// The start of the time window `write` is in, when it is in one under an index with a
+/// `ttl`: the element itself right under the index's level, else the second key of its path.
+/// `None` for the entry of documents without the timestamp, which never expires.
+fn time_window_start(write: &Write) -> Option<u64> {
+    let window_key = match write.path.as_slice() {
+        [_] => write.key.as_slice(),
+        [_, window_key, ..] => window_key.as_slice(),
+        [] => return None,
+    };
+    window_start_of_key(window_key)
+}
+
+/// The bytes the entry of a new time window adds to the queue of windows: its key, the time
+/// the window expires, the contract id, the document type name, a zero byte and the key of
+/// the index's level, and an empty item. Priced like the window's other elements.
+fn time_window_queue_entry_bytes(
+    document_type_name: &str,
+    write: &Write,
+    platform_version: &PlatformVersion,
+) -> Result<u64, Error> {
+    let Some(level_key) = write.path.first() else {
+        return Ok(0);
+    };
+    let key_len = time_range_ttl_window_key_len(document_type_name, level_key);
+    let entry = grovedb::Element::Item(vec![], None)
+        .serialized_size(&platform_version.drive.grove_version)?;
+    Ok(u64::from(new_element_bytes(
+        key_len as u32,
+        PricedElement::Serialized {
+            serialized_len: entry as u32,
+        },
+        NodeKind::Normal,
+    )))
+}
+
+/// What the insert prepays for the removal of the trees it creates under time windows with
+/// a `ttl` once they expire, and of the queue entry of each window it creates (protocol
+/// version 16, `Drive::add_time_range_ttl_write_operations`): the fee schedule's cost per
+/// tree, per tree on the path to it and per ranking its removal rewrites. Nothing before
+/// protocol version 16, where nobody pays for the removal, nothing for a tree an earlier
+/// document created, and nothing under the entry of documents without the timestamp, which
+/// never expires. The bytes of the queue entries are priced with the windows' other elements
+/// (`timeWindowTtl`).
+fn time_window_cleanup(
+    writes: &[Write],
+    known: &[bool],
+    platform_version: &PlatformVersion,
+) -> Scenarios {
+    let mut cleanup = Scenarios::default();
+    if !queues_time_windows(platform_version) {
+        return cleanup;
+    }
+    let schedule = &platform_version.fee_version.time_range_ttl;
+    let removal = |levels: u64| {
+        schedule
+            .cleanup_processing_cost_per_tree_path_level
+            .saturating_mul(levels)
+            .saturating_add(schedule.cleanup_processing_cost_per_tree)
+    };
+    // How many rankings hold a row for a group, by the type its tree is under and its path.
+    let mut rankings_of_groups: BTreeMap<&Option<String>, BTreeMap<Vec<Vec<u8>>, u64>> =
+        BTreeMap::new();
+    for write in writes {
+        if let Some(row) = &write.ranking {
+            let mut group = row.entry_path.clone();
+            group.push(row.entry_key.clone());
+            *rankings_of_groups
+                .entry(&write.referring_type)
+                .or_default()
+                .entry(group)
+                .or_default() += 1;
+        }
+    }
+    for (write, known) in writes.iter().zip(known.iter().copied()) {
+        if !write.ephemeral
+            || !matches!(write.element, PricedElement::Tree { .. })
+            || time_window_start(write).is_none()
+        {
+            continue;
+        }
+        let mut credits = removal(DOCUMENT_TYPE_PATH_LEVELS + write.path.len() as u64);
+        // Every ranking that holds a row for the group the tree is or is under.
+        let rankings = rankings_of_groups
+            .get(&write.referring_type)
+            .map_or(0, |groups| {
+                let mut tree = write.path.clone();
+                tree.push(write.key.clone());
+                (1..=tree.len())
+                    .filter_map(|levels| groups.get(&tree[..levels]))
+                    .sum()
+            });
+        credits = credits.saturating_add(
+            schedule
+                .cleanup_processing_cost_per_ranking
+                .saturating_mul(rankings),
+        );
+        // A tree right under the level of the index is a window, and joins the queue.
+        if write.path.len() == 1 {
+            credits = credits.saturating_add(removal(TIME_RANGE_TTL_WINDOWS_PATH_LEVELS));
+        }
+        cleanup.add(Scenarios {
+            new_values: credits,
+            known_values: if known { credits } else { 0 },
+        });
+    }
+    cleanup
 }
 
 /// Refuses a platform version whose insert methods are not the ones the
@@ -501,11 +796,15 @@ pub fn document_type_create_cost(
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
-    let (document, fields) = sized_document(contract, document_type, choices, platform_version)?;
-    let mut cost = document_create_cost(
+    let (sent, mut fields) =
+        sized_sent_document(contract, document_type, choices, platform_version)?;
+    keep_stored_fields(&mut fields, document_type);
+    let stored = as_stored(&sent, document_type);
+    let mut cost = document_create_cost_validated_as(
         contract,
         document_type,
-        &document,
+        &stored,
+        &sent,
         assumptions,
         platform_version,
     )?;
@@ -735,6 +1034,8 @@ fn processing_costs(
     known: &[bool],
     ephemeral_bytes: Scenarios,
     document_bytes: u64,
+    pattern_match_fee: Credits,
+    rule_list_fee: RuleListFee,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<ProcessingCost>, Error> {
@@ -814,6 +1115,22 @@ fn processing_costs(
             exact: false,
         },
     ];
+    if pattern_match_fee > 0 {
+        parts.push(ProcessingCost {
+            code: "patternMatching",
+            text: "matching the document's texts against the patterns of its type".to_string(),
+            credits: exact(pattern_match_fee),
+            exact: true,
+        });
+    }
+    if rule_list_fee.credits > 0 || !rule_list_fee.exact {
+        parts.push(ProcessingCost {
+            code: "ruleLists",
+            text: "looking through the document's lists for the rules of its type".to_string(),
+            credits: exact(rule_list_fee.credits),
+            exact: rule_list_fee.exact,
+        });
+    }
     let derived_index_reads =
         derived_index_reads_processing(contract, document_type, assumptions, platform_version)?;
     if derived_index_reads > 0 {
@@ -844,6 +1161,17 @@ fn processing_costs(
             text: "time window entries that expire, priced as processing".to_string(),
             credits: ephemeral_bytes
                 .scale(fee_version.storage.ttl_ephemeral_disk_usage_credit_per_byte),
+            exact: true,
+        });
+    }
+    let window_cleanup = time_window_cleanup(writes, known, platform_version);
+    if window_cleanup.new_values > 0 {
+        parts.push(ProcessingCost {
+            code: "timeWindowCleanup",
+            text: "the removal of the time window trees the document creates once they \
+                   expire, prepaid"
+                .to_string(),
+            credits: window_cleanup,
             exact: true,
         });
     }

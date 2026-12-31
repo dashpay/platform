@@ -30,6 +30,7 @@ import {
 } from '../../components/fields';
 import { numberArg, optionalText, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { monospace, usePalette } from '../../theme';
 import { Flow } from './parts';
 import { quizTap, shuffledIndexes } from './walletLogic';
@@ -186,6 +187,7 @@ export function SeedBackupScreen() {
               }),
             );
             setWalletId(walletId);
+            postQuantumSearches.searchAgain(managerId, walletId);
             phraseEpoch.current += 1;
             setPhrase('');
             setRevealed(false);

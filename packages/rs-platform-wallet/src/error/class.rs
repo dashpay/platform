@@ -1,7 +1,7 @@
 //! The one classification of [`PlatformWalletError`]: every answer the wallet decides per variant
 //! is read from the single match in [`PlatformWalletError::class`].
 
-use crate::wallet::asset_lock::AssetLockCatchUpReport;
+use crate::wallet::asset_lock::AssetLockStuckReason;
 
 use super::{
     pending_batch_recovery_failure_payment_class, sdk_payment_delivery, PaymentDelivery,
@@ -19,18 +19,18 @@ pub(crate) struct ErrorClass {
     delivery: PaymentDelivery,
     retryable: bool,
     refuses_resume: bool,
-    catch_up_report: AssetLockCatchUpReport,
+    asset_lock_stuck_reason: AssetLockStuckReason,
 }
 
 impl ErrorClass {
     /// The class of every failure with this delivery unless a builder below says otherwise: not
-    /// retryable, no refusal of a resume, not reported by a catch-up pass.
+    /// retryable, no refusal of a resume, no reason of its own for a stuck asset lock.
     fn of_delivery(delivery: PaymentDelivery) -> Self {
         Self {
             delivery,
             retryable: false,
             refuses_resume: false,
-            catch_up_report: AssetLockCatchUpReport::NotReported,
+            asset_lock_stuck_reason: AssetLockStuckReason::Other,
         }
     }
 
@@ -74,9 +74,9 @@ impl ErrorClass {
         }
     }
 
-    fn reported(self, catch_up_report: AssetLockCatchUpReport) -> Self {
+    fn leaving_asset_lock(self, asset_lock_stuck_reason: AssetLockStuckReason) -> Self {
         Self {
-            catch_up_report,
+            asset_lock_stuck_reason,
             ..self
         }
     }
@@ -97,24 +97,24 @@ impl ErrorClass {
         self.refuses_resume
     }
 
-    /// How a host reports the variant itself as the failure of one asset-lock catch-up. The
+    /// Why an asset lock is stuck when the variant itself ended an attempt to finish it. The
     /// reader asks the error a payment-class wrapper carries
     /// ([`PlatformWalletError::dispatched_source`]).
-    pub(crate) fn catch_up_report(&self) -> AssetLockCatchUpReport {
-        self.catch_up_report
+    pub(crate) fn asset_lock_stuck_reason(&self) -> AssetLockStuckReason {
+        self.asset_lock_stuck_reason
     }
 }
 
 impl PlatformWalletError {
     /// Every answer the wallet decides per variant: the payment's delivery
     /// ([`Self::payment_delivery`]), whether the call may be run again ([`Self::is_retryable`]),
-    /// whether a resume of the tracked asset lock is refused, and how a catch-up pass reports the
-    /// failure ([`AssetLockCatchUpReport::of_failure`]).
+    /// whether a resume of the tracked asset lock is refused, and why the failure leaves an asset
+    /// lock stuck ([`AssetLockStuckReason::of_failure`]).
     ///
     /// The match has no wildcard arm: a new variant does not compile until it is classified here,
     /// once, for all four readers.
     pub(crate) fn class(&self) -> ErrorClass {
-        use AssetLockCatchUpReport::{AfterPass, AfterPassLast, AtOnce};
+        use AssetLockStuckReason::{InputContested, SendUnconfirmed, TooManyInputs};
 
         match self {
             // Nothing of this attempt left the wallet, and it is not a failure the same call gets
@@ -153,6 +153,7 @@ impl PlatformWalletError {
             | Self::AddressFeeAboveLimit { .. }
             | Self::AssetLockFundsAwaitingFinality { .. }
             | Self::PrivateContactRequestNeedsPrivateReply(_)
+            | Self::PublicContactRequestAlreadyDelivered(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported
             | Self::DpnsNameNotFound { .. }
@@ -180,6 +181,9 @@ impl PlatformWalletError {
             | Self::SpvProcessRestartRequired(_)
             | Self::ShieldedNoUnspentNotes
             | Self::ShieldedInsufficientBalance { .. }
+            // Another payment holds the notes: the same call meets the same refusal until a
+            // shielded sync settles it.
+            | Self::ShieldedBalanceHeld { .. }
             | Self::ShieldedPlanChanged { .. }
             | Self::ShieldedSpendTooManyNotes { .. }
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
@@ -203,6 +207,11 @@ impl PlatformWalletError {
             // pay twice.
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            // The earlier payment may have executed: the same request made again is not refused,
+            // so the user checks the balance first, and a host does not run it again by itself.
+            | Self::EarlierOperationUnattributed { .. }
+            // The host's own refusal: the host knows whether it would refuse the call again.
+            | Self::ShieldedDispatchRefused { .. }
             // Giving up on an operation is asked for once, by the user.
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
@@ -217,6 +226,8 @@ impl PlatformWalletError {
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            // Another keyset to pass: the same one meets the same refusal.
+            | Self::ShieldedKeysetMismatch { .. }
             | Self::PendingBatchStoreUnavailable
             | Self::ShieldedTooManyNotes { .. }
             | Self::ShieldedProtocolVersionMismatch { .. }
@@ -245,6 +256,7 @@ impl PlatformWalletError {
             | Self::PrivateContactRequestPending(_)
             | Self::ShieldedIdentityDebitPending { .. }
             | Self::ShieldedTipPending
+            | Self::ShieldedTransferUnresolved
             | Self::ShieldedRecoveryCorrupted { .. }
             | Self::ShieldedRecoveryKeysRequired { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
@@ -324,31 +336,33 @@ impl PlatformWalletError {
             Self::AssetLockAbandonedBeforeSend { retryable, .. } => {
                 ErrorClass::retryable_if(*retryable).refusing_resume()
             }
-            // A double-spend verdict: the reason the lock is stuck, shown as soon as it arrives.
-            Self::AssetLockInputConflict { .. } => {
-                ErrorClass::not_sent().refusing_resume().reported(AtOnce)
+            // A double-spend verdict.
+            Self::AssetLockInputConflict { .. } | Self::TransactionSuperseded { .. } => {
+                ErrorClass::not_sent()
+                    .refusing_resume()
+                    .leaving_asset_lock(InputContested)
             }
             Self::AssetLockInputContested { out_point, .. } => {
-                ErrorClass::lock_held(*out_point).reported(AtOnce)
+                ErrorClass::lock_held(*out_point).leaving_asset_lock(InputContested)
             }
-            // The lock is over the input cap and is never re-sent: the row will not complete, and
-            // the report is how the host learns it.
+            // The lock is over the input cap and is never re-sent: the row will not complete.
             Self::AssetLockTooManyInputs { resumed: false, .. } => {
-                ErrorClass::not_sent().refusing_resume().reported(AfterPass)
+                ErrorClass::not_sent()
+                    .refusing_resume()
+                    .leaving_asset_lock(TooManyInputs)
             }
             Self::AssetLockTooManyInputs { resumed: true, .. } => {
-                ErrorClass::maybe_sent().refusing_resume().reported(AfterPass)
+                ErrorClass::maybe_sent()
+                    .refusing_resume()
+                    .leaving_asset_lock(TooManyInputs)
             }
             // The lock could not be sent again, or was sent with no answer (no peers after the
             // readiness wait, a re-broadcast refused before dispatch); an earlier attempt may be
             // on the network.
             Self::TransactionBroadcastUnconfirmed(_) => {
-                ErrorClass::maybe_sent().reported(AfterPassLast)
+                ErrorClass::maybe_sent().leaving_asset_lock(SendUnconfirmed)
             }
             // The payment holds this tracked asset lock and goes on by resuming it.
-            // `FinalityTimeout` is the ordinary end of a catch-up (the proof wait reached its
-            // deadline: SPV has not reached the funding block, the chain lock has not fired), so
-            // it is not reported.
             Self::FinalityTimeout(out_point)
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
@@ -358,6 +372,18 @@ impl PlatformWalletError {
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {
                 ErrorClass::lock_held(*out_point)
             }
+            // Resuming the earlier top-up pays the same identity. Without one to resume the caller
+            // acknowledges the locks first, so the same call meets the same refusal.
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: Some(out_point),
+                ..
+            } => ErrorClass::lock_held(*out_point),
+            Self::UnfinishedAssetLocks {
+                top_up_to_resume: None,
+                ..
+            }
+            // Only the acknowledgement is refused: the lock itself can still be resumed.
+            | Self::UnfinishedAssetLockNotNamed(_) => ErrorClass::not_sent(),
             Self::AssetLockNotChainLocked {
                 after_broadcast: false,
                 ..

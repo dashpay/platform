@@ -20,6 +20,7 @@
 //! that keeps them in memory. The types a store reads and writes are public
 //! for that; the engine itself is not.
 
+pub(crate) mod admission;
 pub mod conformance;
 pub(crate) mod crash_point;
 pub mod kind;
@@ -31,10 +32,10 @@ pub mod store;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod store_contract;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -42,24 +43,34 @@ use dash_sdk::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::ConsensusError;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+#[cfg(any(test, feature = "test-utils"))]
+use self::admission::Admission;
+use self::admission::Turns;
 use self::crash_point::Stage;
+#[cfg(any(test, feature = "test-utils"))]
+use self::kind::{Attribution, Probe};
 use self::kind::{DurablyApplied, OperationKind};
 use self::policy::ResumePolicy;
+#[cfg(any(test, feature = "test-utils"))]
+use self::record::LandedBy;
 use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
     OperationSummary, PendingOperation,
 };
 use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
-use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
+use crate::broadcast_outcome::{
+    broadcast_stored_tracked, BroadcastDelivery, DispatchStopped, TrackedBroadcast,
+};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -129,12 +140,24 @@ pub(crate) struct Reservation {
     wallet_id: WalletId,
     /// Whether dropping still withdraws the record.
     withdraw_on_drop: bool,
+    /// Run once the dispatch is claimed ([`Self::on_dispatch_claimed`]).
+    on_dispatch_claimed: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Reservation {
     /// The id of the recorded operation.
     pub(crate) fn id(&self) -> OperationId {
         self.id
+    }
+
+    /// Run `tell` once, when the record is durably marked dispatched and
+    /// nothing of it is sent yet: where an operation tells the host that it
+    /// is pending. Told earlier, a stop would leave the host with a pending
+    /// entry of an operation nothing remembers. From the claim on the record
+    /// outlives a stop, and its outcome settles what the host was told.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn on_dispatch_claimed(&mut self, tell: impl FnOnce() + Send + 'static) {
+        self.on_dispatch_claimed = Some(Box::new(tell));
     }
 }
 
@@ -183,6 +206,14 @@ pub(crate) struct Sent {
     pub(crate) hash: [u8; 32],
     /// What the dispatches proved.
     pub(crate) delivery: SentDelivery,
+    /// Platform's refusal, when it is the reason the send ended: the first node a dispatch
+    /// reached answered with it, and no dispatch of these bytes before it may have delivered
+    /// them ([`TrackedBroadcast::refusal`]), a rebroadcast that ran beside the send included
+    /// ([`Outbox::refusal_as_reason`]). It is that node's word and not a proof, so `delivery`
+    /// stays [`SentDelivery::MaybeDelivered`] and the record stays as it is. It says nothing
+    /// of an earlier attempt of the operation, signed as other bytes
+    /// ([`Outbox::send_further_attempt`]).
+    pub(crate) refusal: Option<Box<ConsensusError>>,
 }
 
 /// What the dispatches of a sent operation proved.
@@ -335,6 +366,18 @@ pub(crate) type ClosedObserver = Arc<dyn Fn(&PendingOperationInfo) + Send + Sync
 #[cfg(test)]
 pub(crate) type StageHook = Box<dyn Fn(Stage) + Send + Sync>;
 
+/// One lock per operation, for as long as something holds it or waits for it.
+#[derive(Default)]
+struct OperationLocks(Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>);
+
+impl OperationLocks {
+    fn of(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(locks.entry(id).or_default())
+    }
+}
+
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
@@ -346,7 +389,17 @@ pub(crate) struct Outbox {
     stage_hook: Mutex<Option<StageHook>>,
     /// One lock per operation being resolved: an outcome is applied by one
     /// resolver at a time.
-    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
+    resolving: OperationLocks,
+    /// One lock per operation a call is signing attempts of
+    /// ([`Self::try_attempts_turn`]).
+    attempting: OperationLocks,
+    /// One lock per operation a further attempt of which is being sent
+    /// ([`Self::is_sending_further`]). Taken under `changing`, with the
+    /// attempt it is for.
+    sending_further: OperationLocks,
+    /// One turn per request that is being prepared: one call for it at a time
+    /// looks at the earlier operations and records its own ([`Self::admit`]).
+    turns: Turns,
     /// Held while a record is read and then changed on what was read, so
     /// of two callers that close the same operation one finds it closed and
     /// tells nobody, and of two that find its bytes due one sends them.
@@ -354,6 +407,13 @@ pub(crate) struct Outbox {
     /// Withdrawals the store failed, tried again before the engine next
     /// reserves, lists or checks gates.
     unwithdrawn: Unwithdrawn,
+    /// The open operations whose identity nonce this process offered to the
+    /// identity's next transition. Forgotten in a restart, as the offer is.
+    nonce_offered: Mutex<BTreeSet<OperationId>>,
+    /// When this process first found the inputs of an open operation consumed
+    /// with nothing to show by what, in seconds since the Unix epoch
+    /// ([`resolve::ATTRIBUTION_RECHECK_GAP`]).
+    first_found_consumed: Mutex<HashMap<OperationId, u64>>,
 }
 
 impl Outbox {
@@ -364,9 +424,14 @@ impl Outbox {
             observer: None,
             #[cfg(test)]
             stage_hook: Mutex::new(None),
-            resolving: Mutex::new(HashMap::new()),
+            resolving: OperationLocks::default(),
+            attempting: OperationLocks::default(),
+            sending_further: OperationLocks::default(),
+            turns: Turns::default(),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
+            nonce_offered: Mutex::default(),
+            first_found_consumed: Mutex::default(),
         }
     }
 
@@ -411,13 +476,21 @@ impl Outbox {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperationInfo>, OutboxStoreError> {
-        self.withdraw_leftovers();
         Ok(self
-            .store
             .summaries(wallet_id)?
             .iter()
             .map(|summary| PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT))
             .collect())
+    }
+
+    /// Every operation of the wallet the store holds, open or closed, oldest
+    /// first, as the store lists it.
+    pub(crate) fn summaries(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.withdraw_leftovers();
+        self.store.summaries(wallet_id)
     }
 
     /// Give up on a dispatched operation of the wallet. It is closed
@@ -428,6 +501,9 @@ impl Outbox {
     /// the store is asked. A sender claims its dispatch outside this lock,
     /// so the store could otherwise accept, a moment later, what the copy
     /// read here refused, and close the operation with nobody told.
+    ///
+    /// What giving up leaves in the wallet's state is written before
+    /// ([`Self::give_up`]).
     pub(crate) fn abandon(
         &self,
         wallet_id: WalletId,
@@ -465,6 +541,7 @@ impl Outbox {
             self.store.abandon(wallet_id, id, at)?;
             before
         };
+        self.forget_notes(id);
         if let (Some(summary), Some(observer)) = (closed, &self.observer) {
             observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
@@ -498,10 +575,87 @@ impl Outbox {
                 },
             })
         };
+        self.forget_notes(id);
         if let Some(record) = closed {
             self.announce(&OperationSummary::of(&record));
         }
         Ok(())
+    }
+
+    /// Drop what this process noted of the operation `id`, which is closed.
+    fn forget_notes(&self, id: OperationId) {
+        self.nonce_offered().remove(&id);
+        self.first_found_consumed().remove(&id);
+    }
+
+    fn first_found_consumed(&self) -> MutexGuard<'_, HashMap<OperationId, u64>> {
+        self.first_found_consumed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that a look at `at` found the inputs of the open operation `id`
+    /// consumed with nothing to show by what. Returns when the first such
+    /// look of this process was.
+    fn note_found_consumed(&self, id: OperationId, at: u64) -> u64 {
+        *self.first_found_consumed().entry(id).or_insert(at)
+    }
+
+    /// Leave the operation `id` as a look `age` seconds ago that found its
+    /// inputs consumed, with nothing to show by what, would have.
+    #[cfg(test)]
+    pub(crate) fn found_consumed_ago(&self, id: OperationId, age: u64) {
+        self.first_found_consumed().insert(id, now() - age);
+    }
+
+    fn nonce_offered(&self) -> MutexGuard<'_, BTreeSet<OperationId>> {
+        self.nonce_offered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note that the identity nonce of the open operation `id` is offered to
+    /// the identity's next transition.
+    pub(crate) fn note_nonce_offered(&self, id: OperationId) {
+        self.nonce_offered().insert(id);
+    }
+
+    /// Whether this process offered the identity nonce of the operation `id`
+    /// to the identity's next transition.
+    pub(crate) fn is_nonce_offered(&self, id: OperationId) -> bool {
+        self.nonce_offered().contains(&id)
+    }
+
+    /// Whether another operation of the wallet, open or closed, is proved to
+    /// be in a block with the input of `record`, as `input` reads it: a nonce
+    /// that Platform lets one transition use, whether that transition
+    /// succeeds or fails and pays. `record` can then no longer execute.
+    ///
+    /// `false` says nothing: the input may have been used by a transition the
+    /// wallet keeps no record of. A record this build cannot read is passed
+    /// over.
+    pub(crate) fn another_operation_used<Input: PartialEq>(
+        &self,
+        record: &PendingOperation,
+        input: impl Fn(&PendingOperation) -> Option<Input>,
+    ) -> Result<bool, OutboxStoreError> {
+        let Some(used) = input(record) else {
+            return Ok(false);
+        };
+        for summary in self.store.summaries(record.wallet_id)? {
+            let in_a_block = matches!(
+                summary.state,
+                Some(OperationState::Landed { .. } | OperationState::FailedPaid { .. })
+            );
+            if summary.id == record.id || !in_a_block || !summary.readable {
+                continue;
+            }
+            let other = self.store.get(summary.id)?;
+            if other.as_ref().and_then(&input).as_ref() == Some(&used) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The lock a record is read and then changed under.
@@ -518,14 +672,32 @@ impl Outbox {
 
     /// The lock a resolver of the operation `id` holds from before it reads
     /// the record until it is done with it.
-    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
-        let mut resolving = self
-            .resolving
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Locks no resolver holds or waits for.
-        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
-        Arc::clone(resolving.entry(id).or_default())
+    pub(crate) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        self.resolving.of(id)
+    }
+
+    /// The right to sign attempts of the operation `id`, for as long as it is
+    /// held; `None` while another call has it. Two calls would ask the host's
+    /// signer for the same attempt.
+    ///
+    /// It is held over waits without a bound, so nothing waits for it.
+    pub(crate) fn try_attempts_turn(&self, id: OperationId) -> Option<OwnedMutexGuard<()>> {
+        self.attempting.of(id).try_lock_owned().ok()
+    }
+
+    /// Whether a further attempt of the operation `id` is being sent: from
+    /// its record until its send is over.
+    ///
+    /// Nothing waits for it. A rebroadcast that finds it so sends nothing and
+    /// counts nothing, so the bytes stay due, and the next look at the
+    /// operation sends them. Beside that send it could have a node hold bytes
+    /// that the send is then told of as refused.
+    ///
+    /// Asked under [`Self::changing`], as the lock is taken under it: a
+    /// rebroadcast either counts its send of the attempt before, or finds the
+    /// further one.
+    fn is_sending_further(&self, id: OperationId) -> bool {
+        self.sending_further.of(id).try_lock().is_err()
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle
@@ -541,7 +713,10 @@ impl Outbox {
 
     /// Record an operation before it is signed, taking its intent key and
     /// its gates, or refuse it while an open operation holds one of them.
-    pub(crate) fn reserve(
+    ///
+    /// Private to the outbox: a request records with [`Self::reserve_admitted`], so that no call
+    /// overlapping it can record the same one.
+    fn reserve(
         &self,
         wallet_id: WalletId,
         kind: OperationKind,
@@ -569,6 +744,7 @@ impl Outbox {
                 id,
                 wallet_id,
                 withdraw_on_drop: true,
+                on_dispatch_claimed: None,
             }),
             InsertOutcome::IntentHeld { by } => Err(ReserveError::InProgress { by }),
             InsertOutcome::GateHeld { gate, by } => Err(ReserveError::GateHeld { gate, by }),
@@ -673,9 +849,34 @@ impl Outbox {
         gates: Vec<Gate>,
         bytes: Vec<u8>,
     ) -> OperationId {
-        let mut reservation = self
+        let reservation = self
             .reserve(wallet_id, kind, intent_key, gates)
             .expect("reserved");
+        self.dispatch_for_test(reservation, bytes)
+    }
+
+    /// Record an operation of the call that was let in, and close it as executed.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn execute_for_test(&self, admission: Admission) {
+        let probe = OperationKind::Probe(Probe {
+            attribution: Attribution::Unknown,
+            stores: false,
+            further_attempts: false,
+        });
+        let reservation = self
+            .reserve_admitted(admission, probe, Vec::new())
+            .expect("reserved");
+        let id = self.dispatch_for_test(reservation, vec![1]);
+        let executed = OperationState::Landed {
+            height: 1,
+            by: LandedBy::Hash,
+        };
+        self.close_applied(id, executed, DurablyApplied::nothing_to_store())
+            .expect("closed");
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    fn dispatch_for_test(&self, mut reservation: Reservation, bytes: Vec<u8>) -> OperationId {
         let id = reservation.id();
         self.store
             .record_attempt(
@@ -694,10 +895,18 @@ impl Outbox {
         id
     }
 
-    /// Remove every record of the wallet. The caller holds the wallet's
-    /// teardown gate, so none of its operations is being sent.
+    /// Remove every record of the wallet, and what this process noted of
+    /// them. The caller holds the wallet's teardown gate, so none of its
+    /// operations is being sent.
     pub(crate) fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
-        self.store.purge_wallet(wallet_id)
+        // Only an open operation has notes. A store that cannot list them
+        // does not stop the removal: it leaves a few bytes in memory.
+        let open = self.store.open_operations(wallet_id).unwrap_or_default();
+        let purged = self.store.purge_wallet(wallet_id)?;
+        for operation in open {
+            self.forget_notes(operation.id);
+        }
+        Ok(purged)
     }
 
     /// Send the signed transition of a reserved operation.
@@ -753,7 +962,8 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
-        let delivery = broadcast_stored_checked(
+        let on_claimed = &mut reservation.on_dispatch_claimed;
+        let broadcast = broadcast_stored_tracked(
             sdk,
             &state_transition,
             &raw,
@@ -764,6 +974,9 @@ impl Outbox {
                 }
                 self.store.claim_dispatch(id, now())?;
                 *unclaimed = false;
+                if let Some(tell) = on_claimed.take() {
+                    tell();
+                }
                 self.reached(Stage::DispatchClaimed);
                 Ok::<(), OutboxStoreError>(())
             },
@@ -771,25 +984,31 @@ impl Outbox {
         )
         .await;
         let claimed = !reservation.withdraw_on_drop;
+        let (delivery, refusal) = match broadcast {
+            Ok(TrackedBroadcast { delivery, refusal }) => (Ok(delivery), refusal),
+            Err(stopped) => (Err(stopped), None),
+        };
         if claimed && !matches!(delivery, Ok(BroadcastDelivery::NeverDelivered(_))) {
             self.reached(Stage::Dispatched);
         }
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             Ok(BroadcastDelivery::MaybeDelivered(error)) => {
-                self.note_delivery(id, DispatchState::MaybeSent);
+                self.note_delivery(id, &hash, DispatchState::MaybeSent);
                 Ok(Sent {
                     id,
                     hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal: self.refusal_as_reason(id, &hash, refusal),
                 })
             }
             Ok(BroadcastDelivery::NeverDelivered(never_sent)) => {
@@ -829,9 +1048,11 @@ impl Outbox {
     /// The exact bytes are stored, and marked as possibly sent, before the
     /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
     /// withdraws the record: an earlier attempt may have reached a node.
-    /// When no dispatch of this attempt was sent it stays the operation's
-    /// latest attempt, and the resume loop sends it. Once an earlier attempt
-    /// is found to have failed and paid for it, no further dispatch is made.
+    /// When no dispatch of this attempt was sent it is noted as not sent and
+    /// stays the operation's latest attempt, and the resume loop sends it.
+    /// Once an earlier attempt is found to have failed and paid for it, no
+    /// further dispatch is made, and one that was not sent by then leaves
+    /// nothing to wait for.
     ///
     /// The attempt is recorded under the lock a resolver of the operation
     /// holds, so a resolution either closed the operation first, and the
@@ -879,7 +1100,7 @@ impl Outbox {
             NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
             NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
         })?;
-        {
+        let _sending = {
             // A rebroadcast reads the latest attempt and counts its send as
             // one step under this lock; the attempt list must not grow in
             // between, or the send of one attempt is counted on another.
@@ -887,32 +1108,21 @@ impl Outbox {
             self.store
                 .record_attempt(id, submission.attempt(version))
                 .map_err(FurtherAttemptError::Store)?;
-        }
+            // `None` while another further attempt is still being sent: its
+            // own hold keeps rebroadcasts away for as long.
+            self.sending_further.of(id).try_lock_owned().ok()
+        };
         self.reached(Stage::BytesStored);
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of
         // the attempt.
-        if let Err(refused) = self.store.note_delivery(id, DispatchState::MaybeSent) {
-            // What is noted of a delivery is noted of the latest attempt, so
-            // an earlier send that ended just now may have noted its own
-            // admission on this one; noting less is then refused. The
-            // attempt is marked as sent all the same, and it is dispatched.
-            let marked = matches!(refused, OutboxStoreError::NotAllowed { .. })
-                && self.store.get(id).ok().flatten().is_some_and(|record| {
-                    record.state == OperationState::Dispatched
-                        && record.attempts.last().is_some_and(|latest| {
-                            latest.hash == submission.hash
-                                && latest.dispatch != DispatchState::NotYet
-                        })
-                });
-            if !marked {
-                return Err(FurtherAttemptError::Store(refused));
-            }
-        }
+        self.store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .map_err(FurtherAttemptError::Store)?;
         self.reached(Stage::DispatchClaimed);
         drop(recording);
 
-        let delivery = broadcast_stored_checked(
+        let TrackedBroadcast { delivery, refusal } = broadcast_stored_tracked(
             sdk,
             &submission.transition,
             &submission.raw,
@@ -925,22 +1135,27 @@ impl Outbox {
             DispatchStopped {
                 error,
                 may_have_been_delivered: false,
-            } => Err(FurtherAttemptError::Store(error)),
+            } => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
+                Err(FurtherAttemptError::Store(error))
+            }
             DispatchStopped {
                 error,
                 may_have_been_delivered: true,
-            } => Ok(BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
-                error.to_string(),
-            ))),
+            } => Ok(
+                BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+                    .into(),
+            ),
         })?;
         match delivery {
             BroadcastDelivery::Admitted => {
                 self.reached(Stage::Dispatched);
-                self.note_delivery(id, DispatchState::Admitted);
+                self.note_delivery(id, &submission.hash, DispatchState::Admitted);
                 Ok(Sent {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::Admitted,
+                    refusal: None,
                 })
             }
             BroadcastDelivery::MaybeDelivered(error) => {
@@ -949,9 +1164,11 @@ impl Outbox {
                     id,
                     hash: submission.hash,
                     delivery: SentDelivery::MaybeDelivered(error),
+                    refusal: self.refusal_as_reason(id, &submission.hash, refusal),
                 })
             }
             BroadcastDelivery::NeverDelivered(never_sent) => {
+                self.note_delivery(id, &submission.hash, DispatchState::NotYet);
                 Err(FurtherAttemptError::NeverDelivered(never_sent))
             }
         }
@@ -974,10 +1191,66 @@ impl Outbox {
         }
     }
 
-    /// Note what the dispatches proved. The record is already marked
-    /// dispatched, which is what a restart needs; this only refines it.
-    fn note_delivery(&self, id: OperationId, dispatch: DispatchState) {
-        if let Err(error) = self.store.note_delivery(id, dispatch) {
+    /// `refusal`, which the tracker gave as the reason a send of the attempt `hash` ended, when
+    /// the record agrees that no other send of those bytes ran beside it.
+    ///
+    /// The tracker sees the dispatches of its own send only. A rebroadcast can run beside a
+    /// send that is still under way, and a node it reached may hold the bytes: the refusal can
+    /// then be its effect (the address nonce it used). A rebroadcast is counted on the record
+    /// before its dispatch, so a record that counts none had none before the refusal came
+    /// back. A record that counts one, whose attempt a node admitted, that was resolved
+    /// meanwhile or that cannot be read gives no reason, and the caller waits for the result.
+    fn refusal_as_reason(
+        &self,
+        id: OperationId,
+        hash: &[u8; 32],
+        refusal: Option<Box<ConsensusError>>,
+    ) -> Option<Box<ConsensusError>> {
+        let refusal = refusal?;
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Purged with its wallet since.
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation could not be read to judge why its send ended; its \
+                     result is waited for");
+                return None;
+            }
+        };
+        let sent_by_this_send_only = record.state == OperationState::Dispatched
+            && record.rebroadcasts == 0
+            && record.attempts.last().is_some_and(|latest| {
+                latest.hash == *hash
+                    && match latest.dispatch {
+                        DispatchState::MaybeSent => true,
+                        DispatchState::NotYet
+                        | DispatchState::Admitted
+                        | DispatchState::Refused => false,
+                    }
+            });
+        sent_by_this_send_only.then_some(refusal)
+    }
+
+    /// Note what a node answered to the attempt `hash`. The record is already
+    /// marked dispatched, which is what a restart needs; this only refines
+    /// it.
+    ///
+    /// A store notes a delivery on the latest attempt. A send of an earlier
+    /// one that ends after a further attempt was recorded says nothing of
+    /// that one, so its note is dropped: the earlier attempt stays one that
+    /// may have been sent.
+    pub(crate) fn note_delivery(&self, id: OperationId, hash: &[u8; 32], dispatch: DispatchState) {
+        let _changing = self.changing();
+        let noted = self.store.get(id).and_then(|record| {
+            let latest = record.as_ref().and_then(|record| record.attempts.last());
+            if latest.is_some_and(|latest| latest.hash == *hash) {
+                self.store.note_delivery(id, dispatch)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = noted {
             tracing::warn!(
                 operation = %id,
                 %error,

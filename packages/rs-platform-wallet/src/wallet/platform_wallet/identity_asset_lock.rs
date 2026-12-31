@@ -4,6 +4,7 @@
 //! The SDK gives no generic answer for a transition an asset lock pays for, so without a receipt
 //! only proved reads of the lock's outpoint and of the identity it creates decide.
 
+use dash_sdk::platform::transition::outcome::asset_lock_records_paid_failure;
 use dpp::asset_lock::StoredAssetLockInfo;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyID;
@@ -12,13 +13,14 @@ use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use super::*;
-use crate::changeset::{AssetLockChangeSet, KeyWithBreadcrumb, PersistenceCapabilities};
+use crate::changeset::{KeyWithBreadcrumb, Merge, PersistenceCapabilities};
 use crate::outbox::kind::{
     ApplyError, AssetLockIdentityCreate, Attribution, DurablyApplied, Evidence,
 };
-use crate::outbox::record::{Attempt, OperationState, PendingOperation};
+use crate::outbox::record::{Attempt, DispatchState, OperationState, PendingOperation};
 use crate::wallet::asset_lock::unfinished::{OutpointRead, RegisteredIdentity};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
@@ -34,8 +36,11 @@ impl PlatformWallet {
     ///
     /// Without the identity, only a lock proved used up shows that the registration can no longer
     /// execute, and only when the identity was read no earlier than that: it may have been created
-    /// between the two reads. A lock that is untouched or holds a rest can still pay, and on a
-    /// network that does not serve the read of the lock nothing but the identity shows anything.
+    /// between the two reads. A lock that holds a rest shows it too when it records that this very
+    /// registration failed and was charged to it, in every attempt that was sent; when only some of
+    /// them did, the lock can still pay for another one. Otherwise a lock that is untouched or holds
+    /// a rest can still pay, and on a network that does not serve the read of the lock nothing but
+    /// the identity shows anything.
     pub(crate) async fn attribute_asset_lock_identity_create(
         &self,
         create: &AssetLockIdentityCreate,
@@ -66,16 +71,18 @@ impl PlatformWallet {
             Evidence::GatesConsumed { .. } => Attribution::Unknown,
             Evidence::NoGenericAnswer => {
                 let lock = self.asset_locks().read_outpoint(&create.out_point).await;
-                self.attribute_from_lock(create, &signed, lock).await
+                self.attribute_from_lock(create, record, &signed, lock)
+                    .await
             }
         }
     }
 
-    /// Whether the registration `create`, signed with the keys `signed`, executed, now that a read
-    /// of its lock gave `lock`.
+    /// Whether the registration `create` of `record`, signed with the keys `signed`, executed, now
+    /// that a read of its lock gave `lock`.
     async fn attribute_from_lock(
         &self,
         create: &AssetLockIdentityCreate,
+        record: &PendingOperation,
         signed: &[IdentityPublicKeyInCreation],
         lock: OutpointRead,
     ) -> Attribution {
@@ -83,8 +90,12 @@ impl PlatformWallet {
             OutpointRead::Proved {
                 state: StoredAssetLockInfo::FullyConsumed,
                 height,
+                ..
             } => Some(height),
-            OutpointRead::Proved { .. } | OutpointRead::Failed => return Attribution::Unknown,
+            OutpointRead::Proved { state, height, .. } => {
+                return attribute_charges(record, &state, height)
+            }
+            OutpointRead::Failed => return Attribution::Unknown,
             OutpointRead::NotServed => None,
         };
         match self
@@ -109,7 +120,9 @@ impl PlatformWallet {
     /// registration refused. The lock is recorded as used all the same.
     ///
     /// A registration that failed and paid for it leaves the lock with the rest of its value, to be
-    /// resumed.
+    /// resumed. Platform uses a lock up with the last charge it takes, though, whatever is left of
+    /// it: that one is recorded as used when a proved read made now shows it, and refused when it is
+    /// next resumed otherwise.
     ///
     /// `_lifecycle` is the lifecycle gate of the wallet's generation, held by the caller.
     pub(crate) async fn apply_asset_lock_identity_create_outcome(
@@ -121,19 +134,28 @@ impl PlatformWallet {
     ) -> Result<DurablyApplied, ApplyError> {
         let registered = match outcome {
             OperationState::Landed { height, .. } => {
-                let signed = signed_keys(create, record).ok_or_else(|| {
-                    ApplyError::Handler(Box::new(PlatformWalletError::PendingOperationStore(
-                        "the keys an identity registration signed cannot be read from its record"
-                            .to_string(),
-                    )))
-                })?;
+                let signed = signed_keys(create, record)
+                    .ok_or_else(|| ApplyError::Handler(Box::new(signed_keys_unreadable())))?;
                 let (identity, block_time) = self.landed_identity(create, *height).await?;
                 Some((signed, identity, block_time))
             }
             OperationState::CannotLand { .. } | OperationState::Unattributed { .. } => None,
-            OperationState::FailedPaid { .. } | OperationState::Abandoned => {
-                return Ok(DurablyApplied::nothing_to_store())
+            OperationState::FailedPaid { .. } => {
+                match self.asset_locks().read_outpoint(&create.out_point).await {
+                    OutpointRead::Proved {
+                        state: StoredAssetLockInfo::FullyConsumed,
+                        ..
+                    } => None,
+                    OutpointRead::Proved {
+                        state:
+                            StoredAssetLockInfo::NotPresent | StoredAssetLockInfo::PartiallyConsumed(_),
+                        ..
+                    }
+                    | OutpointRead::Failed
+                    | OutpointRead::NotServed => return Ok(DurablyApplied::nothing_to_store()),
+                }
             }
+            OperationState::Abandoned => return Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched
@@ -210,6 +232,7 @@ impl PlatformWallet {
             seed_verified: create.seed_verified.clone(),
         };
         let mut holds_a_signed_key = false;
+        let mut without_breadcrumb = Vec::new();
         let manager = &mut info.identity_manager;
         let keys =
             manager
@@ -220,6 +243,9 @@ impl PlatformWallet {
                     holds_a_signed_key |= is_signed;
                     let breadcrumb = (is_signed && key_origin.takes_a_breadcrumb(&key))
                         .then_some((self.wallet_id(), slot, key.id()));
+                    if is_signed && breadcrumb.is_none() {
+                        without_breadcrumb.push(key.id());
+                    }
                     KeyWithBreadcrumb { key, breadcrumb }
                 })
                 .collect();
@@ -235,6 +261,12 @@ impl PlatformWallet {
             ApplyError::Handler(Box::new(PlatformWalletError::IdentityNotFound(identity_id)))
         })?;
         managed.status = IdentityStatus::Active;
+        if !without_breadcrumb.is_empty() {
+            tracing::warn!(outpoint = %create.out_point, %identity_id, slot,
+                key_ids = ?without_breadcrumb,
+                "keys of a registered identity were not checked against the wallet's seed when it \
+                 was signed; they are stored without a derivation breadcrumb");
+        }
         Ok(Some(
             managed.fold_fetched_identity_keys(identity, keys, block_time),
         ))
@@ -247,20 +279,16 @@ impl PlatformWallet {
 fn store_identity_and_lock(
     persister: &WalletPersister,
     identity: Option<PlatformWalletChangeSet>,
-    lock: Option<AssetLockChangeSet>,
+    lock: Option<PlatformWalletChangeSet>,
 ) -> Result<DurablyApplied, ApplyError> {
-    let lock = lock.map(|lock| PlatformWalletChangeSet {
-        asset_locks: Some(lock),
-        ..Default::default()
-    });
     let is_atomic = persister
         .persistence_capabilities()
         .contains(PersistenceCapabilities::ATOMIC_CHANGESETS);
     let stores = match (identity, lock) {
-        (Some(identity), Some(lock)) if is_atomic => vec![PlatformWalletChangeSet {
-            asset_locks: lock.asset_locks,
-            ..identity
-        }],
+        (Some(mut identity), Some(lock)) if is_atomic => {
+            identity.merge(lock);
+            vec![identity]
+        }
         (identity, lock) => identity.into_iter().chain(lock).collect(),
     };
     stores
@@ -273,7 +301,7 @@ fn store_identity_and_lock(
 /// The keys the registration `create` was signed to create, from the bytes `record` stores.
 /// `None` when this build cannot read them, or when they are not a registration paid by the lock of
 /// `create`, which is a bug.
-fn signed_keys(
+pub(super) fn signed_keys(
     create: &AssetLockIdentityCreate,
     record: &PendingOperation,
 ) -> Option<Vec<IdentityPublicKeyInCreation>> {
@@ -292,6 +320,47 @@ fn signed_keys(
     }
 }
 
+/// The error of a registration that executed, when [`signed_keys`] reads none.
+pub(super) fn signed_keys_unreadable() -> PlatformWalletError {
+    PlatformWalletError::PendingOperationStore(
+        "the keys an identity registration signed cannot be read from its record; a scan for \
+         identities finds the one it registered"
+            .to_string(),
+    )
+}
+
+/// What `lock`, proved at `height` and not used up, shows of `record`: whether it was charged for
+/// each attempt that may have reached a node. Platform refuses an attempt it was charged for from
+/// then on, whoever sends it.
+///
+/// An attempt this build cannot read is not known to have failed, so it may still execute.
+fn attribute_charges(
+    record: &PendingOperation,
+    lock: &StoredAssetLockInfo,
+    height: u64,
+) -> Attribution {
+    let failed = |attempt: &Attempt| {
+        let recorded = PlatformVersion::get(attempt.protocol_version)
+            .map_err(|error| dash_sdk::Error::Protocol(error.into()))
+            .and_then(|version| asset_lock_records_paid_failure(&attempt.raw(), lock, version));
+        recorded.unwrap_or_else(|error| {
+            tracing::warn!(operation = %record.id, %error,
+                "cannot tell whether an asset lock was charged for a registration");
+            false
+        })
+    };
+    let sent = record
+        .attempts
+        .iter()
+        .filter(|attempt| attempt.dispatch != DispatchState::NotYet);
+    let (charged, not_charged): (Vec<_>, Vec<_>) = sent.partition(|attempt| failed(attempt));
+    match (charged.is_empty(), not_charged.is_empty()) {
+        (true, _) => Attribution::Unknown,
+        (false, true) => Attribution::FailedPaid { by_height: height },
+        (false, false) => Attribution::AttemptFailedPaid { by_height: height },
+    }
+}
+
 /// Whether the identity the lock of `create` paid for, proved at `height` to hold `keys`, was
 /// created by the registration signed with the keys `signed`.
 fn attribute_identity(
@@ -305,6 +374,16 @@ fn attribute_identity(
         return Attribution::NotLanded;
     }
     Attribution::Landed { height }
+}
+
+/// Whether `identity` holds one of the keys `signed` by a registration at a slot of this wallet: that
+/// shows the slot is the identity's.
+pub(super) fn holds_a_signed_key(
+    identity: &Identity,
+    signed: &[IdentityPublicKeyInCreation],
+) -> bool {
+    let mut keys = identity.public_keys().values();
+    keys.any(|key| signed.iter().any(|signed| is_same_key(signed, key)))
 }
 
 /// Whether `key`, held by an identity, is the key `signed` creates. A later update can disable a

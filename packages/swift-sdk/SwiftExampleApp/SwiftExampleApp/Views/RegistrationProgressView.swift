@@ -551,7 +551,9 @@ struct RegistrationProgressSection: View {
         case 2: return "Sending the asset-lock transaction to peers."
         case 3: return "Waiting for the InstantSend lock so the asset-lock proof is final."
         case 4: return "InstantSend timed out; falling back to ChainLock finality (~2 min)."
-        case 5: return "Submitting the IdentityCreate state transition to Platform."
+        case 5:
+            return "Registering the identity on Platform. The wallet may first wait for a ChainLock, "
+                + "or for Platform to catch up with Core."
         default: return ""
         }
     }
@@ -576,11 +578,34 @@ struct RegistrationProgressView: View {
 
     var body: some View {
         Form {
-            RegistrationProgressSection(controller: controller)
-            terminalSection
+            if let refusal = controller.refusalBesideUnfinishedLocks {
+                refusedSection(refusal)
+            } else {
+                RegistrationProgressSection(controller: controller)
+                terminalSection
+            }
         }
         .navigationTitle("Registration")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// A registration refused beside unfinished ones has no steps to show. The
+    /// form that asked for it is gone, so it is not started again from here.
+    private func refusedSection(_ refusal: UnfinishedLockRefusal) -> some View {
+        Section {
+            UnfinishedLockWarningView(refusal: refusal, manager: walletManager, actions: nil)
+            Button {
+                walletManager.registrationCoordinator.dismiss(
+                    walletId: controller.walletId,
+                    identityIndex: controller.identityIndex
+                )
+                dismiss()
+            } label: {
+                Text("Dismiss")
+                    .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("unfinishedWarning.dismiss")
+        }
     }
 
     @ViewBuilder

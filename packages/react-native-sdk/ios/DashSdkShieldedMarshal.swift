@@ -276,6 +276,25 @@ enum DashSdkShieldedMarshal {
         }
     }
 
+    static func transferHold(_ hold: ShieldedTransferHold) -> [String: Any] {
+        [
+            "transfers": hold.transfers.map(unresolvedTransfer),
+            "unreadable": hold.unreadable,
+        ]
+    }
+
+    static func unresolvedTransfer(_ transfer: UnresolvedShieldedTransfer) -> [String: Any] {
+        [
+            "account": NSNumber(value: transfer.accountIndex),
+            "activityId": DashSdkMarshal.hex(transfer.activityId),
+            "recipient": DashSdkMarshal.orNull(transfer.recipient.map(DashSdkMarshal.hex)),
+            "amount": DashSdkMarshal.orNull(transfer.amount.map(DashSdkMarshal.decimal)),
+            "fee": DashSdkMarshal.orNull(transfer.fee.map(DashSdkMarshal.decimal)),
+            "startedAtMs": DashSdkMarshal.orNull(transfer.startedAtMs.map(DashSdkMarshal.decimal)),
+            "rebroadcasts": NSNumber(value: transfer.rebroadcasts),
+        ]
+    }
+
     /// `ShieldedAssetLock`: one `PersistentAssetLock` row, its values unchanged.
     static func assetLock(_ row: PersistentAssetLock) -> [String: Any] {
         [
@@ -334,6 +353,19 @@ enum DashSdkShieldedMarshal {
                 ["txid": DashSdkMarshal.displayHex(outpoint.txidWire), "vout": NSNumber(value: outpoint.vout)]
             }),
             "error": DashSdkMarshal.orNull(outcome.error.map { DashSdkErrors.fields(of: $0) }),
+        ]
+    }
+
+    /// `WalletDrainWithEvidence` of `src/shielded.ts`: the plain call's
+    /// outcome, unchanged, beside its evidence. The SDK hands out evidence
+    /// only for a drain whose outcome has no error, and `null` otherwise;
+    /// nothing here decides which.
+    static func drainWithEvidence(
+        _ outcome: WalletDrainOutcome, _ evidence: Result<WalletWriteEvidence, WalletWriteEvidenceError>?
+    ) -> [String: Any] {
+        [
+            "outcome": drainOutcome(outcome),
+            "evidence": DashSdkMarshal.orNull(evidence.map(DashSdkBatchMarshal.walletWriteEvidence)),
         ]
     }
 

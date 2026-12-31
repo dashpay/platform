@@ -27,6 +27,8 @@
 import NativeDashSdkSync from './NativeDashSdkSync';
 import { call } from './internal/call';
 import { registerEmitter } from './internal/events';
+import { withSearchesStopped } from './internal/post-quantum-discovery';
+import type { WalletWriteResult } from './tokens';
 import type {
   Credits,
   Hex,
@@ -639,10 +641,19 @@ export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64Stri
  * stored balance row: both SDKs leave that to the host, and this package
  * never writes the SDKs' stores. So a balance read from the stored rows shows
  * the old value until the next pass rewrites it.
+ *
+ * Every `discoverPostQuantumAddresses` of the manager called before this
+ * settles is ended first, so none writes a balance back after the reset. When
+ * one does not end within half a minute the call rejects, and with several
+ * wallets the earlier ones may already have been reset. A host that clears
+ * its own rows calls this again until it succeeds, and clears them only then.
  * `resetPlatformAddressSyncState()` in both SDKs.
  */
 export function resetPlatformAddressSyncState(managerId: ManagerId): Promise<void> {
-  return call(() => NativeDashSdkSync.resetPlatformAddressSyncState(managerId));
+  return withSearchesStopped(
+    managerId,
+    () => call(() => NativeDashSdkSync.resetPlatformAddressSyncState(managerId)),
+  );
 }
 
 /**
@@ -844,6 +855,37 @@ export function masternodeWithdraw(
   args: MasternodeWithdrawArgs,
 ): Promise<Credits> {
   return call(() => NativeDashSdkSync.masternodeWithdraw(managerId, walletId, proTxHash, args));
+}
+
+/**
+ * {@link masternodeWithdraw}, returning the remaining balance with the
+ * evidence of the withdrawal's wait: one `waited` step,
+ * `identity_credit_withdrawal`. A masternode withdrawal succeeds only with
+ * a result of its wait; without one it rejects as the plain form does
+ * (`maybeSent`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.masternodeWithdrawWithWaitResult`. Android:
+ * `PlatformWalletManager.masternodeWithdrawWithWaitResult`.
+ */
+export function masternodeWithdrawWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  proTxHash: Hex,
+  args: MasternodeWithdrawArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkSync.masternodeWithdrawWithWaitResult(
+        managerId,
+        walletId,
+        proTxHash,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 /**
@@ -1100,6 +1142,32 @@ export function trackedMasternodeWithdraw(
   args: TrackedMasternodeWithdrawArgs,
 ): Promise<Credits> {
   return call(() => NativeDashSdkSync.trackedMasternodeWithdraw(managerId, args));
+}
+
+/**
+ * {@link trackedMasternodeWithdraw}, returning the remaining balance with the
+ * evidence of the withdrawal's wait: one `waited` step,
+ * `identity_credit_withdrawal`. `args.key` is a secret, as for the plain
+ * form.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`.
+ * Android: `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`.
+ */
+export function trackedMasternodeWithdrawWithWaitResult(
+  managerId: ManagerId,
+  args: TrackedMasternodeWithdrawArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkSync.trackedMasternodeWithdrawWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 /**

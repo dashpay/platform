@@ -126,11 +126,11 @@ class FundFromAssetLockBindingTest {
                 WalletManagerNative.walletAssetLockPlatformAddressRecipients(0L, txid, vout)
             },
             { txid, vout ->
-                WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(0L, txid, vout, 0L, 0L)
+                WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(0L, txid, vout, 0L, 0L, null)
             },
             { txid, vout -> WalletManagerNative.walletExternalFundingIsUnpayable(0L, txid, vout) },
             { txid, vout ->
-                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, txid, vout, confirmedBlob, 0L, 0L)
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, txid, vout, confirmedBlob, 0L, 0L, null)
             },
         )
         for (call in calls) {
@@ -146,7 +146,7 @@ class FundFromAssetLockBindingTest {
     fun shouldRejectACutListOfConfirmedRecipientsBeforeTheFfi() {
         for (blob in listOf(ByteArray(0), confirmedBlob.copyOf(confirmedBlob.size - 1))) {
             val refusal = assertThrows(DashSDKException::class.java) {
-                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, ByteArray(32), 0, blob, 0L, 0L)
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, ByteArray(32), 0, blob, 0L, 0L, null)
             }
             assertJniRejection(refusal, "confirmed recipients blob")
         }

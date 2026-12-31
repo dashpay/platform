@@ -90,6 +90,59 @@ final class ParseStateTransitionTests: XCTestCase {
         XCTAssertEqual(batch.transitions.map(\.action), ["Create", "Transfer", "Transfer", "DirectPurchase"])
     }
 
+    /// The four fee share items of a batch, each a row of its own family:
+    /// Rust reuses the row's three optional values, and the Swift row names
+    /// them for what they are.
+    func testShouldParseEachFeeShareItemAsARowOfItsOwnFamily() throws {
+        let bytes = try fixture("fee_shares_batch")
+        let parsed = try wallet.parseStateTransition(bytes)
+
+        guard case .batch(let batch) = parsed.kind else {
+            return XCTFail("expected .batch, got \(parsed.kind)")
+        }
+        XCTAssertEqual(batch.ownerId, owner)
+        XCTAssertEqual(
+            batch.transitions,
+            [
+                .feeShares(
+                    .init(
+                        dataContractId: contract, action: "Transfer", shares: 100_000, credits: nil,
+                        counterpartyId: recipient, complete: true, details: nil)),
+                .feeShares(
+                    .init(
+                        dataContractId: contract, action: "SetPrice", shares: 200_000, credits: 1_000,
+                        counterpartyId: nil, complete: true, details: nil)),
+                .feeShares(
+                    .init(
+                        dataContractId: contract, action: "WithdrawOffer", shares: nil, credits: nil,
+                        counterpartyId: nil, complete: true, details: nil)),
+                .feeShares(
+                    .init(
+                        dataContractId: contract, action: "Purchase", shares: 50_000, credits: .max,
+                        counterpartyId: recipient, complete: true, details: nil)),
+            ])
+        XCTAssertEqual(
+            batch.transitions.map(\.action), ["Transfer", "SetPrice", "WithdrawOffer", "Purchase"])
+        XCTAssertEqual(batch.transitions.map(\.dataContractId), Array(repeating: contract, count: 4))
+        XCTAssertTrue(parsed.complete, "every field of a fee share item is typed")
+    }
+
+    /// A family this SDK does not know is refused, never read as a token.
+    func testShouldRefuseARowOfAFamilyItDoesNotKnow() {
+        let action = strdup("Mystery")
+        defer { free(action) }
+        var entry = ParsedBatchedTransitionFFI()
+        entry.family = 3
+        entry.action = action
+        XCTAssertThrowsError(
+            try ManagedPlatformWallet.makeParsedBatchedTransition(from: entry, index: 0)
+        ) { error in
+            guard case PlatformWalletError.deserialization = error else {
+                return XCTFail("expected a deserialization error, got \(error)")
+            }
+        }
+    }
+
     func testParsesATaglessBatchAndReturnsTaggedBytes() throws {
         let tagged = try fixture("mixed_batch")
         XCTAssertEqual(tagged.first, 2, "StateTransition::Batch variant tag")

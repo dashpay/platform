@@ -22,6 +22,8 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
+use crate::wallet::asset_lock::registration_slot::{is_open_registration, slot_to_resume_at};
+use crate::wallet::asset_lock::UNKNOWN_REGISTRATION_SLOT;
 use crate::wallet::core::account_balance::own_account_balance;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -122,6 +124,11 @@ pub struct TrackedAssetLockSnapshot {
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
     /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted, 7=Refunded.
     pub status: u8,
+    /// The identity slot the lock is for. For an unconsumed registration lock rebuilt from the
+    /// chain, whose slot is not known, the one to resume it at: the lowest the wallet has free, as
+    /// [`UnfinishedLockAction::RegisterIdentity`](crate::UnfinishedLockAction::RegisterIdentity)
+    /// names it. [`UNKNOWN_REGISTRATION_SLOT`](crate::UNKNOWN_REGISTRATION_SLOT) once such a lock
+    /// is consumed.
     pub registration_index: u32,
     pub instant_lock_present: bool,
     pub chain_lock_height: u32,
@@ -441,12 +448,11 @@ pub fn classify_outpoints(
 /// below `chain_locked` — the wallet's last applied ChainLock. Records the ChainLock already
 /// dropped are not here: what they spent is in `PlatformWalletInfo::finalized_spends`. Such a spend
 /// is final: `truncate_above` refuses to drop a block the wallet's ChainLock covers, so no fork can
-/// take the spender away and give the coin back after the store has marked it spent (a truncation
-/// reaches no persistence round, dashpay/platform#5380, so a store row marked spent for a spender
-/// the fork dropped would never be marked unspent again). A mempool spend, an IS-locked spend, a
-/// spend in a block no ChainLock covers yet, and a released loser input all leave a coin absent
-/// from `utxos` too, and none of those is a verdict; the last but one earns it in a later run, once
-/// a ChainLock reaches its block.
+/// take the spender away and give the coin back after the store has marked it spent (a store that
+/// cannot follow a fork would never mark such a row unspent again). A mempool spend, an IS-locked
+/// spend, a spend in a block no ChainLock covers yet, and a released loser input all leave a coin
+/// absent from `utxos` too, and none of those is a verdict; the last but one earns it in a later
+/// run, once a ChainLock reaches its block.
 fn final_spends_among(
     accounts: &[&key_wallet::managed_account::ManagedCoreFundsAccount],
     mut wanted: std::collections::HashSet<OutPoint>,
@@ -849,6 +855,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let Some(info) = wm.get_wallet_info(wallet_id) else {
             return Vec::new();
         };
+        let free_slot = self
+            .wallets
+            .load()
+            .get(wallet_id)
+            .and_then(|wallet| wallet.identity().lowest_free_slot(info).ok())
+            .unwrap_or(UNKNOWN_REGISTRATION_SLOT);
         info.tracked_asset_locks
             .values()
             .map(|lock| {
@@ -874,7 +886,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     outpoint: lock.out_point,
                     lock_type: asset_lock_funding_type_to_u8(&lock.funding_type),
                     status,
-                    registration_index: lock.identity_index,
+                    registration_index: if is_open_registration(lock) {
+                        slot_to_resume_at(lock, &info.identity_manager, wallet_id, free_slot)
+                    } else {
+                        lock.identity_index
+                    },
                     instant_lock_present,
                     chain_lock_height,
                     identity_recipient: lock.identity_recipient,

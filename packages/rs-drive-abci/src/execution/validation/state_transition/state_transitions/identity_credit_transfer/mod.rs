@@ -1,6 +1,7 @@
+#[cfg(test)]
+mod basic_structure_tests;
 mod nonce;
 mod state;
-mod structure;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
@@ -8,6 +9,7 @@ use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
@@ -22,7 +24,6 @@ use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_credit_transfer::state::v0::IdentityCreditTransferStateTransitionStateValidationV0;
-use crate::execution::validation::state_transition::identity_credit_transfer::structure::v0::IdentityCreditTransferStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
@@ -63,7 +64,7 @@ impl StateTransitionActionTransformer for IdentityCreditTransferTransition {
 impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -73,15 +74,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransit
             .identity_credit_transfer_state_transition
             .basic_structure
         {
-            Some(0) => {
-                // There is nothing expensive here
-                self.validate_basic_structure_v0(platform_version)
-            }
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity credit transfer transition: validate_basic_structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity credit transfer transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],
@@ -117,6 +112,11 @@ impl StateTransitionStateValidation for IdentityCreditTransferTransition {
             })),
         }
     }
+
+    /// So that a transfer to an identity that does not exist is refused when it is broadcast
+    fn validates_full_state_on_check_tx(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -126,9 +126,10 @@ mod tests {
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+    use crate::test::helpers::state_mutation_guard::check_tx_at_all_levels;
     use assert_matches::assert_matches;
     use dpp::block::block_info::BlockInfo;
-    use dpp::consensus::signature::SignatureError;
+    use dpp::consensus::signature::{IdentityNotFoundError, SignatureError};
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
     use dpp::fee::Credits;
@@ -564,6 +565,106 @@ mod tests {
                 ConsensusError::SignatureError(_)
             )]
         );
+    }
+
+    /// A block refuses a transfer to an identity that does not exist without a fee, and its
+    /// proposer drops it. Check tx answers the same transfer with the block's own error, on the
+    /// first check and on a recheck, so it neither enters the mempool nor stays there holding
+    /// the sender's nonce. Once the recipient exists, both take the same bytes.
+    ///
+    /// Protocol version 15 is the last shipped one, and selects the check tx generation this
+    /// edits in place: the block's verdict there is what it was.
+    #[tokio::test]
+    async fn should_refuse_a_transfer_in_check_tx_until_its_recipient_exists() {
+        for protocol_version in [15, PlatformVersion::latest().protocol_version] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a known protocol version");
+            let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (sender, signer, transfer_key) = setup_identity_with_transfer_key_of_type(
+                &mut platform,
+                710,
+                dash_to_credits!(1.0),
+                KeyType::ECDSA_SECP256K1,
+                platform_version,
+            );
+            let recipient_id = Identifier::new([0x22; 32]);
+            let transfer_bytes = create_signed_transfer(
+                sender.id(),
+                recipient_id,
+                200_000,
+                1,
+                &signer,
+                &transfer_key,
+            )
+            .await;
+
+            // The transfer's result in a block that is not committed
+            let block_result = |platform: &TempPlatform<MockCoreRPCLike>| {
+                let transaction = platform.drive.grove.start_transaction();
+                platform
+                    .platform
+                    .process_raw_state_transitions(
+                        std::slice::from_ref(&transfer_bytes),
+                        &platform.state.load(),
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        true,
+                        None,
+                    )
+                    .expect("expected to process the transfer")
+                    .into_execution_results()
+                    .remove(0)
+            };
+
+            let refusal: ConsensusError = IdentityNotFoundError::new(recipient_id).into();
+            for (level, result) in check_tx_at_all_levels(&platform, &transfer_bytes) {
+                assert_eq!(
+                    result.expect("expected check tx to run").errors,
+                    vec![refusal.clone()],
+                    "{level:?} at protocol version {protocol_version}"
+                );
+            }
+            assert_matches!(
+                block_result(&platform),
+                StateTransitionExecutionResult::UnpaidConsensusError(error) if error == refusal,
+                "protocol version {protocol_version}"
+            );
+
+            platform
+                .drive
+                .add_new_identity(
+                    IdentityV0 {
+                        id: recipient_id,
+                        public_keys: BTreeMap::new(),
+                        balance: 0,
+                        revision: 0,
+                    }
+                    .into(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add the recipient");
+
+            for (level, result) in check_tx_at_all_levels(&platform, &transfer_bytes) {
+                assert_eq!(
+                    result.expect("expected check tx to run").errors,
+                    vec![],
+                    "{level:?} at protocol version {protocol_version}"
+                );
+            }
+            assert_matches!(
+                block_result(&platform),
+                StateTransitionExecutionResult::SuccessfulExecution { .. },
+                "protocol version {protocol_version}"
+            );
+        }
     }
 
     #[tokio::test]

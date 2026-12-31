@@ -2,11 +2,15 @@
 
 use jni::errors::{Error as JniError, JniError as JniCallError};
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JThrowable, JValue};
-use jni::sys::{jbyteArray, jint, jstring};
+use jni::sys::{jbyteArray, jint, jlongArray, jstring};
 use jni::{JNIEnv, JavaVM};
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
     PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
+use platform_wallet_ffi::handle::Handle;
+use platform_wallet_ffi::{
+    contact_request_destroy, established_contact_destroy, MissingShieldedAddressFFI,
 };
 use rs_sdk_ffi::{DashSDKConsensusErrorKind, DashSDKErrorCode, FFINetwork};
 use std::ffi::{CStr, CString};
@@ -510,12 +514,42 @@ pub fn throw_sdk_exception(env: &mut JNIEnv, code: i32, message: &str) {
     });
 }
 
-/// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail)` for
-/// a failure that is a consensus rejection. `consensus_kind` is the
+/// The JNI descriptor of the Kotlin `DashSDKException` constructor an
+/// rs-sdk-ffi error with a consensus rejection or a refusal receipt is thrown
+/// through: code, message, consensus code, consensus kind, optional consensus
+/// detail, optional refusal receipt JSON and optional JSON of the state around
+/// the refusal's block. Kotlin's constructor
+/// `(Int, String, Int, Int, String?, String?, String?)` must keep this order; a
+/// mismatch fails only at runtime, in `FfiSmokeTest`.
+pub(crate) const CONSENSUS_EXCEPTION_SIGNATURE: &str =
+    "(ILjava/lang/String;IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+
+/// What rs-sdk-ffi wrote beside an error about the refusal it reports, as the
+/// JSON texts it wrote: the verified receipt (`DashSDKError::refusal_receipt`)
+/// and the state around the receipt's block
+/// (`DashSDKError::refusal_state_around_block`). Passed to Kotlin as they are.
+#[derive(Clone, Copy, Default)]
+pub struct RefusalJson<'a> {
+    pub receipt: Option<&'a str>,
+    pub state_around_block: Option<&'a str>,
+}
+
+impl RefusalJson<'_> {
+    /// Whether rs-sdk-ffi wrote anything about the refusal.
+    pub fn is_empty(&self) -> bool {
+        self.receipt.is_none() && self.state_around_block.is_none()
+    }
+}
+
+/// Throw `DashSDKException(code, message, consensusCode, consensusKind, consensusDetail,
+/// refusalReceipt, refusalStateAroundBlock)` for a failure that is a consensus
+/// rejection or carries the verified receipt of a refusal (`consensus_code` 0
+/// when it carries only the receipt). `consensus_kind` is the
 /// discriminant of either FFI's kind (`PlatformWalletFFIConsensusErrorKind`
 /// or rs-sdk-ffi's `DashSDKConsensusErrorKind`, held equal by the drift guard
 /// at the top of this module), which Kotlin's `ConsensusErrorKind.fromNative`
-/// decodes. Same `RuntimeException` fallback as [`throw_sdk_exception`].
+/// decodes. `refusal` is the JSON rs-sdk-ffi wrote about the refusal, passed
+/// as it is. Same `RuntimeException` fallback as [`throw_sdk_exception`].
 pub fn throw_sdk_consensus_exception(
     env: &mut JNIEnv,
     code: i32,
@@ -523,6 +557,7 @@ pub fn throw_sdk_consensus_exception(
     consensus_code: u32,
     consensus_kind: jint,
     detail: Option<&str>,
+    refusal: RefusalJson<'_>,
 ) {
     // Consensus codes top out in the 40000s, far inside a `jint`; one that
     // somehow is not goes out as `jint::MAX` rather than wrapping negative.
@@ -530,15 +565,19 @@ pub fn throw_sdk_consensus_exception(
     throw_built_sdk_exception(env, message, |env| {
         let jmsg = env.new_string(message)?;
         let detail = java_detail(env, detail)?;
+        let receipt = java_detail(env, refusal.receipt)?;
+        let state_around_block = java_detail(env, refusal.state_around_block)?;
         env.new_object(
             SDK_EXCEPTION_CLASS,
-            "(ILjava/lang/String;IILjava/lang/String;)V",
+            CONSENSUS_EXCEPTION_SIGNATURE,
             &[
                 code.into(),
                 (&jmsg).into(),
                 consensus_code.into(),
                 consensus_kind.into(),
                 (&detail).into(),
+                (&receipt).into(),
+                (&state_around_block).into(),
             ],
         )
     });
@@ -827,6 +866,78 @@ pub fn guard<T>(env: &mut JNIEnv, default: T, f: impl FnOnce(&mut JNIEnv) -> T) 
     }
 }
 
+/// The longs a send of a contact request through a key exchange returns: the request's handle, then
+/// which outcome it is, one of the C interface's `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers.
+pub(crate) fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
+    [request as i64, i64::from(outcome)]
+}
+
+/// The longs a send of a contact request of DashPay's older types returns: the request's handle, one
+/// of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers, then why the request that was sent
+/// carries no shielded address ([`missing_address_longs`]).
+pub(crate) fn older_contact_send_longs(
+    request: Handle,
+    outcome: u8,
+    missing: MissingShieldedAddressFFI,
+) -> [i64; 4] {
+    let [reason, is_expected] = missing_address_longs(missing);
+    [request as i64, i64::from(outcome), reason, is_expected]
+}
+
+/// The longs an accept with a reply of DashPay's older types returns: the contact's handle, then why
+/// the reply that was sent carries no shielded address ([`missing_address_longs`]).
+pub(crate) fn accepted_contact_longs(
+    contact: Handle,
+    missing: MissingShieldedAddressFFI,
+) -> [i64; 3] {
+    let [reason, is_expected] = missing_address_longs(missing);
+    [contact as i64, reason, is_expected]
+}
+
+/// One of the C interface's `MISSING_SHIELDED_ADDRESS_*` numbers, then 1 where the reason is nothing
+/// to tell the user and 0 where it is.
+fn missing_address_longs(missing: MissingShieldedAddressFFI) -> [i64; 2] {
+    [i64::from(missing.reason), i64::from(missing.is_expected)]
+}
+
+/// `longs`, which start with the handle of a request that was sent, as an array. Where the array
+/// cannot be made, the request is released and an exception says that it may have been paid for,
+/// never a bare allocation error.
+pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    hand_back_paid_longs(env, longs, |request| contact_request_destroy(request))
+}
+
+/// [`hand_back_sent_request`] for `longs` that start with the handle of a contact that was accepted.
+pub(crate) fn hand_back_accepted_contact(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    hand_back_paid_longs(env, longs, |contact| {
+        // SAFETY: takes a handle, which the storage looks up
+        unsafe { established_contact_destroy(contact) }
+    })
+}
+
+fn hand_back_paid_longs(
+    env: &mut JNIEnv,
+    longs: &[i64],
+    destroy: impl FnOnce(Handle) -> PlatformWalletFFIResult,
+) -> jlongArray {
+    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
+        env.set_long_array_region(&out, 0, longs)?;
+        Ok(out.into_raw())
+    });
+    handed_back.unwrap_or_else(|_| {
+        if let Some(handle) = longs.first() {
+            let mut destroyed = destroy(*handle as Handle);
+            unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        }
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            HANDBACK_MESSAGE,
+        );
+        ptr::null_mut()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -839,6 +950,51 @@ mod tests {
         PlatformWalletFFIResultCode,
     };
     use rs_sdk_ffi::FFINetwork;
+
+    #[test]
+    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
+        use super::contact_send_longs;
+        use platform_wallet_ffi::{
+            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
+        };
+        for (outcome, number) in [
+            (KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0),
+            (KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1),
+        ] {
+            assert_eq!(contact_send_longs(41, outcome), [41, number]);
+        }
+    }
+
+    /// Kotlin reads them by their place.
+    #[test]
+    fn should_hand_back_an_older_send_and_accept_with_why_the_address_is_missing() {
+        use super::{accepted_contact_longs, older_contact_send_longs};
+        use platform_wallet_ffi::{
+            MissingShieldedAddressFFI, CONTACT_REQUEST_OUTCOME_ALREADY_SENT,
+            CONTACT_REQUEST_OUTCOME_SENT, MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED,
+            MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT,
+        };
+        let carried = MissingShieldedAddressFFI::default();
+        let not_proved = MissingShieldedAddressFFI {
+            reason: MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED,
+            is_expected: false,
+        };
+        let not_yet = MissingShieldedAddressFFI {
+            reason: MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT,
+            is_expected: true,
+        };
+        for (outcome, missing, longs) in [
+            (CONTACT_REQUEST_OUTCOME_SENT, carried, [41, 0, 0, 0]),
+            (CONTACT_REQUEST_OUTCOME_SENT, not_proved, [41, 0, 4, 0]),
+            (CONTACT_REQUEST_OUTCOME_SENT, not_yet, [41, 0, 1, 1]),
+            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, carried, [41, 1, 0, 0]),
+        ] {
+            assert_eq!(older_contact_send_longs(41, outcome, missing), longs);
+        }
+        assert_eq!(accepted_contact_longs(43, carried), [43, 0, 0]);
+        assert_eq!(accepted_contact_longs(43, not_proved), [43, 4, 0]);
+        assert_eq!(accepted_contact_longs(43, not_yet), [43, 1, 1]);
+    }
 
     #[test]
     fn should_pass_only_valid_utf8_detail_text() {

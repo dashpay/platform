@@ -86,11 +86,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "stores parked at a barrier, and transaction record lookups",
     ),
     (
-        "src/wallet/asset_lock/funded_lock_tests.rs",
-        1,
-        "refuses only the invitation record",
-    ),
-    (
         "src/wallet/asset_lock/orchestration/tests.rs",
         1,
         "a transaction record lookup that fails",
@@ -134,11 +129,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "src/wallet/identity/network/private_contact_requests/tests.rs",
         4,
         "backends that attest the private contact scan state and reload it",
-    ),
-    (
-        "src/wallet/identity/network/registration/tests.rs",
-        1,
-        "refuses only identity rows",
     ),
     (
         "src/wallet/identity/state/manager/lifecycle/tests.rs",

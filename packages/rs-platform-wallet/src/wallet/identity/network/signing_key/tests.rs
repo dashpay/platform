@@ -1,4 +1,5 @@
 use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
+use super::super::withdrawal::check_withdrawal_destination;
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
@@ -19,7 +20,6 @@ pub(crate) use crate::test_support::signing::{
     DisablesAKeyWhileRefusingKey1, KeyFilter, MismatchedStoredKeys,
     ReplacesTheWalletWhileRefusingKey1,
 };
-use dpp::util::hash::ripemd160_sha256;
 use dpp::{
     consensus::{
         basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
@@ -426,11 +426,11 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
 }
 
 #[test]
-fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+fn should_take_a_hash160_transfer_key_before_a_bls_one_for_a_credit_operation() {
     for ids in [[3, 4], [4, 3]] {
         let identity = transfer_keys_of_types([
-            (ids[0], KeyType::BLS12_381),
-            (ids[1], KeyType::ECDSA_HASH160),
+            (ids[0], KeyType::ECDSA_HASH160),
+            (ids[1], KeyType::BLS12_381),
         ]);
         let chosen = credit_signing_key(
             &identity,
@@ -442,6 +442,41 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
         .unwrap()
         .id();
         assert_eq!(chosen, ids[0]);
+        let only_bls = credit_signing_key(
+            &identity,
+            None,
+            &available(&[ids[1]]),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id();
+        assert_eq!(
+            only_bls, ids[1],
+            "a signer holding only the BLS12_381 key signs with it"
+        );
+    }
+}
+
+#[test]
+fn should_take_a_hash256_transfer_key_before_a_composite_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::ML_DSA_65_HASH256),
+            (ids[1], KeyType::ML_DSA_65_ECDSA_P384),
+        ]);
+        for allow_owner in [false, true] {
+            let chosen = credit_signing_key(
+                &identity,
+                None,
+                &available(&[3, 4]),
+                allow_owner,
+                &StoppedKeyTypes::none(),
+            )
+            .unwrap()
+            .id();
+            assert_eq!(chosen, ids[0], "allow_owner: {allow_owner}");
+        }
     }
 }
 
@@ -797,36 +832,6 @@ fn should_refuse_an_explicit_credit_key_platform_would_refuse() {
 }
 
 #[tokio::test]
-async fn should_surface_unavailable_signer_from_credit_operations() {
-    let wallet = wallet_with_signing_keys().await;
-    let identity = identity(
-        Purpose::TRANSFER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_HASH160,
-    );
-    for explicit in [None, identity.public_keys().get(&1)] {
-        let transfer = wallet.identity().transfer_credits_with_signer(
-            &identity,
-            identifier(2),
-            1,
-            explicit,
-            available(&[]),
-            None,
-        );
-        assert_unavailable(transfer.await.unwrap_err());
-        let withdraw = wallet.identity().withdraw_credits_with_signer(
-            &identity,
-            None,
-            1,
-            explicit,
-            available(&[]),
-            None,
-        );
-        assert_unavailable(withdraw.await.unwrap_err());
-    }
-}
-
-#[tokio::test]
 async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     use dashcore::{Address as DashAddress, Network};
     use std::collections::BTreeMap;
@@ -845,19 +850,13 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     let holder_id = holder.id();
     let wallet = wallet_with_identity(holder).await;
     let signer = available(&[]);
-    let identity_wallet = wallet.identity();
     let errors = [
-        identity_wallet
-            .transfer_credits_with_external_signer(&holder_id, &identifier(2), 1, &signer, None)
+        wallet
+            .transfer_identity_credits(&holder_id, &identifier(2), 1, &signer, None)
             .await
             .unwrap_err(),
-        identity_wallet
-            .transfer_credits_to_addresses_with_external_signer(
-                &holder_id,
-                BTreeMap::new(),
-                &signer,
-                None,
-            )
+        wallet
+            .transfer_identity_credits_to_addresses(&holder_id, BTreeMap::new(), &signer, None)
             .await
             .unwrap_err(),
         wallet
@@ -880,127 +879,27 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     }
 }
 
-#[tokio::test]
-async fn should_refuse_an_owner_key_for_credit_withdrawal_to_an_address() {
-    use dashcore::{Address as DashAddress, Network};
-
-    let wallet = wallet_with_signing_keys().await;
+/// An expired owner key is refused for the address too, as Drive does.
+#[test]
+fn should_refuse_an_owner_key_for_a_withdrawal_to_an_address() {
     let identity = identity(
         Purpose::OWNER,
         SecurityLevel::CRITICAL,
         KeyType::ECDSA_HASH160,
     );
-    let to_address = DashAddress::dummy(Network::Testnet, 1);
-    let automatic = wallet
-        .identity()
-        .withdraw_credits_with_signer(
-            &identity,
-            Some(to_address.clone()),
-            1,
-            None,
-            available(&[1, 2]),
-            None,
-        )
-        .await;
-    assert_matches!(
-        automatic,
-        Err(dash_sdk::Error::Protocol(
-            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
-        ))
-    );
-    let owner_key = identity.public_keys().get(&1).unwrap();
-    let output_script = CoreScript::new(to_address.script_pubkey());
-    let explicit = wallet
-        .identity()
-        .withdraw_credits_with_signer(
-            &identity,
-            Some(to_address),
-            1,
-            Some(owner_key),
-            available(&[1, 2]),
-            None,
-        )
-        .await
-        .unwrap_err();
+    let owner_key = key(&identity, 1).clone();
+    let expired = owner_key.clone().with_limits(None, Some(1));
+    let to_address = core_address();
     let expected = ConsensusError::from(
         WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
-            output_script,
+            CoreScript::new(to_address.script_pubkey()),
             owner_key.id(),
         ),
     );
-    assert_eq!(explicit.consensus_error(), Some(&expected));
-}
-
-#[tokio::test]
-async fn should_refuse_an_unavailable_owner_key_for_credit_withdrawal_to_an_address() {
-    use dashcore::{Address as DashAddress, Network};
-
-    let wallet = wallet_with_signing_keys().await;
-    let identity = identity(
-        Purpose::OWNER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_HASH160,
-    );
-    let owner_key = &identity.public_keys()[&1];
-    let to_address = DashAddress::dummy(Network::Testnet, 1);
-    let output_script = CoreScript::new(to_address.script_pubkey());
-    let error = wallet
-        .identity()
-        .withdraw_credits_with_signer(
-            &identity,
-            Some(to_address),
-            1,
-            Some(owner_key),
-            KeyFilter(|_: &IdentityPublicKey| panic!("must not query the signer")),
-            None,
-        )
-        .await
-        .unwrap_err();
-    let expected = ConsensusError::from(
-        WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
-            output_script,
-            owner_key.id(),
-        ),
-    );
-    assert_eq!(error.consensus_error(), Some(&expected));
-}
-
-#[tokio::test]
-async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_drive_does() {
-    use dashcore::{Address as DashAddress, Network};
-
-    let wallet = wallet_with_signing_keys().await;
-    let mut identity = identity(
-        Purpose::OWNER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_HASH160,
-    );
-    let owner_key = identity.public_keys()[&1]
-        .clone()
-        .with_limits(None, Some(1));
-    identity.add_public_key(owner_key);
-    let owner_key = &identity.public_keys()[&1];
-    let to_address = DashAddress::dummy(Network::Testnet, 1);
-    let output_script = CoreScript::new(to_address.script_pubkey());
-    let error = wallet
-        .identity()
-        .withdraw_credits_with_signer(
-            &identity,
-            Some(to_address),
-            1,
-            Some(owner_key),
-            available(&[1]),
-            None,
-        )
-        .await
-        .unwrap_err();
-    let expected = ConsensusError::from(
-        WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
-            output_script,
-            owner_key.id(),
-        ),
-    );
-    assert_eq!(error.consensus_error(), Some(&expected));
+    for owner_key in [owner_key, expired] {
+        let error = check_withdrawal_destination(Some(&to_address), Some(&owner_key)).unwrap_err();
+        assert_eq!(error.consensus_error(), Some(&expected));
+    }
 }
 
 #[tokio::test]
@@ -1011,17 +910,18 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .transfer_credits_with_external_signer(&owner, &other, 1_000, &signer, None)
+        .transfer_identity_credits(&owner, &other, 100_000, &signer, None)
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer", error));
+    // A pending operation, as a withdrawal is: the broadcast the mock does not answer may
+    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .identity()
-        .transfer_credits_to_addresses_with_external_signer(
+        .transfer_identity_credits_to_addresses(
             &owner,
             [(PlatformAddress::P2pqkh([8; 32]), 1_000_000)].into(),
             &signer,
@@ -1029,88 +929,17 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         )
         .await
         .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer to addresses", error));
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
     let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
     let signer = MismatchedStoredKeys::new(&[3]);
     let error = wallet
-        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .withdraw_identity_credits(&owner, 30_000_000, &core_address(), &signer, None)
         .await
         .unwrap_err();
-    // A withdrawal is a pending operation: the broadcast the mock does not answer may
-    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
     assert_eq!(signer.asked(), [3, 4], "{error:?}");
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
-
-    let mut identity = identity(
-        Purpose::TRANSFER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_HASH160,
-    );
-    for key in identity.public_keys_mut().values_mut() {
-        key.set_data(
-            ripemd160_sha256(&transfer_public_key(key.id()))
-                .to_vec()
-                .into(),
-        );
-    }
-    let wallet = wallet_with_signing_keys_on(
-        sdk_answering_the_identity_nonce().await,
-        Arc::new(NoPlatformPersistence),
-    )
-    .await;
-    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
-    let error = wallet
-        .identity()
-        .transfer_credits_with_signer(&identity, other, 1_000, None, signer.clone(), None)
-        .await
-        .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[1], 2, &("transfer given", error));
-
-    let wallet = wallet_with_signing_keys_on(
-        sdk_answering_the_identity_nonce().await,
-        Arc::new(NoPlatformPersistence),
-    )
-    .await;
-    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
-    let error = wallet
-        .identity()
-        .withdraw_credits_with_signer(
-            &identity,
-            Some(core_address()),
-            1_000_000,
-            None,
-            signer.clone(),
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert_sent_once_with_the_next_key(&signer, &[1], 2, &("withdrawal given", error));
-}
-
-#[tokio::test]
-async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() {
-    let identity = identity(
-        Purpose::TRANSFER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_HASH160,
-    );
-    let named = identity.public_keys().get(&1);
-    let wallet = wallet_with_signing_keys_on(
-        sdk_answering_the_identity_nonce().await,
-        Arc::new(NoPlatformPersistence),
-    )
-    .await;
-    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
-    let error = wallet
-        .identity()
-        .transfer_credits_with_signer(&identity, identifier(2), 1_000, named, signer.clone(), None)
-        .await
-        .unwrap_err();
-    assert_eq!(signer.asked(), vec![1]);
-    assert_matches!(&error, dash_sdk::Error::Protocol(ProtocolError::Generic(message))
-            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
-                && message.contains("the stored private key is not key 1's"));
 }
 
 async fn wallet_without_critical_or_master_keys() -> (Arc<PlatformWallet>, Identifier) {

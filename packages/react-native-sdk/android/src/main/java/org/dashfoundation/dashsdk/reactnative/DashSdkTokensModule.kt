@@ -21,7 +21,9 @@ import org.dashfoundation.dashsdk.tokens.configUpdateHistory
 import org.dashfoundation.dashsdk.tokens.emergencyActionHistory
 import org.dashfoundation.dashsdk.tokens.history
 import org.dashfoundation.dashsdk.tokens.setPriceTiers
+import org.dashfoundation.dashsdk.tokens.setPriceTiersWithWaitResult
 import org.dashfoundation.dashsdk.tokens.updateConfig
+import org.dashfoundation.dashsdk.tokens.updateConfigWithWaitResult
 import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
 import org.dashfoundation.dashsdk.wallet.identityTokenSyncState
 import org.dashfoundation.dashsdk.wallet.isIdentityTokenSyncing
@@ -194,62 +196,157 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /** `ManagedPlatformWallet.tokens.transfer(...)`. */
     override fun tokenTransfer(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val recipient = given.id("recipientId")
-            val amount = given.ulong("amount")
-            val note = given.optString("publicNote")
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            val json = entry.wallet(walletBytes).tokens.transfer(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, recipientId = recipient, amount = amount, publicNote = note,
-                signingKeyId = keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenTransfer(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenTransfer] with `tokens.transferWithWaitResult`: `WalletWriteResult`. */
+    override fun tokenTransferWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenTransfer(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenTransfer(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val recipient = given.id("recipientId")
+        val amount = given.ulong("amount")
+        val note = given.optString("publicNote")
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            val json = tokens.transfer(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                recipientId = recipient,
+                amount = amount,
+                publicNote = note,
+                signingKeyId = keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            TokensMarshal.balances(json)?.let { map(it) }
+            return TokensMarshal.balances(json)?.let { map(it) }
         }
+        val written = tokens.transferWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            recipientId = recipient,
+            amount = amount,
+            publicNote = note,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(TokensMarshal.balances(written.value), written.evidence))
+    }
 
     /** `tokens.mint(...)`. */
     override fun tokenMint(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val recipient = given.optId("recipientId")
-            val amount = given.ulong("amount")
-            val note = given.optString("publicNote")
-            val group = TokensMarshal.optionalGroupAction(given)
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            val json = entry.wallet(walletBytes).tokens.mint(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, amount = amount, issuedToIdentityId = recipient,
-                publicNote = note, groupAction = group, signingKeyId = keyId,
+        calls.run(promise) { tokenMint(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenMint] with `tokens.mintWithWaitResult`: `WalletWriteResult`. */
+    override fun tokenMintWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { tokenMint(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenMint(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val recipient = given.optId("recipientId")
+        val amount = given.ulong("amount")
+        val note = given.optString("publicNote")
+        val group = TokensMarshal.optionalGroupAction(given)
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            val json = tokens.mint(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                amount = amount,
+                issuedToIdentityId = recipient,
+                publicNote = note,
+                groupAction = group,
+                signingKeyId = keyId,
                 signerHandle = entry.manager.signerHandle,
             )
-            TokensMarshal.balances(json)?.let { map(it) }
+            return TokensMarshal.balances(json)?.let { map(it) }
         }
+        val written = tokens.mintWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            amount = amount,
+            issuedToIdentityId = recipient,
+            publicNote = note,
+            groupAction = group,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(TokensMarshal.balances(written.value), written.evidence))
+    }
 
     /** `tokens.burn(...)`. */
     override fun tokenBurn(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val amount = given.ulong("amount")
-            val note = given.optString("publicNote")
-            val group = TokensMarshal.optionalGroupAction(given)
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            val json = entry.wallet(walletBytes).tokens.burn(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, amount = amount, publicNote = note, groupAction = group,
-                signingKeyId = keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenBurn(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenBurn] with `tokens.burnWithWaitResult`: `WalletWriteResult`. */
+    override fun tokenBurnWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { tokenBurn(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenBurn(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val amount = given.ulong("amount")
+        val note = given.optString("publicNote")
+        val group = TokensMarshal.optionalGroupAction(given)
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            val json = tokens.burn(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                amount = amount,
+                publicNote = note,
+                groupAction = group,
+                signingKeyId = keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            TokensMarshal.balances(json)?.let { map(it) }
+            return TokensMarshal.balances(json)?.let { map(it) }
         }
+        val written = tokens.burnWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            amount = amount,
+            publicNote = note,
+            groupAction = group,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(TokensMarshal.balances(written.value), written.evidence))
+    }
 
     /** The arguments of freeze, unfreeze and destroy frozen funds. */
     private class FrozenIdentity(args: ReadableMap?) {
@@ -263,48 +360,150 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /** `tokens.freeze(...)`. */
     override fun tokenFreeze(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val input = FrozenIdentity(args)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.freeze(
-                identityId = input.target.identityId, tokenContractId = input.target.contractId,
-                tokenPosition = input.target.tokenPosition, frozenIdentityId = input.frozenIdentityId,
-                publicNote = input.note, groupAction = input.group, signingKeyId = input.keyId,
+        calls.run(promise) { tokenFreeze(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenFreeze] with `tokens.freezeWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenFreezeWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenFreeze(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenFreeze(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val input = FrozenIdentity(args)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.freeze(
+                identityId = input.target.identityId,
+                tokenContractId = input.target.contractId,
+                tokenPosition = input.target.tokenPosition,
+                frozenIdentityId = input.frozenIdentityId,
+                publicNote = input.note,
+                groupAction = input.group,
+                signingKeyId = input.keyId,
                 signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.freezeWithWaitResult(
+            identityId = input.target.identityId,
+            tokenContractId = input.target.contractId,
+            tokenPosition = input.target.tokenPosition,
+            frozenIdentityId = input.frozenIdentityId,
+            publicNote = input.note,
+            groupAction = input.group,
+            signingKeyId = input.keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.unfreeze(...)`. */
     override fun tokenUnfreeze(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val input = FrozenIdentity(args)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.unfreeze(
-                identityId = input.target.identityId, tokenContractId = input.target.contractId,
-                tokenPosition = input.target.tokenPosition, frozenIdentityId = input.frozenIdentityId,
-                publicNote = input.note, groupAction = input.group, signingKeyId = input.keyId,
+        calls.run(promise) { tokenUnfreeze(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenUnfreeze] with `tokens.unfreezeWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenUnfreezeWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenUnfreeze(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenUnfreeze(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val input = FrozenIdentity(args)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.unfreeze(
+                identityId = input.target.identityId,
+                tokenContractId = input.target.contractId,
+                tokenPosition = input.target.tokenPosition,
+                frozenIdentityId = input.frozenIdentityId,
+                publicNote = input.note,
+                groupAction = input.group,
+                signingKeyId = input.keyId,
                 signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.unfreezeWithWaitResult(
+            identityId = input.target.identityId,
+            tokenContractId = input.target.contractId,
+            tokenPosition = input.target.tokenPosition,
+            frozenIdentityId = input.frozenIdentityId,
+            publicNote = input.note,
+            groupAction = input.group,
+            signingKeyId = input.keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.destroyFrozenFunds(...)`. */
     override fun tokenDestroyFrozenFunds(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val input = FrozenIdentity(args)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.destroyFrozenFunds(
-                identityId = input.target.identityId, tokenContractId = input.target.contractId,
-                tokenPosition = input.target.tokenPosition, frozenIdentityId = input.frozenIdentityId,
-                publicNote = input.note, groupAction = input.group, signingKeyId = input.keyId,
+        calls.run(promise) { tokenDestroyFrozenFunds(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [tokenDestroyFrozenFunds] with `tokens.destroyFrozenFundsWithWaitResult`: the evidence alone, as the plain
+     * form returns nothing.
+     */
+    override fun tokenDestroyFrozenFundsWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenDestroyFrozenFunds(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenDestroyFrozenFunds(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val input = FrozenIdentity(args)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.destroyFrozenFunds(
+                identityId = input.target.identityId,
+                tokenContractId = input.target.contractId,
+                tokenPosition = input.target.tokenPosition,
+                frozenIdentityId = input.frozenIdentityId,
+                publicNote = input.note,
+                groupAction = input.group,
+                signingKeyId = input.keyId,
                 signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.destroyFrozenFundsWithWaitResult(
+            identityId = input.target.identityId,
+            tokenContractId = input.target.contractId,
+            tokenPosition = input.target.tokenPosition,
+            frozenIdentityId = input.frozenIdentityId,
+            publicNote = input.note,
+            groupAction = input.group,
+            signingKeyId = input.keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** The arguments of pause and resume. */
     private class Emergency(args: ReadableMap?) {
@@ -317,146 +516,402 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /** `tokens.pause(...)`. */
     override fun tokenPause(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val input = Emergency(args)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.pause(
-                identityId = input.target.identityId, tokenContractId = input.target.contractId,
-                tokenPosition = input.target.tokenPosition, publicNote = input.note, groupAction = input.group,
-                signingKeyId = input.keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenPause(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenPause] with `tokens.pauseWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenPauseWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { tokenPause(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenPause(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val input = Emergency(args)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.pause(
+                identityId = input.target.identityId,
+                tokenContractId = input.target.contractId,
+                tokenPosition = input.target.tokenPosition,
+                publicNote = input.note,
+                groupAction = input.group,
+                signingKeyId = input.keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.pauseWithWaitResult(
+            identityId = input.target.identityId,
+            tokenContractId = input.target.contractId,
+            tokenPosition = input.target.tokenPosition,
+            publicNote = input.note,
+            groupAction = input.group,
+            signingKeyId = input.keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.resume(...)`. */
     override fun tokenResume(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val input = Emergency(args)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.resume(
-                identityId = input.target.identityId, tokenContractId = input.target.contractId,
-                tokenPosition = input.target.tokenPosition, publicNote = input.note, groupAction = input.group,
-                signingKeyId = input.keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenResume(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenResume] with `tokens.resumeWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenResumeWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenResume(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenResume(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val input = Emergency(args)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.resume(
+                identityId = input.target.identityId,
+                tokenContractId = input.target.contractId,
+                tokenPosition = input.target.tokenPosition,
+                publicNote = input.note,
+                groupAction = input.group,
+                signingKeyId = input.keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.resumeWithWaitResult(
+            identityId = input.target.identityId,
+            tokenContractId = input.target.contractId,
+            tokenPosition = input.target.tokenPosition,
+            publicNote = input.note,
+            groupAction = input.group,
+            signingKeyId = input.keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.claim(...)`. */
     override fun tokenClaim(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val distribution = TokensMarshal.distributionType(given.string("distributionType"), "args.distributionType")
-            val note = given.optString("publicNote")
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.claim(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, distributionType = distribution, publicNote = note,
-                signingKeyId = keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenClaim(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenClaim] with `tokens.claimWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenClaimWithWaitResult(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { tokenClaim(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenClaim(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val distribution = TokensMarshal.distributionType(given.string("distributionType"), "args.distributionType")
+        val note = given.optString("publicNote")
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.claim(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                distributionType = distribution,
+                publicNote = note,
+                signingKeyId = keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.claimWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            distributionType = distribution,
+            publicNote = note,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.setPrice(...)`. */
     override fun tokenSetPrice(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val price = given.ulong("pricePerToken")
-            val note = given.optString("publicNote")
-            val group = TokensMarshal.optionalGroupAction(given)
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.setPrice(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, pricePerToken = price, publicNote = note, groupAction = group,
-                signingKeyId = keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenSetPrice(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenSetPrice] with `tokens.setPriceWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenSetPriceWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenSetPrice(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenSetPrice(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val price = given.ulong("pricePerToken")
+        val note = given.optString("publicNote")
+        val group = TokensMarshal.optionalGroupAction(given)
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.setPrice(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                pricePerToken = price,
+                publicNote = note,
+                groupAction = group,
+                signingKeyId = keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.setPriceWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            pricePerToken = price,
+            publicNote = note,
+            groupAction = group,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.setPriceTiers(...)`: the tiers in the order given. */
     override fun tokenSetPriceTiers(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val tiers = given.objList("tiers").map { tier ->
-                TokenPriceTier(minimumAmount = tier.ulong("minimumAmount"), pricePerToken = tier.ulong("pricePerToken"))
-            }
-            val note = given.optString("publicNote")
-            val group = TokensMarshal.optionalGroupAction(given)
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.setPriceTiers(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, tiers = tiers, publicNote = note, groupAction = group,
+        calls.run(promise) { tokenSetPriceTiers(managerId, walletId, args, wantWaitResult = false) }
+
+    /**
+     * [tokenSetPriceTiers] with `tokens.setPriceTiersWithWaitResult`: the evidence alone, as the plain form
+     * returns nothing.
+     */
+    override fun tokenSetPriceTiersWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenSetPriceTiers(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenSetPriceTiers(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val tiers = given.objList("tiers").map { tier ->
+            TokenPriceTier(minimumAmount = tier.ulong("minimumAmount"), pricePerToken = tier.ulong("pricePerToken"))
+        }
+        val note = given.optString("publicNote")
+        val group = TokensMarshal.optionalGroupAction(given)
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.setPriceTiers(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                tiers = tiers,
+                publicNote = note,
+                groupAction = group,
                 signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.setPriceTiersWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            tiers = tiers,
+            publicNote = note,
+            groupAction = group,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.purchase(...)`. */
     override fun tokenPurchase(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val amount = given.ulong("amount")
-            val cost = given.ulong("expectedTotalCost")
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            entry.wallet(walletBytes).tokens.purchase(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, amount = amount, expectedTotalCost = cost,
-                signingKeyId = keyId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenPurchase(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenPurchase] with `tokens.purchaseWithWaitResult`: the evidence alone, as the plain form returns nothing. */
+    override fun tokenPurchaseWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenPurchase(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenPurchase(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val amount = given.ulong("amount")
+        val cost = given.ulong("expectedTotalCost")
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            tokens.purchase(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                amount = amount,
+                expectedTotalCost = cost,
+                signingKeyId = keyId,
+                signerHandle = entry.manager.signerHandle,
             )
-            null
+            return null
         }
+        val evidence = tokens.purchaseWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            amount = amount,
+            expectedTotalCost = cost,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteEvidence(evidence))
+    }
 
     /** `tokens.updateConfig(...)` with the [TokensMarshal.configChange] the arguments name. */
     override fun tokenUpdateConfig(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val change = TokensMarshal.configChange(given.obj("change"))
-            val note = given.optString("publicNote")
-            val group = TokensMarshal.optionalGroupAction(given)
-            val keyId = given.count("signingKeyId")
-            val entry = entry(managerId)
-            val outcome = entry.wallet(walletBytes).tokens.updateConfig(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, change = change,
-                publicNote = note, groupAction = group, signingKeyId = keyId,
+        calls.run(promise) { tokenUpdateConfig(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenUpdateConfig] with `tokens.updateConfigWithWaitResult`: `WalletWriteResult`. */
+    override fun tokenUpdateConfigWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenUpdateConfig(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenUpdateConfig(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val change = TokensMarshal.configChange(given.obj("change"))
+        val note = given.optString("publicNote")
+        val group = TokensMarshal.optionalGroupAction(given)
+        val keyId = given.count("signingKeyId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            val outcome = tokens.updateConfig(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                change = change,
+                publicNote = note,
+                groupAction = group,
+                signingKeyId = keyId,
                 signerHandle = entry.manager.signerHandle,
             )
-            map(TokensMarshal.configOutcome(outcome))
+            return map(TokensMarshal.configOutcome(outcome))
         }
+        val written = tokens.updateConfigWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            change = change,
+            publicNote = note,
+            groupAction = group,
+            signingKeyId = keyId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(TokensMarshal.configOutcome(written.value), written.evidence))
+    }
 
     /** `tokens.updateConfig(...)` in its co-sign form, the proposed change sent back as Rust gave it. */
     override fun tokenCoSignConfigUpdate(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val walletBytes = walletIdBytes(walletId)
-            val given = TokensArgs.of(args, "args")
-            val target = Target(given)
-            val proposed = given.obj("proposedChange")
-            val change = TokenProposedConfigChange(ffiTag = proposed.uint8("ffiTag"), payloadJson = proposed.string("payloadJson"))
-            val note = given.optString("publicNote")
-            val groupPosition = given.count("groupPosition")
-            val actionId = given.id("actionId")
-            val entry = entry(managerId)
-            val outcome = entry.wallet(walletBytes).tokens.updateConfig(
-                identityId = target.identityId, tokenContractId = target.contractId,
-                tokenPosition = target.tokenPosition, proposedChange = change, publicNote = note,
-                groupPosition = groupPosition, actionId = actionId, signerHandle = entry.manager.signerHandle,
+        calls.run(promise) { tokenCoSignConfigUpdate(managerId, walletId, args, wantWaitResult = false) }
+
+    /** [tokenCoSignConfigUpdate] with `tokens.updateConfigWithWaitResult` in its co-sign form: `WalletWriteResult`. */
+    override fun tokenCoSignConfigUpdateWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { tokenCoSignConfigUpdate(managerId, walletId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.tokenCoSignConfigUpdate(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val walletBytes = walletIdBytes(walletId)
+        val given = TokensArgs.of(args, "args")
+        val target = Target(given)
+        val proposed = given.obj("proposedChange")
+        val change = TokenProposedConfigChange(ffiTag = proposed.uint8("ffiTag"), payloadJson = proposed.string("payloadJson"))
+        val note = given.optString("publicNote")
+        val groupPosition = given.count("groupPosition")
+        val actionId = given.id("actionId")
+        val entry = entry(managerId)
+        val tokens = entry.wallet(walletBytes).tokens
+        if (!wantWaitResult) {
+            val outcome = tokens.updateConfig(
+                identityId = target.identityId,
+                tokenContractId = target.contractId,
+                tokenPosition = target.tokenPosition,
+                proposedChange = change,
+                publicNote = note,
+                groupPosition = groupPosition,
+                actionId = actionId,
+                signerHandle = entry.manager.signerHandle,
             )
-            map(TokensMarshal.configOutcome(outcome))
+            return map(TokensMarshal.configOutcome(outcome))
         }
+        val written = tokens.updateConfigWithWaitResult(
+            identityId = target.identityId,
+            tokenContractId = target.contractId,
+            tokenPosition = target.tokenPosition,
+            proposedChange = change,
+            publicNote = note,
+            groupPosition = groupPosition,
+            actionId = actionId,
+            signerHandle = entry.manager.signerHandle,
+        )
+        return map(BatchMarshal.walletWriteResult(TokensMarshal.configOutcome(written.value), written.evidence))
+    }
 
     /** `Sdk.persistProvenTokenBalances(...)` into the manager's database, as iOS persists into its main context. */
     override fun persistProvenTokenBalances(managerId: String?, args: ReadableMap?, promise: Promise) =
@@ -550,8 +1005,12 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         }
 
     /** `tokens.emergencyActionHistory(tokenId, action, startAfter, limit)`. */
-    override fun tokenEmergencyActionHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
+    override fun tokenEmergencyActionHistory(
+        managerId: String?,
+        walletId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
             val walletBytes = walletIdBytes(walletId)
             val given = TokensArgs.of(args, "args")
             val token = given.id("tokenId")

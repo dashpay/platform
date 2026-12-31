@@ -28,7 +28,7 @@ use super::kind::{Attribution, OperationKind, Probe};
 use super::policy::MAX_ATTEMPTS;
 use super::record::{
     Attempt, CannotLandReason, DispatchState, Gate, IntentKey, LandedBy, NewOperation, OperationId,
-    OperationState, OperationSummary, PendingOperation,
+    OperationState, OperationSummary, PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::wallet::platform_wallet::WalletId;
@@ -434,6 +434,107 @@ pub fn should_keep_an_operation_a_node_admitted(store: &dyn OutboxStore) {
         store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
         Some((gate(1), id))
     );
+}
+
+/// A node that keeps the bytes it refused can answer the next send of them as if it held them.
+pub fn should_keep_the_refusal_of_an_attempt_whatever_a_later_send_is_answered(
+    store: &dyn OutboxStore,
+) {
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    for admitted_first in [false, true] {
+        let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+        if admitted_first {
+            store
+                .note_delivery(id, DispatchState::Admitted)
+                .expect("admitted");
+        }
+
+        store
+            .note_delivery(id, DispatchState::Refused)
+            .expect("refused");
+        store
+            .note_delivery(id, DispatchState::Admitted)
+            .expect("a later admission is no error");
+
+        assert_eq!(
+            stored(store, id).attempts[0].dispatch,
+            DispatchState::Refused
+        );
+        assert!(not_allowed(
+            store.note_delivery(id, DispatchState::MaybeSent)
+        ));
+        // Another node may have taken the bytes.
+        assert!(not_allowed(store.withdraw(id)));
+
+        // The refusal is that attempt's alone.
+        store
+            .record_attempt(id, asset_lock_attempt(1, 1))
+            .expect("a further attempt");
+        assert!(not_allowed(store.note_delivery(id, DispatchState::Refused)));
+        assert_eq!(
+            stored(store, id)
+                .attempts
+                .iter()
+                .map(|attempt| attempt.dispatch)
+                .collect::<Vec<_>>(),
+            [DispatchState::Refused, DispatchState::NotYet]
+        );
+        store.purge_wallet(WALLET).expect("purged");
+    }
+}
+
+/// The send of a further attempt takes its claim back when it handed the bytes to no node. It
+/// cannot say so for a rebroadcast of them, or against a node that answered.
+pub fn should_take_back_the_claim_of_a_further_attempt_only_while_nothing_else_is_known_of_it(
+    store: &dyn OutboxStore,
+) {
+    type Known = fn(&dyn OutboxStore, OperationId);
+    let nothing_else: Known = |_, _| {};
+    let rebroadcast: Known = |store, id| {
+        store
+            .note_rebroadcast(id, CREATED_AT + 9)
+            .expect("rebroadcast")
+    };
+    let admitted: Known = |store, id| {
+        store
+            .note_delivery(id, DispatchState::Admitted)
+            .expect("admitted")
+    };
+    let refused: Known = |store, id| {
+        store
+            .note_delivery(id, DispatchState::Refused)
+            .expect("refused")
+    };
+    for (known, left) in [
+        (nothing_else, DispatchState::NotYet),
+        (rebroadcast, DispatchState::MaybeSent),
+        (admitted, DispatchState::Admitted),
+        (refused, DispatchState::Refused),
+    ] {
+        let id = dispatched_on_asset_lock(store, WALLET, further_probe(Attribution::Unknown), 1);
+        store
+            .record_attempt(id, asset_lock_attempt(1, 1))
+            .expect("a further attempt");
+        store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .expect("claimed");
+        known(store, id);
+
+        let taken_back = store.note_delivery(id, DispatchState::NotYet);
+
+        assert_eq!(taken_back.is_ok(), left == DispatchState::NotYet);
+        let record = stored(store, id);
+        assert_eq!(record.attempts[1].dispatch, left);
+        // The earlier attempt may have reached a node all the same.
+        assert_eq!(record.attempts[0].dispatch, DispatchState::MaybeSent);
+        assert!(matches!(
+            store.withdraw(id),
+            Err(OutboxStoreError::NotAllowed { .. })
+        ));
+        store.purge_wallet(WALLET).expect("purged");
+    }
 }
 
 pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &dyn OutboxStore) {
@@ -922,6 +1023,32 @@ pub fn should_keep_an_operation_open_when_one_of_its_attempts_failed_paid(store:
     );
 }
 
+/// Proved state can show the failure of an attempt before its block is found:
+/// the block gives the code then, and nothing takes it away again.
+pub fn should_let_only_a_known_code_replace_the_unknown_one_of_a_failed_attempt(
+    store: &dyn OutboxStore,
+) {
+    let without_code = |height| OperationState::AttemptFailedPaid {
+        height,
+        code: PAID_FAILURE_CODE_NOT_KNOWN,
+    };
+    let id = dispatched_twice(store);
+
+    store
+        .set_outcome(id, without_code(35))
+        .expect("a paid failure of one attempt");
+    assert!(not_allowed(store.set_outcome(id, without_code(36))));
+    assert_eq!(stored(store, id).state, without_code(35));
+    store
+        .set_outcome(id, ATTEMPT_FAILED_PAID)
+        .expect("the code its block gives");
+    assert!(not_allowed(store.set_outcome(id, without_code(35))));
+
+    let record = stored(store, id);
+    assert_eq!(record.state, ATTEMPT_FAILED_PAID);
+    assert!(record.is_open());
+}
+
 pub fn should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid(
     store: &dyn OutboxStore,
 ) {
@@ -1041,6 +1168,8 @@ macro_rules! outbox_store_contract_tests {
             should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes,
             should_refuse_an_attempt_that_is_already_dispatched,
             should_keep_an_operation_a_node_admitted,
+            should_keep_the_refusal_of_an_attempt_whatever_a_later_send_is_answered,
+            should_take_back_the_claim_of_a_further_attempt_only_while_nothing_else_is_known_of_it,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
             should_read_back_each_outcome_as_it_was_set,
             should_answer_not_found_for_a_write_to_a_purged_operation,
@@ -1058,6 +1187,7 @@ macro_rules! outbox_store_contract_tests {
             should_not_withdraw_a_dispatched_operation_that_took_a_further_attempt,
             should_mark_a_further_attempt_that_was_never_sent_as_possibly_sent_once_it_is_rebroadcast,
             should_keep_an_operation_open_when_one_of_its_attempts_failed_paid,
+            should_let_only_a_known_code_replace_the_unknown_one_of_a_failed_attempt,
             should_take_no_further_attempt_and_no_send_once_an_attempt_failed_paid,
             should_take_each_outcome_after_one_attempt_failed_paid,
             should_give_up_on_an_operation_one_of_whose_attempts_failed_paid,

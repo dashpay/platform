@@ -11,7 +11,9 @@
 use std::os::raw::c_char;
 
 #[cfg(feature = "shielded")]
-use platform_wallet::wallet::shielded::{IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus};
+use platform_wallet::wallet::shielded::{
+    IdentityDebitRecoveryRecord, IdentityDebitRecoveryStatus, UnresolvedShieldedTransfer,
+};
 
 /// Availability of a local ledger, independent of its numeric balance.
 /// Interpret this status only after the snapshot function returns Success.
@@ -41,6 +43,10 @@ pub enum ShieldedBalanceSourceFFI {
 pub struct ShieldedLocalAccountBalanceFFI {
     pub account_index: u32,
     pub spendable_credits: u64,
+    /// Credits of the account's unspent notes held by payments that are not
+    /// settled yet (`ShieldedLocalAccountBalance::reserved_credits`). Not in
+    /// `spendable_credits`, and not gone.
+    pub reserved_credits: u64,
     pub last_scanned_index: u64,
     /// Preserves the distinction between no watermark and an explicit zero.
     pub has_last_scanned_index: bool,
@@ -77,6 +83,12 @@ pub struct ShieldedBalanceAccountFFI {
     pub account_index: u32,
     /// Credits a send from this account can select now.
     pub spendable_credits: u64,
+    /// Credits of the account's unspent notes held by payments that are not
+    /// settled yet (`ShieldedLocalAccountBalance::reserved_credits`). Not in
+    /// `spendable_credits`, and not gone: they are spent or spendable again
+    /// once a shielded sync settles the payment. Show them next to the
+    /// balance when not zero.
+    pub reserved_credits: u64,
     /// Whether `spendable_credits` is a known amount for this account, as
     /// the wallet decides it (`ShieldedLocalAccountBalance::is_established`).
     /// When false the amount must not be shown as the account's balance. A
@@ -113,6 +125,11 @@ pub struct ShieldedBalanceUpdateFFI {
     /// account restored with 100 and another with no history gives 100), so
     /// it must not be shown as the wallet's balance.
     pub ordinary_spendable_credits: u64,
+    /// Credits of the wallet's ordinary accounts held by payments that are
+    /// not settled yet: the total of the accounts' `reserved_credits`. Not in
+    /// `ordinary_spendable_credits`. Zero unless `status` is Ready, and zero
+    /// when either total does not fit in `u64`.
+    pub ordinary_reserved_credits: u64,
     /// Whether `ordinary_spendable_credits` is a known balance: every
     /// ordinary account's ledger rests on a restored history or a completed
     /// scan. False for a ledger that holds no history yet (its zero is not a
@@ -132,6 +149,7 @@ impl Default for ShieldedBalanceUpdateFFI {
             revision: 0,
             status: ShieldedLocalBalanceStatusFFI::Unbound,
             ordinary_spendable_credits: 0,
+            ordinary_reserved_credits: 0,
             ordinary_balance_established: false,
             accounts: std::ptr::null(),
             accounts_count: 0,
@@ -156,9 +174,16 @@ pub struct ShieldedShieldPreflightFFI {
     pub max_shieldable_credits: u64,
 }
 
+/// The most notes a `ShieldedSpendPlanFFI` carries. This is the capacity of the
+/// C layout, not a protocol limit: it matches the transition's action cap
+/// (`max_shielded_transition_actions`) of every protocol version so far, and a
+/// version that raises the cap must raise it too, which changes the layout.
+/// Planning fails rather than shorten the list.
+pub const SHIELDED_SPEND_PLAN_MAX_NOTES: usize = 16;
+
 /// A shielded spend planned ahead of the spend
 /// (`platform_wallet_manager_shielded_plan_spend`): the notes it selects, by
-/// count and digest, and their exact fee. All amounts are credits.
+/// count, digest and nullifiers, and their exact fee. All amounts are credits.
 ///
 /// `kind` is the spend's fee kind as `platform_wallet_shielded_estimate_fee`
 /// numbers it: `0` transfer, `1` unshield, `2` withdrawal, `4` identity top-up.
@@ -191,6 +216,9 @@ pub struct ShieldedSpendPlanFFI {
     pub total_debited: u64,
     pub note_count: u32,
     pub digest: [u8; 32],
+    /// The selected notes' nullifiers, sorted and without repeats. The first
+    /// `note_count` entries are set, the rest are zero.
+    pub nullifiers: [[u8; 32]; SHIELDED_SPEND_PLAN_MAX_NOTES],
 }
 
 /// Per-wallet outcome from a completed shielded sync pass.
@@ -316,6 +344,103 @@ impl From<IdentityDebitRecoveryRecord> for ShieldedIdentityDebitRecoveryRecordFF
                 IdentityDebitRecoveryStatus::Unknown => 2,
             },
         }
+    }
+}
+
+/// One shielded transfer whose outcome is not known, as
+/// `platform_wallet_manager_shielded_transfer_hold` lists it: it is being
+/// sent, or it may have been sent and no proof of its outcome has arrived.
+/// An optional value is absent when the wallet cannot read it; the zero
+/// payload of an absent value must not be read as its value.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ShieldedUnresolvedTransferFFI {
+    /// The shielded account whose notes it spends.
+    pub account_index: u32,
+    /// The id of its row in the shielded history.
+    pub activity_id: [u8; 32],
+    /// Whether `recipient` is set. When it is not, the transfer is counted as
+    /// paying anyone.
+    pub has_recipient: bool,
+    /// The raw Orchard address it pays.
+    pub recipient: [u8; 43],
+    pub has_amount: bool,
+    /// The amount it pays, in credits.
+    pub amount: u64,
+    pub has_fee: bool,
+    /// Its fee, in credits.
+    pub fee: u64,
+    pub has_started_at_ms: bool,
+    /// When the wallet recorded it, in milliseconds since the epoch.
+    pub started_at_ms: u64,
+    /// How far the re-broadcasts of it have come: 0 until a shielded sync
+    /// claimed the first one. Not a number of sendings: the first ones move
+    /// it one by one, and after those a sync can send once and move it past
+    /// several it missed.
+    pub rebroadcasts: u32,
+}
+
+#[cfg(feature = "shielded")]
+impl From<UnresolvedShieldedTransfer> for ShieldedUnresolvedTransferFFI {
+    fn from(transfer: UnresolvedShieldedTransfer) -> Self {
+        Self {
+            account_index: transfer.account_index,
+            activity_id: transfer.activity_id,
+            has_recipient: transfer.recipient.is_some(),
+            recipient: transfer.recipient.unwrap_or([0; 43]),
+            has_amount: transfer.amount.is_some(),
+            amount: transfer.amount.unwrap_or_default(),
+            has_fee: transfer.fee.is_some(),
+            fee: transfer.fee.unwrap_or_default(),
+            has_started_at_ms: transfer.started_at_ms.is_some(),
+            started_at_ms: transfer.started_at_ms.unwrap_or_default(),
+            rebroadcasts: transfer.rebroadcasts,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "shielded"))]
+mod transfer_hold_tests {
+    use super::ShieldedUnresolvedTransferFFI;
+    use platform_wallet::wallet::shielded::UnresolvedShieldedTransfer;
+
+    #[test]
+    fn should_carry_every_field_of_an_unresolved_transfer() {
+        let ffi = ShieldedUnresolvedTransferFFI::from(UnresolvedShieldedTransfer {
+            account_index: u32::MAX,
+            activity_id: [7; 32],
+            recipient: Some([9; 43]),
+            amount: Some(u64::MAX),
+            fee: Some(5),
+            started_at_ms: Some(1_700_000_000_000),
+            rebroadcasts: 3,
+        });
+        assert_eq!(ffi.account_index, u32::MAX);
+        assert_eq!(ffi.activity_id, [7; 32]);
+        assert!(ffi.has_recipient && ffi.has_amount && ffi.has_fee && ffi.has_started_at_ms);
+        assert_eq!(ffi.recipient, [9; 43]);
+        assert_eq!(ffi.amount, u64::MAX);
+        assert_eq!(ffi.fee, 5);
+        assert_eq!(ffi.started_at_ms, 1_700_000_000_000);
+        assert_eq!(ffi.rebroadcasts, 3);
+    }
+
+    #[test]
+    fn should_mark_what_an_unresolved_transfer_does_not_say_as_absent() {
+        let ffi = ShieldedUnresolvedTransferFFI::from(UnresolvedShieldedTransfer {
+            account_index: 2,
+            activity_id: [7; 32],
+            recipient: None,
+            amount: None,
+            fee: None,
+            started_at_ms: None,
+            rebroadcasts: 0,
+        });
+        assert_eq!(ffi.account_index, 2);
+        assert!(!ffi.has_recipient);
+        assert!(!ffi.has_amount);
+        assert!(!ffi.has_fee);
+        assert!(!ffi.has_started_at_ms);
     }
 }
 

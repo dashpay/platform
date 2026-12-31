@@ -18,6 +18,10 @@ use super::derivation::{
 };
 
 /// A signer for the `P2pqkh` addresses a wallet holds, from the wallet's seed.
+///
+/// It holds no key for a `P2pqsh` address (a key set with a threshold) and refuses to sign for
+/// one. The wallet derives no such address: it can pay to one, and has no key to spend from one.
+/// A spend is a co-signing flow between the holders of the keys, which no shipped signer has.
 pub struct P2pqkhSeedSigner {
     seed: Box<Zeroizing<[u8; 64]>>,
     network: Network,

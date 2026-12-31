@@ -22,15 +22,16 @@ use crate::support::{
     guard, net_from_ord, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
     throw_sdk_exception, JCStringError,
 };
-use crate::wait_result::WaitResultOut;
-use jni::objects::{JByteArray, JClass, JString};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jbyte, jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
-    platform_wallet_decision_proposal_create, platform_wallet_decision_proposal_edit,
-    platform_wallet_string_free, DecisionProposalEditFFI, DecisionProposalParamsFFI,
+    platform_wallet_decision_proposal_create_with_wait_result,
+    platform_wallet_decision_proposal_edit_with_wait_result, platform_wallet_string_free,
+    DecisionProposalEditFFI, DecisionProposalParamsFFI,
 };
 use rs_sdk_ffi::{
     dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result,
@@ -323,6 +324,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
 /// Returns the confirmed document's canonical JSON (the shape
 /// `TransactionsNative.documentCreate` returns), its Rust string freed here. Null after
 /// throwing; a refusal by Platform carries its consensus code.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNative_create(
@@ -338,6 +341,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
     end_date_ms: jlong,
     signer_handle: jlong,
     out_proposal_id: JByteArray,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         // Checked before the paid create: once it succeeded, writing the id back into a
@@ -382,14 +386,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         let mut out_json: *mut c_char = ptr::null_mut();
         // SAFETY: `owner` and `proposal_id` are 32 bytes, `params` and the strings it points
         // to outlive the call, and the signer handle is the Kotlin manager's live signer.
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_decision_proposal_create(
+            platform_wallet_decision_proposal_create_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 &params,
                 signer_handle as *mut SignerHandle,
                 proposal_id.as_mut_ptr(),
                 &mut out_json,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -412,7 +421,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
             );
             return ptr::null_mut();
         }
-        paid_jstring(env, &json)
+        {
+            let value = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -430,6 +443,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
 /// Returns the confirmed document's canonical JSON at its new revision, its Rust string
 /// freed here. Null after throwing; a proposal that does not exist is the wallet's
 /// `NotFound`.
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNative_edit(
@@ -443,6 +458,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
     url: JString,
     remove_url: jboolean,
     signer_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(owner) = read_bytes32(env, &owner_id, "ownerId") else {
@@ -470,14 +486,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         let mut out_json: *mut c_char = ptr::null_mut();
         // SAFETY: `owner` and `proposal` are 32 bytes, `edit` and the strings it points to
         // outlive the call, and the signer handle is the Kotlin manager's live signer.
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_decision_proposal_edit(
+            platform_wallet_decision_proposal_edit_with_wait_result(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 proposal.as_ptr(),
                 &edit,
                 signer_handle as *mut SignerHandle,
                 &mut out_json,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
@@ -488,7 +509,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
         else {
             return ptr::null_mut();
         };
-        paid_jstring(env, &json)
+        {
+            let value = paid_jstring(env, &json);
+            evidence.deliver(env, &wait_result_out);
+            value
+        }
     })
 }
 
@@ -719,7 +744,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
 // ── Vote ─────────────────────────────────────────────────────────────────
 
 /// Vote on a decision proposal for a masternode and wait for the response
-/// (`dash_sdk_decision_proposal_cast_vote`).
+/// (`dash_sdk_decision_proposal_cast_vote_with_wait_result`).
 ///
 /// * `voteChoice` - `0` yes, `1` no, `2` abstain; rs-sdk-ffi refuses any other value. A
 ///   value outside `u8` is refused here rather than wrapped onto a valid answer.
@@ -777,8 +802,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DecisionProposalsNati
 }
 
 /// Vote on a decision proposal for a masternode with the host's signer and wait for the
-/// response (`dash_sdk_decision_proposal_cast_vote_with_signer`): the vote of `castVote`,
-/// signed by `signerHandle` with the voting key Rust builds from `votingAddress`.
+/// response (`dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result`): the vote
+/// of `castVote`, signed by `signerHandle` with the voting key Rust builds from
+/// `votingAddress`.
 ///
 /// * `voteChoice` - as for `castVote`.
 /// * `voterProTxHash` - a 32-byte `byte[]`, the pro_tx_hash in wire order, as for `castVote`.
@@ -885,16 +911,17 @@ pub(crate) mod tests {
             kotlin_signature("create"),
             (
                 [
-                    "Long",      // wallet_handle
-                    "ByteArray", // owner_id
-                    "String",    // title
-                    "String",    // description
-                    "String?",   // url
-                    "Int",       // pass_percent
-                    "Int",       // minimum_turnout_percent
-                    "Long",      // end_date_ms
-                    "Long",      // signer_handle
-                    "ByteArray", // out_proposal_id
+                    "Long",            // wallet_handle
+                    "ByteArray",       // owner_id
+                    "String",          // title
+                    "String",          // description
+                    "String?",         // url
+                    "Int",             // pass_percent
+                    "Int",             // minimum_turnout_percent
+                    "Long",            // end_date_ms
+                    "Long",            // signer_handle
+                    "ByteArray",       // out_proposal_id
+                    "Array<String?>?"  // wait_result_out,
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -905,14 +932,15 @@ pub(crate) mod tests {
             kotlin_signature("edit"),
             (
                 [
-                    "Long",      // wallet_handle
-                    "ByteArray", // owner_id
-                    "ByteArray", // proposal_id
-                    "String?",   // title
-                    "String?",   // description
-                    "String?",   // url
-                    "Boolean",   // remove_url
-                    "Long",      // signer_handle
+                    "Long",            // wallet_handle
+                    "ByteArray",       // owner_id
+                    "ByteArray",       // proposal_id
+                    "String?",         // title
+                    "String?",         // description
+                    "String?",         // url
+                    "Boolean",         // remove_url
+                    "Long",            // signer_handle
+                    "Array<String?>?"  // wait_result_out,
                 ]
                 .map(String::from)
                 .to_vec(),

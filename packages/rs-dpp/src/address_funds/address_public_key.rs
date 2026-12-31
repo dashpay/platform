@@ -17,8 +17,9 @@
 //! A witness signs the signable bytes of its transition as they are, with nothing hashed
 //! beforehand, under a context string (FIPS 204 and FIPS 205, `ctx`) that names the form of the
 //! witness ([`P2pqkhWitnessForm`]). An identity key of the same key pair signs under the empty
-//! context string, or under the one of `ML_DSA_65_HASH256`, so a signature made for an identity
-//! does not verify as a witness and a witness does not verify as one. The witnesses of a
+//! context string, or under the one of its hashed key type (`ML_DSA_65_HASH256`,
+//! `ML_DSA_65_ECDSA_P384_HASH256`), so a signature made for an identity does not verify as a
+//! witness and a witness does not verify as one. The witnesses of a
 //! transition are not part of its signable bytes, so the context string is also what binds the
 //! form: a witness cannot be rewritten into another form, and the request to store the key
 //! cannot be added to a witness or taken off it, by anyone but the holder of the private key.
@@ -111,6 +112,7 @@ pub(crate) const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
         | KeyType::ML_KEM_1024
         | KeyType::ML_KEM_768_ECDH_P384
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_44 => None,
     }
@@ -158,6 +160,7 @@ pub(crate) fn validate_public_key_encoding(
         | KeyType::ML_KEM_1024
         | KeyType::ML_KEM_768_ECDH_P384
         | KeyType::ML_DSA_65_HASH256
+        | KeyType::ML_DSA_65_ECDSA_P384_HASH256
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
     }
@@ -218,6 +221,13 @@ impl TryFrom<UncheckedAddressPublicKey> for AddressPublicKey {
 }
 
 impl AddressPublicKey {
+    /// Every key type a `P2pqkh` address may use ([`Self::is_allowed_key_type`]).
+    pub const ALLOWED_KEY_TYPES: [KeyType; 3] = [
+        KeyType::ML_DSA_65,
+        KeyType::SLH_DSA_SHA2_128S,
+        KeyType::ML_DSA_65_ECDSA_P384,
+    ];
+
     /// Whether a `P2pqkh` address may use a key of `key_type`: `ML_DSA_65`,
     /// `SLH_DSA_SHA2_128S` and `ML_DSA_65_ECDSA_P384`.
     pub const fn is_allowed_key_type(key_type: KeyType) -> bool {
@@ -310,6 +320,7 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_1024
             | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => return Err(key_type_not_allowed(key_type)),
         };
@@ -406,6 +417,7 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_1024
             | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(self.key_type)),
         }
@@ -450,6 +462,7 @@ impl AddressPublicKey {
             | KeyType::ML_KEM_1024
             | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
+            | KeyType::ML_DSA_65_ECDSA_P384_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
         }
@@ -540,6 +553,7 @@ mod tests {
                 KeyType::ML_DSA_65_ECDSA_P384
             ]
         );
+        assert_eq!(allowed, AddressPublicKey::ALLOWED_KEY_TYPES);
         for key_type in KeyType::iter() {
             let from_private_key = AddressPublicKey::from_private_key(key_type, &SEED);
             let signed = AddressPublicKey::sign_witness(

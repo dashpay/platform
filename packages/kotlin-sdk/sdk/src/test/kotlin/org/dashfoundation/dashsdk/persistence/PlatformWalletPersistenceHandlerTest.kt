@@ -111,6 +111,7 @@ class PlatformWalletPersistenceHandlerTest {
             Dispatchers.Unconfined,
             deriver,
             storedTransactionInputs = storedInputs,
+            storeRules = GoldenStoreRules,
         )
 
     /**
@@ -235,6 +236,29 @@ class PlatformWalletPersistenceHandlerTest {
         )
     }
 
+    /** The constructor is public API: an app compiled against an older SDK links it by this descriptor. */
+    @Test
+    fun shouldKeepThePublicConstructorsDescriptor() {
+        val parameters = listOf(
+            "org.dashfoundation.dashsdk.persistence.DashDatabase",
+            "kotlinx.coroutines.CoroutineDispatcher",
+            "org.dashfoundation.dashsdk.persistence.PrivateKeyDeriver",
+            "org.dashfoundation.dashsdk.Network",
+            "org.dashfoundation.dashsdk.persistence.StoredTransactionInputs",
+            "kotlin.jvm.functions.Function3",
+            "kotlin.jvm.functions.Function2",
+            "org.dashfoundation.dashsdk.persistence.CanonicalTokenIds",
+            "boolean",
+        )
+        val declared = PlatformWalletPersistenceHandler::class.java.constructors
+            .map { constructor -> constructor.parameterTypes.map { it.name } }
+        assertTrue(declared.contains(parameters))
+        assertTrue(
+            "the one behind the defaults",
+            declared.contains(parameters + listOf("int", "kotlin.jvm.internal.DefaultConstructorMarker")),
+        )
+    }
+
     @Test
     fun persistenceCapabilitiesAreExplicitAndFailClosedByDefault() {
         val noOpBridge = object : NativePersistenceBridge() {}
@@ -245,7 +269,7 @@ class PlatformWalletPersistenceHandlerTest {
         // The private contact request scan state is bit 15 (0x8000); the
         // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
         // 0x40000, 0x80000); tracked masternodes are bit 10 (0x400).
-        assertEquals(0xcefbfL, handler.persistenceCapabilitiesBits())
+        assertEquals(0xcffbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -1218,6 +1242,94 @@ class PlatformWalletPersistenceHandlerTest {
         val profile = db.dashpayDao().getProfile(testnet, identityId)!!
         assertTrue(core.contentEquals(profile.corePaymentAddress!!))
         assertNull(profile.platformPaymentAddress)
+    }
+
+    /** An identity round without a profile, [removed] when the profile is gone from Platform. */
+    private fun persistWithoutOwnProfile(identityId: ByteArray, removed: Boolean, success: Boolean = true) {
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityUpsert(
+            walletId, identityId, 1, 0, true, 0, 2, true, walletId,
+            emptyArray(), longArrayOf(), false, null, null, null,
+            ByteArray(32), false, ByteArray(8), false, null,
+        )
+        if (removed) assertEquals(0, handler.onPersistDashpayProfileRemoval(walletId, identityId))
+        handler.onChangesetEnd(walletId, success = success)
+    }
+
+    private suspend fun registerRestorableWallet() {
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistAccountRegistration(
+            walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+        )
+    }
+
+    private fun restoredOwnProfile() = handler.onLoadWalletList().single().identities.single().dashpayProfile
+
+    @Test
+    fun shouldHandTheOwnProfileBackAtTheLoadWithEveryStoredField() = runTest {
+        // dashpay/platform#8274: without the row the wallet reads the own
+        // profile as absent until the first DashPay sync.
+        registerRestorableWallet()
+        val identityId = ByteArray(32) { 17 }
+        val core = byteArrayOf(0x00) + ByteArray(20) { 1 }
+        val postQuantum = byteArrayOf(0x02) + ByteArray(32) { 4 }
+        val shielded = ByteArray(43) { 3 }
+        handler.onChangesetBegin(walletId)
+        handler.onPersistIdentityUpsert(
+            walletId, identityId, 1, 0, true, 0, 2, true, walletId,
+            emptyArray(), longArrayOf(), true, "Alice", "bio", "https://x/a.png",
+            ByteArray(32) { 5 }, true, ByteArray(8) { 6 }, true, "gm",
+            core, postQuantum, shielded,
+        )
+        handler.onChangesetEnd(walletId, success = true)
+
+        val own = restoredOwnProfile()!!
+        assertTrue(identityId.contentEquals(own.contactId))
+        assertEquals("Alice", own.displayName)
+        assertEquals("bio", own.bio)
+        assertEquals("https://x/a.png", own.avatarUrl)
+        assertEquals("gm", own.publicMessage)
+        assertTrue(ByteArray(32) { 5 }.contentEquals(own.avatarHash))
+        assertTrue(ByteArray(8) { 6 }.contentEquals(own.avatarFingerprint))
+        assertTrue(core.contentEquals(own.corePaymentAddress))
+        assertTrue(postQuantum.contentEquals(own.platformPaymentAddress))
+        assertTrue(shielded.contentEquals(own.shieldedAddress))
+    }
+
+    @Test
+    fun shouldHandBackOnlyTheFieldsTheOwnProfileHas() = runTest {
+        registerRestorableWallet()
+        persistOwnProfile(ByteArray(32) { 18 }, null, null, null)
+
+        val own = restoredOwnProfile()!!
+        assertEquals("Alice", own.displayName)
+        assertNull(own.bio)
+        assertNull(own.avatarUrl)
+        assertNull(own.publicMessage)
+        assertNull(own.avatarHash)
+        assertNull(own.avatarFingerprint)
+        assertNull(own.corePaymentAddress)
+        assertNull(own.platformPaymentAddress)
+        assertNull(own.shieldedAddress)
+    }
+
+    @Test
+    fun shouldHandBackNoOwnProfileThatWasNeverReadOrWasRemoved() = runTest {
+        registerRestorableWallet()
+        val identityId = ByteArray(32) { 19 }
+        persistWithoutOwnProfile(identityId, removed = false)
+        assertNull("never read", restoredOwnProfile())
+
+        persistOwnProfile(identityId, null, null, null)
+        persistWithoutOwnProfile(identityId, removed = false)
+        assertNotNull("a round without the profile is no removal", restoredOwnProfile())
+
+        persistWithoutOwnProfile(identityId, removed = true, success = false)
+        assertNotNull("a round that rolls back removes nothing", restoredOwnProfile())
+
+        persistWithoutOwnProfile(identityId, removed = true)
+        assertNull("removed", restoredOwnProfile())
+        assertNull(db.dashpayDao().getProfile(testnet, identityId))
     }
 
     @Test
@@ -5688,16 +5800,28 @@ class PlatformWalletPersistenceHandlerTest {
         return fundingTxid to loserTxid
     }
 
+    /**
+     * [outpoint] is as its wallet last knew it: unspent, unstamped, and with
+     * the one claim that lets the wallet's own sweep of [loser] find it.
+     */
+    private suspend fun assertLeftToItsWallet(outpoint: ByteArray, loser: ByteArray, wallet: ByteArray) {
+        val coin = db.txoDao().getByOutpoint(outpoint)!!
+        assertFalse("another wallet's sweep must not spend the coin", coin.isSpent)
+        assertNull("nor hold it", coin.supersededByTxid)
+        assertNull("the link to the dead loser is detached", coin.spendingTxid)
+        val claim = db.documentDao().getPendingInputsByOutpoint(outpoint).single()
+        assertTrue(claim.isDetached && wallet.contentEquals(claim.walletId) && loser.contentEquals(claim.spendingTxid))
+    }
+
     @Test
     fun sharedLoserAppliesEachWalletsOwnReleaseSetRegardlessOfOrder_walletBThenWalletA() = runTest {
-        // The hold is global, the release is per wallet. The FIRST callback
-        // that sees the sweep holds EVERY wallet's rows for the loser's
-        // inputs (stamped with the winner, links to the loser detached) and
-        // deletes the loser's row outright; each wallet's own callback then
-        // applies ITS released set to ITS rows, by outpoint — so a later
-        // callback for the same loser, finding no row, still frees what it
-        // was entitled to. Wallet B (which releases nothing) runs first: it
-        // holds A's coin too — conservatively, until A's own verdict lands.
+        // The FIRST callback that sees the sweep deletes the loser's row
+        // outright, and holds its own wallet's coins. The winner is in a block
+        // wallet A has not recorded, so A's coin is left as A knew it, with a
+        // claim that outlives the row. Each wallet's own callback then applies
+        // ITS released set to ITS rows, by outpoint, so a later callback for
+        // the same loser, finding no row, still frees what it was entitled to.
+        // Wallet B (which releases nothing) runs first.
         val walletB = ByteArray(32) { 9 }
         val (fundingTxid, loserTxid) = seedSharedLoserAcrossTwoWallets(walletId, walletB)
         val winnerTxid = ByteArray(32) { 82 }
@@ -5710,10 +5834,7 @@ class PlatformWalletPersistenceHandlerTest {
             "the first callback deletes the shared row — the hold outlives it",
             db.transactionDao().getByTxid(loserTxid),
         )
-        val heldP = db.txoDao().getByOutpoint(p)!!
-        assertTrue("wallet A's coin is held until A's own release names it", heldP.isSpent)
-        assertNull("the link to the dead loser is detached", heldP.spendingTxid)
-        assertTrue(winnerTxid.contentEquals(heldP.supersededByTxid))
+        assertLeftToItsWallet(p, loserTxid, walletId)
 
         // Wallet A second: the loser's row is gone, and its release of P
         // still lands by outpoint.
@@ -5722,7 +5843,8 @@ class PlatformWalletPersistenceHandlerTest {
         val freedP = db.txoDao().getByOutpoint(p)!!
         assertFalse("wallet A's own release must free its own coin", freedP.isSpent)
         assertNull(freedP.spendingTxid)
-        assertNull("the stamp goes with the hold", freedP.supersededByTxid)
+        assertNull(freedP.supersededByTxid)
+        assertTrue("the claim goes with it", db.documentDao().getPendingInputsByOutpoint(p).isEmpty())
 
         val heldQ = db.txoDao().getByOutpoint(q)!!
         assertTrue("wallet B's own decision to hold Q survives wallet A's callback", heldQ.isSpent)
@@ -5733,8 +5855,8 @@ class PlatformWalletPersistenceHandlerTest {
     @Test
     fun sharedLoserAppliesEachWalletsOwnReleaseSetRegardlessOfOrder_walletAThenWalletB() = runTest {
         // Mirror of the ordering above: wallet A (which releases P) runs
-        // first and holds B's coin; B's callback releases nothing. The end
-        // state must be the same.
+        // first and leaves B's coin to B; B's callback releases nothing. The
+        // end state must be the same.
         val walletB = ByteArray(32) { 9 }
         val (fundingTxid, loserTxid) = seedSharedLoserAcrossTwoWallets(walletId, walletB)
         val winnerTxid = ByteArray(32) { 92 }
@@ -5744,10 +5866,7 @@ class PlatformWalletPersistenceHandlerTest {
         sweepRound(walletId, listOf(loserTxid), winnerTxid, released = listOf(p))
 
         assertNull("the first callback deletes the shared row", db.transactionDao().getByTxid(loserTxid))
-        val heldQ = db.txoDao().getByOutpoint(q)!!
-        assertTrue("wallet B's coin is held by A's callback until B's own verdict", heldQ.isSpent)
-        assertNull(heldQ.spendingTxid)
-        assertTrue(winnerTxid.contentEquals(heldQ.supersededByTxid))
+        assertLeftToItsWallet(q, loserTxid, walletB)
         assertFalse("wallet A's own coin came free at once", db.txoDao().getByOutpoint(p)!!.isSpent)
 
         sweepRound(walletB, listOf(loserTxid), winnerTxid)
@@ -5757,8 +5876,10 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull(freedP.spendingTxid)
 
         val stillHeldQ = db.txoDao().getByOutpoint(q)!!
-        assertTrue("wallet B's own decision to hold its coin must stick", stillHeldQ.isSpent)
+        assertTrue("wallet B's own sweep holds its coin", stillHeldQ.isSpent)
+        assertTrue(winnerTxid.contentEquals(stillHeldQ.supersededByTxid))
         assertNull(stillHeldQ.spendingTxid)
+        assertTrue("the claim has done its work", db.documentDao().getPendingInputsByOutpoint(q).isEmpty())
     }
 
     /**
@@ -5788,9 +5909,9 @@ class PlatformWalletPersistenceHandlerTest {
         // independently, so wallet A's callback may never arrive at all — a
         // crash, a rejection, or simply never coming. One committed callback
         // must already be the whole removal: the row and its phantom output
-        // gone, `onGetCoreTxRecord` blind to it, and A's coin HELD rather
-        // than restorable — a missing callback leaves a coin conservatively
-        // held, never a wrongly-spent or resurrectable one.
+        // gone, and `onGetCoreTxRecord` blind to it. A's coin is A's to decide:
+        // the winner is mined in a block A has not recorded, so the coin stays
+        // as A knew it until A's own sweep.
         val walletB = ByteArray(32) { 9 }
         val (fundingTxid, loserTxid) = seedSharedLoserWithOwnOutputAcrossTwoWallets(walletId, walletB)
         val winnerTxid = ByteArray(32) { 82 }
@@ -5802,24 +5923,25 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertNull("one committed callback deletes the row", db.transactionDao().getByTxid(loserTxid))
         assertNull("and the loser's own output with it", db.txoDao().getByOutpoint(phantomOutput))
-        val heldP = db.txoDao().getByOutpoint(p)!!
-        assertTrue("wallet A's coin is held, not returned, while A's verdict is missing", heldP.isSpent)
-        assertTrue(winnerTxid.contentEquals(heldP.supersededByTxid))
+        assertLeftToItsWallet(p, loserTxid, walletId)
 
-        // "Restart": a fresh handler bound to the same underlying store.
-        // Wallet A's own callback never happens.
-        val restarted = newHandler()
-
-        assertNull("the phantom output must not resurrect across a restart", db.txoDao().getByOutpoint(phantomOutput))
         assertNull(
             "wallet A must not read the swept loser back as a live transaction",
-            restarted.onGetCoreTxRecord(walletId, loserTxid),
+            handler.onGetCoreTxRecord(walletId, loserTxid),
         )
-        val utxosA = restarted.onLoadWalletList().first { it.walletId.contentEquals(walletId) }.utxos
-        assertTrue(
-            "neither the phantom output nor the held coin is handed back as restorable",
-            utxosA.isEmpty(),
-        )
+        fun utxosA(h: PlatformWalletPersistenceHandler) =
+            h.onLoadWalletList().first { it.walletId.contentEquals(walletId) }.utxos.map { makeOutpoint(it.prevTxid, it.vout).toHex() }
+        assertEquals("the phantom output is not restorable", listOf(p.toHex()), utxosA(handler))
+
+        // A's own sweep holds the coin, and a restart brings neither back.
+        sweepRound(walletId, listOf(loserTxid), winnerTxid)
+        val heldP = db.txoDao().getByOutpoint(p)!!
+        assertTrue("wallet A's coin is held by its own sweep", heldP.isSpent)
+        assertTrue(winnerTxid.contentEquals(heldP.supersededByTxid))
+        val restarted = newHandler()
+        assertNull("the phantom output must not resurrect across a restart", db.txoDao().getByOutpoint(phantomOutput))
+        assertNull(restarted.onGetCoreTxRecord(walletId, loserTxid))
+        assertTrue("neither coin is handed back as restorable", utxosA(restarted).isEmpty())
     }
 
     @Test
@@ -5829,11 +5951,11 @@ class PlatformWalletPersistenceHandlerTest {
         // own records (every input of the loser that the winner did not
         // take and no surviving record of that wallet still claims), so
         // both wallets name both coins. The first callback (A) deletes its
-        // own released claim, tombstones B's — B's verdict is not in yet,
-        // and a callback that never arrives must leave a coin held — and
-        // deletes the row; B's callback, finding no row, still applies its
-        // release by outpoint and deletes its tombstone. No row and no
-        // claim survives, and never a freed tombstone.
+        // own released claim and the row. It detaches B's claim: B's verdict
+        // is not in yet, and the winner is in a block B has not recorded.
+        // B's callback, finding no row, still finds its claim by the loser's
+        // txid and deletes it. No row and no claim survives, and never a freed
+        // tombstone.
         val walletB = ByteArray(32) { 8 }
         handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
         handler.onPersistWalletMetadata(walletB, testnet, groupId, 0)
@@ -5867,13 +5989,13 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull("the first callback deletes the row", db.transactionDao().getByTxid(loserTxid))
         assertTrue("A's released claim is deleted outright", db.documentDao().getPendingInputsByOutpoint(pA).isEmpty())
         val heldB = db.documentDao().getPendingInputsByOutpoint(pB).single()
-        assertTrue("B's claim is held until B's own verdict", heldB.isSweptTombstone)
+        assertTrue("B's claim is left to B's own verdict", heldB.isDetached)
         assertTrue(walletB.contentEquals(heldB.walletId))
-        assertTrue(winnerTxid.contentEquals(heldB.spendingTxid))
+        assertTrue(loserTxid.contentEquals(heldB.spendingTxid))
 
         sweepRound(walletB, listOf(loserTxid), winnerTxid, released = listOf(pA, pB))
         assertTrue(
-            "B's release reaches its tombstone with the row already gone",
+            "B's release reaches its claim with the row already gone",
             db.documentDao().getPendingInputsByOutpoint(pB).isEmpty(),
         )
         assertTrue(db.documentDao().getPendingInputsByOutpoint(pA).isEmpty())
@@ -5898,11 +6020,11 @@ class PlatformWalletPersistenceHandlerTest {
 
         // Round 1: only wallet B's own sweep callback runs, releasing
         // nothing — the row, the phantom output and A's coin's link are gone;
-        // A's coin is held by the stamp.
+        // A's coin is left to A.
         sweepRound(walletB, listOf(loserTxid), winnerTxid)
         assertNull("sanity: the row is gone after round 1", db.transactionDao().getByTxid(loserTxid))
         assertNull("sanity: the loser's own output is gone after round 1", db.txoDao().getByOutpoint(phantomOutput))
-        assertTrue("sanity: A's coin is held", db.txoDao().getByOutpoint(p)!!.isSpent)
+        assertLeftToItsWallet(p, loserTxid, walletId)
 
         // Round 2, a SEPARATE callback: the wallet returns chainlocked, with
         // its own output riding along — transaction before utxo per the
@@ -5930,9 +6052,10 @@ class PlatformWalletPersistenceHandlerTest {
         val reclaimedP = db.txoDao().getByOutpoint(p)!!
         assertTrue("wallet A's coin stays spent — now by its own live record", reclaimedP.isSpent)
         assertTrue(
-            "the stamped, unlinked row adopts the reinstated spender's link",
+            "the unlinked row adopts the reinstated spender's link",
             loserTxid.contentEquals(reclaimedP.spendingTxid),
         )
+        assertTrue("which is all that is left of the claim", db.documentDao().getPendingInputsByOutpoint(p).isEmpty())
 
         assertNotNull(
             "wallet A must be able to read the reinstated transaction as live again",
@@ -6498,12 +6621,11 @@ class PlatformWalletPersistenceHandlerTest {
     @Test
     fun sharedWinnerDeletedByAnotherWalletsCallbackStillAppliesThisWalletsReleaseToItsOwnTombstones() = runTest {
         // Multi-wallet continuation of the chained-before-funding scenarios
-        // above. The hold is global and the row goes with the FIRST
-        // callback, so wallet B's callback for the shared winner W arrives
-        // after W's row is gone: it must still apply B's own release by
-        // outpoint to B's own tombstones (deleting a released one, never
-        // leaving a freed tombstone), while the held tombstones — every
-        // wallet's — were already re-pointed at X by A's callback.
+        // above. The row goes with the FIRST callback, so wallet B's callback
+        // for the shared winner W arrives after W's row is gone: it must still
+        // find B's own tombstones by W's txid, delete a released one (never
+        // leaving a freed tombstone) and re-point a held one at X. A's
+        // callback leaves them alone: X is in a block B has not recorded.
         val walletB = ByteArray(32) { 9 }
         seedWalletWithAddress(walletId, "yWalletA", xpubFill = 30)
         seedWalletWithAddress(walletB, "yWalletB", xpubFill = 31)
@@ -6543,8 +6665,8 @@ class PlatformWalletPersistenceHandlerTest {
         )
 
         // First sweep: W beats L, holding everything (nothing funded,
-        // nothing released). A's callback tombstones every wallet's claim
-        // and deletes L; B's callback finds nothing left to do.
+        // nothing released). A's callback tombstones A's claims and deletes
+        // L; B's callback tombstones B's.
         sweepRound(walletId, listOf(sharedLoser), sharedWinner)
         assertNull("L is gone with the first callback", db.transactionDao().getByTxid(sharedLoser))
         sweepRound(walletB, listOf(sharedLoser), sharedWinner)
@@ -6568,7 +6690,7 @@ class PlatformWalletPersistenceHandlerTest {
 
         // Second sweep: X beats W. Wallet A's callback runs first, releasing
         // pA and rB (X took only pB) — its own claims on those are deleted,
-        // B's claims on them are held until B speaks — and deletes W's row.
+        // B's tombstones stay as they are until B speaks, and deletes W's row.
         sweepRound(walletId, listOf(sharedWinner), finalWinner, released = listOf(pA, rB))
         assertNull(
             "sanity: wallet A's callback deleted the shared winner row — the premise " +
@@ -6577,9 +6699,9 @@ class PlatformWalletPersistenceHandlerTest {
         )
         assertTrue("A's released claim on pA is gone", db.documentDao().getPendingInputsByOutpoint(pA).isEmpty())
         val heldForB = db.documentDao().getPendingInputsByOutpoint(rB).single()
-        assertTrue("B's claim on rB is held by A's callback, re-pointed at X", heldForB.isSweptTombstone)
+        assertTrue("B's own hold on rB stands", heldForB.isSweptTombstone)
         assertTrue(walletB.contentEquals(heldForB.walletId))
-        assertTrue(finalWinner.contentEquals(heldForB.spendingTxid))
+        assertTrue("under the winner B's own sweep named", sharedWinner.contentEquals(heldForB.spendingTxid))
 
         // Wallet B's callback arrives after the row is gone, releasing rB
         // and holding pB.
@@ -6635,13 +6757,10 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
-    fun anotherWalletsTombstoneStillHoldsACoinAtDrainWhenTheOwnerHasNone() = runTest {
-        // The per-wallet half of the drain preference: the delivering
-        // wallet's own tombstone is preferred, but when it has none, any
-        // tombstone on the outpoint still holds — the stamp is a txid fact,
-        // not a per-wallet one, and the owner's callback may simply never
-        // have arrived. Wallet A recorded a loser spending B's still-unfunded
-        // coin; only A's sweep callback ever ran.
+    fun anotherWalletsTombstoneHoldsNoCoinAtDrain() = runTest {
+        // A sweep holds the coins of its own wallet, however final its winner
+        // is. Wallet A recorded a loser spending B's still-unfunded coin, and
+        // only A's sweep callback ever ran. B finds the spend by its own scan.
         val walletB = ByteArray(32) { 9 }
         seedWalletWithAddress(walletId, "yWalletA", xpubFill = 30)
         seedWalletWithAddress(walletB, "yWalletB", xpubFill = 31)
@@ -6658,7 +6777,7 @@ class PlatformWalletPersistenceHandlerTest {
             coinOfB, 1,
         )
         handler.onChangesetEnd(walletId, success = true)
-        sweepRound(walletId, listOf(loser), winner)
+        sweepRound(walletId, listOf(loser), winner, winnerMinedHeight = -1)
         val tombstone = db.documentDao().getPendingInputsByOutpoint(coinOfB).single()
         assertTrue(tombstone.isSweptTombstone && walletId.contentEquals(tombstone.walletId))
 
@@ -6670,9 +6789,10 @@ class PlatformWalletPersistenceHandlerTest {
         handler.onChangesetEnd(walletB, success = true)
 
         val coin = db.txoDao().getByOutpoint(coinOfB)!!
-        assertTrue("A's tombstone holds B's coin at drain", coin.isSpent)
-        assertTrue(winner.contentEquals(coin.supersededByTxid))
-        assertTrue("and the drained rows are gone", db.documentDao().getPendingInputsByOutpoint(coinOfB).isEmpty())
+        assertFalse("A's tombstone says nothing about B's coin", coin.isSpent)
+        assertNull(coin.supersededByTxid)
+        val left = db.documentDao().getPendingInputsByOutpoint(coinOfB).single()
+        assertTrue("and stays A's", left.isSweptTombstone && walletId.contentEquals(left.walletId))
     }
 
     // ── Outpoint-keyed holds, settled claims, round-scoped passes ─────
@@ -7771,8 +7891,24 @@ class PlatformWalletPersistenceHandlerTest {
             keyCtors.contains(keyBase + listOf("int", "kotlin.jvm.internal.DefaultConstructorMarker")),
         )
 
+        assertEquals(
+            "identity restore constructor unchanged",
+            setOf(
+                listOf(
+                    "[B", "long", "long", "int", "byte", "[Ljava.lang.String;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.IdentityKeyRestoreData;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.ContactRequestRestoreData;",
+                    "[[B",
+                    "[Lorg.dashfoundation.dashsdk.ffi.PaymentRestoreData;",
+                    "[Lorg.dashfoundation.dashsdk.ffi.ContactProfileRestoreData;",
+                ),
+            ),
+            ctorTypes(org.dashfoundation.dashsdk.ffi.IdentityRestoreData::class.java),
+        )
+
         // The new fields are still plain fields native can read by name.
         for ((cls, names) in listOf(
+            org.dashfoundation.dashsdk.ffi.IdentityRestoreData::class.java to listOf("dashpayProfile"),
             org.dashfoundation.dashsdk.ffi.WalletRestoreData::class.java to listOf(
                 "hasDashPayBackfill", "dashPayBackfillFloor", "dashPayBackfillRewoundFrom", "dashPayBackfillCovered",
             ),
@@ -8000,8 +8136,7 @@ class PlatformWalletPersistenceHandlerTest {
         val contactId = ByteArray(32) { 27 }
         seedIdentity(ownerId)
         persistContactProfile(ownerId, contactId)
-        // Payments are pull-persisted (refreshDashPayPayments → DAO); the
-        // load path reads whatever rows the refresh landed.
+        // The load path reads whatever payment rows are stored.
         db.dashpayDao().upsertPayments(
             listOf(
                 org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(
@@ -8111,6 +8246,7 @@ class PlatformWalletPersistenceHandlerTest {
             walletId, fundingTxid, fundingTxData, 2, 200, ByteArray(32) { 60 },
             1_700_000_000, 0, "Standard", 0, 90_000, 0, false, "", 1_699_999_000,
             ByteArray(0), 0, // funding tx: no inputs of ours
+            accountTypeTag = 0, accountIndex = 0,
         )
         handler.onPersistAssetLockUpsert(
             walletId = walletId,
@@ -10869,7 +11005,11 @@ class PlatformWalletPersistenceHandlerTest {
                 .allowMainThreadQueries()
                 .build()
             try {
-                body(PlatformWalletPersistenceHandler(store, Dispatchers.Unconfined, null, storedTransactionInputs = storedInputs), store)
+                val handler = PlatformWalletPersistenceHandler(
+                    store, Dispatchers.Unconfined,
+                    storedTransactionInputs = storedInputs, storeRules = GoldenStoreRules,
+                )
+                body(handler, store)
             } finally {
                 store.close()
             }

@@ -20,6 +20,7 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [Document references (`refersTo`)](#document-references-refersto)
 - [Building a document create transition by hand](#building-a-document-create-transition-by-hand)
 - [Action fees (`actionFeeAgreement`)](#action-fees-actionfeeagreement)
+- [Fee shares (`feeShares`)](#fee-shares-feeshares)
 - [Immutable properties (`immutable`)](#immutable-properties-immutable)
 - [Property constraints (`propertyConstraints`)](#property-constraints-propertyconstraints)
 - [How a document type is stored (`documentTypeLayout`)](#how-a-document-type-is-stored-documenttypelayout)
@@ -137,9 +138,9 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 |--------|-------------|
 | [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
-| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document and token actions |
+| [`sdk.batch`](src/batch/facade.ts) | Sign, submit and resolve one ordered list of document, token and fee share actions |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
-| [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
+| [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts; moderate them; read and claim their fee pots; read, transfer, sell and buy their [fee shares](#fee-shares-feeshares) |
 | [`sdk.tokens`](src/tokens/facade.ts) | Mint, burn, transfer, freeze tokens and query balances |
 | [`sdk.dpns`](src/dpns/facade.ts) | Register and resolve Dash Platform names; delete or tombstone a name its owner gives up |
 | [`sdk.epoch`](src/epoch/facade.ts) | Query epoch information and evonode proposed blocks |
@@ -222,14 +223,58 @@ another node. Check the original transaction before resubmitting. Use `waitForAf
 protocol version 16 every wait, a batch intent's included, uses V1 and asks for
 a receipt; below it, every wait uses V0.
 
+A refused write's `WasmSdkError` carries the verified receipt of the refusal
+as `refusalReceipt` when the SDK verified one: a quorum-signed block at
+`blockHeight` holds the exact transition sent, refused with the nonzero
+`code`, and `gasUsed` is the fee in credits that block's result records for
+it, what Platform charged for the refusal (storage, processing and archive
+fee, before storage refunds; any part of the processing fee the payer's
+balance could not cover is left out). The receipt settles nothing on its own:
+read `isResultUnconfirmed` first. When it is `true` the outcome is still
+unconfirmed, receipt or not, and the original operation has to be
+reconciled; when it is `false` the refusal is Platform's verdict. Kinds whose
+refusal stays unconfirmed get a receipt only when the wait's answer carried
+one. A batch intent's refusal keeps its receipt in `batchError.refusal`.
+`waitForResponse`, `waitForAffectedState` and `waitForRawStateTransition` after
+a separate broadcast settle a refusal exactly as `broadcastAndWait` does: any
+kind but those listed above reports it unconfirmed (`isResultUnconfirmed`
+`true`). They give the same error too: the refusal's own `kind` and `code`,
+`isResultUnconfirmed`, `refusalReceipt`, `refusalStateAroundBlock` and
+`isRetriable` (`false`) are those `broadcastAndWait` gives for the same answer.
+Only `message` differs: it names no broadcast, as the wait did not send.
+One case differs in `isResultUnconfirmed`. From protocol version 16 a strict
+wait (`waitForResponse`, or `waitForRawStateTransition` asking for proved
+execution) whose refusal no receipt proves ends with kind `ExecutionNotProved`
+and code -1 either way, and that error has `isResultUnconfirmed` `true` from
+`broadcastAndWait` but `false` from the wait after a separate broadcast. Treat
+`ExecutionNotProved` as an unknown outcome in both: reconcile the transition
+before sending another.
+
+When the SDK also verified the state of the refused transition's keys around
+the block that refused it, the error carries it as `refusalStateAroundBlock`
+beside `refusalReceipt`: `before` is what those keys held at the block before
+`refusalReceipt.blockHeight` and `after` what they held at that block, each in
+the shape of a wait's `stateBeforeBlock.verified` with its own block's
+`metadata`. The pair shows what the block changed in those keys, the other
+transitions of that block included; the cost of the refusal alone is
+`gasUsed`. It is `undefined` when the node sent no pair (the wait asked for no
+state before the block, the network runs a protocol version before 16, or the
+node did not prove it), which is an ordinary answer; a pair that does not
+verify fails the whole answer instead. Like the receipt, it settles nothing:
+read `isResultUnconfirmed` first. A batch intent's refusal carries its pair in
+`batchError.refusal.stateAroundBlock`, beside `batchError.refusal.receipt`.
+
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
-reserve at admission. Fund the difference to preserve atomicity. An app can
+reserve at admission. If it reports a failing item, the error has kind
+`Refused` and exposes `required` and `found` alongside `refusal.itemIndex`.
+Fund the difference to preserve atomicity. An app can
 give each new user the reserve once by funding their identity or transferring
 credits. Success charges actual costs and leaves unused credits available.
 For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
-an optional `itemIndex` and an optional receipt. Treat node details and the
-index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
+an optional `itemIndex` and an optional receipt. Local preflight takes the index
+from the DPP error. Treat remote details and indices as hints. Only
+`provedIncludedPaid` indicates a proved paid refusal.
 
 ## The state before the block
 
@@ -262,6 +307,8 @@ node sent and that does not verify fails the whole wait. Pass
 typed facade methods (`documents.create`, `tokens.mint` and the like) keep
 returning their values and do not expose it; use `sdk.batch`,
 `stateTransitions.signIdentityTransition` or the `stateTransitions` waits.
+The writes of [fee shares](#fee-shares-feeshares) are the exception: they
+resolve to the wait's result, with `result` typed as the state it is.
 
 ## Document queries that need protocol version 14
 
@@ -491,10 +538,10 @@ try {
 
 ## Building a document create transition by hand
 
-`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write, which is otherwise refused once with 40204. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
+`sdk.documents.create` fetches the nonce, builds, signs, broadcasts and returns the confirmed document, whose `id` is the one Platform stored. The SDK keeps the nonce it used last: after a transition built by hand, call `sdk.wasm.refreshIdentityNonce(ownerId)` before the next `sdk.documents` write. Otherwise that write is refused with 40204; the SDK signs it again and sends it once more when it can tell that the nonce was used elsewhere, which asks the signer twice, and returns the refusal when it cannot. An app that needs the signed transition itself (to broadcast later, or to cache the signed bytes) builds it from the re-exported `wasm-dpp2` classes:
 
 ```ts
-import { Document, DocumentCreateTransition, BatchTransition } from '@dashevo/evo-sdk';
+import { Document, DocumentCreateTransition, BatchedTransition, BatchTransition } from '@dashevo/evo-sdk';
 
 const document = new Document({ properties, documentTypeName, dataContractId, ownerId });
 // undefined unless the document enters a contest (a DPNS name, a moderation charter)
@@ -504,7 +551,8 @@ const transition = new DocumentCreateTransition({
   identityContractNonce: nonce,
   prefundedVotingBalance,
 });
-const batch = BatchTransition.fromBatchedTransitions([transition.toDocumentTransition()], ownerId, 0); // userFeeIncrease
+const item = new BatchedTransition(transition.toDocumentTransition());
+const batch = BatchTransition.fromBatchedTransitions([item], ownerId, 0); // userFeeIncrease
 const stateTransition = batch.toStateTransition();
 // sign, then sdk.stateTransitions.broadcast(stateTransition)
 ```
@@ -537,6 +585,85 @@ await sdk.documents.create({ document, identityKey, signer, actionFeeAgreement }
 ```
 
 A fixed fee (`pricing: 'fixed'`) names no `feeMultiplier`, and a fee priced by the multiplier (any type without `pricing: 'fixed'`) must name one: getting that wrong is refused as 40133, and `forDocumentTypeAction` reads it off the contract. An agreement on an action that charges nothing is ignored. On a document type an elected contract moderates, `moderators` may name exactly the share of the declared part the contract's seated moderation charter takes (its `moderatorsShare`, in percent, rounded down to the credit); any other lower amount is refused (40139). A transition built by hand passes a `DocumentActionFeeAgreement` as `actionFeeAgreement` to `new DocumentCreateTransition(...)` and the other document transition constructors. The SDK refuses an agreement before it reserves a nonce when it runs a protocol version before 14.
+
+## Fee shares (`feeShares`)
+
+From protocol version 16 a contract may divide its owner fee pot into up to 1,000,000 fee shares held by identities (`config.feeShares`, declared when the contract is created or added once by an update). The `owner` parts of its action fees then belong to the holders in proportion to what they hold. A holder claims what its shares earned, hands shares on, and sells them through an offer at a fixed price for each. All of it is on `sdk.contracts`:
+
+```ts
+const contract = await sdk.contracts.fetch(contractId);
+if (!contract) throw new Error('no such contract');
+
+// What is for sale? A page of offers is in seller id order, not by price.
+const { offers } = await sdk.contracts.feeShareOffers({ contractId });
+const offer = await sdk.contracts.feeShareOffer({ contractId, sellerId });
+if (!offer) throw new Error('the seller has no offer');
+
+// Buy 50,000 shares. The total is the buyer's own limit: here, what the offer it read asks.
+const bought = await sdk.contracts.purchaseFeeShares({
+  contractId,
+  buyerId,
+  sellerId,
+  shares: 50_000,
+  totalAgreedPrice: 50_000n * offer.pricePerShare,
+  identityKey, // a CRITICAL authentication key of the buyer
+  signer,
+});
+bought.result.buyerHolding; // { shares: 50000, settledIndex: 12n, unclaimed: 0n }
+bought.executionProved;     // whether the receipt shows the purchase executed
+
+// Later, once the contract's actions paid fees: what is the holding owed, and claim it.
+// A holding that was just bought is owed nothing yet, and a claim of nothing is refused, with a fee.
+const state = await sdk.contracts.feeShareHolding({ contractId, identityId: buyerId });
+if (state.owed(contract) > 0n) {
+  const claim = await sdk.contracts.claimFees({
+    identity, contractId, pot: 'owner', signer,
+  });
+  if (claim.sharedOwnerPot) {
+    claim.sharedOwnerPot.payout;  // 'holding' | 'wholePotOrHolding' | 'notEstablished'
+    claim.sharedOwnerPot.holding; // settled, with nothing unclaimed, after a claim that paid it
+    claim.balances.get(buyerId);  // the claimant's balance, as a bigint
+  }
+}
+
+// Hand 10,000 shares on, offer 20,000 at 1,200 credits each, then withdraw the offer.
+await sdk.contracts.transferFeeShares({
+  contractId, senderId: buyerId, recipientId, shares: 10_000, identityKey, signer,
+});
+await sdk.contracts.offerFeeShares({
+  contractId, sellerId: buyerId, shares: 20_000, pricePerShare: 1_200n, identityKey, signer,
+});
+await sdk.contracts.withdrawFeeShareOffer({
+  contractId, sellerId: buyerId, identityKey, signer,
+});
+```
+
+What the results say, and what they do not:
+
+- **A write resolves to the wait's result**, the `StateTransitionWaitResult` the `stateTransitions` waits return, with `result` typed as the state it is: `VerifiedContractFeeShareTransfer`, `VerifiedContractFeeShareOffer` or `VerifiedContractFeeSharePurchase`. That state is the affected state at `metadata.height`, not evidence that the write executed: `executionProved` says whether it did, from the `receipt` of its transaction, and `stateBeforeBlock.verified`, when the node proved it, is the state its block started from.
+- **No result names an amount.** No proof gives what a claim paid or what a purchase charged. What a holding is owed before a claim is `state.owed(contract)`. A purchase charges the seller's price, which may be less than `totalAgreedPrice`.
+- **The total of a purchase is always the caller's number.** The SDK reads no offer to fill it in. Platform charges the seller's price when it comes to less and refuses the purchase, with a fee, when it comes to more.
+- **A claim is one of two results**, told apart by `result.sharedOwnerPot`: a pot paid out whole (a contract without fee shares, and the `moderators` pot), or the state of an owner pot the contract shares among its holders, with `sharedOwnerPot.payout` saying what the wait established about the payout. Which one it is follows from what the network held when it took the claim: a contract can gain its fee shares between the fetch and the claim's block.
+- **Amounts are `bigint`.** Credits are 64 bits; a holding's `settledIndex` and a pot's `paidOut` are 128 bits. In `toJSON()` of a state an amount is a number up to `Number.MAX_SAFE_INTEGER` and a decimal string above it, which `BigInt(value)` reads either way.
+
+Before anything is signed the SDK asks the network for protocol version 16 and holds the item to the protocol's own rules, so a write a node of an earlier release could not read, or one the rules refuse, takes no nonce and fails with nothing sent (`ProtocolVersionNotActive`, or the consensus error and its `code`). An error with `isResultUnconfirmed` set is different: the write was sent and nothing proved what became of it. Read the holding or the offer before sending another.
+
+Several fee share actions go into one [atomic batch](#atomic-batches) as items of the `share` kind, beside document and token items. A batch carrying one takes a CRITICAL key, and its result is the final state of the keys every item names:
+
+```ts
+import { ShareBaseTransition, ShareSetPriceTransition, ShareTransition } from '@dashevo/evo-sdk';
+
+// Nonce 0 asks the batch to number the item.
+const base = new ShareBaseTransition({ identityContractNonce: 0n, dataContractId: contractId });
+const setPrice = new ShareTransition(new ShareSetPriceTransition({
+  base,
+  offer: { shares: 20_000, pricePerShare: 1_200n }, // `null` withdraws the offer
+}));
+const intent = await sdk.batch.builder({ ownerId: buyerId, balance, identityKey, signer })
+  .add({ type: 'share', transition: setPrice })
+  .add({ type: 'token', transition: tokenTransition })
+  .build();
+```
 
 ## Encrypted properties (`encryptedFor`)
 
@@ -1028,20 +1155,23 @@ const next = await sdk.documents.composite({
 
 `limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
 
-Every documents sub-query walks in the page's direction. Leave a lookup's `orderBy` out and it inherits that direction; an ordering that disagrees is refused. The direction is the one the page's outermost index level is walked in, which is not always the page's `orderBy`:
+Each documents sub-query walks in its own order, on every page alike:
 
-| The page's `where` | Direction |
-|---|---|
-| equality clauses only | ascending, whatever the page's `orderBy` |
-| equality clauses only, on an `indexOnly` type ordered by the index's terminal property | as the terminal is ordered |
-| an `in` or range clause | as that clause's field is ordered (with several, the first in the index) |
-| nothing | as the first `orderBy` field is ordered |
+- one with an `orderBy` is read as it is ordered, whatever the page's order;
+- a lookup that leaves its bound field unordered follows the page's `orderBy`. That decides what a `limit` keeps: under a page ordered newest first, the documents with the highest bound values;
+- a sibling is a query of its own, so its `orderBy` is all that counts.
 
-So the first page above counts as ascending and its next page, which adds `['$createdAt', '<', cursor]`, as descending. For sub-queries that must work the same on every page, give the first page a range clause too, for example `['$createdAt', '>', 0]`. That matters for:
+Two combinations are refused, and need separate requests:
 
-- a lookup with an `orderBy`: `['postId', 'asc']` is accepted on the first page above and refused on the next;
-- a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
-- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
+- two lookups that read the same index path in opposite orders, for example the profiles of the authors `asc` and those of the quoted authors `desc`. An unordered lookup counts with the order it takes from the page;
+- a lookup that reads an index below a key another sub-query returns the documents or the count of, for example one by `postId` and one by `$ownerId` with a fixed `postId`, both on indexes that start with `postId`.
+
+This holds from protocol version 16. On a network at version 14 or 15 every sub-query is held to the direction of the page's outermost index level instead, and refused when it is ordered the other way. That level is ascending for a page with equality clauses only, whatever its `orderBy`, unless the page's type is `indexOnly` and ordered by the index's terminal property, which it then follows. A page with an `in` or range clause walks as that clause's field is ordered.
+
+An app that has to give the same answers on both versions:
+
+- leaves its lookups unordered, and gives the first page a range clause too, for example `['$createdAt', '>', 0]`;
+- orders a sibling as the page is ordered, and gives it a range clause on the property it is ordered by.
 
 ## Keys bound to a contract (`contractKeys`)
 

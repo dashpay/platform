@@ -161,9 +161,9 @@ enum Scenario {
         #[arg(long = "security-level", default_value = "high")]
         security_level: String,
 
-        /// Give the key an expiry this many seconds from now: a temporary key. From protocol
-        /// version 16 a temporary classical key lasts at most 14 days and needs
-        /// `--total-budget`
+        /// Give the key an expiry this many seconds from now. From protocol version 16 an
+        /// ECDSA_P384 key above MEDIUM is taken only with one, as a temporary classical key: it
+        /// lasts at most 14 days and needs `--total-budget`
         #[arg(long = "expires-in-seconds")]
         expires_in_seconds: Option<u64>,
 
@@ -324,14 +324,15 @@ fn parse_witness_form(s: &str) -> Result<WitnessForm, String> {
 }
 
 /// The bytes the private key of `key_type` takes: the 64 byte seed of an ML-KEM key, the 48
-/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 key (a 32 byte
-/// seed and a 48 byte scalar), the 112 bytes of an ML_KEM_768_ECDH_P384 key (a 64 byte seed
-/// and a 48 byte scalar), and 32 bytes for every other type.
+/// byte scalar of an ECDSA_P384 key, the 80 bytes of an ML_DSA_65_ECDSA_P384 or an
+/// ML_DSA_65_ECDSA_P384_HASH256 key (a 32 byte seed and a 48 byte scalar), the 112 bytes of an
+/// ML_KEM_768_ECDH_P384 key (a 64 byte seed and a 48 byte scalar), and 32 bytes for every other
+/// type.
 fn private_key_size(key_type: KeyType) -> usize {
     match key_type {
         KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => 64,
         KeyType::ECDSA_P384 => 48,
-        KeyType::ML_DSA_65_ECDSA_P384 => 80,
+        KeyType::ML_DSA_65_ECDSA_P384 | KeyType::ML_DSA_65_ECDSA_P384_HASH256 => 80,
         KeyType::ML_KEM_768_ECDH_P384 => 112,
         _ => 32,
     }
@@ -742,6 +743,8 @@ fn verdict_of_wait(
         Err(dash_sdk::Error::StateTransitionBroadcastError(
             dash_sdk::error::StateTransitionBroadcastError {
                 cause: Some(cause),
+                receipt: None,
+                state_around_block: None,
                 message,
                 ..
             },
@@ -961,8 +964,9 @@ fn reserve_addresses(path: &str, entries: &[AddressEntry]) -> Result<Vec<u32>, S
 }
 
 /// Every private key the credentials file holds for the identity key `id`, in the forms it
-/// is written in: hex for a key `add-key` made, the seed of an ML_DSA_65 key and the WIF
-/// of any other key `register-identity` made.
+/// is written in: hex for a key `add-key` made and for the ML_DSA_65_ECDSA_P384 master key
+/// `register-identity` made, the seed of an ML_DSA_65 key and the WIF of any other key
+/// `register-identity` made.
 fn identity_private_keys(
     creds: &BTreeMap<String, String>,
     id: KeyID,
@@ -1537,6 +1541,10 @@ mod tests {
         assert!(parse_witness_form("keep").is_err());
         assert_eq!(parse_key_type(12), Ok(KeyType::ML_DSA_44));
         assert_eq!(parse_key_type(13), Ok(KeyType::ML_KEM_768_ECDH_P384));
+        assert_eq!(
+            parse_key_type(14),
+            Ok(KeyType::ML_DSA_65_ECDSA_P384_HASH256)
+        );
         assert!(parse_key_type(200).is_err());
         assert!(matches!(parse_network("local"), Ok(Network::Regtest)));
         assert!(parse_dapi_addresses(" , ").is_err());
@@ -1778,6 +1786,8 @@ mod tests {
                     code,
                     message: "the node's answer".to_string(),
                     cause,
+                    receipt: None,
+                    state_around_block: None,
                 },
             ))
         };

@@ -4,13 +4,17 @@ use super::broadcast_request::{
     checked_broadcast_request, checked_raw_broadcast_request, decode_submission, wait_request,
     wait_request_v1, TransitionSubmission,
 };
+use super::contract_fee_claim::{
+    owner_pot_claim_contract, verify_owner_pot_claim_wait, wait_proof_shows_fee_shares,
+};
+use super::fee_shares::{fee_shares_requirement, needs_fee_shares};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
 use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
-use crate::sdk::MetadataArrival;
+use crate::sdk::{verifier_version, MetadataArrival};
 use crate::sync::retry;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -44,9 +48,13 @@ use dpp::version::feature_initial_protocol_versions::{
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::PlatformVersion;
-use drive_proof_verifier::verify_wait_inclusion;
+use drive_proof_verifier::{
+    verify_state_transition_refusal_around_verified_inclusion, verify_wait_inclusion,
+    RefusalStateVerification,
+};
 pub use drive_proof_verifier::{
-    StateBeforeBlock, StateBeforeBlockVerification, StateTransitionResultAroundBlock,
+    RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
+    StateTransitionResultAroundBlock,
 };
 #[cfg(target_arch = "wasm32")]
 use futures::{
@@ -65,6 +73,7 @@ use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, Req
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
 use std::mem;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
@@ -345,6 +354,29 @@ impl<T> TypedWaitResult<T> {
         }
     }
 
+    /// `value`, and the rest of what the wait established without it. Nothing is copied.
+    pub fn split(self) -> (T, TypedWaitResult<()>) {
+        let TypedWaitResult {
+            value,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        } = self;
+        (
+            value,
+            TypedWaitResult {
+                value: (),
+                guarantee,
+                owner_balance,
+                metadata,
+                receipt,
+                state_before_block,
+            },
+        )
+    }
+
     /// The same evidence beside `f(value)`.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TypedWaitResult<U> {
         TypedWaitResult {
@@ -478,6 +510,15 @@ pub fn transition_protocol_requirement(
         StateTransition::TokenUnshieldWithShieldedFee(_) => {
             Some(token_unshield_with_shielded_fee_requirement())
         }
+        // A batch carrying a fee share item, and a contract create or update that declares
+        // fee shares: a node before protocol version 16 cannot decode either
+        StateTransition::Batch(_)
+        | StateTransition::DataContractCreate(_)
+        | StateTransition::DataContractUpdate(_)
+            if needs_fee_shares(transition) =>
+        {
+            Some(fee_shares_requirement())
+        }
         _ => None,
     }
 }
@@ -487,6 +528,19 @@ pub trait BroadcastStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error>;
 
     /// Wait for a submission with the weakest acceptable guarantee.
+    ///
+    /// A refusal the wait reports is settled as
+    /// [`broadcast_and_wait_for_outcome`](Self::broadcast_and_wait_for_outcome) settles it:
+    /// Platform's refusal ([`Error::StateTransitionBroadcastError`], with its receipt) only
+    /// for a batch, a data contract create or update, an identity update, a key limits update,
+    /// a contract moderation or a contract fee claim that a verified receipt proves refused,
+    /// read from the proved block when the answer carried none; any other refusal is
+    /// [`Error::StateTransitionResultUnconfirmed`], with the receipt the answer carried inside
+    /// ([`Error::refusal_receipt`]). Either way the refusal carries the state around the
+    /// receipt's block ([`Error::refusal_state_around_block`]) when the answer carried it beside
+    /// its receipt; a receipt read from the proved block comes alone, with no such state. Any other failure is returned as the wait ended with it.
+    /// Every wait of this trait for an earlier send (`wait_for_response`,
+    /// `wait_for_affected_state` and their forms) goes through this.
     async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
@@ -772,7 +826,8 @@ impl Sdk {
 
     /// Wait on a retained transaction ID using its construction version for
     /// decoding and request selection. The proof still authenticates its own
-    /// producer version under the SDK's current verification rules.
+    /// producer version under the SDK's current verification rules. A refusal is
+    /// settled as [`BroadcastStateTransition::wait_for_outcome`] settles it.
     pub async fn wait_for_raw_outcome_in_version(
         &self,
         raw: &RawStateTransition,
@@ -781,12 +836,17 @@ impl Sdk {
         platform_version: &PlatformVersion,
     ) -> Result<StateTransitionWaitResult, Error> {
         let transition = decode_submission(raw, platform_version)?;
-        let policy = WaitPolicy::new(require, platform_version);
         TransitionSubmission::from_request(
             &transition,
             raw.broadcast_request_for_state_transition()?,
         )
-        .wait_verified(self, settings, policy)
+        .wait_settling_refusal(
+            self,
+            require,
+            settings,
+            platform_version,
+            SentBy::EarlierCall,
+        )
         .await
     }
 
@@ -842,9 +902,14 @@ pub(super) async fn broadcast_and_wait_at(
 ) -> Result<StateTransitionWaitResult, Error> {
     let transition = decode_submission(raw, platform_version)?;
     let request = checked_raw_broadcast_request(raw, platform_version)?;
+    let sent_before = possibly_admitted.as_deref() == Some(&true);
     let dispatch = async {
-        let (submission, broadcast) =
+        let (submission, mut broadcast) =
             TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+        // An earlier send may have delivered the bytes, whatever this one was answered.
+        if sent_before {
+            broadcast = broadcast.map_err(Error::with_result_to_wait_for);
+        }
         check_broadcast_for_wait(broadcast)?;
         Ok(submission)
     };
@@ -859,6 +924,19 @@ pub(super) async fn broadcast_and_wait_at(
         .await
 }
 
+/// Who sent the transition a wait reads the result of, which decides how the wait's failures
+/// other than a refusal read. A refusal reads the same either way: it is settled by
+/// [`TransitionSubmission::settle_refusal`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SentBy {
+    /// The call that waits sent the transition itself, so every failure of the wait leaves the
+    /// submission unconfirmed: the send may have reached a node.
+    ThisCall,
+    /// The caller sent it before, in another call. A failure that is not a refusal is returned
+    /// as the wait ended with it, as such a wait always returned it.
+    EarlierCall,
+}
+
 impl TransitionSubmission<'_> {
     async fn wait_after_send(
         &self,
@@ -866,6 +944,26 @@ impl TransitionSubmission<'_> {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
         platform_version: &PlatformVersion,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        self.wait_settling_refusal(sdk, require, settings, platform_version, SentBy::ThisCall)
+            .await
+    }
+
+    /// Wait for the result of this submission, sent by `sent_by`, with what `require` asks of
+    /// it. A refusal the wait reports is settled as [`Self::settle_refusal`] settles it, with
+    /// its receipt, whoever sent the transition, so a wait after a separate broadcast and a
+    /// combined broadcast and wait return the same refusal alike.
+    ///
+    /// A strict V1 wait whose refusal nothing proved returns [`unproved_refusal`]: unconfirmed
+    /// when this call sent the transition, as it is on its own otherwise, like every other
+    /// failure of a wait for an earlier send.
+    async fn wait_settling_refusal(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+        sent_by: SentBy,
     ) -> Result<StateTransitionWaitResult, Error> {
         let policy = WaitPolicy::new(require, platform_version);
         // The wait hands back a refusal as the node reported it, with its receipt when the
@@ -889,7 +987,7 @@ impl TransitionSubmission<'_> {
                             Ok(wait)
                         }
                         // Missing execution evidence leaves the submission unconfirmed.
-                        Err(error) => Err(self.wait_failure(sdk, settings, error).await),
+                        Err(error) => Err(self.failure_of(sdk, settings, error, sent_by).await),
                     },
                     AffectedState => {
                         if wait.is_execution_proved() {
@@ -900,19 +998,18 @@ impl TransitionSubmission<'_> {
                 };
             }
             Err(SendWaitError::Failed(error)) => {
-                return Err(self.wait_failure(sdk, settings, error).await)
+                return Err(self.failure_of(sdk, settings, error, sent_by).await)
             }
             Err(SendWaitError::Refused(refusal)) => refusal,
         };
         // Whether the refusal settles is decided in one place, from the receipt the answer
         // carried or else from its block ([`Self::settle_refusal`]), so it cannot depend on
-        // how the refusal was reported.
-        let receipt = refusal.receipt;
-        let proved = receipt.is_some_and(|receipt| receipt.proved_included_paid());
+        // how the refusal was reported. The refusal carries the answer's receipt from here on.
+        let proved = refusal
+            .receipt
+            .is_some_and(|receipt| receipt.proved_included_paid());
         let unproved = unproved_refusal(&refusal);
-        let settled = self
-            .settle_refusal(sdk, settings, refusal.into(), receipt)
-            .await;
+        let settled = self.settle_refusal(sdk, settings, refusal.into()).await;
         // A strict V1 wait's refusal that nothing proved did not prove execution either. One
         // its answer proved keeps the proved refusal as the cause it stays unconfirmed with.
         Err(
@@ -921,11 +1018,33 @@ impl TransitionSubmission<'_> {
                 && !proved
                 && settled.is_state_transition_result_unconfirmed()
             {
-                unproved.into_unconfirmed()
+                match sent_by {
+                    SentBy::ThisCall => unproved.into_unconfirmed(),
+                    SentBy::EarlierCall => unproved,
+                }
             } else {
                 settled
             },
         )
+    }
+
+    /// What a failure of a wait for this submission, sent by `sent_by`, ends it with. A
+    /// refusal, a version 0 wait's included, is settled ([`Self::settle_refusal`]) either way;
+    /// any other failure reads as unconfirmed only when this call sent the transition.
+    async fn failure_of(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        error: Error,
+        sent_by: SentBy,
+    ) -> Error {
+        match (sent_by, &error) {
+            (SentBy::ThisCall, _)
+            | (SentBy::EarlierCall, Error::StateTransitionBroadcastError(_)) => {
+                self.settle_refusal(sdk, settings, error).await
+            }
+            (SentBy::EarlierCall, _) => error,
+        }
     }
 
     /// [`wait_after_broadcast`] for this submission: a refusal the wait reports is settled as
@@ -944,38 +1063,42 @@ impl TransitionSubmission<'_> {
         }
     }
 
-    /// The error a failed result wait ends this submission with, when the wait handed back no
-    /// receipt with it ([`Self::settle_refusal`]).
+    /// The error a failed result wait ends this submission with ([`Self::settle_refusal`]).
     async fn wait_failure(&self, sdk: &Sdk, settings: Option<PutSettings>, error: Error) -> Error {
-        self.settle_refusal(sdk, settings, error, None).await
+        self.settle_refusal(sdk, settings, error).await
     }
 
     /// The error a failed result wait ends this submission with: the one place that decides
-    /// whether a refusal settles. It reads as unconfirmed: the wait's answer is decoded before
-    /// any proof, so even a typed refusal is one node's word.
+    /// whether a refusal settles, for a wait after a separate broadcast as for a combined one
+    /// ([`Self::wait_settling_refusal`]). It reads as unconfirmed: the wait's answer is decoded
+    /// before any proof, so even a typed refusal is one node's word.
     ///
     /// A refusal of a batch (documents and tokens), a data contract create or update, an
     /// identity update, a key limits update, a contract moderation or a contract fee claim is
     /// settled when a verified receipt shows these exact bytes included with the reported
     /// nonzero code: Platform refused it in that block, charged its fee and spent its nonce, so
-    /// it can never execute, and the refusal is returned as Platform's verdict. The receipt is
-    /// `receipt`, the one the wait's answer carried, when it proves the refusal, and otherwise
-    /// the one a proved block holds ([`Sdk::verified_transition_receipt`]). Without such a
-    /// receipt (the node's status does not locate it, the network does not serve the lookup, or
-    /// the codes differ) it stays unconfirmed.
+    /// it can never execute, and the refusal is returned as Platform's verdict, with that
+    /// receipt ([`StateTransitionBroadcastError::receipt`]). The receipt is the one the wait's
+    /// answer carried, which the refusal already holds when it proves it, together with the
+    /// state around its block when the answer carried that too
+    /// ([`StateTransitionBroadcastError::state_around_block`]), and otherwise the one a proved
+    /// block holds ([`Sdk::verified_transition_receipt`]), which comes with no such state.
+    /// Without such a receipt (the node's status does not locate it, the network does not serve
+    /// the lookup, or the codes differ) it stays unconfirmed, with no receipt.
     ///
     /// Only these kinds: their paid refusal moves nothing but the owner's balance and the
     /// identity or identity-contract nonce the SDK already moved past when it built them.
     /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing,
     /// so their refusals stay unconfirmed, whatever receipt proves them. So do those of a
     /// payment out of an identity's credits: a refused transfer is not charged, so no block
-    /// holds one, and the wallet settles a withdrawal or a shield by its own record of it.
+    /// holds one, and the wallet settles a withdrawal or a shield by its own record of it. Their
+    /// refusals keep the receipt the wait's answer carried, and the state around its block,
+    /// inside the unconfirmed error; no block is read for them.
     async fn settle_refusal(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
         error: Error,
-        receipt: Option<VerifiedTransactionReceipt>,
     ) -> Error {
         let settles_paid_refusals = matches!(
             self.transition,
@@ -987,11 +1110,12 @@ impl TransitionSubmission<'_> {
                 | StateTransition::ContractUserModeration(_)
                 | StateTransition::ContractFeeClaim(_)
         );
-        if !settles_paid_refusals || !matches!(error, Error::StateTransitionBroadcastError(_)) {
-            return error.into_unconfirmed();
-        }
-        if let Some(receipt) = receipt.filter(VerifiedTransactionReceipt::proved_included_paid) {
-            return settle_reported_refusal(error, Ok(Some(receipt)));
+        let refusal = match error {
+            Error::StateTransitionBroadcastError(refusal) if settles_paid_refusals => refusal,
+            error => return error.into_unconfirmed(),
+        };
+        if refusal.receipt.is_some() {
+            return settle_proved_refusal(refusal);
         }
         let raw = RawStateTransition {
             transaction: self.request().state_transition.clone(),
@@ -999,29 +1123,45 @@ impl TransitionSubmission<'_> {
         };
         // Boxed: the lookup runs only after a refusal, and inlined it would grow the future of
         // every broadcast that waits.
-        let receipt =
+        let lookup =
             Box::pin(sdk.verified_transition_receipt(
                 &raw,
                 settings.map(|settings| settings.request_settings),
             ))
             .await;
-        settle_reported_refusal(error, receipt)
+        let refusal = match lookup {
+            Ok(receipt) => {
+                // A block read after the wait proves the inclusion, not the state around it
+                let refusal = refusal.proved_by(receipt, None);
+                if refusal.receipt.is_none() {
+                    debug!(
+                        ?receipt,
+                        code = refusal.code,
+                        "no proved receipt settles the reported refusal"
+                    );
+                }
+                refusal
+            }
+            Err(lookup) => {
+                debug!(
+                    ?lookup,
+                    code = refusal.code,
+                    "the receipt of the reported refusal could not be read"
+                );
+                refusal
+            }
+        };
+        settle_proved_refusal(refusal)
     }
 }
 
-/// `error`, a refusal the result wait reported, settled by a receipt lookup's answer: Platform's
-/// refusal when the receipt proves the transition included with the reported nonzero code,
+/// `refusal`, a refusal the result wait reported, of a kind whose paid refusal settles: Platform's
+/// refusal when it carries the receipt that proves it ([`StateTransitionBroadcastError::proved_by`]),
 /// unconfirmed otherwise. The node's decoded cause is outside the receipt; it is kept only when
 /// its code is the proved one.
-fn settle_reported_refusal(
-    error: Error,
-    receipt: Result<Option<VerifiedTransactionReceipt>, Error>,
-) -> Error {
-    let Error::StateTransitionBroadcastError(mut refusal) = error else {
-        return error.into_unconfirmed();
-    };
-    match receipt {
-        Ok(Some(receipt)) if receipt.proved_included_paid() && receipt.code == refusal.code => {
+fn settle_proved_refusal(mut refusal: StateTransitionBroadcastError) -> Error {
+    match refusal.receipt {
+        Some(receipt) => {
             if refusal
                 .cause
                 .as_ref()
@@ -1031,22 +1171,7 @@ fn settle_reported_refusal(
             }
             Error::StateTransitionBroadcastError(refusal)
         }
-        Ok(receipt) => {
-            debug!(
-                ?receipt,
-                code = refusal.code,
-                "no proved receipt settles the reported refusal"
-            );
-            Error::StateTransitionBroadcastError(refusal).into_unconfirmed()
-        }
-        Err(lookup) => {
-            debug!(
-                ?lookup,
-                code = refusal.code,
-                "the receipt of the reported refusal could not be read"
-            );
-            Error::StateTransitionBroadcastError(refusal).into_unconfirmed()
-        }
+        None => Error::StateTransitionBroadcastError(refusal).into_unconfirmed(),
     }
 }
 
@@ -1182,8 +1307,9 @@ fn broadcast_error(error: DapiClientError) -> Error {
 pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
     match &error {
         DapiClientError::Transport(transport @ TransportError::Grpc(status))
-            if status.metadata().contains_key("dash-batch-item-index")
-                || transport.tenderdash_code().is_some() =>
+            if transport.check_tx_internal_error().is_none()
+                && (status.metadata().contains_key("dash-batch-item-index")
+                    || transport.tenderdash_code().is_some()) =>
         {
             Error::DapiClientError(error)
         }
@@ -1230,7 +1356,7 @@ pub(super) fn finish_broadcast(
 ) -> Result<(), Error> {
     result.map(|_| ()).map_err(|error| {
         if error.is_possibly_accepted() {
-            error.inner.into_unconfirmed()
+            error.inner.with_result_to_wait_for().into_unconfirmed()
         } else {
             error.inner
         }
@@ -1250,7 +1376,7 @@ pub(crate) async fn wait_after_broadcast<T>(
 
 fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
     if let Err(error) = broadcast {
-        if !broadcast_may_have_been_accepted(&error) {
+        if !broadcast_may_have_been_accepted(&error) || error.has_no_result_to_wait_for() {
             return Err(error);
         }
         // A later node's reported refusal cannot erase an earlier possible delivery.
@@ -1279,6 +1405,7 @@ pub(super) async fn track_admission<T>(
                 BroadcastStateTransitionRequest::default()
                     .classify_error(cause)
                     .possibly_accepted
+                    || cause.check_tx_internal_error().is_some()
             });
         if *possibly_admitted {
             error.into_unconfirmed()
@@ -1534,13 +1661,17 @@ pub fn convert_proof_result<T: TryFrom<StateTransitionProofResult>>(
 }
 
 impl TransitionSubmission<'_> {
+    /// Wait for the result of this submission, sent before in another call, with what
+    /// `require` asks of it. A refusal is settled as a combined broadcast and wait settles it
+    /// ([`Self::wait_settling_refusal`]); any other failure is returned as the wait ended
+    /// with it.
     pub(crate) async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        self.wait_verified(sdk, settings, WaitPolicy::new(require, sdk.version()))
+        self.wait_settling_refusal(sdk, require, settings, sdk.version(), SentBy::EarlierCall)
             .await
     }
 
@@ -1572,6 +1703,9 @@ impl TransitionSubmission<'_> {
         settings: Option<PutSettings>,
         policy: WaitPolicy,
     ) -> Result<StateTransitionWaitResult, E> {
+        // Whether this wait fetched the claimed contract again: once, whatever the number of
+        // answers it reads.
+        let refetched_contract = &AtomicBool::new(false);
         self.wait_with_verifier(
             sdk,
             settings,
@@ -1589,12 +1723,32 @@ impl TransitionSubmission<'_> {
                     });
                 }
                 let provider = sdk.context_provider_arc();
-                sdk.verify_wait_fetching_quorum_keys(
-                    request,
-                    response,
-                    inclusion,
-                    provider.as_ref(),
-                    arrival,
+                let provider = provider.as_ref();
+                // The proof of a claim of an owner fee pot is read with the contract this
+                // client holds, which may be from before the contract declared its fee
+                // shares: then it is fetched again, once, and the same answer read with it.
+                let Some(contract_id) = owner_pot_claim_contract(self.transition) else {
+                    return sdk
+                        .verify_wait_fetching_quorum_keys(
+                            request, response, inclusion, provider, arrival,
+                        )
+                        .await;
+                };
+                let (request, response, inclusion) = (&request, &response, &inclusion);
+                verify_owner_pot_claim_wait(
+                    sdk,
+                    contract_id,
+                    refetched_contract,
+                    || wait_proof_shows_fee_shares(sdk, request, response, provider),
+                    || {
+                        sdk.verify_wait_fetching_quorum_keys(
+                            request.clone(),
+                            response.clone(),
+                            inclusion.clone(),
+                            provider,
+                            arrival,
+                        )
+                    },
                 )
                 .await
             },
@@ -1628,6 +1782,87 @@ impl TransitionSubmission<'_> {
         .map_err(|failure| match failure {
             KeyFetchFailure::Refused(e) => Error::from(*e),
             KeyFetchFailure::Decided(e) => *e,
+        })
+    }
+
+    /// The request the state proofs of a wait's answer are read with: the transition in the
+    /// legacy form, whose bytes for a split-form transition are not the ones the receipt
+    /// proves ([`Self::verified_inclusion`]).
+    fn state_proof_request(&self) -> Result<BroadcastStateTransitionRequest, Error> {
+        if self.request().state_transition.first() == Some(&ENVELOPE_MARKER) {
+            self.transition.broadcast_request_for_state_transition()
+        } else {
+            Ok(self.request().clone())
+        }
+    }
+
+    /// The verified state of this transaction's keys around the block that refused it, which
+    /// `answer`, a version 1 answer that reports a refusal, carries as `state_before_block` and
+    /// `state_after_block` beside its receipt
+    /// ([`verify_state_transition_refusal_around_verified_inclusion`]). `inclusion` is the
+    /// receipt [`Self::verified_inclusion`] verified over the exact bytes submitted, which has
+    /// held the pair to its block already; the two sides are read here against the quorum
+    /// signatures of their own blocks, fetching the key of a quorum the provider has not
+    /// cached, as the pair of a success is.
+    ///
+    /// `None` when the answer carries no pair, and when it carries one this SDK does not read
+    /// (a kind without a reader, or a pair made below protocol version 16): the refusal stands
+    /// on its receipt. A pair that does not verify is an error, which fails the answer as a
+    /// whole.
+    async fn verified_refusal_state(
+        &self,
+        sdk: &Sdk,
+        answer: &WaitForStateTransitionResultResponse,
+        inclusion: Option<drive_proof_verifier::VerifiedTransactionReceipt>,
+    ) -> Result<Option<Box<RefusalStateAroundBlock>>, Error> {
+        let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &answer.version
+        else {
+            return Ok(None);
+        };
+        if wait.state_before_block.is_none() && wait.state_after_block.is_none() {
+            return Ok(None);
+        }
+        #[cfg(feature = "mocks")]
+        let stubbed = sdk.take_mock_refusal_state(&self.id()).await;
+        #[cfg(not(feature = "mocks"))]
+        let stubbed: Option<RefusalStateVerification> = None;
+        let state_around_block = match stubbed {
+            Some(state_around_block) => state_around_block,
+            None => {
+                let request = self.state_proof_request()?;
+                // The quorum signature binds the protocol version the later side names
+                let signed = wait
+                    .state_after_block
+                    .as_ref()
+                    .and_then(|after| after.metadata.as_ref())
+                    .map_or(0, |metadata| metadata.protocol_version);
+                let version = verifier_version(sdk.version(), signed);
+                let provider = sdk.context_provider_arc();
+                // The block and the block before it can be signed by two quorums
+                verify_fetching_quorum_keys(provider.as_ref(), 2, || {
+                    verify_state_transition_refusal_around_verified_inclusion(
+                        request.clone(),
+                        answer.clone(),
+                        inclusion.clone(),
+                        provider.as_ref(),
+                        version,
+                    )
+                })
+                .await
+                .map_err(|failure| match failure {
+                    KeyFetchFailure::Refused(e) => Error::from(*e),
+                    KeyFetchFailure::Decided(e) => *e,
+                })?
+                .state_around_block
+            }
+        };
+        Ok(match state_around_block {
+            RefusalStateVerification::Verified(pair) => Some(pair),
+            RefusalStateVerification::NotInResponse => None,
+            RefusalStateVerification::NotReadable => {
+                debug!("wait: the state around the refusal's block is carried but not read");
+                None
+            }
         })
     }
 
@@ -1708,7 +1943,12 @@ impl TransitionSubmission<'_> {
                     }
                 }
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
-                    if result.transaction_receipt.is_some() || result.state_before_block.is_some() {
+                    // A refusal's state after its block says something of the transition only
+                    // beside a receipt too
+                    if result.transaction_receipt.is_some()
+                        || result.state_before_block.is_some()
+                        || result.state_after_block.is_some()
+                    {
                         receipt = self
                             .verified_inclusion(sdk, grpc_response)
                             .await
@@ -1771,24 +2011,29 @@ impl TransitionSubmission<'_> {
                         code: e.code,
                         message: e.message,
                         cause: None,
+                        receipt: None,
+                        state_around_block: None,
                     },
                 );
+                // A pair around the refusal's block that does not verify fails the answer as a
+                // whole, as a state before the block that does not verify fails a success's
+                let state_around_block = self
+                    .verified_refusal_state(sdk, grpc_response, receipt.clone())
+                    .await
+                    .wrap_to_execution_result(&response)?
+                    .inner;
                 return completed(Err(WaitRefusal {
                     error,
                     item_index,
                     receipt: receipt.map(Into::into),
+                    state_around_block,
                 }));
             }
 
-            let state_request: BroadcastStateTransitionRequest =
-                if self.request().state_transition.first() == Some(&ENVELOPE_MARKER) {
-                    self.transition
-                        .broadcast_request_for_state_transition()
-                        .wrap_to_execution_result(&response)?
-                        .inner
-                } else {
-                    self.request().clone()
-                };
+            let state_request = self
+                .state_proof_request()
+                .wrap_to_execution_result(&response)?
+                .inner;
             // A state before the block that does not verify fails the answer as a whole. The
             // reader hands back the receipt it read the state proofs beside.
             let StateTransitionResultAroundBlock {
@@ -1862,18 +2107,8 @@ impl TransitionSubmission<'_> {
                 future.await.into_inner()
             }
         };
-        // A switch flipped after check tx took the transition refuses it in the block, so
-        // the refusal by the switch of a key type can arrive here too. The read comes after
-        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
-        // a timeout.
-        let wait = match result {
-            Err(error) => {
-                sdk.read_switches_after_refusal(&error).await;
-                return Err(error.into());
-            }
-            Ok(Err(refusal)) => {
-                sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
-                    .await;
+        let wait = match result? {
+            Err(refusal) => {
                 // A V1 error may describe a timeout or a failed proof after
                 // execution. Only a signed nonzero code proves a paid refusal.
                 if policy.require == ExecutionProved
@@ -1883,7 +2118,7 @@ impl TransitionSubmission<'_> {
                 }
                 return Err(refusal.into());
             }
-            Ok(Ok(wait)) => wait,
+            Ok(wait) => wait,
         };
         match policy.require {
             ExecutionProved => Ok(wait.require_execution_proved()?),
@@ -1903,6 +2138,9 @@ mod state_before_block_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod paid_refusal_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod refusal_state_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod inclusion_tests;
@@ -2412,6 +2650,8 @@ mod tests {
                     code: 20000,
                     message: "Identity not found".into(),
                     cause: Some(IdentityNotFoundError::new(owner_id()).into()),
+                    receipt: None,
+                    state_around_block: None,
                 }),
             ),
         ];
@@ -2728,12 +2968,18 @@ mod reported_refusal_tests {
         IdentityNotFoundError::new(Identifier::from([1; 32])).into()
     }
 
-    fn reported(code: u32, cause: Option<ConsensusError>) -> Error {
-        Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+    fn refusal(code: u32, cause: Option<ConsensusError>) -> StateTransitionBroadcastError {
+        StateTransitionBroadcastError {
             code,
             message: "refused by the node".into(),
             cause,
-        })
+            receipt: None,
+            state_around_block: None,
+        }
+    }
+
+    fn reported(code: u32, cause: Option<ConsensusError>) -> Error {
+        Error::StateTransitionBroadcastError(refusal(code, cause))
     }
 
     fn receipt(code: u32) -> VerifiedTransactionReceipt {
@@ -2745,29 +2991,29 @@ mod reported_refusal_tests {
     }
 
     /// A refusal the wait reported, proved by a block that holds the transition with that
-    /// code, is Platform's verdict: returned with its consensus cause, never as unconfirmed.
+    /// code, is Platform's verdict: returned with its consensus cause and the receipt that
+    /// proves it, never as unconfirmed.
     #[test]
     fn should_return_a_reported_refusal_that_a_proved_receipt_confirms() {
         let code = missing_identity().code();
 
-        let error = settle_reported_refusal(
-            reported(code, Some(missing_identity())),
-            Ok(Some(receipt(code))),
+        let error = settle_proved_refusal(
+            refusal(code, Some(missing_identity())).proved_by(Some(receipt(code)), None),
         );
 
         assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
         assert_eq!(error.consensus_error().map(ErrorWithCode::code), Some(code));
+        assert_eq!(error.refusal_receipt(), Some(&receipt(code)));
     }
 
     /// The node's decoded cause is not covered by the receipt: a cause whose code is not the
-    /// proved one is dropped, while the proved refusal stands.
+    /// proved one is dropped, while the proved refusal stands with its receipt.
     #[test]
     fn should_drop_a_reported_cause_whose_code_is_not_the_proved_one() {
         let proved = missing_identity().code() + 1;
 
-        let error = settle_reported_refusal(
-            reported(proved, Some(missing_identity())),
-            Ok(Some(receipt(proved))),
+        let error = settle_proved_refusal(
+            refusal(proved, Some(missing_identity())).proved_by(Some(receipt(proved)), None),
         );
 
         let Error::StateTransitionBroadcastError(refusal) = &error else {
@@ -2775,28 +3021,27 @@ mod reported_refusal_tests {
         };
         assert_eq!(refusal.code, proved);
         assert!(refusal.cause.is_none());
+        assert_eq!(refusal.receipt, Some(receipt(proved)));
     }
 
-    /// Without a receipt that proves the reported code (none found, an executed transition, a
-    /// different code, or a lookup that failed), the refusal is one node's word and stays
-    /// unconfirmed, with no consensus verdict to act on.
+    /// Without a receipt that proves the reported code (none found, an executed transition, or
+    /// a different code), the refusal is one node's word: no receipt is attached to it, and it
+    /// stays unconfirmed, with no consensus verdict to act on. A lookup that failed attaches
+    /// nothing either
+    /// (`should_keep_a_batch_refusal_unconfirmed_when_its_receipt_cannot_be_read`).
     #[test]
     fn should_keep_a_reported_refusal_unconfirmed_without_a_matching_receipt() {
         let code = missing_identity().code();
-        let answers = [
-            Ok(None),
-            Ok(Some(receipt(0))),
-            Ok(Some(receipt(code + 1))),
-            Err(Error::Generic(
-                "the node does not know the transition".into(),
-            )),
-        ];
 
-        for answer in answers {
-            let error = settle_reported_refusal(reported(code, Some(missing_identity())), answer);
+        for answer in [None, Some(receipt(0)), Some(receipt(code + 1))] {
+            let proved = refusal(code, Some(missing_identity())).proved_by(answer, None);
+            assert_eq!(proved.receipt, None, "{answer:?}");
+
+            let error = settle_proved_refusal(proved);
 
             assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
             assert!(error.consensus_error().is_none());
+            assert_eq!(error.refusal_receipt(), None);
         }
     }
 
@@ -2834,5 +3079,6 @@ mod reported_refusal_tests {
             .await;
 
         assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
+        assert_eq!(error.refusal_receipt(), None);
     }
 }

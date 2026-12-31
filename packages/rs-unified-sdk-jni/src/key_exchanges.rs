@@ -11,7 +11,7 @@
 //! `KeyExchangeContactRequests.swift` and `KeyExchangeSecretStore.swift`.
 
 use crate::dashpay::{read_id32, release_contact_request_handles};
-use crate::support::{guard, take_pwffi_error, JVM};
+use crate::support::{guard, take_pwffi_error, throw_sdk_exception, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject};
 use jni::sys::{jboolean, jint, jlong, jlongArray};
 use jni::JNIEnv;
@@ -20,8 +20,10 @@ use platform_wallet_ffi::{
     dash_sdk_key_exchange_secret_store_create, dash_sdk_key_exchange_secret_store_destroy,
     managed_identity_is_key_exchange_request_pending,
     platform_wallet_forget_key_exchange_wrapping_key, platform_wallet_get_contact_request_route,
+    platform_wallet_manager_get_latest_contact_requests,
+    platform_wallet_manager_get_latest_contact_requests_with,
     platform_wallet_sync_private_contact_requests_v2, ContactRequestHandleArray,
-    KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable,
+    KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable, LatestContactRequestsFFI,
     PrivateContactRequestV2SyncReportFFI, KEY_EXCHANGE_SECRET_STORE_FAILED,
     KEY_EXCHANGE_SECRET_STORE_FOUND,
 };
@@ -35,15 +37,13 @@ use zeroize::Zeroizing;
 use {
     crate::dashpay::opt_jstring_to_cstring,
     crate::narrow::{jint_u32, jint_u8},
-    crate::support::{throw_handback_failure, HANDBACK_MESSAGE},
-    jni::objects::JString,
-    platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode},
+    crate::support::{contact_send_longs, hand_back_sent_request},
+    crate::wait_result::{wanted_into, WaitResultOut},
+    jni::objects::{JObjectArray, JString},
     platform_wallet_ffi::{
-        contact_request_destroy, platform_wallet_manager_accept_contact_request_v2,
-        platform_wallet_manager_get_latest_contact_requests,
-        platform_wallet_manager_send_private_contact_request_v2,
-        platform_wallet_manager_send_private_contact_request_v2_from_code,
-        LatestContactRequestsFFI,
+        platform_wallet_manager_accept_contact_request_v2_with_wait_result,
+        platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result,
+        platform_wallet_manager_send_private_contact_request_v2_with_wait_result,
     },
 };
 
@@ -347,19 +347,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ma
     })
 }
 
-/// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
-/// returns: the request's handle, then one of the C interface's
-/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers.
-#[cfg(feature = "shielded")]
-fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
-    [request as i64, i64::from(outcome)]
-}
-
 /// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests`]
 /// returns: the kind of the latest request sent and of the latest received (the
 /// C interface's `LATEST_CONTACT_REQUEST_*` numbers), then whether another one
 /// can follow (`KEY_EXCHANGE_ROTATION_*`).
-#[cfg(feature = "shielded")]
 fn latest_contact_longs(latest: &LatestContactRequestsFFI) -> [i64; 3] {
     [latest.sent, latest.received, latest.rotation].map(i64::from)
 }
@@ -370,7 +361,6 @@ fn latest_contact_longs(latest: &LatestContactRequestsFFI) -> [i64; 3] {
 /// `platform_wallet_manager_get_latest_contact_requests`). Local, but it waits
 /// while the shielded store is written. Returns the longs of
 /// [`latest_contact_longs`]. Null with an exception pending.
-#[cfg(feature = "shielded")]
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests(
     mut env: JNIEnv,
@@ -403,27 +393,96 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_la
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let longs = latest_contact_longs(&latest);
-        env.new_long_array(longs.len() as i32)
-            .and_then(|out| {
-                env.set_long_array_region(&out, 0, &longs)?;
-                Ok(out.into_raw())
-            })
-            .unwrap_or(ptr::null_mut())
+        long_array(env, &latest_contact_longs(&latest))
     })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequests`] for many
+/// contacts in one call: `contactIds` holds their ids of 32 bytes back to back (bridges
+/// `platform_wallet_manager_get_latest_contact_requests_with`). Returns the longs of
+/// [`latest_contact_longs`] for each, in their order. Null with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_latestContactRequestsWith(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    identity_id: JByteArray,
+    contact_ids: JByteArray,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Some(contacts) = read_ids32(env, &contact_ids, "contactIds") else {
+            return ptr::null_mut();
+        };
+        let mut latest = vec![LatestContactRequestsFFI::default(); contacts.len()];
+        let result = unsafe {
+            platform_wallet_manager_get_latest_contact_requests_with(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                identity.as_ptr(),
+                contacts.as_ptr(),
+                contacts.len(),
+                latest.as_mut_ptr(),
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let longs: Vec<i64> = latest.iter().flat_map(latest_contact_longs).collect();
+        long_array(env, &longs)
+    })
+}
+
+/// The ids `ids` holds, 32 bytes each, back to back. `None` with an exception pending when it is null
+/// or not a whole number of them.
+fn read_ids32(env: &mut JNIEnv, ids: &JByteArray, field: &str) -> Option<Vec<[u8; 32]>> {
+    if ids.is_null() {
+        throw_sdk_exception(env, 1, &format!("{field} must not be null"));
+        return None;
+    }
+    let ids = env.convert_byte_array(ids).ok()?;
+    let (whole, rest) = ids.as_chunks::<32>();
+    if !rest.is_empty() {
+        let len = ids.len();
+        let refusal = format!("{field} must be ids of 32 bytes each, got {len} bytes");
+        throw_sdk_exception(env, 1, &refusal);
+        return None;
+    }
+    Some(whole.to_vec())
+}
+
+/// `longs` as a Java array, or null with an exception pending.
+fn long_array(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    env.new_long_array(longs.len() as i32)
+        .and_then(|out| {
+            env.set_long_array_region(&out, 0, longs)?;
+            Ok(out.into_raw())
+        })
+        .unwrap_or(ptr::null_mut())
 }
 
 /// Send a contact request through a key exchange, paid from `account`'s
 /// shielded notes (bridges
-/// `platform_wallet_manager_send_private_contact_request_v2`). `intent` is one
+/// `platform_wallet_manager_send_private_contact_request_v2_with_wait_result`). `intent` is one
 /// of the C interface's `KEY_EXCHANGE_REQUEST_INTENT_*` numbers and
 /// `accountLabel` may be null. Blocks for the Halo 2 proof. Returns the longs
-/// of [`contact_send_longs`]; destroy the `ContactRequest` handle with
+/// of [`crate::support::contact_send_longs`]; destroy the `ContactRequest` handle with
 /// `TokensNative.contactRequestDestroy`. Null with an exception pending.
+///
+/// Calls `platform_wallet_manager_send_private_contact_request_v2_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `sendContactRequest` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -435,8 +494,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
     recipient_identity_id: JByteArray,
     intent: jint,
     account_label: JString,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(account) = jint_u32(env, account, "account") else {
             return ptr::null_mut();
         };
@@ -458,8 +521,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
         };
         let mut request: Handle = 0;
         let mut outcome = 0u8;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_send_private_contact_request_v2(
+            platform_wallet_manager_send_private_contact_request_v2_with_wait_result(
                 manager_handle as Handle,
                 wallet_id.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -471,51 +535,38 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
                 label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
                 &mut request,
                 &mut outcome,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, request, outcome)
-    })
-}
-
-/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
-/// released and an exception says that it may have been paid for, never a bare allocation error.
-#[cfg(feature = "shielded")]
-fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
-    let longs = contact_send_longs(request, outcome);
-    let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
-        env.set_long_array_region(&out, 0, &longs)?;
-        Ok(out.into_raw())
-    });
-    handed_back.unwrap_or_else(|_| {
-        let mut destroyed = contact_request_destroy(request);
-        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
-        throw_handback_failure(
-            env,
-            PlatformWalletFFIResultCode::ErrorSerialization,
-            HANDBACK_MESSAGE,
-        );
-        ptr::null_mut()
+        let sent = hand_back_sent_request(env, &contact_send_longs(request, outcome));
+        evidence.deliver(env, &wait_result_out);
+        sent
     })
 }
 
 /// Send a first contact request through a key exchange to `recipientIdentityId`,
 /// the owner of the scanned contact code `code`, paid from `account`'s shielded
 /// notes (bridges
-/// `platform_wallet_manager_send_private_contact_request_v2_from_code`). Returns
-/// and fails as [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
+/// `platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result`). Returns
+/// and fails as [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestV2`]
 /// does. Whether it carries a proof that it came from the code is
 /// `TokensNative.contactRequestHasContactCodeProof`.
 ///
 /// `recipientIdentityId` is the identity the user was asked about. Where the
 /// code's username belongs to another one by now, it throws with code 86 and
 /// nothing was sent or paid.
+///
+/// Calls `platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `sendContactRequestFromCode` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCode(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCodeV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -526,8 +577,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
     sender_identity_id: JByteArray,
     recipient_identity_id: JByteArray,
     code: JString,
+    wait_result_out: JObjectArray,
 ) -> jlongArray {
     guard(&mut env, ptr::null_mut(), |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
         let Some(account) = jint_u32(env, account, "account") else {
             return ptr::null_mut();
         };
@@ -546,8 +601,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
         };
         let mut request: Handle = 0;
         let mut outcome = 0u8;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_send_private_contact_request_v2_from_code(
+            platform_wallet_manager_send_private_contact_request_v2_from_code_with_wait_result(
                 manager_handle as Handle,
                 wallet_id.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -558,25 +614,33 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_se
                 code.as_ref().map_or(ptr::null(), |code| code.as_ptr()),
                 &mut request,
                 &mut outcome,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        hand_back_sent_request(env, request, outcome)
+        let sent = hand_back_sent_request(env, &contact_send_longs(request, outcome));
+        evidence.deliver(env, &wait_result_out);
+        sent
     })
 }
 
 /// Accept the incoming contact request `requestHandle`, of any type, with a
 /// request through a key exchange paid from `account`'s shielded notes, or by
 /// adopting the one already sent (bridges
-/// `platform_wallet_manager_accept_contact_request_v2`). Blocks for the Halo 2
+/// `platform_wallet_manager_accept_contact_request_v2_with_wait_result`). Blocks for the Halo 2
 /// proof; returns the `EstablishedContact` handle (destroy with
 /// `TokensNative.establishedContactDestroy`). 0 with an exception pending.
+///
+/// Calls `platform_wallet_manager_accept_contact_request_v2_with_wait_result`: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success (`wait_result.rs`). Renamed
+/// from `acceptContactRequest` when the evidence slot was added, so a stale native library fails with
+/// `UnsatisfiedLinkError` instead of receiving mismatched arguments.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequestV2(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -585,8 +649,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ac
     secret_store_handle: jlong,
     account: jint,
     request_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0, |env| {
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
         let Some(account) = jint_u32(env, account, "account") else {
             return 0;
         };
@@ -594,8 +662,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ac
             return 0;
         };
         let mut established: Handle = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_manager_accept_contact_request_v2(
+            platform_wallet_manager_accept_contact_request_v2_with_wait_result(
                 manager_handle as Handle,
                 wallet_id.as_ptr(),
                 resolver_handle as *mut MnemonicResolverHandle,
@@ -603,11 +672,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_ac
                 account,
                 request_handle as Handle,
                 &mut established,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
+        // Delivering the evidence cannot fail the accept: the handle is handed back either way.
+        evidence.deliver(env, &wait_result_out);
         established as jlong
     })
 }
@@ -692,8 +764,9 @@ mod tests {
                 JByteArray,
                 jint,
                 JString,
+                JObjectArray,
             ) -> jlongArray =
-                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest;
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestV2;
             #[allow(clippy::type_complexity)]
             let _: extern "system" fn(
                 JNIEnv,
@@ -704,8 +777,9 @@ mod tests {
                 jlong,
                 jint,
                 jlong,
+                JObjectArray,
             ) -> jlong =
-                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest;
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequestV2;
             let _: extern "system" fn(
                 JNIEnv,
                 JClass,
@@ -734,23 +808,32 @@ mod tests {
                 "Boolean",
             ),
             (
-                "sendContactRequest",
+                "sendContactRequestV2",
                 &[
-                    "Long",      // manager_handle
-                    "ByteArray", // wallet_id
-                    "Long",      // resolver_handle
-                    "Long",      // secret_store_handle
-                    "Int",       // account
-                    "ByteArray", // sender_identity_id
-                    "ByteArray", // recipient_identity_id
-                    "Int",       // intent
-                    "String?",   // account_label
+                    "Long",            // manager_handle
+                    "ByteArray",       // wallet_id
+                    "Long",            // resolver_handle
+                    "Long",            // secret_store_handle
+                    "Int",             // account
+                    "ByteArray",       // sender_identity_id
+                    "ByteArray",       // recipient_identity_id
+                    "Int",             // intent
+                    "String?",         // account_label
+                    "Array<String?>?", // wait_result_out
                 ],
                 "LongArray?",
             ),
             (
-                "acceptContactRequest",
-                &["Long", "ByteArray", "Long", "Long", "Int", "Long"],
+                "acceptContactRequestV2",
+                &[
+                    "Long",            // manager_handle
+                    "ByteArray",       // wallet_id
+                    "Long",            // resolver_handle
+                    "Long",            // secret_store_handle
+                    "Int",             // account
+                    "Long",            // request_handle
+                    "Array<String?>?", // wait_result_out
+                ],
                 "Long",
             ),
         ];
@@ -799,21 +882,23 @@ mod tests {
                 JByteArray,
                 JByteArray,
                 JString,
+                JObjectArray,
             ) -> jlongArray =
-                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCode;
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromCodeV2;
         }
 
         let declarations: [(&str, &[&str], &str); 1] = [(
-            "sendContactRequestFromCode",
+            "sendContactRequestFromCodeV2",
             &[
-                "Long",      // manager_handle
-                "ByteArray", // wallet_id
-                "Long",      // resolver_handle
-                "Long",      // secret_store_handle
-                "Int",       // account
-                "ByteArray", // sender_identity_id
-                "ByteArray", // recipient_identity_id
-                "String",    // code
+                "Long",            // manager_handle
+                "ByteArray",       // wallet_id
+                "Long",            // resolver_handle
+                "Long",            // secret_store_handle
+                "Int",             // account
+                "ByteArray",       // sender_identity_id
+                "ByteArray",       // recipient_identity_id
+                "String",          // code
+                "Array<String?>?", // wait_result_out
             ],
             "LongArray?",
         )];
@@ -827,22 +912,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[cfg(feature = "shielded")]
-    #[test]
-    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
-        use platform_wallet_ffi::{
-            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
-        };
-        assert_eq!(
-            contact_send_longs(41, KEY_EXCHANGE_REQUEST_OUTCOME_SENT),
-            [41, 0]
-        );
-        assert_eq!(
-            contact_send_longs(42, KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT),
-            [42, 1]
-        );
     }
 
     /// The bridge's two methods, looked up by name and [`SECRET_STORE_DESCRIPTOR`], and the codes
@@ -919,7 +988,6 @@ mod tests {
         assert_eq!(contact_sync_longs(0, &Default::default()), [0; 12]);
     }
 
-    #[cfg(feature = "shielded")]
     #[test]
     fn should_lay_out_the_latest_contact_requests_as_kotlin_reads_them() {
         let latest = LatestContactRequestsFFI {

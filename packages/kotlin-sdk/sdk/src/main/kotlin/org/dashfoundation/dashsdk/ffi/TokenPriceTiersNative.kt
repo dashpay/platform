@@ -2,7 +2,7 @@ package org.dashfoundation.dashsdk.ffi
 
 /**
  * Thin JNI surface over `platform-wallet-ffi`'s
- * `platform_wallet_token_set_price_tiers`, implemented in
+ * `platform_wallet_token_set_price_tiers_with_wait_result`, implemented in
  * `rs-unified-sdk-jni/src/token_price_tiers.rs`. The method descriptor there
  * is checked only at runtime: change both sides together and keep
  * `FfiSmokeTest.shouldBindTheTokenPriceTiersSymbolAndRejectInvalidInput` passing.
@@ -28,5 +28,6 @@ internal object TokenPriceTiersNative {
         groupInfoActionId: ByteArray?,
         groupInfoActionIsProposer: Boolean,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

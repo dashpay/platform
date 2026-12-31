@@ -17,7 +17,9 @@ use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo, WalletCoreBal
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_scan_state::IdentityScanStateEntry;
-use crate::changeset::wallet_accounting::{apply_wallet_accounting, has_missing_accounting_inputs};
+use crate::changeset::wallet_accounting::{
+    apply_wallet_accounting, has_missing_accounting_inputs, record_accounting, WalletAccounting,
+};
 use crate::wallet::platform_addresses::P2pqkhAddressEntry;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -74,6 +76,12 @@ pub struct CoreChangeSet {
     /// (one record per matched account, contact-watch-only slices filtered out).
     #[cfg_attr(feature = "serde", serde(default))]
     pub account_records: Vec<TransactionRecord>,
+
+    /// The transactions of [`Self::records`] that spend a coin of the wallet their record does not
+    /// name. The amount of such a record is wrong, and [`Self::accounting`] leaves it out. On merge
+    /// the newest record of a transaction decides.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub records_lacking_inputs: BTreeSet<Txid>,
 
     /// UTXOs to remove — outpoints that records in this batch spent.
     pub spent_utxos: Vec<Utxo>,
@@ -237,6 +245,25 @@ pub struct SweepBatch {
     /// Of the inputs those removed transactions claimed, the ones that came
     /// free — no surviving transaction spends them too.
     pub released_outpoints: Vec<OutPoint>,
+}
+
+/// What a fork took out of the blocks a wallet has processed, for a store to follow
+/// ([`PlatformWalletPersistence::store_chain_truncation`](crate::changeset::PlatformWalletPersistence::store_chain_truncation)).
+///
+/// The three lists are what the running wallet changed. It names only the transactions it holds,
+/// and a restart hands a wallet its coins without their transactions, so after one the lists can
+/// miss rows of the replaced blocks: `height` alone says which blocks are gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChainTruncation {
+    /// The last block the fork keeps.
+    pub height: u32,
+    /// Transactions the wallet dropped with their blocks.
+    pub txids: Vec<Txid>,
+    /// InstantSend-locked transactions the wallet kept as unconfirmed: they are mined again, so
+    /// the coins they spent stay spent.
+    pub unconfirmed_txids: Vec<Txid>,
+    /// Coins the wallet holds again, because it dropped the transactions that spent them.
+    pub restored_outpoints: Vec<OutPoint>,
 }
 
 /// Highest-used derivation index per pool slot for one account, as
@@ -431,6 +458,18 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
     }
 }
 
+impl CoreChangeSet {
+    /// The wallet-level accounting of [`Self::records`], for a store that keeps it per wallet. A
+    /// record that cannot account for its transaction has no row, and the store keeps the one it
+    /// has.
+    pub fn accounting(&self) -> impl Iterator<Item = WalletAccounting> + '_ {
+        self.records
+            .iter()
+            .filter(|record| !self.records_lacking_inputs.contains(&record.txid))
+            .filter_map(record_accounting)
+    }
+}
+
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
         // A later record reinstates a swept transaction. Remove its sweep because backends
@@ -474,6 +513,11 @@ impl Merge for CoreChangeSet {
             self.sweeps.retain(|batch| !batch.txids.is_empty());
         }
 
+        for record in &other.records {
+            self.records_lacking_inputs.remove(&record.txid);
+        }
+        self.records_lacking_inputs
+            .extend(other.records_lacking_inputs);
         coalesce_newest_wins(&mut self.records, other.records, |r| r.txid);
         coalesce_newest_wins(&mut self.account_records, other.account_records, |r| {
             (r.txid, r.account_type)
@@ -572,6 +616,7 @@ impl Merge for CoreChangeSet {
     fn is_empty(&self) -> bool {
         self.records.is_empty()
             && self.account_records.is_empty()
+            && self.records_lacking_inputs.is_empty()
             && self.sweeps.is_empty()
             && self.spent_utxos.is_empty()
             && self.new_utxos.is_empty()
@@ -1184,7 +1229,9 @@ pub struct AssetLockEntry {
         serde(with = "crate::changeset::serde_adapters::asset_lock_funding_type")
     )]
     pub funding_type: AssetLockFundingType,
-    /// Identity index used during creation.
+    /// Identity index used during creation, or
+    /// [`UNKNOWN_REGISTRATION_SLOT`](crate::UNKNOWN_REGISTRATION_SLOT) for a registration lock
+    /// rebuilt from the chain that no resume took a slot for yet.
     pub identity_index: u32,
     /// The amount locked (in duffs).
     pub amount_duffs: u64,
@@ -1390,21 +1437,49 @@ pub struct InvitationEntry {
     pub status: InvitationStatus,
 }
 
-/// Inviter-side invitation records emitted by `create_invitation` (and, later,
-/// reclaim + a status sync that flips `Created → Claimed`).
+/// Inviter-side invitation records. `create_invitation` emits a record in the
+/// changeset that stores its funding lock's `Built` row, before the broadcast,
+/// and removes it with that row when the lock provably never went out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct InvitationChangeSet {
-    /// Invitation records keyed by funding outpoint. Last write wins on merge.
+    /// Invitation records keyed by funding outpoint.
     pub invitations: BTreeMap<OutPoint, InvitationEntry>,
     /// Invitations removed from tracking.
     pub removed: BTreeSet<OutPoint>,
 }
 
+impl InvitationChangeSet {
+    /// Records `entry`.
+    pub fn record(entry: InvitationEntry) -> Self {
+        Self {
+            invitations: [(entry.out_point, entry)].into(),
+            removed: BTreeSet::new(),
+        }
+    }
+
+    /// Removes the invitation funded by `out_point`.
+    pub fn remove(out_point: OutPoint) -> Self {
+        Self {
+            invitations: BTreeMap::new(),
+            removed: [out_point].into(),
+        }
+    }
+}
+
 impl Merge for InvitationChangeSet {
+    /// The newer word for an outpoint wins, as in [`AssetLockChangeSet`]: a merged changeset never
+    /// carries both a record and a removal of one invitation. Backends apply records before
+    /// removals, so an invitation put back after its removal would otherwise be lost.
     fn merge(&mut self, other: Self) {
-        self.invitations.extend(other.invitations);
-        self.removed.extend(other.removed);
+        for (out_point, entry) in other.invitations {
+            self.removed.remove(&out_point);
+            self.invitations.insert(out_point, entry);
+        }
+        for out_point in other.removed {
+            self.invitations.remove(&out_point);
+            self.removed.insert(out_point);
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -1775,7 +1850,10 @@ pub struct PlatformWalletChangeSet {
     pub dpns_name_states: Option<DpnsNameStateChangeSet>,
     /// Platform token balance / watch changes.
     pub token_balances: Option<TokenBalanceChangeSet>,
-    /// DashPay profile overlays keyed by identity ID.
+    /// DashPay profile overlays keyed by identity ID: the profile the wallet keeps for the
+    /// identity now, `None` when it keeps none any more. Emitted with every change of the profile
+    /// (`ManagedIdentity::set_dashpay_profile`). It is what tells a removed profile from one that
+    /// was never read: [`IdentityEntry::dashpay_profile`] is `None` for both.
     pub dashpay_profiles: Option<BTreeMap<Identifier, Option<DashPayProfile>>>,
     /// DashPay payment history overlays keyed by identity ID.
     pub dashpay_payments_overlay: Option<BTreeMap<Identifier, BTreeMap<String, PaymentEntry>>>,

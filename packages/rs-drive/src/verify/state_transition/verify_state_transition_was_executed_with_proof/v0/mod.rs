@@ -45,6 +45,7 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -52,6 +53,7 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::acc
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::config::moderation::ContractModerationList;
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
@@ -227,7 +229,10 @@ impl Drive {
     /// carries the balance. With `names_identity_keys` (a producer at generation 2) the proof
     /// of a transition that creates, updates or tops up an identity holds the keys the
     /// transition names, with the identity's balance and revision where it changes them, in
-    /// place of every key the identity holds. `is_the_document_written`, the calling generation's own
+    /// place of every key the identity holds. With `owner_pot_claim_covers_fee_shares` (a
+    /// producer at generation 2 too) the proof of a claim of a contract's owner fee pot holds
+    /// the keys `Drive::contract_owner_pot_claim_queries` lists, whatever the contract
+    /// declares. `is_the_document_written`, the calling generation's own
     /// function, compares the document a create or a replace describes with the proved
     /// one.
     #[allow(clippy::too_many_arguments)]
@@ -238,13 +243,15 @@ impl Drive {
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
         names_identity_keys: bool,
+        owner_pot_claim_covers_fee_shares: bool,
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
         is_the_document_written: WrittenDocumentComparison,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
-        // The balance a document batch's proof carried, set by its arm.
+        // The balance the proof of a document batch, or of a fee share item, carried: set by
+        // its arm, which read it in its one strict verification.
         let mut document_owner_balance: Option<Credits> = None;
         let (root_hash, result) = match state_transition {
             StateTransition::DataContractCreate(data_contract_create) => {
@@ -717,22 +724,30 @@ impl Drive {
                                 if document.owner_id() != recipient_owner_id {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", transfer_transition.base().id()))));
                                 }
-                                // On a type with permissions the transferred document is at least
-                                // at the revision the transfer gave it, and at that revision it is
-                                // unlisted and names its sender as `$editorId` when that is not the
-                                // previous owner, which the proof does not hold: the signer, or no
-                                // one. A later revision is a later write's
-                                if writes_in_the_owners_name
+                                // The transferred document is at least at the revision the transfer
+                                // gave it, and at that revision it is unlisted: the recipient may
+                                // be the owner, whose document shows that owner before the
+                                // transfer too. A later revision is a later write's. This holds
+                                // on every document type and for every generation of this
+                                // verifier, which runs in clients and never in block execution:
+                                // every protocol version's transfer bumps the revision by one to
+                                // the one it names and removes `$price`
+                                let at_the_transfer_revision = proved_at_the_write_revision(
+                                    &document,
+                                    transfer_transition.revision(),
+                                    "transfer",
+                                )?;
+                                // On a type with permissions it also names its sender as
+                                // `$editorId` there when that is not the previous owner, which
+                                // the proof does not hold: the signer, or no one
+                                let names_another_editor = writes_in_the_owners_name
                                     && document_type.permissions().is_some()
-                                    && proved_at_the_write_revision(
-                                        &document,
-                                        transfer_transition.revision(),
-                                        "transfer",
-                                    )?
+                                    && document.editor_id().is_some_and(|editor_id| {
+                                        editor_id != documents_batch_transition.owner_id()
+                                    });
+                                if at_the_transfer_revision
                                     && (document.properties().contains_key(PRICE)
-                                        || document.editor_id().is_some_and(|editor_id| {
-                                            editor_id != documents_batch_transition.owner_id()
-                                        }))
+                                        || names_another_editor)
                                 {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not show the document a transfer leaves, at its revision, after transfer with id {}", transfer_transition.base().id()))));
                                 }
@@ -1550,6 +1565,31 @@ impl Drive {
                             }
                         }
                     }
+                    // A fee share item (a transfer, the setting of a price or a purchase):
+                    // the proof is of the keys the item names and the signer's balance,
+                    // verified once and strictly. The keys follow from the transition and its
+                    // signer alone, so the same keys are read whatever the contract the
+                    // verifier holds declares. Every generation of this verifier runs this
+                    // body, and an earlier one refuses the item as not active
+                    // (`verify_fee_share_item`).
+                    BatchedTransitionRef::Share(share) => {
+                        let contract_id = share.data_contract_id();
+                        known_contracts_provider_fn(&contract_id)?.ok_or(Error::Proof(
+                            ProofError::UnknownContract(format!(
+                                "unknown contract with id {} in fee share verification",
+                                contract_id
+                            )),
+                        ))?;
+                        let (root_hash, result, owner_balance) = Self::verify_fee_share_item(
+                            proof,
+                            share,
+                            owner_id,
+                            carries_owner_balance,
+                            platform_version,
+                        )?;
+                        document_owner_balance = owner_balance;
+                        Ok((root_hash, result))
+                    }
                 }
             }
             StateTransition::IdentityCreate(identity_create_transition) => {
@@ -1881,7 +1921,7 @@ impl Drive {
                     VerifiedContractModerationListStatuses(contract_id, identity_id, statuses),
                 ))
             }
-            StateTransition::ContractFeeClaim(transition) => {
+            StateTransition::ContractFeeClaim(transition) => 'claim: {
                 let contract_id = transition.data_contract_id();
                 let pot = transition.pot();
                 let contract = known_contracts_provider_fn(&contract_id)?.ok_or(Error::Proof(
@@ -1890,6 +1930,21 @@ impl Drive {
                         contract_id
                     )),
                 ))?;
+                // A producer that can hold a contract with fee shares proves the claim of an
+                // owner pot as one set of keys, which follow from the transition alone: the
+                // proof verifies with whichever revision of the contract the caller holds,
+                // and the contract and the proved state decide what it is read as. Every
+                // generation of this verifier runs this body, and a producer before protocol
+                // version 16 never proves that layout, so no earlier verification changes.
+                if owner_pot_claim_covers_fee_shares && pot == ContractFeePot::Owner {
+                    break 'claim Self::verify_owner_pot_claim_v0(
+                        proof,
+                        &contract,
+                        transition.owner_id(),
+                        platform_version,
+                    );
+                }
+
                 // The prover's identities: the recipients the contract names when the claimant
                 // is one, the claimant alone otherwise (a seated moderation team's member). A
                 // contract fee claim exists from protocol version 14 only, so no earlier proof
@@ -3371,8 +3426,8 @@ impl Drive {
     }
 
     /// The owner's credit balance a version 1 proof carries for an owned,
-    /// fee-paying transition: a document batch's came out of its strict merged
-    /// verification, and the others (contract creates and updates, identity
+    /// fee-paying transition: a document batch's and a fee share item's came out
+    /// of their strict merged verification, and the others (contract creates and updates, identity
     /// updates and key limit updates, contract moderation, token batches) are
     /// read as a subset of the merged proof and must come from the same state
     /// as the result. `None` for a transition whose proof does not carry it.
@@ -3385,7 +3440,10 @@ impl Drive {
     ) -> Result<Option<Credits>, Error> {
         let subset_owner = match state_transition {
             StateTransition::Batch(batch) => match batch.first_transition() {
-                Some(BatchedTransitionRef::Document(_)) => return Ok(document_owner_balance),
+                // Read by the arm itself, in its one strict verification of the proof
+                Some(BatchedTransitionRef::Document(_) | BatchedTransitionRef::Share(_)) => {
+                    return Ok(document_owner_balance)
+                }
                 Some(BatchedTransitionRef::Token(_)) => state_transition.owner_id(),
                 None => None,
             },
@@ -3634,6 +3692,10 @@ impl Drive {
                         TokenTransition::BurnFromPool(_) => grouped,
                     }
                 }
+                // The two holdings a transfer of fee shares leaves name neither its nonce nor
+                // how many shares moved, and a later transfer or claim changes them again:
+                // only the affected state is proven.
+                Some(BatchedTransitionRef::Share(_)) => false,
             },
             // A producer that proves every key the identity holds shows it holding exactly
             // the transition's declared key set, which cannot exist without this create
@@ -4197,6 +4259,9 @@ fn expected_editor_id(signer_id: Identifier, owner_id: Identifier) -> Option<Ide
     (signer_id != owner_id).then_some(signer_id)
 }
 
+mod fee_share_items;
+mod owner_pot_claim;
+
 #[cfg(test)]
 mod group_burn_tests;
 
@@ -4214,6 +4279,9 @@ mod permission_tests;
 
 #[cfg(test)]
 mod stored_encoding_tests;
+
+#[cfg(test)]
+mod transfer_tests;
 
 /// The identity a proof of its named keys holds: the keys `key_ids` name that it has, its
 /// revision, and its balance when `with_balance`. The query is the one
@@ -8460,7 +8528,7 @@ mod tests {
         }
     }
 
-    // --- Batch V1 with two transitions returns InvalidTransition (too-many arm).
+    // Counts above the V1 cap must be refused before decoding the proof.
     #[test]
     fn verify_batch_v1_too_many_transitions_returns_error() {
         let platform_version = PlatformVersion::latest();
@@ -8488,7 +8556,13 @@ mod tests {
 
         let st = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
             owner_id: Default::default(),
-            transitions: vec![make_delete(1), make_delete(2)],
+            transitions: (1..=u64::from(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+            ) + 1)
+                .map(make_delete)
+                .collect(),
             user_fee_increase: 0,
             signature_public_key_id: 0,
             signature: Default::default(),

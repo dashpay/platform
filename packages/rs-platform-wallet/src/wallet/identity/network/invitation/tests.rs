@@ -1,42 +1,4 @@
 use super::*;
-use key_wallet::bip32::ChildIndex;
-
-#[test]
-fn funding_index_extracted_from_non_hardened_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(9)),
-        ChildNumber::Normal(ChildIndex::new_const(1)), // coin type — non-hardened in practice
-        ChildNumber::Hardened(ChildIndex::new_const(5)),
-        ChildNumber::Hardened(ChildIndex::new_const(3)),
-        ChildNumber::Normal(ChildIndex::new_const(42)), // funding index — non-hardened
-    ]);
-    assert_eq!(funding_index_from_path(&path), Some(42));
-}
-
-#[test]
-fn funding_index_extracted_from_hardened_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Hardened(ChildIndex::new_const(9)),
-        ChildNumber::Hardened(ChildIndex::new_const(3)),
-        ChildNumber::Hardened(ChildIndex::new_const(7)),
-    ]);
-    assert_eq!(funding_index_from_path(&path), Some(7));
-}
-
-#[test]
-fn funding_index_none_for_256bit_tail() {
-    let path = DerivationPath::from(vec![
-        ChildNumber::Normal(ChildIndex::new_const(3)),
-        ChildNumber::Normal256([0u8; 32]),
-    ]);
-    assert_eq!(funding_index_from_path(&path), None);
-}
-
-#[test]
-fn funding_index_none_for_empty_path() {
-    let path = DerivationPath::from(Vec::<ChildNumber>::new());
-    assert_eq!(funding_index_from_path(&path), None);
-}
 
 mod claimant {
     use crate::test_support::fixtures;
@@ -293,6 +255,8 @@ mod claimant {
             code: cause.code(),
             message: cause.to_string(),
             cause: Some(cause),
+            receipt: None,
+            state_around_block: None,
         })
     }
 
@@ -408,17 +372,14 @@ mod claimant {
 
 mod durability_gate {
     use crate::test_support::fixtures;
-    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
-    use crate::changeset::PersistenceCapabilities;
-    use crate::events::PlatformEventHandler;
+    use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
     use crate::test_support::{
         pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, RecordingPersister,
         TEST_PLATFORM_WALLET_MNEMONIC,
     };
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-    use crate::wallet::persister::NoPlatformPersistence;
     use crate::{
         invitation_amount_check, invitation_minimum_duffs, new_identity_funding_minimum,
         PaymentDelivery, PlatformWalletError,
@@ -478,48 +439,81 @@ mod durability_gate {
         }
     }
 
-    #[tokio::test]
-    async fn create_invitation_requires_durable_persistence() {
-        let sdk = fixtures::mock_sdk();
-        let persister = Arc::new(NoPlatformPersistence);
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(crate::PlatformWalletManager::new(
-            sdk,
-            Arc::clone(&persister),
-            handler,
-        ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
-        let seed = mnemonic.to_seed("");
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::None,
-                Some(0),
-            )
-            .await
-            .unwrap();
-        let iw = wallet.identity();
-
-        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
-        let err = iw
+    async fn create_on<P>(
+        persister: Arc<P>,
+        amount_duffs: u64,
+        expiry_unix: u32,
+    ) -> PlatformWalletError
+    where
+        P: PlatformWalletPersistence + 'static,
+    {
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_on(fixtures::mock_sdk().as_ref().clone(), persister).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+        wallet
+            .identity()
             .create_invitation(
-                1_000_000,
+                amount_duffs,
                 0,
                 None,
-                1,
+                expiry_unix,
                 1,
                 &UnreachableSigner,
-                &crypto_provider,
+                &SeedCryptoProvider::from_seed([0; 64], Network::Testnet),
             )
             .await
-            .unwrap_err();
+            .expect_err("refused")
+    }
 
-        std::assert_matches!(err, PlatformWalletError::Persistence(_));
-        assert!(
-            format!("{err}").contains("persistence capabilities"),
-            "the error must explain the missing capability contract, got: {err}"
-        );
+    /// A store that would lose the voucher, its key index or the entry that lists it funds none.
+    /// The lock's row is among them: a host without the asset-lock callback drops it silently.
+    #[tokio::test]
+    async fn should_create_no_invitation_on_a_store_that_cannot_keep_all_of_it() {
+        for needed in [
+            PersistenceCapabilities::ATOMIC_CHANGESETS,
+            PersistenceCapabilities::INVITATIONS,
+            PersistenceCapabilities::TRACKED_ASSET_LOCKS,
+            PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES,
+            PersistenceCapabilities::WALLET_RESTORE,
+        ] {
+            let kept = needed.missing(PersistenceCapabilities::INVITATION_CREATION);
+
+            let error = create_on(
+                Arc::new(RecordingPersister::new().attesting(kept)),
+                1_000_000,
+                1,
+            )
+            .await;
+
+            std::assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Persistence(message)
+                    if message.contains(&format!("{:?}", needed.names()))
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+    }
+
+    /// Refused before anything is built, so the host is not told that it may have been sent.
+    #[tokio::test]
+    async fn should_refuse_an_invitation_over_the_cap_or_without_an_expiry_as_not_sent() {
+        for (amount_duffs, expiry_unix) in [(MAX_INVITATION_DUFFS + 1, 1), (1_000_000, 0)] {
+            let error = create_on(
+                Arc::new(
+                    RecordingPersister::new()
+                        .attesting(PersistenceCapabilities::INVITATION_CREATION),
+                ),
+                amount_duffs,
+                expiry_unix,
+            )
+            .await;
+
+            std::assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
     }
 
     /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
@@ -723,103 +717,6 @@ mod durability_gate {
     }
 }
 
-mod funded_record {
-    use crate::test_support::fixtures;
-    use crate::test_support::{NoopTestEventHandler as NoopEventHandler, RecordingPersister};
-    use std::sync::Arc;
-
-    use dashcore::{OutPoint, Txid};
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-    use key_wallet::Network;
-
-    use crate::changeset::{
-        InvitationEntry, InvitationStatus, PersistenceErrorKind, PlatformWalletPersistence,
-    };
-    use crate::events::PlatformEventHandler;
-    use crate::{PlatformWallet, PlatformWalletError};
-
-    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
-         abandon abandon abandon abandon abandon about";
-
-    fn invitations_committed(
-        persistence: &RecordingPersister,
-        wallet: &PlatformWallet,
-    ) -> Vec<OutPoint> {
-        persistence
-            .committed(&wallet.wallet_id())
-            .iter()
-            .filter_map(|changeset| changeset.invitations.as_ref())
-            .flat_map(|invitations| invitations.invitations.keys().copied())
-            .collect()
-    }
-
-    async fn wallet_on<P>(persistence: Arc<P>) -> Arc<PlatformWallet>
-    where
-        P: PlatformWalletPersistence + 'static,
-    {
-        let sdk = fixtures::mock_sdk();
-        let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        let manager = Arc::new(crate::PlatformWalletManager::new(sdk, persistence, handler));
-        let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-        manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &seed,
-                WalletAccountCreationOptions::None,
-                Some(0),
-            )
-            .await
-            .unwrap()
-    }
-
-    fn funded_voucher() -> InvitationEntry {
-        InvitationEntry {
-            out_point: OutPoint::new(Txid::from_byte_array([7; 32]), 0),
-            funding_index: 0,
-            amount_duffs: 1_000_000,
-            expiry_unix: 1,
-            created_at_secs: 1,
-            has_inviter: false,
-            status: InvitationStatus::Created,
-        }
-    }
-
-    #[tokio::test]
-    async fn should_store_a_funded_invitation_later_after_a_transient_refusal() {
-        let persistence = Arc::new(RecordingPersister::new());
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        let voucher = funded_voucher();
-        persistence.fail_next_store(PersistenceErrorKind::Transient);
-
-        let unrecorded = wallet.identity().record_funded_invitation(voucher.clone());
-
-        std::assert_matches!(
-            unrecorded,
-            Err(PlatformWalletError::AssetLockTransaction(_))
-        );
-        assert!(invitations_committed(&persistence, &wallet).is_empty());
-        wallet.flush_persist().unwrap();
-        assert_eq!(
-            invitations_committed(&persistence, &wallet),
-            vec![voucher.out_point]
-        );
-    }
-
-    #[tokio::test]
-    async fn should_report_a_funded_invitation_unrecorded_when_every_store_is_refused() {
-        let persistence = Arc::new(RecordingPersister::new());
-        let wallet = wallet_on(Arc::clone(&persistence)).await;
-        persistence.refuse_stores(Some(PersistenceErrorKind::Fatal));
-
-        let unrecorded = wallet.identity().record_funded_invitation(funded_voucher());
-
-        std::assert_matches!(&unrecorded, Err(PlatformWalletError::AssetLockTransaction(message))
-                if message.contains("funded but its record could not be persisted"));
-        assert!(invitations_committed(&persistence, &wallet).is_empty());
-    }
-}
-
 // --- the classical DashPay pair a new identity no longer registers ---
 
 mod classical_dashpay_pair {
@@ -900,11 +797,11 @@ mod classical_dashpay_pair {
                 0,
                 key(
                     0,
-                    KeyType::ML_DSA_65,
+                    KeyType::SLH_DSA_SHA2_128S,
                     Purpose::AUTHENTICATION,
                     SecurityLevel::MASTER,
                     None,
-                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
+                    dpp::util::slh_dsa_sha2_128s::public_key_from_seed(&[3; 32]),
                 ),
             ),
             (

@@ -1999,6 +1999,160 @@ mod tests {
             assert!(proofs.is_registered(&never_in_a_block));
         }
 
+        /// An identity update, signed by the identity's master key, that disables a key the
+        /// identity does not hold: state validation refuses it after the signature and the
+        /// nonce were accepted, so the block holds it and its signer pays for it.
+        async fn update_disabling_a_key_the_identity_does_not_hold(owner: &Sender) -> Vec<u8> {
+            let master_key = owner
+                .identity
+                .public_keys()
+                .get(&0)
+                .expect("expected the master key");
+            let update: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                identity_id: owner.identity.id(),
+                revision: 1,
+                nonce: 1,
+                add_public_keys: vec![],
+                disable_public_keys: vec![99],
+                user_fee_increase: 0,
+                signature_public_key_id: master_key.id(),
+                signature: Default::default(),
+            }
+            .into();
+
+            let mut state_transition: StateTransition = update.into();
+            let data = state_transition
+                .signable_bytes()
+                .expect("expected signable bytes");
+            state_transition.set_signature(
+                owner
+                    .signer
+                    .sign(master_key, data.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+            state_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+        }
+
+        /// The owner's balance and the entries `proof` holds for an identity update, and the
+        /// root hash `proof` verifies against: read as the state before a block is, with
+        /// nothing checked against what the update would leave.
+        fn update_read_as_prior_state(
+            raw_state_transition: &[u8],
+            proof: &[u8],
+        ) -> ([u8; 32], u64, Vec<StateEntry>) {
+            let platform_version = PlatformVersion::latest();
+            let state_transition =
+                StateTransition::deserialize_from_bytes_untrusted(raw_state_transition)
+                    .expect("expected to deserialize the update");
+
+            let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &state_transition,
+                &BlockInfo::default(),
+                proof,
+                &|_| panic!("an identity update names no contract"),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the update to be read");
+
+            let owner_balance = outcome
+                .owner_balance()
+                .expect("expected the owner's balance beside the entries");
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+            else {
+                panic!("expected entries");
+            };
+
+            (root_hash, owner_balance, entries)
+        }
+
+        /// Finalize proves the transactions of the block that are registered, whatever their
+        /// result: a transition the block refused after its signer paid is in the block as one
+        /// that executed is, so it gets its pair too, and the pair shows the fee the refusal
+        /// cost and that nothing else of the transition was applied.
+        #[tokio::test]
+        async fn should_prove_the_state_before_and_after_the_block_of_a_registered_state_transition_that_is_refused_and_paid(
+        ) {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 260);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let refused = update_disabling_a_key_the_identity_does_not_hold(&alice).await;
+            let refused_hash = hash_single(&refused);
+            proofs
+                .register(refused_hash, LEASE)
+                .expect("expected to register");
+
+            let root_before_block = committed_root(&platform);
+
+            let results = finalize_real_block_with_state_transitions(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+                vec![refused.clone()],
+            );
+
+            let root_after_block = committed_root(&platform);
+            let StateTransitionExecutionResult::PaidConsensusError { actual_fees, .. } =
+                &results[0]
+            else {
+                panic!(
+                    "expected the update to be refused and paid for, got {:?}",
+                    results[0]
+                );
+            };
+            let fee = actual_fees.total_base_fee();
+            assert!(fee > 0, "a paid refusal costs its signer a fee");
+
+            let proof = proofs
+                .get(&refused_hash)
+                .expect("expected the refused transition to be proved");
+
+            // Each side names the block it is of: the one before the refusal's, and the
+            // refusal's own
+            assert_eq!(proof.before.metadata.height, 1);
+            assert_eq!(proof.before.metadata.time_ms, FIRST_BLOCK_TIME_MS);
+            assert_eq!(proof.after.metadata.height, 2);
+            assert_eq!(proof.after.metadata.time_ms, SECOND_BLOCK_TIME_MS);
+
+            // Each side verifies against the state its block left, read as the state before
+            // a block is: the refusal executed nothing a proof of execution could be held to
+            let (root_before, balance_before, entries_before) =
+                update_read_as_prior_state(&refused, &proof.before.proof.grovedb_proof);
+            let (root_after, balance_after, entries_after) =
+                update_read_as_prior_state(&refused, &proof.after.proof.grovedb_proof);
+            assert_eq!(root_before, root_before_block);
+            assert_eq!(root_after, root_after_block);
+            assert_ne!(root_before, root_after);
+
+            // The block took the fee and applied nothing else of the update: the revision
+            // stands and the key it names is still not there
+            assert_eq!(balance_after, balance_before - fee);
+            assert_eq!(entries_after, entries_before);
+            assert_eq!(entries_before.len(), 2);
+            assert_eq!(
+                entries_before
+                    .iter()
+                    .filter(|entry| matches!(entry.state, EntryState::Absent))
+                    .count(),
+                1,
+                "the key the update names does not exist: {entries_before:?}"
+            );
+
+            // A proved refusal is no longer waiting, as a proved execution is not
+            assert!(!proofs.is_registered(&refused_hash));
+        }
+
         /// A clock that starts at `start` and is `step` later every time it is read after.
         fn stepping_clock(start: Instant, step: Duration) -> impl FnMut() -> Instant {
             let mut reads = 0u32;
@@ -2247,46 +2401,6 @@ mod tests {
             }
         }
 
-        /// A registered batch of two items, which is decoded and not proved: the network's
-        /// version takes one item per batch, so no proof is made of a batch of several.
-        fn registered_batch_of_two_items(
-            platform: &TempPlatform<MockCoreRPCLike>,
-            n: u8,
-        ) -> Vec<u8> {
-            let transitions = [n, n + 100]
-                .into_iter()
-                .map(|id| {
-                    BatchedTransition::Document(DocumentTransition::Create(
-                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
-                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                                id: Identifier::from([id; 32]),
-                                identity_contract_nonce: u64::from(id),
-                                document_type_name: "preorder".to_string(),
-                                data_contract_id: SystemDataContract::DPNS.id(),
-                            }),
-                            entropy: [id; 32],
-                            data: BTreeMap::from([(
-                                "saltedDomainHash".to_string(),
-                                Value::Bytes32([id; 32]),
-                            )]),
-                            prefunded_voting_balance: None,
-                        }),
-                    ))
-                })
-                .collect();
-            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-                owner_id: Identifier::from([5; 32]),
-                transitions,
-                ..Default::default()
-            }));
-            let raw = batch.serialize_to_bytes().expect("expected to serialize");
-            platform
-                .state_transition_execution_proofs
-                .register(hash_single(&raw), lease_of(1_000 + u64::from(n)))
-                .expect("expected to register");
-            raw
-        }
-
         #[tokio::test]
         async fn should_spend_the_time_of_a_block_on_registered_state_transitions_of_other_kinds() {
             let mut platform = platform();
@@ -2303,10 +2417,12 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered batches of two items, each decoded to learn that it is not
-            // proved, come before the transfer
+            // Each oversized batch takes time to decode but has no proof.
+            let cap = PlatformVersion::latest()
+                .system_limits
+                .max_transitions_in_documents_batch;
             let mut block = (1..=3)
-                .map(|n| registered_batch_of_two_items(&platform, n))
+                .map(|n| registered_preorder_creates(&platform, u32::from(cap) + n).1)
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
@@ -2375,8 +2491,10 @@ mod tests {
         /// needs no signature, only the contract its items name.
         fn registered_preorder_creates(
             platform: &TempPlatform<MockCoreRPCLike>,
-            creates: u8,
+            creates: u32,
         ) -> (StateTransition, Vec<u8>) {
+            let creates = u8::try_from(creates)
+                .expect("each registered preorder needs a distinct nonzero one-byte document ID");
             let transitions = (1..=creates)
                 .map(|n| {
                     BatchedTransition::Document(DocumentTransition::Create(
@@ -2602,7 +2720,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
+        async fn should_not_prove_a_registered_batch_above_the_item_limit() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
             let platform_version = PlatformVersion::latest();
@@ -2610,17 +2728,10 @@ mod tests {
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            // The network's version takes one item per batch: a batch of several does not
-            // execute, and the prover makes no proof of one. The pair of such a batch is
-            // proved at a version that takes it, which
-            // `tests/atomic_batch_replay.rs` runs a block at
-            assert_eq!(
-                platform_version
-                    .system_limits
-                    .max_transitions_in_documents_batch,
-                1
-            );
-            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            let cap = platform_version
+                .system_limits
+                .max_transitions_in_documents_batch;
+            let (batch, raw) = registered_preorder_creates(&platform, u32::from(cap) + 1);
             assert!(
                 !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
                     .expect("expected the prover to answer")

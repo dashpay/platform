@@ -6,12 +6,11 @@ struct SendTransactionView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
-    /// Only to tell open recovery lists that an identity shield may have
-    /// saved a debit record.
-    @EnvironmentObject var shieldedService: ShieldedService
     let wallet: PersistentWallet
 
     @StateObject private var viewModel: SendViewModel
+    /// Followed so that the form shows the wallet's hold as soon as it is read.
+    @ObservedObject private var shieldedTransferHolds = ShieldedTransferHolds.shared
 
     /// Drives the camera QR scanner sheet launched from the recipient row.
     @State private var showQRScanner = false
@@ -44,11 +43,13 @@ struct SendTransactionView: View {
     /// when the wallet row has none.
     private let network: Network
 
-    init(wallet: PersistentWallet, network: Network) {
+    /// `recipient`: the one this form is opened to pay, which cannot be changed.
+    init(wallet: PersistentWallet, network: Network, recipient: FixedShieldedRecipient? = nil) {
         self.wallet = wallet
         self.network = network
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
+        _viewModel = StateObject(wrappedValue: SendViewModel(
+            network: network, walletId: walletId, recipient: recipient))
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
@@ -124,6 +125,7 @@ struct SendTransactionView: View {
             .disabled(viewModel.isSending)
             .overlay { sendingOverlay }
             .modifier(SendResultAlerts(viewModel: viewModel, onDone: { dismiss() }))
+            .readsShieldedTransferHold(of: wallet.walletId)
     }
 
     /// The form with the hooks that keep Rust's Platform preflights current:
@@ -148,7 +150,22 @@ struct SendTransactionView: View {
     /// once-per-render snapshots taken at the top of `body`.
     @ViewBuilder
     private func sendForm(coreBalance: UInt64, sources: [FundSource]) -> some View {
+        if let refusal = viewModel.recipientRefusal {
+            Form {
+                Text(refusal.text)
+                    .foregroundColor(FailureMark.failed.tint)
+                    .accessibilityIdentifier(refusal.identifier)
+            }
+        } else {
+            sendFields(coreBalance: coreBalance, sources: sources)
+        }
+    }
+
+    @ViewBuilder
+    private func sendFields(coreBalance: UInt64, sources: [FundSource]) -> some View {
         Form {
+            heldShieldedTransferSection
+
             // Recipient
             recipientSection
 
@@ -207,8 +224,36 @@ struct SendTransactionView: View {
 
     // MARK: - Form sections
 
+    /// What holds the wallet's shielded transfers, as the wallet reports it, at the top
+    /// of the form whatever its route: a shielded transfer is off meanwhile, and the
+    /// wallet refuses a payment into the pool for the same recipient, unless that is
+    /// the wallet itself.
+    @ViewBuilder
+    private var heldShieldedTransferSection: some View {
+        if viewModel.showsShieldedTransfer {
+            Section { ShieldedTransferHoldRows(walletId: wallet.walletId, network: network) }
+        }
+    }
+
     @ViewBuilder
     private var recipientSection: some View {
+        if let recipient = viewModel.fixedRecipient {
+            Section("Recipient") {
+                Text(recipient.name)
+                    .accessibilityIdentifier("send.recipient.name")
+                Text(recipient.address)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("send.recipient.address")
+            }
+        } else {
+            typedRecipientSection
+        }
+    }
+
+    @ViewBuilder
+    private var typedRecipientSection: some View {
         Section("Recipient") {
             HStack(spacing: 8) {
                 TextField("Recipient Address", text: $viewModel.recipientAddress)
@@ -244,26 +289,52 @@ struct SendTransactionView: View {
                     .foregroundColor(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                BalanceInfoRow(
-                    label: "Core:",
-                    amount: coreBalance,
-                    unit: .duffs,
-                    color: .green
-                )
-                BalanceInfoRow(
-                    label: "Shielded:",
-                    amount: knownShieldedBalance,
-                    unit: .credits,
-                    color: .purple
-                )
-                BalanceInfoRow(
-                    label: "Platform:",
-                    amount: platformBalance,
-                    unit: .credits,
-                    color: .blue
-                )
+            if viewModel.isBelowPrivatePaymentFee {
+                Text(FixedShieldedRecipient.belowFeeHint)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("dashpay.detail.payPrivately.belowFee")
             }
+
+            // A fixed recipient is paid from one source, which stands below
+            if viewModel.fixedRecipient == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    BalanceInfoRow(
+                        label: "Core:",
+                        amount: coreBalance,
+                        unit: .duffs,
+                        color: .green
+                    )
+                    BalanceInfoRow(
+                        label: "Shielded:",
+                        amount: knownShieldedBalance,
+                        unit: .credits,
+                        color: .purple
+                    )
+                    heldShieldedRow
+                    BalanceInfoRow(
+                        label: "Platform:",
+                        amount: platformBalance,
+                        unit: .credits,
+                        color: .blue
+                    )
+                }
+            }
+        }
+    }
+
+    /// What unsettled payments hold of the shielded balance, beside it wherever
+    /// the form shows it.
+    @ViewBuilder
+    private var heldShieldedRow: some View {
+        if heldShieldedCredits > 0 {
+            BalanceInfoRow(
+                label: "Shielded, held by an unsettled payment:",
+                amount: heldShieldedCredits,
+                unit: .credits,
+                color: .orange
+            )
+            .accessibilityIdentifier("send.shieldedHeld")
         }
     }
 
@@ -286,7 +357,24 @@ struct SendTransactionView: View {
     /// unavailable-choice notice, and nothing when there is no notice.
     @ViewBuilder
     private func sendFromSection(sources: [FundSource], coreBalance: UInt64) -> some View {
-        if !sources.isEmpty {
+        if viewModel.fixedRecipient != nil {
+            // The one source, whatever its balance
+            Section("Send From") {
+                HStack {
+                    Image(systemName: FundSource.shielded.iconName)
+                        .foregroundColor(FundSource.shielded.color)
+                        .frame(width: 24)
+                    Text(FundSource.shielded.rawValue)
+                    Spacer()
+                    Text(knownShieldedBalance.map { formatBalance($0, unit: .credits) } ?? "Not known yet")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("send.source.shielded")
+                heldShieldedRow
+            }
+        } else if !sources.isEmpty {
             Section("Send From") {
                 ForEach(sources) { source in
                     Button {
@@ -603,12 +691,6 @@ struct SendTransactionView: View {
             )
             // A spend moved credits Rust holds for the P2PQKH addresses.
             refreshPostQuantumRecords()
-            // The wallet saves an identity debit before it
-            // broadcasts; open Shielded Activity lists for
-            // this wallet re-read the records.
-            if viewModel.identityDebitMayHaveBeenSaved {
-                shieldedService.noteRecoveryRecordsChanged(walletId: wallet.walletId)
-            }
         }
     }
 
@@ -805,7 +887,7 @@ struct SendTransactionView: View {
     /// What a shielded send from this screen can spend: account 0's
     /// spendable credits as Rust pushes them, because the send spends from
     /// account 0. Read per wallet from `walletManager.shieldedBalances`
-    /// rather than the single-mirror `shieldedService.shieldedBalance`, so
+    /// rather than the single-mirror `ShieldedService.shieldedBalance`, so
     /// it is correct for a non-`firstWallet` wallet. Not known yet counts
     /// as 0, so the shielded source is not offered.
     private var shieldedBalance: UInt64 {
@@ -816,6 +898,12 @@ struct SendTransactionView: View {
     /// balance row shows nil as not known rather than as a zero.
     private var knownShieldedBalance: UInt64? {
         walletManager.spendableShieldedCredits(walletId: wallet.walletId, account: 0)
+    }
+
+    /// Account 0's credits held by payments that are not settled yet, which
+    /// `knownShieldedBalance` leaves out.
+    private var heldShieldedCredits: UInt64 {
+        walletManager.heldShieldedCredits(walletId: wallet.walletId, account: 0)
     }
 
     /// Mirrors `WalletDetailView.platformBalance`: BLAST-synced
@@ -1126,13 +1214,6 @@ private struct SendResultAlerts: ViewModifier {
                 Button("Done") { onDone() }
             } message: {
                 if let msg = viewModel.successMessage {
-                    Text(msg)
-                }
-            }
-            .alert("Submitted", isPresented: .constant(viewModel.submittedMessage != nil)) {
-                Button("Done") { onDone() }
-            } message: {
-                if let msg = viewModel.submittedMessage {
                     Text(msg)
                 }
             }

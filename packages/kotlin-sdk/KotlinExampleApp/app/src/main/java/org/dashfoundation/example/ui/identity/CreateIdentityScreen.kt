@@ -605,9 +605,9 @@ internal fun createIdentitySubmissionSnapshot(
 }
 
 /**
- * The Core amount this screen prefills before the minimum is known to be
- * higher: 0.5 DASH, the default the screen has always offered. iOS prefills
- * 250,000 duffs (`CreateIdentityView.defaultCoreFundingDuffs`).
+ * The Core amount this screen prefills unless Rust's minimum is higher:
+ * 0.5 DASH, the same as iOS
+ * (`IdentityRegistrationFunding.defaultCoreFundingDuffs`).
  */
 internal const val DEFAULT_CORE_FUNDING_DUFFS = 50_000_000L
 

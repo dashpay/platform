@@ -22,11 +22,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
+import org.dashfoundation.dashsdk.batch.walletWriteEvidenceResult
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
-import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
@@ -44,12 +47,11 @@ import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.PendingOperationRowStore
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
-import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
 import org.dashfoundation.dashsdk.persistence.logReference
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
-import org.json.JSONArray
 import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
@@ -60,7 +62,11 @@ import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
+import org.dashfoundation.dashsdk.tokens.ContactRequestIntent
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.AcceptedContactRequest
+import org.dashfoundation.dashsdk.tokens.ContactRequestResult
+import org.dashfoundation.dashsdk.tokens.ShieldedAddressChoice
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
@@ -112,6 +118,12 @@ data class PlatformWalletPersistenceCapabilities(
          * from the bit the handler attests.
          */
         const val CORE_SWEEP_REMOVAL: Long = NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL
+        /**
+         * DashPay payments are stored in the round that records or changes
+         * them. Mirrors `PersistenceCapabilities::DASHPAY_PAYMENTS` (bit 12);
+         * aliased to the bridge's declaration.
+         */
+        const val DASHPAY_PAYMENTS: Long = NativePersistenceBridge.CAPABILITY_DASHPAY_PAYMENTS
         /**
          * The private contact request sync's scan state (each identity's
          * read position in DashPay's private contact request store, and its
@@ -175,8 +187,10 @@ internal data class PlatformWalletNativeInitialization(
  * No partially-constructed [PlatformWalletManager] exists for callers to
  * close, so every failure path must release the resources created by property
  * initializers above the native bundle. Cleanup mirrors the successful close
- * order: stop Kotlin work, destroy the callback-owning native bundle, then
- * release its resolver/signer dependencies and the persistence executor.
+ * order: stop Kotlin work, destroy the callback-owning native bundle, retire
+ * the pending operation store (whether or not a bundle was created: a create
+ * that failed may have read the store, and nothing else stops its thread),
+ * then release its resolver/signer dependencies and the persistence executor.
  * Cleanup failures are suppressed onto the initialization failure so all
  * resources still receive one close attempt.
  */
@@ -186,6 +200,8 @@ internal fun initializePlatformWalletNativeManager(
     nativePersistenceCapabilitiesVersion: (Long) -> Int,
     nativePersistenceCapabilitiesBits: (Long) -> Long,
     nativeDestroy: (Long) -> Unit,
+    activatePendingOperationStore: () -> Unit,
+    retirePendingOperationStore: () -> Unit,
     cancelScope: () -> Unit,
     closeMnemonicResolver: () -> Unit,
     closeSigner: () -> Unit,
@@ -199,13 +215,22 @@ internal fun initializePlatformWalletNativeManager(
         val managerHandle = nativeManagerHandle(bundle)
         check(managerHandle != 0L) { "nativeManagerHandle returned a zero manager handle" }
 
+        val persistenceCapabilities = PlatformWalletPersistenceCapabilities(
+            version = nativePersistenceCapabilitiesVersion(bundle),
+            bits = nativePersistenceCapabilitiesBits(bundle),
+        )
+
+        // Last, and only once the manager exists: a manager that was refused
+        // (a second one on this SDK) never gets here, so it cannot take the
+        // rows from the live one. Here and not after this function, because
+        // a database that cannot be opened fails it, and what was created
+        // above is then released below.
+        activatePendingOperationStore()
+
         return PlatformWalletNativeInitialization(
             bundle = bundle,
             managerHandle = managerHandle,
-            persistenceCapabilities = PlatformWalletPersistenceCapabilities(
-                version = nativePersistenceCapabilitiesVersion(bundle),
-                bits = nativePersistenceCapabilitiesBits(bundle),
-            ),
+            persistenceCapabilities = persistenceCapabilities,
         )
     } catch (initializationFailure: Throwable) {
         fun cleanup(action: () -> Unit) {
@@ -225,6 +250,7 @@ internal fun initializePlatformWalletNativeManager(
             cleanup { nativeDestroy(bundle) }
             bundle = 0L
         }
+        cleanup(retirePendingOperationStore)
         cleanup(closeMnemonicResolver)
         cleanup(closeSigner)
         cleanup(closePersistenceHandler)
@@ -286,7 +312,9 @@ internal fun initializePlatformWalletNativeManager(
  *   [ManagedPlatformWallet] find none, and those that count or derive them
  *   throw the storage-unsupported error. On, native derives them when a
  *   wallet is registered, looks for what they hold in every Platform address
- *   sync and counts it in the wallet's credits.
+ *   sync and counts it in the wallet's credits. The addresses past a used
+ *   group need the mnemonic again: call [discoverP2pqkhAddresses] once when
+ *   a wallet is restored and once each time it is unlocked.
  */
 class PlatformWalletManager(
     val sdk: Sdk,
@@ -355,6 +383,14 @@ class PlatformWalletManager(
     internal val teardownGate = TeardownGate()
 
     /**
+     * The searches for P2PQKH addresses ([discoverP2pqkhAddresses]) running
+     * under [teardownGate]. [closeSuspending] stops them before it waits on
+     * the gate, and [removeWallet] those of its wallet: a search left alone
+     * runs for several network round trips.
+     */
+    internal val runningP2pqkhDiscoveries = RunningP2pqkhDiscoveries()
+
+    /**
      * Typed sync events fanned from the native `EventHandlerCallbacks`
      * vtable. `extraBufferCapacity` absorbs bursty completion arrays without
      * blocking the Tokio worker threads the trampolines run on (a
@@ -396,6 +432,11 @@ class PlatformWalletManager(
      * `lastResolvedPendingOperation`. A signal to read [pendingOperations]
      * again, not a history: an operation closed while no manager ran, and one
      * the user gave up on, are found by listing. Held in memory only.
+     *
+     * Rust's worker publishes it, so a collector that runs inline on the
+     * publishing thread (`Dispatchers.Unconfined`) and closes the manager
+     * must use [closeSuspending]: the blocking [close] would wait there for
+     * the worker it is running on.
      */
     val lastResolvedPendingOperation: StateFlow<PendingOperation?> = resolvedPendingOperations.last
 
@@ -567,6 +608,7 @@ class PlatformWalletManager(
             revision: Long,
             status: Int,
             ordinarySpendableCredits: Long,
+            ordinaryReservedCredits: Long,
             ordinaryBalanceEstablished: Boolean,
             accounts: LongArray,
         ) {
@@ -579,6 +621,7 @@ class PlatformWalletManager(
                     revision,
                     status,
                     ordinarySpendableCredits,
+                    ordinaryReservedCredits,
                     ordinaryBalanceEstablished,
                     accounts,
                 )
@@ -1292,15 +1335,30 @@ class PlatformWalletManager(
 
     // ── Native manager bundle ─────────────────────────────────────────
 
+    /**
+     * Where Rust keeps this manager's pending operations: Room, so that a
+     * restart still knows them. Rust owns the reference it is given; the
+     * store answers from [PendingOperationRowStore.activate] to
+     * [PendingOperationRowStore.retire].
+     */
+    private val pendingOperationStore = PendingOperationRowStore(database, network)
+
     private val nativeInitialization = initializePlatformWalletNativeManager(
         nativeCreate = {
-            WalletManagerNative.nativeCreate(sdk.handle, persistenceHandler, eventBridge)
+            WalletManagerNative.nativeCreate(
+                sdk.handle,
+                persistenceHandler,
+                eventBridge,
+                pendingOperationStore,
+            )
         },
         nativeManagerHandle = WalletManagerNative::nativeManagerHandle,
         nativePersistenceCapabilitiesVersion =
             WalletManagerNative::nativePersistenceCapabilitiesVersion,
         nativePersistenceCapabilitiesBits = WalletManagerNative::nativePersistenceCapabilitiesBits,
         nativeDestroy = WalletManagerNative::nativeDestroy,
+        activatePendingOperationStore = pendingOperationStore::activate,
+        retirePendingOperationStore = pendingOperationStore::retire,
         cancelScope = scope::cancel,
         closeMnemonicResolver = mnemonicResolver::close,
         closeSigner = signer::close,
@@ -1672,6 +1730,12 @@ class PlatformWalletManager(
      * A wallet with no stored row is not refused, so the retry of an
      * interrupted removal still succeeds.
      *
+     * Before step 1 a running search for the wallet's P2PQKH addresses
+     * ([discoverP2pqkhAddresses]) is stopped and waited for, half a minute at
+     * most, so its copy of the seed is gone before the phrase is. Rust writes
+     * nothing for an unregistered wallet, so one that takes longer leaves no
+     * rows behind.
+     *
      * The body is [removeWalletFromDevice]; steps 1 and 2 are its
      * `unregister`.
      *
@@ -1685,6 +1749,14 @@ class PlatformWalletManager(
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
+        // A search for the wallet's P2PQKH addresses may hold its seed.
+        runningP2pqkhDiscoveries.withNoneOf(walletId.toHex(), P2PQKH_DISCOVERY_REMOVAL_WAIT) {
+            unregisterAndWipe(walletId)
+        }
+    }
+
+    /** Steps 1 to 4 of [removeWallet]. */
+    private suspend fun unregisterAndWipe(walletId: ByteArray) {
         removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
             // 1. Unregister in the Rust manager. Native calls are forbidden
             //    inside the exclusion section — see the KDoc.
@@ -2109,9 +2181,17 @@ class PlatformWalletManager(
      * scratch; the durable address derivation state is preserved. For a host
      * that deletes its own platform-address rows afterwards; to recover a
      * wallet without deleting anything use [resyncWallet].
+     *
+     * Ends every [discoverP2pqkhAddresses] called before this returns: none
+     * writes after the reset. Throws when one does not end within half a
+     * minute. The wallets are reset one after another, so the ones before it
+     * are reset then and it and the later ones are not: call this again until
+     * it succeeds before clearing any stored row.
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        runningP2pqkhDiscoveries.stoppedDuringReset {
+            mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
+        }
         // The reset drained the pass in flight, whose events were delivered
         // before it returned: no pass completes between it and this clear.
         platformAddressSyncPasses.clear()
@@ -2381,17 +2461,17 @@ class PlatformWalletManager(
     }
 
     /**
-     * Refresh the persisted DashPay payment history for one identity:
-     * one FFI read (`managed_identity_get_dashpay_payments`) + one Room
-     * pass upserting [DashpayPaymentEntity] rows so the UI can observe
-     * them reactively. This is the ONLY path by which payment rows
-     * become durable — the recurring DashPay sweep reconciles payments
-     * in-memory without persisting them (matching iOS), so callers must
-     * refresh after a send and when opening a contact's payment history.
-     * Upsert-only: payment history is append-only, keyed by txid.
+     * Have Rust store the DashPay payment history of one identity again, so its
+     * [org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity]
+     * rows are what the wallet holds. Rust stores a payment by itself when it
+     * records or changes one; this is for rows that are missing or behind.
      *
-     * Returns the raw payments JSON that was persisted, or null when
-     * [identityId] isn't managed by the wallet. Port of Swift
+     * Rust writes the rows, in order with the chain forks that take a
+     * confirmation back. Written from here, a history read before a fork could
+     * land after it.
+     *
+     * Returns the payments JSON, or null when [identityId] isn't managed by the
+     * wallet. Port of Swift
      * `PlatformWalletManager.refreshDashPayPayments(walletId:identityId:)`.
      */
     suspend fun refreshDashPayPayments(walletId: ByteArray, identityId: ByteArray): String? =
@@ -2399,63 +2479,10 @@ class PlatformWalletManager(
             val managed = requireNotNull(wallet(forWalletId = walletId)) {
                 "no loaded wallet with id ${walletId.toHex()}"
             }
-            val json = managed.dashpay.payments(identityId) ?: return@withContext null
-            // networkRaw rides on the owner identity row (the persist-path
-            // convention); when the identity row hasn't landed yet the read
-            // still succeeds — the rows just aren't persisted this round.
-            val networkRaw = database.identityDao().getByIdentityId(identityId)?.networkRaw
-                ?: return@withContext json
-            // Skip-unchanged + preserve createdAt, mirroring Swift's
-            // persistDashpayPayments: a Room @Upsert rewrites every column,
-            // so an unconditional upsert would clobber createdAt with "now"
-            // on every refresh and re-fire the payments Flow (re-rendering
-            // an open payment list) even when nothing moved.
-            val existingByTxid = database.dashpayDao()
-                .getPaymentsByOwner(identityId)
-                .associateBy { it.txid }
-            val rows = JSONArray(json)
-            val entities = ArrayList<DashpayPaymentEntity>(rows.length())
-            for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                val txid = row.optString("txid", "")
-                val counterparty = row.optString("counterpartyId", "").hexToBytesOrNull()
-                if (txid.isEmpty() || counterparty == null || counterparty.size != 32) continue
-                val existing = existingByTxid[txid]
-                val entity = DashpayPaymentEntity(
-                    networkRaw = networkRaw,
-                    ownerIdentityId = identityId,
-                    counterpartyIdentityId = counterparty,
-                    amountDuffs = row.optLong("amountDuffs"),
-                    directionRaw = row.optInt("direction"),
-                    statusRaw = row.optInt("status"),
-                    txid = txid,
-                    memo = if (row.has("memo")) row.getString("memo") else null,
-                    createdAt = existing?.createdAt ?: java.util.Date(),
-                )
-                val unchanged = existing != null &&
-                    existing.counterpartyIdentityId.contentEquals(entity.counterpartyIdentityId) &&
-                    existing.amountDuffs == entity.amountDuffs &&
-                    existing.directionRaw == entity.directionRaw &&
-                    existing.statusRaw == entity.statusRaw &&
-                    existing.memo == entity.memo
-                if (!unchanged) entities.add(entity)
-            }
-            if (entities.isNotEmpty()) database.dashpayDao().upsertPayments(entities)
-            json
+            managed.dashpay.payments(identityId) ?: return@withContext null
+            mapNativeErrors { DashpayNative.storeDashPayPaymentsAgain(managed.handle, identityId) }
+            managed.dashpay.payments(identityId)
         }
-
-    /** Lower-hex decode; null on odd length, empty, or non-hex characters. */
-    private fun String.hexToBytesOrNull(): ByteArray? {
-        if (length % 2 != 0 || isEmpty()) return null
-        val out = ByteArray(length / 2)
-        for (i in out.indices) {
-            val hi = Character.digit(this[2 * i], 16)
-            val lo = Character.digit(this[2 * i + 1], 16)
-            if (hi < 0 || lo < 0) return null
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
 
     suspend fun startIdentitySync() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.identitySyncStart(managerHandle) }
@@ -2698,6 +2725,10 @@ class PlatformWalletManager(
      *   cannot stop the funding: an exception it throws is discarded. As
      *   Swift's `onAssetLockBuilt` (an `AssetLockBuiltHandler`). Null for
      *   none.
+     *
+     * Cancellation: a funding that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]). Handle the return
+     * before the next suspension point.
      */
     suspend fun shieldedFundFromAssetLock(
         walletId: ByteArray,
@@ -2706,26 +2737,45 @@ class PlatformWalletManager(
         fundingAccountIndex: Int = 0,
         surplusOutput: ByteArray? = null,
         onAssetLockBuilt: ((ManagedPlatformWallet.AssetLockBuiltOutPoint) -> Unit)? = null,
-    ): Unit = teardownGate.op {
-        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
-        require(fundingAccountIndex >= 0) {
-            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
-        }
-        val bridge = onAssetLockBuilt?.let { report ->
-            AssetLockBuiltBridge { report(ManagedPlatformWallet.AssetLockBuiltOutPoint.fromRawBytes(it)) }
-        }
-        mapNativeErrors {
-            FundingNative.shieldedFundFromAssetLock(
-                managerHandle,
-                walletId,
-                fundingAccountIndex,
-                amountDuffs,
-                recipientRaw43,
-                surplusOutput,
-                mnemonicResolverHandle,
-                bridge,
-            )
-        }
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        sendShieldedFundFromAssetLock(
+            managerHandle, { mnemonicResolverHandle }, walletId, recipientRaw43, amountDuffs, fundingAccountIndex,
+            surplusOutput, onAssetLockBuilt, false, ShieldedAssetLockWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedFundFromAssetLock] with the evidence of its wait: the same call, refusing, failing
+     * and succeeding exactly as it does. The write is one state transition, and its one step,
+     * [WriteStep.ShieldFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromAssetLock],
+     * carries what its wait established: the state the transition affects (the lock, consumed).
+     * The evidence form of Swift's `shieldedFundFromAssetLock`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * The write holds an asset lock. Under [PaymentDelivery.LOCK_HELD][org.dashfoundation.dashsdk.errors.PaymentDelivery.LOCK_HELD]
+     * the error names it ([DashSdkError.heldAssetLock]): finish it with
+     * [shieldedResumeFundFromAssetLock], never by funding again. A panic in the native call comes
+     * back as [DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]: maybe sent, not
+     * retryable, with no lock named; reconcile the lock before sending a replacement.
+     */
+    suspend fun shieldedFundFromAssetLockWithWaitResult(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amountDuffs: Long,
+        fundingAccountIndex: Int = 0,
+        surplusOutput: ByteArray? = null,
+        onAssetLockBuilt: ((ManagedPlatformWallet.AssetLockBuiltOutPoint) -> Unit)? = null,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        walletWriteEvidenceResult(
+            sendShieldedFundFromAssetLock(
+                managerHandle, { mnemonicResolverHandle }, walletId, recipientRaw43, amountDuffs,
+                fundingAccountIndex, surplusOutput, onAssetLockBuilt, true, ShieldedAssetLockWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -2762,6 +2812,7 @@ class PlatformWalletManager(
         recipientRaw43: ByteArray,
         coinJoinAccountIndex: Int = 0,
     ): Unit = teardownGate.op {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
         require(coinJoinAccountIndex >= 0) {
             "coinJoinAccountIndex must be non-negative, got $coinJoinAccountIndex"
         }
@@ -2796,6 +2847,7 @@ class PlatformWalletManager(
         shieldedAccount: Int = 0,
         paymentAccount: Int = 0,
     ): Unit = teardownGate.op {
+        requireShieldedLibrary("a shield cannot be made")
         require(amount > 0) { "amount must be positive, got $amount" }
         require(shieldedAccount >= 0) {
             "shieldedAccount must be non-negative, got $shieldedAccount"
@@ -2874,6 +2926,7 @@ class PlatformWalletManager(
         paymentAccount: Int = 0,
         memo: String? = null,
     ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield cannot be made")
         // Sign check only, before the native unsigned cast; zero is Rust's call.
         require(amount >= 0) { "amount must be non-negative, got $amount" }
         require(shieldedAccount >= 0) {
@@ -2924,36 +2977,76 @@ class PlatformWalletManager(
      *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityBalanceUnavailable]:
      *    Platform has no balance for the identity yet; retry later.
      *
+     * Do NOT retry on either of these errors; the original debit may have executed:
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed]:
+     *    the transition may already have executed. A panic in the native call
+     *    comes back as this error.
+     *  - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.ShieldedIdentityDebitPending]:
+     *    an earlier identity debit is still unresolved, so this one was
+     *    never built or broadcast.
+     *
+     * The shield debits the identity and spends no shielded notes. Sync
+     * attempts reconciliation but can leave the debit unresolved. Use
+     * [shieldedIdentityDebitRecoveryRecords] to inspect its recovery state;
+     * a completed sync is not permission to resubmit the payment.
+     *
+     * Cancellation: if the native call successfully returns a balance,
+     * cancellation during the handoff does not discard it (see
+     * [opReturningCompletedResult]). Handle the result before the next
+     * suspension point.
+     *
      * @param walletId the 32-byte wallet id.
      * @param identityId the 32-byte funding identity id.
      * @param amount credits to shield (1 DASH = 1e11).
      * @return the funding identity's credit balance from the verified snapshot,
      *   or a newer balance already known to the wallet. This balance does not
      *   confirm the debit; the shielded scan confirms the activity separately.
-     *   An unconfirmed outcome throws the shielded-spend-unconfirmed error
-     *   (do not resubmit).
      */
     suspend fun shieldedShieldFromIdentity(
         walletId: ByteArray,
         identityId: ByteArray,
         amount: Long,
         shieldedAccount: Int = 0,
-    ): Long = teardownGate.op {
-        require(identityId.size == 32) {
-            "identityId must be exactly 32 bytes, got ${identityId.size}"
-        }
-        require(amount > 0) { "amount must be positive, got $amount" }
-        require(shieldedAccount >= 0) {
-            "shieldedAccount must be non-negative, got $shieldedAccount"
-        }
-        mapNativeErrors {
-            FundingNative.shieldedShieldFromIdentity(
-                managerHandle,
-                walletId,
-                shieldedAccount,
-                identityId,
-                amount,
-                signerHandle,
+    ): Long = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
+        sendShieldFromIdentity(
+            managerHandle, { signerHandle }, walletId, identityId, amount, shieldedAccount, null,
+            ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedShieldFromIdentity] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.ShieldFromIdentity][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromIdentity],
+     * holds what the wait established, or, when the wait returned no verified result, names what the
+     * proved reads made afterwards showed:
+     * - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]: a proved block holds this call's own shield, with result code 0;
+     * - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]: only its effect was read, the nonce it signed used and the pool recording the
+     *   nullifiers of its bundle as spent.
+     *
+     * The value is the balance [shieldedShieldFromIdentity] returns, not a receipt for this debit.
+     * The evidence form of Swift's `PlatformWalletManager.shieldedShieldFromIdentity`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the identity debit may have
+     * executed and must not be sent again. Sync attempts reconciliation but can leave the debit
+     * unresolved; inspect [shieldedIdentityDebitRecoveryRecords]. A panic in the native call comes
+     * back as that error. An evidence with no steps means this call holds no result of a wait; it
+     * never means that nothing was sent.
+     */
+    suspend fun shieldedShieldFromIdentityWithWaitResult(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        shieldedAccount: Int = 0,
+    ): WalletWriteResult<Long> = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
+        sendWithWaitResult { out ->
+            sendShieldFromIdentity(
+                managerHandle, { signerHandle }, walletId, identityId, amount, shieldedAccount, out,
+                ShieldedWritesNative.Jni,
             )
         }
     }
@@ -3027,6 +3120,7 @@ class PlatformWalletManager(
         shieldedAccount: Int = 0,
         memo: String? = null,
     ): Long = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shield from an identity cannot be made")
         require(identityId.size == 32) {
             "identityId must be exactly 32 bytes, got ${identityId.size}"
         }
@@ -3048,6 +3142,88 @@ class PlatformWalletManager(
                 amount,
                 memo,
                 signerHandle,
+            )
+        }
+    }
+
+    /**
+     * What holds the shielded transfers of [walletId]: every shielded transfer
+     * from it whose outcome is not known, read from the records Rust saved
+     * before sending them. Rust refuses another shielded transfer while one is
+     * listed, and a payment into the pool for the recipient of one
+     * ([DashSdkError.PlatformWallet.ShieldedTransferUnresolved]). An entry
+     * leaves the list when a shielded sync sees its transfer executed or
+     * proves that it can never execute, or when the user releases it
+     * ([releaseShieldedTransferHold]). Read it again after a shielded sync
+     * and after every send, and keep no record of it. Removing the wallet
+     * does not end the hold: a wallet added again under the same id is held
+     * by the same transfer, so read this before a wallet is deleted.
+     * ← Swift `PlatformWalletManager.shieldedTransferHold`.
+     */
+    suspend fun shieldedTransferHold(walletId: ByteArray): ShieldedTransferHold = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            ShieldedTransferHold.fromNative(
+                FundingNative.shieldedTransferHold(managerHandle, walletId),
+            )
+        }
+    }
+
+    /**
+     * Release the hold of the shielded transfer `(walletId, accountIndex,
+     * activityId)`, one of [ShieldedTransferHold.transfers], on the user's
+     * word. Rust's own proof ends the hold by itself; this is for the user
+     * who checked and does not wait for it.
+     *
+     * This DOES NOT cancel the transfer: it may have executed, or may still,
+     * so a payment made after the release can pay a second time.
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so, following a shielded sync (a sync may settle the
+     * transfer with no risk). After a release Rust keeps the record and the
+     * notes it reserves until a proof settles it, sends it no more, and shows
+     * its history row as unknown until then.
+     * ← Swift `PlatformWalletManager.releaseShieldedTransferHold`.
+     */
+    suspend fun releaseShieldedTransferHold(
+        walletId: ByteArray,
+        accountIndex: UInt,
+        activityId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        require(activityId.size == 32) { "activityId must be exactly 32 bytes, got ${activityId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseShieldedTransferHold(
+                managerHandle,
+                walletId,
+                accountIndex.toInt(),
+                activityId,
+                acknowledgePossibleExecution,
+            )
+        }
+    }
+
+    /**
+     * Release the hold that the saved shielded spends of [walletId] that do
+     * not read back put on it ([ShieldedTransferHold.unreadable]), on the
+     * user's word. No sync can settle a record it cannot read, so this is the
+     * one way out of that hold. What such a record pays is not known, so a
+     * payment made after the release can pay a second time:
+     * [acknowledgePossibleExecution] has no default and must be true after
+     * the user was told so. It releases the records that hold the wallet now:
+     * one that stops reading back later holds it again.
+     * ← Swift `PlatformWalletManager.releaseUnreadableShieldedTransferHold`.
+     */
+    suspend fun releaseUnreadableShieldedTransferHold(
+        walletId: ByteArray,
+        acknowledgePossibleExecution: Boolean,
+    ) = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            FundingNative.releaseUnreadableShieldedTransferHold(
+                managerHandle,
+                walletId,
+                acknowledgePossibleExecution,
             )
         }
     }
@@ -3110,6 +3286,10 @@ class PlatformWalletManager(
      * refuses a P2PKH or P2SH fallback. Signed by the Keystore identity signer
      * ([signerHandle]). Blocks for the ~30s Halo 2 proof.
      *
+     * Cancellation: a create that completed after the caller was cancelled
+     * still returns the new id ([opReturningCompletedResult]). Handle the
+     * result before the next suspension point.
+     *
      * @return the new 32-byte identity id.
      */
     suspend fun shieldedIdentityCreateFromPool(
@@ -3119,33 +3299,62 @@ class PlatformWalletManager(
         denomination: Long,
         fallbackAddress: ByteArray,
         account: Int = 0,
-    ): ByteArray = teardownGate.op {
-        require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
-        require(denomination > 0) { "denomination must be positive, got $denomination" }
-        require(keys.isNotEmpty()) { "keys must not be empty" }
-        val packed = mapNativeErrors {
-            FundingNative.shieldedIdentityCreateFromPool(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                identityIndex,
-                org.dashfoundation.dashsdk.identity.IdentityPubkeyCodec.encode(keys),
-                denomination,
-                fallbackAddress,
-                signerHandle,
+    ): ByteArray = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity cannot be created from the shielded pool")
+        sendShieldedIdentityCreateFromPool(
+            managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, identityIndex, keys,
+            denomination, fallbackAddress, account, null, ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedIdentityCreateFromPool] with the evidence of its wait beside the new identity's
+     * id: the same call, refusing, failing and succeeding exactly as it does, an unconfirmed
+     * create included ([DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]). The evidence form
+     * of Swift's `PlatformWalletManager.shieldedIdentityCreateFromPool`.
+     *
+     * Its one step is
+     * [WriteStep.IdentityCreateFromShieldedPool][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreateFromShieldedPool].
+     * It holds what the create's wait established, or, when that wait returned no result and
+     * proved reads then found an identity at the id the create derives that holds every
+     * submitted key, it is absent with
+     * [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead], the only absent reason this write gives.
+     * Those reads show that such an identity exists. They do not show which transition created
+     * it: the id commits to the spent notes, so another device with the same seed that spends the
+     * same notes for the same keys makes the same identity.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    suspend fun shieldedIdentityCreateFromPoolWithWaitResult(
+        walletId: ByteArray,
+        identityIndex: Int,
+        keys: List<org.dashfoundation.dashsdk.identity.IdentityPubkey>,
+        denomination: Long,
+        fallbackAddress: ByteArray,
+        account: Int = 0,
+    ): WalletWriteResult<ByteArray> = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity cannot be created from the shielded pool")
+        sendWithWaitResult { out ->
+            sendShieldedIdentityCreateFromPool(
+                managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, identityIndex, keys,
+                denomination, fallbackAddress, account, out, ShieldedWritesNative.Jni,
             )
-        }
-        // The identity create already went through: a payload Kotlin cannot
-        // read carries Rust's handback class.
-        readingPaidOutput("the shielded identity create result") {
-            decodeShieldedCreatePayload(packed)
         }
     }
 
     /**
      * Resume a stuck shielded fund-from-asset-lock from an already-tracked
      * lock — port of Swift's `shieldedResumeFundFromAssetLock`.
+     *
+     * Cancellation: a resume that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]). Handle the return
+     * before the next suspension point.
      *
      * @param outPointTxid the 32-byte raw txid (little-endian wire order).
      */
@@ -3155,22 +3364,55 @@ class PlatformWalletManager(
         outPointVout: Int,
         recipientRaw43: ByteArray,
         surplusOutput: ByteArray? = null,
-    ): Unit = teardownGate.op {
-        require(outPointTxid.size == 32) {
-            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
-        }
-        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
-        mapNativeErrors {
-            FundingNative.shieldedResumeFundFromAssetLock(
-                managerHandle,
-                walletId,
-                outPointTxid,
-                outPointVout,
-                recipientRaw43,
-                surplusOutput,
-                mnemonicResolverHandle,
-            )
-        }
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        sendShieldedResumeFundFromAssetLock(
+            managerHandle, { mnemonicResolverHandle }, walletId, outPointTxid, outPointVout, recipientRaw43,
+            surplusOutput, false, ShieldedAssetLockWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedResumeFundFromAssetLock] with the evidence of its wait: the same call, refusing,
+     * failing and succeeding exactly as it does. The evidence form of Swift's
+     * `shieldedResumeFundFromAssetLock`.
+     *
+     * The write is one state transition, and its one step,
+     * [WriteStep.ShieldFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromAssetLock],
+     * carries what its wait established. A wallet drain can complete with no wait of this call,
+     * and the step then carries the reason and no wait:
+     *  - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]:
+     *    before anything was priced, proved or sent, Platform proved the drain's lock consumed by
+     *    an earlier attempt. This call sent nothing.
+     *  - [AbsentWait.EffectProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.EffectProvedByLaterRead]:
+     *    this call submitted the transition, a node refused it as spending a lock that is already
+     *    consumed, and a proved read made afterwards showed the lock consumed. That read proves
+     *    the lock is consumed. It does not say which submission consumed it, this call's or an
+     *    earlier attempt's.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * The write holds an asset lock. Under [PaymentDelivery.LOCK_HELD][org.dashfoundation.dashsdk.errors.PaymentDelivery.LOCK_HELD]
+     * the error names it ([DashSdkError.heldAssetLock]): finish it with
+     * [shieldedResumeFundFromAssetLock], never by funding again. A panic in the native call comes
+     * back as [DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]: maybe sent, not
+     * retryable, with no lock named; reconcile the lock before sending a replacement.
+     */
+    suspend fun shieldedResumeFundFromAssetLockWithWaitResult(
+        walletId: ByteArray,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        recipientRaw43: ByteArray,
+        surplusOutput: ByteArray? = null,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        walletWriteEvidenceResult(
+            sendShieldedResumeFundFromAssetLock(
+                managerHandle, { mnemonicResolverHandle }, walletId, outPointTxid, outPointVout, recipientRaw43,
+                surplusOutput, true, ShieldedAssetLockWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -3179,7 +3421,13 @@ class PlatformWalletManager(
      * real + zero-value filler note set behind one ~30s Halo 2 proof, run
      * serially. [onProgress] (optional) fires once per batch; it is invoked
      * on a background thread and marshalled onto the caller via the
-     * [FundingNative.SeedPoolProgressBridge].
+     * [FundingNative.SeedPoolProgressBridge]. A [targetTotalNotes] the pool
+     * already meets, zero included, is a run that sends nothing: only its
+     * sign is checked here, and the wallet answers the rest.
+     *
+     * Cancellation: a run that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]). Handle the return
+     * before the next suspension point.
      *
      * @param walletId the 32-byte wallet id.
      * @param account the shielded account (usually 0).
@@ -3191,35 +3439,50 @@ class PlatformWalletManager(
         account: Int = 0,
         fundingAccountIndex: Int = 0,
         onProgress: ((batchIndex: Long, batchesTotalEstimate: Long, poolNotesNow: Long, target: Long) -> Unit)? = null,
-    ): Unit = teardownGate.op {
-        require(targetTotalNotes > 0) {
-            "targetTotalNotes must be positive, got $targetTotalNotes"
-        }
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(fundingAccountIndex >= 0) {
-            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
-        }
-        val bridge = onProgress?.let { cb ->
-            object : org.dashfoundation.dashsdk.ffi.SeedPoolProgressBridge() {
-                override fun onProgress(
-                    batchIndex: Long,
-                    batchesTotalEstimate: Long,
-                    poolNotesNow: Long,
-                    target: Long,
-                ) = cb(batchIndex, batchesTotalEstimate, poolNotesNow, target)
-            }
-        }
-        mapNativeErrors {
-            FundingNative.shieldedSeedPoolNotes(
-                managerHandle,
-                walletId,
-                account,
-                targetTotalNotes,
-                fundingAccountIndex,
-                mnemonicResolverHandle,
-                bridge,
-            )
-        }
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        sendSeedShieldedPoolNotes(
+            managerHandle, { mnemonicResolverHandle }, walletId, targetTotalNotes, account, fundingAccountIndex,
+            onProgress, false, ShieldedAssetLockWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [seedShieldedPoolNotes] with the evidence of its waits: the same run, refusing, failing and
+     * succeeding exactly as it does. The evidence form of Swift's `seedShieldedPoolNotes`.
+     *
+     * A run sends one transition per batch, so its evidence has one step per batch, in the order
+     * the batches were sent, and every one of them is
+     * [WriteStep.ShieldFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromAssetLock].
+     * Read the whole list ([WalletWriteEvidence.steps][org.dashfoundation.dashsdk.batch.WalletWriteEvidence.steps]):
+     * [waitEvidenceFor][org.dashfoundation.dashsdk.batch.WalletWriteEvidence.waitEvidenceFor] finds
+     * the first batch only. A run that found the pool at its target sends nothing, and its evidence
+     * has no steps. A run that fails throws its error and hands out no evidence, also when earlier
+     * batches succeeded; the notes of those batches stay in the pool.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * Each batch holds an asset lock. Under [PaymentDelivery.LOCK_HELD][org.dashfoundation.dashsdk.errors.PaymentDelivery.LOCK_HELD]
+     * the error names it ([DashSdkError.heldAssetLock]): finish it with
+     * [shieldedResumeFundFromAssetLock], never by funding again. A panic in the native call comes
+     * back as [DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]: maybe sent, not
+     * retryable, with no lock named; reconcile the lock before sending a replacement.
+     */
+    suspend fun seedShieldedPoolNotesWithWaitResult(
+        walletId: ByteArray,
+        targetTotalNotes: Long,
+        account: Int = 0,
+        fundingAccountIndex: Int = 0,
+        onProgress: ((batchIndex: Long, batchesTotalEstimate: Long, poolNotesNow: Long, target: Long) -> Unit)? = null,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("the shielded pool cannot be funded from an asset lock")
+        walletWriteEvidenceResult(
+            sendSeedShieldedPoolNotes(
+                managerHandle, { mnemonicResolverHandle }, walletId, targetTotalNotes, account, fundingAccountIndex,
+                onProgress, true, ShieldedAssetLockWritesNative.Jni,
+            ),
+        )
     }
 
     // ── Identity shielded accounts ─────────────────────────────────────
@@ -3439,9 +3702,46 @@ class PlatformWalletManager(
         amount: Long,
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
-    ): Unit = sendShieldedTipBody(
-        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan = null,
-    )
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded tip cannot be paid for")
+        sendShieldedTipPayment(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient, amount,
+            memo, contactIdentityId, PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [sendShieldedTip] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.ShieldedTransfer][org.dashfoundation.dashsdk.batch.WriteStep.ShieldedTransfer],
+     * holds what the wait established. A tip is paid as a shielded transfer, so its step is the transfer's. The plan form has no twin yet. The evidence form of Swift's
+     * `PlatformWalletManager.sendShieldedTip`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    @Suppress("LongParameterList")
+    suspend fun sendShieldedTipWithWaitResult(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String? = null,
+        contactIdentityId: ByteArray? = null,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded tip cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedTipPayment(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient,
+                amount, memo, contactIdentityId, PoolSpend.Selected(wantWaitResult = true), ShieldedWritesNative.Jni,
+            ),
+        )
+    }
 
     /**
      * [sendShieldedTip] against [plan], a [ShieldedSpendKind.Transfer] plan
@@ -3469,55 +3769,12 @@ class PlatformWalletManager(
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
         plan: ShieldedSpendPlan,
-    ): Unit = sendShieldedTipBody(
-        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan,
-    )
-
-    /** The send behind both [sendShieldedTip] overloads. */
-    @Suppress("LongParameterList")
-    private suspend fun sendShieldedTipBody(
-        walletId: ByteArray,
-        source: ShieldedTipSource,
-        username: String,
-        expectedRecipient: ShieldedTipRecipient,
-        amount: Long,
-        memo: String?,
-        contactIdentityId: ByteArray?,
-        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
-        mapNativeErrors {
-            if (plan == null) {
-                FundingNative.sendShieldedTip(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    sourceIdentityId,
-                    sourceAccount,
-                    username,
-                    expectedRecipient.identityId,
-                    expectedRecipient.address,
-                    contactIdentityId,
-                    amount,
-                    memo,
-                )
-            } else {
-                FundingNative.sendShieldedTipWithPlan(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    sourceIdentityId,
-                    sourceAccount,
-                    username,
-                    expectedRecipient.identityId,
-                    expectedRecipient.address,
-                    contactIdentityId,
-                    amount,
-                    memo,
-                    plan.nativeDigest,
-                )
-            }
-        }
+        requireShieldedLibrary("a shielded tip cannot be paid for")
+        sendShieldedTipPayment(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, source, username, expectedRecipient, amount,
+            memo, contactIdentityId, PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
+        )
     }
 
     /**
@@ -3547,6 +3804,32 @@ class PlatformWalletManager(
         decodeShieldedIdentityBalance(
             mapNativeErrors {
                 FundingNative.shieldedIdentityBalance(managerHandle, walletId, identityId)
+            },
+        )
+    }
+
+    /**
+     * The shielded payments the wallet identity [identityId] of [walletId]
+     * received in its own account, spent ones included, each with the contact
+     * whose address was paid. Port of Swift's
+     * `PlatformWalletManager.receivedShieldedPayments`. Reads local state only.
+     *
+     * The contact is whom the address was given to, not who paid. After an app
+     * start the wallet knows the address of the newest request to each contact,
+     * and those of earlier requests through a key exchange once the contact
+     * requests through key exchanges were read.
+     *
+     * Throws as [shieldedIdentityBalance] does:
+     * [DashSdkError.PlatformWallet.ShieldedBalanceBusy] says to keep what was
+     * read last and read again later, any other error is a failure to show.
+     */
+    suspend fun receivedShieldedPayments(
+        walletId: ByteArray,
+        identityId: ByteArray,
+    ): ReceivedShieldedPayments = teardownGate.op {
+        decodeReceivedShieldedPayments(
+            mapNativeErrors {
+                FundingNative.receivedShieldedPayments(managerHandle, walletId, identityId)
             },
         )
     }
@@ -3733,7 +4016,43 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
         memo: String? = null,
-    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan = null)
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
+        sendShieldedTransfer(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo, null,
+            false, ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedTransfer] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.ShieldedTransfer][org.dashfoundation.dashsdk.batch.WriteStep.ShieldedTransfer],
+     * holds what the wait established. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    suspend fun shieldedTransferWithWaitResult(
+        walletId: ByteArray,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        account: Int = 0,
+        memo: String? = null,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedTransfer(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo,
+                null, true, ShieldedWritesNative.Jni,
+            ),
+        )
+    }
 
     /**
      * [shieldedTransfer] against a plan from [shieldedPlanSpend] — port of
@@ -3755,66 +4074,43 @@ class PlatformWalletManager(
         account: Int = 0,
         memo: String? = null,
         plan: ShieldedSpendPlan,
-    ): Unit = spendShieldedTransfer(walletId, recipientRaw43, amount, account, memo, plan)
-
-    /**
-     * The sign check of a spend's [amount] before the native call. The plain
-     * spends also refuse zero, as they always have; a plan spend leaves zero
-     * to Rust, which refuses it with its own amount check.
-     */
-    private fun requireSpendAmount(amount: Long, planned: Boolean) {
-        if (planned) {
-            require(amount >= 0) { "amount must be non-negative, got $amount" }
-        } else {
-            require(amount > 0) { "amount must be positive, got $amount" }
-        }
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
+        sendShieldedTransfer(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo, plan,
+            false, ShieldedWritesNative.Jni,
+        )
     }
 
     /**
-     * Runs under [opReturningCompletedResult]: native code cannot see a
-     * cancellation, so the spend can complete after the caller was cancelled,
-     * and a completed spend must never read as a cancelled one (replanning
-     * and spending again could pay twice). Handle the result before
-     * suspending again.
+     * [shieldedTransfer] against [plan] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.ShieldedTransfer][org.dashfoundation.dashsdk.batch.WriteStep.ShieldedTransfer],
+     * holds what the wait established. The evidence form of Swift's
+     * `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:plan:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
      */
-    private suspend fun spendShieldedTransfer(
+    suspend fun shieldedTransferWithWaitResult(
         walletId: ByteArray,
         recipientRaw43: ByteArray,
         amount: Long,
-        account: Int,
-        memo: String?,
-        plan: ShieldedSpendPlan?,
-    ): Unit = teardownGate.opReturningCompletedResult {
-        requireSpendAmount(amount, planned = plan != null)
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(recipientRaw43.size == 43) {
-            "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
-        }
-        val memoText = memo?.takeIf { it.isNotEmpty() }
-        mapNativeErrors {
-            if (plan == null) {
-                FundingNative.shieldedTransfer(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    recipientRaw43,
-                    amount,
-                    memoText,
-                )
-            } else {
-                FundingNative.shieldedTransferWithPlan(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    recipientRaw43,
-                    amount,
-                    memoText,
-                    plan.nativeDigest,
-                )
-            }
-        }
+        account: Int = 0,
+        memo: String? = null,
+        plan: ShieldedSpendPlan,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded transfer cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedTransfer(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, recipientRaw43, amount, account, memo,
+                plan, true, ShieldedWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -3834,7 +4130,42 @@ class PlatformWalletManager(
         toPlatformAddress: String,
         amount: Long,
         account: Int = 0,
-    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan = null)
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an unshield cannot be paid for")
+        sendShieldedUnshield(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
+            PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedUnshield] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.Unshield][org.dashfoundation.dashsdk.batch.WriteStep.Unshield],
+     * holds what the wait established. The plan form has no twin yet. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedUnshield(walletId:account:toPlatformAddress:amount:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    suspend fun shieldedUnshieldWithWaitResult(
+        walletId: ByteArray,
+        toPlatformAddress: String,
+        amount: Long,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an unshield cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedUnshield(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
+                PoolSpend.Selected(wantWaitResult = true), ShieldedWritesNative.Jni,
+            ),
+        )
+    }
 
     /**
      * [shieldedUnshield] against a plan from [shieldedPlanSpend] — port of
@@ -3855,47 +4186,12 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
         plan: ShieldedSpendPlan,
-    ): Unit = spendShieldedUnshield(walletId, toPlatformAddress, amount, account, plan)
-
-    /**
-     * Runs under [opReturningCompletedResult]: native code cannot see a
-     * cancellation, so the spend can complete after the caller was cancelled,
-     * and a completed spend must never read as a cancelled one (replanning
-     * and spending again could pay twice). Handle the result before
-     * suspending again.
-     */
-    private suspend fun spendShieldedUnshield(
-        walletId: ByteArray,
-        toPlatformAddress: String,
-        amount: Long,
-        account: Int,
-        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        requireSpendAmount(amount, planned = plan != null)
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(toPlatformAddress.isNotBlank()) { "toPlatformAddress is empty" }
-        mapNativeErrors {
-            if (plan == null) {
-                FundingNative.shieldedUnshield(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    toPlatformAddress,
-                    amount,
-                )
-            } else {
-                FundingNative.shieldedUnshieldWithPlan(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    toPlatformAddress,
-                    amount,
-                    plan.nativeDigest,
-                )
-            }
-        }
+        requireShieldedLibrary("an unshield cannot be paid for")
+        sendShieldedUnshield(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, toPlatformAddress, amount, account,
+            PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
+        )
     }
 
     /**
@@ -3920,7 +4216,42 @@ class PlatformWalletManager(
         identityId: ByteArray,
         amount: Long,
         account: Int = 0,
-    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan = null)
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
+        sendShieldedIdentityTopUpFromPool(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
+            PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedIdentityTopUpFromPool] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.IdentityTopUpFromShieldedPool][org.dashfoundation.dashsdk.batch.WriteStep.IdentityTopUpFromShieldedPool],
+     * holds what the wait established. The plan form has no twin yet. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedIdentityTopUpFromPool`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    suspend fun shieldedIdentityTopUpFromPoolWithWaitResult(
+        walletId: ByteArray,
+        identityId: ByteArray,
+        amount: Long,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedIdentityTopUpFromPool(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
+                PoolSpend.Selected(wantWaitResult = true), ShieldedWritesNative.Jni,
+            ),
+        )
+    }
 
     /**
      * [shieldedIdentityTopUpFromPool] against a plan from [shieldedPlanSpend]
@@ -3942,49 +4273,12 @@ class PlatformWalletManager(
         amount: Long,
         account: Int = 0,
         plan: ShieldedSpendPlan,
-    ): Unit = spendShieldedIdentityTopUpFromPool(walletId, identityId, amount, account, plan)
-
-    /**
-     * Runs under [opReturningCompletedResult]: native code cannot see a
-     * cancellation, so the spend can complete after the caller was cancelled,
-     * and a completed spend must never read as a cancelled one (replanning
-     * and spending again could pay twice). Handle the result before
-     * suspending again.
-     */
-    private suspend fun spendShieldedIdentityTopUpFromPool(
-        walletId: ByteArray,
-        identityId: ByteArray,
-        amount: Long,
-        account: Int,
-        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        requireSpendAmount(amount, planned = plan != null)
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(identityId.size == 32) {
-            "identityId must be exactly 32 bytes, got ${identityId.size}"
-        }
-        mapNativeErrors {
-            if (plan == null) {
-                FundingNative.shieldedIdentityTopUpFromPool(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    identityId,
-                    amount,
-                )
-            } else {
-                FundingNative.shieldedIdentityTopUpFromPoolWithPlan(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    identityId,
-                    amount,
-                    plan.nativeDigest,
-                )
-            }
-        }
+        requireShieldedLibrary("an identity top-up from the shielded pool cannot be paid for")
+        sendShieldedIdentityTopUpFromPool(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, identityId, amount, account,
+            PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
+        )
     }
 
     /**
@@ -4003,18 +4297,25 @@ class PlatformWalletManager(
      * and requests the shielded sync that looks for it.
      *
      * Returning means SUBMITTED, not confirmed: Platform accepted the
-     * purchase, but its result proof does not show that it executed. It
-     * stays pending, with its notes reserved, until a shielded sync finds
+     * purchase, and its result proof alone does not show that it executed.
+     * It stays pending, with its notes reserved, until a shielded sync finds
      * it. Do not show it as complete and do not retry it.
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] once the
      * purchase may have reached a node and its result is not known: it may
      * already be on chain or may still execute, so the caller must NOT
-     * retry. That is the error Rust reports this case with. A caller should
-     * read [DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed] and
+     * retry. That is the error Rust reports this case with, and a panic in
+     * the native call comes back as it. A caller should read
+     * [DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed] and
      * [DashSdkError.StateTransitionResultUnconfirmed] the same way, as the
      * example app does for every shielded operation: they also say a result
-     * is not known. Any other error means nothing was sent.
+     * is not known. Read any other error's payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable])
+     * before buying again.
+     *
+     * Cancellation: a purchase that completed after its caller was cancelled
+     * still returns normally ([opReturningCompletedResult]). Handle the
+     * return before the next suspension point.
      *
      * @param walletId the 32-byte wallet id.
      * @param contractId the 32-byte id of the token's data contract.
@@ -4032,25 +4333,52 @@ class PlatformWalletManager(
         tokenCount: ULong,
         totalAgreedPrice: ULong,
         account: Int = 0,
-    ): Unit = teardownGate.op {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
-        require(contractId.size == 32) {
-            "contractId must be exactly 32 bytes, got ${contractId.size}"
-        }
-        requireTokenPosition(tokenPosition)
-        mapNativeErrors {
-            ShieldedTokenPurchaseNative.purchaseFromPool(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                contractId,
-                tokenPosition,
-                tokenCount.toLong(),
-                totalAgreedPrice.toLong(),
-            )
-        }
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        sendShieldedTokenPurchaseFromPool(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, tokenCount,
+            totalAgreedPrice, account, false, ShieldedTokenPoolWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedTokenPurchaseFromPool] with the evidence of its wait: the same call, refusing,
+     * failing and succeeding exactly as it does. Its one step,
+     * [WriteStep.TokenPurchaseFromShieldedPool][org.dashfoundation.dashsdk.batch.WriteStep.TokenPurchaseFromShieldedPool],
+     * carries the wait as it came. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedTokenPurchaseFromPool`.
+     *
+     * The write is one state transition, and its step carries the wait as it came. The proof in
+     * that wait shows the state the transition affects, which alone does not prove that this
+     * transition executed. A verified receipt of its success, when the node sent one, does:
+     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
+     * as the plain form's return says.
+     *
+     * A returned result means the purchase was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the purchase stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the purchase may have executed
+     * and must not be sent again: its credit pool notes stay reserved until a shielded sync
+     * resolves it. A panic in the native call comes back as that error.
+     */
+    suspend fun shieldedTokenPurchaseFromPoolWithWaitResult(
+        walletId: ByteArray,
+        contractId: ByteArray,
+        tokenPosition: Int,
+        tokenCount: ULong,
+        totalAgreedPrice: ULong,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        walletWriteEvidenceResult(
+            sendShieldedTokenPurchaseFromPool(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, tokenCount,
+                totalAgreedPrice, account, true, ShieldedTokenPoolWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -4184,27 +4512,53 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
-        require(contractId.size == 32) {
-            "contractId must be exactly 32 bytes, got ${contractId.size}"
-        }
-        require(recipientRaw43.size == 43) {
-            "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
-        }
-        requireTokenPosition(tokenPosition)
-        mapNativeErrors {
-            ShieldedTokenPoolNative.transfer(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                contractId,
-                tokenPosition,
-                recipientRaw43,
-                amount.toLong(),
-            )
-        }
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        sendShieldedTokenTransfer(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition, recipientRaw43,
+            amount, account, false, ShieldedTokenPoolWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedTokenTransfer] with the evidence of its wait: the same call, refusing, failing and
+     * succeeding exactly as it does. Its one step,
+     * [WriteStep.TokenShieldedTransferWithShieldedFee][org.dashfoundation.dashsdk.batch.WriteStep.TokenShieldedTransferWithShieldedFee],
+     * carries the wait as it came. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedTokenTransfer`.
+     *
+     * The write is one state transition, and its step carries the wait as it came. The proof in
+     * that wait shows the state the transition affects, which alone does not prove that this
+     * transition executed. A verified receipt of its success, when the node sent one, does:
+     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
+     * as the plain form's return says.
+     *
+     * A returned result means the transfer was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the transfer stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the transfer may have executed
+     * and must not be sent again: its token notes and the credit pool notes of its fee stay
+     * reserved until a shielded sync resolves it. A panic in the native call comes back as that
+     * error.
+     */
+    @Suppress("LongParameterList")
+    suspend fun shieldedTokenTransferWithWaitResult(
+        walletId: ByteArray,
+        contractId: ByteArray,
+        tokenPosition: Int,
+        recipientRaw43: ByteArray,
+        amount: ULong,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        walletWriteEvidenceResult(
+            sendShieldedTokenTransfer(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
+                recipientRaw43, amount, account, true, ShieldedTokenPoolWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -4228,27 +4582,53 @@ class PlatformWalletManager(
         amount: ULong,
         account: Int = 0,
     ): Unit = teardownGate.opReturningCompletedResult {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
-        require(contractId.size == 32) {
-            "contractId must be exactly 32 bytes, got ${contractId.size}"
-        }
-        require(recipientIdentityId.size == 32) {
-            "recipientIdentityId must be exactly 32 bytes, got ${recipientIdentityId.size}"
-        }
-        requireTokenPosition(tokenPosition)
-        mapNativeErrors {
-            ShieldedTokenPoolNative.unshield(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                contractId,
-                tokenPosition,
-                recipientIdentityId,
-                amount.toLong(),
-            )
-        }
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        sendShieldedTokenUnshield(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
+            recipientIdentityId, amount, account, false, ShieldedTokenPoolWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedTokenUnshield] with the evidence of its wait: the same call, refusing, failing and
+     * succeeding exactly as it does. Its one step,
+     * [WriteStep.TokenUnshieldWithShieldedFee][org.dashfoundation.dashsdk.batch.WriteStep.TokenUnshieldWithShieldedFee],
+     * carries the wait as it came. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedTokenUnshield`.
+     *
+     * The write is one state transition, and its step carries the wait as it came. The proof in
+     * that wait shows the state the transition affects, which alone does not prove that this
+     * transition executed. A verified receipt of its success, when the node sent one, does:
+     * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. The wallet keeps the write pending until a shielded sync confirms it either way,
+     * as the plain form's return says.
+     *
+     * A returned result means the unshield was submitted and its wait came back, not that it
+     * executed: read the wait as the paragraph above says, and the unshield stays pending until a
+     * shielded sync settles it. A thrown error is the plain form's, and does not by itself mean
+     * that nothing was sent: read its payment class ([DashSdkError.delivery],
+     * [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the unshield may have executed
+     * and must not be sent again: its token notes and the credit pool notes of its fee stay
+     * reserved until a shielded sync resolves it. A panic in the native call comes back as that
+     * error.
+     */
+    @Suppress("LongParameterList")
+    suspend fun shieldedTokenUnshieldWithWaitResult(
+        walletId: ByteArray,
+        contractId: ByteArray,
+        tokenPosition: Int,
+        recipientIdentityId: ByteArray,
+        amount: ULong,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a token's shielded pool cannot be paid from")
+        walletWriteEvidenceResult(
+            sendShieldedTokenUnshield(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, contractId, tokenPosition,
+                recipientIdentityId, amount, account, true, ShieldedTokenPoolWritesNative.Jni,
+            ),
+        )
     }
 
     /**
@@ -4320,38 +4700,88 @@ class PlatformWalletManager(
      * [DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported] refuse
      * before the read.
      *
-     * @return the created request; close it (or `use {}`) when done.
+     * @param intent which request is wanted: the user's to say.
+     * @param shieldedAddress whether it gives the contact a shielded address: the
+     *   user's to say too.
+     * @return the request the contact has, whether this call paid for it, and
+     *   why one it paid for carries no shielded address; close it (or `use {}`)
+     *   when done.
      */
     suspend fun sendPrivateContactRequest(
         walletId: ByteArray,
         senderIdentityId: ByteArray,
         recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
         accountLabel: String? = null,
         autoAcceptProof: ByteArray? = null,
         account: Int = 0,
-    ): ContactRequestRef = teardownGate.op {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
-            DashpayNative.sendPrivateContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                senderIdentityId,
-                recipientIdentityId,
-                accountLabel,
-                autoAcceptProof,
-                signerHandle,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): ContactRequestResult = teardownGate.opReturningCompletedResult {
+        privateContactRequestSend(
+            managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, senderIdentityId,
+            recipientIdentityId, intent, accountLabel, autoAcceptProof, account, shieldedAddress, null,
+            ShieldedDashPayWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [sendPrivateContactRequest] with the evidence of its wait beside the request: the same call,
+     * refusing, failing and returning exactly as it does, the reason a request it paid for carries
+     * no shielded address included. The evidence form of Swift's
+     * `PlatformWalletManager.sendPrivateContactRequest`.
+     *
+     * The request is one state transition, the private document create that appends it, paid from
+     * the shielded pool, under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest].
+     * With [ContactRequestOutcome.SENT][org.dashfoundation.dashsdk.tokens.ContactRequestOutcome.SENT]
+     * its step holds what the wait for that payment established. With
+     * [ContactRequestOutcome.ALREADY_SENT][org.dashfoundation.dashsdk.tokens.ContactRequestOutcome.ALREADY_SENT]
+     * nothing was paid, and the evidence is one of two. Where a proved read of this call returned
+     * the very request handed back, a public one (the same sender, recipient, account reference and
+     * kind), its step is
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+     * with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted],
+     * as a public send reports it. Where the wallet only tracked the request as sent, the evidence
+     * has no steps. Empty steps say that this call holds no result of a wait, and no more: never
+     * that nothing was sent, and not that any call waited for the request.
+     *
+     * Where this call paid, which a step under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]
+     * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+     * that this transition executed. A verified receipt of its success, when the node sent one,
+     * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So such a result means the payment was submitted and its wait came back. A result with nothing
+     * paid by this call, an adopted public request or one the wallet tracked (above), says nothing
+     * of a payment of this call.
+     *
+     * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
+     * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
+     * sending again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the payment may be
+     * on chain, and a panic in the native call comes back as that error too (maybe sent, not
+     * retryable). Do not start another send for it: not seeing it after a shielded sync does not
+     * prove it failed. The wallet saved the transition before broadcasting it and may broadcast the
+     * same saved bytes again during a later shielded sync while the spend is still eligible, so the
+     * request can still land later; that is not a second payment. Its notes stay reserved until a
+     * shielded sync settles it.
+     */
+    suspend fun sendPrivateContactRequestWithWaitResult(
+        walletId: ByteArray,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        intent: ContactRequestIntent,
+        accountLabel: String? = null,
+        autoAcceptProof: ByteArray? = null,
+        account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<ContactRequestResult> = teardownGate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            privateContactRequestSend(
+                managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, senderIdentityId,
+                recipientIdentityId, intent, accountLabel, autoAcceptProof, account, shieldedAddress, out,
+                ShieldedDashPayWritesNative.Jni,
             )
         }
-        // The request already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the sent contact request",
-            handle,
-            TokensNative::contactRequestDestroy,
-            own = ::ContactRequestRef,
-        )
     }
 
     /**
@@ -4368,32 +4798,68 @@ class PlatformWalletManager(
      * may pay us at privately, which the wallet derives for this contact
      * alone. Blocks for the Halo 2 proof.
      *
-     * @return the established contact; close it (or `use {}`) when done.
+     * @return the established contact, and why a reply this call sent carries no
+     *   shielded address; close it (or `use {}`) when done.
      */
     suspend fun acceptPrivateContactRequest(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
-    ): EstablishedContactRef = teardownGate.op {
-        require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
-            DashpayNative.acceptPrivateContactRequest(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                account,
-                request.value,
-                signerHandle,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
+        privateContactRequestAccept(
+            managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, request, account,
+            shieldedAddress, null, ShieldedDashPayWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [acceptPrivateContactRequest] with the evidence of its wait beside the contact: the same
+     * call, refusing, failing and returning exactly as it does. The evidence form of Swift's
+     * `PlatformWalletManager.acceptPrivateContactRequest`.
+     *
+     * An accept sends one state transition at most, its private reply, under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]:
+     * its step holds what the wait for that payment established. Where nothing was paid because a
+     * reply was sent before, the evidence is that of a request sent already, as
+     * [sendPrivateContactRequestWithWaitResult] gives it:
+     * [WriteStep.DashPayContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayContactRequest]
+     * with
+     * [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]
+     * for a public reply a proved read of this call returned, and no steps for one the wallet only
+     * tracked. Empty steps say that this call holds no result of a wait, never that no reply was
+     * sent.
+     *
+     * Where this call paid, which a step under
+     * [WriteStep.DashPayPrivateContactRequest][org.dashfoundation.dashsdk.batch.WriteStep.DashPayPrivateContactRequest]
+     * holding a wait shows, the wait proves the notes the payment spent; that alone does not prove
+     * that this transition executed. A verified receipt of its success, when the node sent one,
+     * does: [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+     * says which. So such a result means the payment was submitted and its wait came back. A result with nothing
+     * paid by this call, a reply sent before (above), says nothing of a payment of this call.
+     *
+     * A thrown error is the plain form's, and does not by itself mean that nothing was sent: read
+     * its payment class ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before
+     * accepting again. [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the reply's
+     * payment may be on chain, and a panic in the native call comes back as that error too (maybe
+     * sent, not retryable). Do not start another accept for it: not seeing it after a shielded sync
+     * does not prove it failed. The wallet saved the transition before broadcasting it and may
+     * broadcast the same saved bytes again during a later shielded sync while the spend is still
+     * eligible, so the reply can still land later; that is not a second payment. Its notes stay
+     * reserved until a shielded sync settles it.
+     */
+    suspend fun acceptPrivateContactRequestWithWaitResult(
+        walletId: ByteArray,
+        request: ContactRequestRef,
+        account: Int = 0,
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): WalletWriteResult<AcceptedContactRequest> = teardownGate.opReturningCompletedResult {
+        sendWithWaitResult { out ->
+            privateContactRequestAccept(
+                managerHandle, { mnemonicResolver.nativeHandle }, { signerHandle }, walletId, request, account,
+                shieldedAddress, out, ShieldedDashPayWritesNative.Jni,
             )
         }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
-        )
     }
 
     /**
@@ -4425,32 +4891,28 @@ class PlatformWalletManager(
      * [DashSdkError.PlatformWallet.ShieldedBuildRequired] when the request
      * needs a private reply and the native library has no shielded support.
      *
-     * @return the established contact; close it (or `use {}`) when done.
+     * @return the established contact, and why a reply this call sent carries no
+     *   shielded address; close it (or `use {}`) when done.
      */
     suspend fun acceptContactRequestReplyingInKind(
         walletId: ByteArray,
         request: ContactRequestRef,
         account: Int = 0,
-    ): EstablishedContactRef = teardownGate.op {
+        shieldedAddress: ShieldedAddressChoice = ShieldedAddressChoice.GIVE,
+    ): AcceptedContactRequest = teardownGate.opReturningCompletedResult {
         require(account >= 0) { "account must be non-negative, got $account" }
-        val handle = mapNativeErrors {
+        val accepted = mapNativeErrors {
             DashpayNative.acceptContactRequestReplyingInKind(
                 managerHandle,
                 walletId,
                 mnemonicResolver.nativeHandle,
                 account,
                 request.value,
+                shieldedAddress.leavesOut,
                 signerHandle,
             )
         }
-        // The reply already went out: an owner Kotlin cannot build releases
-        // the handle and carries Rust's handback class.
-        owningPaidHandle(
-            "the established contact",
-            handle,
-            TokensNative::establishedContactDestroy,
-            own = ::EstablishedContactRef,
-        )
+        AcceptedContactRequest.of(accepted)
     }
 
     /**
@@ -4524,7 +4986,43 @@ class PlatformWalletManager(
         amount: Long,
         coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
         account: Int = 0,
-    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan = null)
+    ): Unit = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
+        sendShieldedWithdraw(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
+            account, PoolSpend.Selected(wantWaitResult = false), ShieldedWritesNative.Jni,
+        )
+    }
+
+    /**
+     * [shieldedWithdraw] with the evidence of its wait: the same call, refusing, failing and succeeding
+     * exactly as it does. Its one step, [WriteStep.ShieldedWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.ShieldedWithdrawal],
+     * holds what the wait established. The plan form has no twin yet. The evidence form of Swift's
+     * `PlatformWalletManager.shieldedWithdraw(walletId:account:toCoreAddress:amount:coreFeePerByte:)`.
+     *
+     * A returned result means the write succeeded. A thrown error is the plain form's, and does
+     * not by itself mean that nothing was sent: read its payment class
+     * ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) before sending again.
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] means the write may have executed and
+     * must not be sent again: its notes stay reserved until a shielded sync resolves it. A panic in
+     * the native call comes back as that error. An evidence with no steps means this call holds no
+     * result of a wait; it never means that nothing was sent.
+     */
+    suspend fun shieldedWithdrawWithWaitResult(
+        walletId: ByteArray,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int = WithdrawalFees.defaultCoreFeePerByte,
+        account: Int = 0,
+    ): WalletWriteEvidenceResult = teardownGate.opReturningCompletedResult {
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
+        walletWriteEvidenceResult(
+            sendShieldedWithdraw(
+                managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
+                account, PoolSpend.Selected(wantWaitResult = true), ShieldedWritesNative.Jni,
+            ),
+        )
+    }
 
     /**
      * [shieldedWithdraw] against a plan from [shieldedPlanWithdrawal] (or,
@@ -4553,58 +5051,12 @@ class PlatformWalletManager(
         coreFeePerByte: Int,
         account: Int = 0,
         plan: ShieldedSpendPlan,
-    ): Unit = spendShieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account, plan)
-
-    /**
-     * Runs under [opReturningCompletedResult]: native code cannot see a
-     * cancellation, so the spend can complete after the caller was cancelled,
-     * and a completed spend must never read as a cancelled one (replanning
-     * and spending again could pay twice). Handle the result before
-     * suspending again.
-     */
-    private suspend fun spendShieldedWithdraw(
-        walletId: ByteArray,
-        toCoreAddress: String,
-        amount: Long,
-        coreFeePerByte: Int,
-        account: Int,
-        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        requireSpendAmount(amount, planned = plan != null)
-        require(account >= 0) { "account must be non-negative, got $account" }
-        // Zero is Rust's to refuse on the plan call, as the amount is.
-        if (plan == null) {
-            require(coreFeePerByte > 0) { "coreFeePerByte must be positive, got $coreFeePerByte" }
-        } else {
-            require(coreFeePerByte >= 0) {
-                "coreFeePerByte must be non-negative, got $coreFeePerByte"
-            }
-        }
-        require(toCoreAddress.isNotBlank()) { "toCoreAddress is empty" }
-        mapNativeErrors {
-            if (plan == null) {
-                FundingNative.shieldedWithdraw(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    toCoreAddress,
-                    amount,
-                    coreFeePerByte,
-                )
-            } else {
-                FundingNative.shieldedWithdrawWithPlan(
-                    managerHandle,
-                    walletId,
-                    mnemonicResolver.nativeHandle,
-                    account,
-                    toCoreAddress,
-                    amount,
-                    coreFeePerByte,
-                    plan.nativeDigest,
-                )
-            }
-        }
+        requireShieldedLibrary("a shielded withdrawal cannot be paid for")
+        sendShieldedWithdraw(
+            managerHandle, { mnemonicResolver.nativeHandle }, walletId, toCoreAddress, amount, coreFeePerByte,
+            account, PoolSpend.Planned(plan), ShieldedWritesNative.Jni,
+        )
     }
 
     /**
@@ -5172,7 +5624,13 @@ class PlatformWalletManager(
      * stays loaded; calls that need its mnemonic then fail as for a wallet
      * that has none, until the next [unlockWalletWithMnemonic]. A stored
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
-     * keeps signing. A call already reading the phrase finishes with it.
+     * keeps signing. A call already reading the phrase finishes with it. A
+     * search for the wallet's P2PQKH addresses ([discoverP2pqkhAddresses])
+     * can hold the seed for minutes, so this manager's are told to stop. This
+     * does not wait for them: a step under way, such as a balance pass, is
+     * finished first and can still end or fail the search in its own way.
+     * Rust wipes the seed when the search returns. One called later runs if
+     * the mnemonic can still be read, as every call that needs it does.
      *
      * The key exchange wrapping key Rust holds for a loaded wallet is dropped
      * too, so the next key exchange read asks the Keystore for it again.
@@ -5181,6 +5639,7 @@ class PlatformWalletManager(
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        runningP2pqkhDiscoveries.stopThoseOf(walletId.toHex())
         // Fails only for a wallet Rust no longer knows, which holds no key.
         _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
@@ -5365,6 +5824,11 @@ class PlatformWalletManager(
     }
 
     private suspend fun closeInternal(bundle: Long) {
+        // A search for P2PQKH addresses holds the teardown gate for many
+        // balance passes. Stop each one first, and each that still starts:
+        // Rust ends a stopped search before its next step, so a search
+        // holds the gate below for one more pass at most.
+        runningP2pqkhDiscoveries.stopAll()
         // The native emitter stops with the manager, so what it last sent
         // would otherwise stay on screen for good.
         synchronized(shieldedBalancesLock) {
@@ -5406,6 +5870,11 @@ class PlatformWalletManager(
 
             // Destroy the native manager (shutdown + free contexts).
             WalletManagerNative.nativeDestroy(bundle)
+
+            // A native worker that outlived the destroy still holds the
+            // store: from here its calls are refused, so it cannot write
+            // into rows the next manager uses.
+            runCatching { pendingOperationStore.retire() }
 
             // Now safe to release the resolver / signer bridges.
             runCatching { mnemonicResolver.close() }

@@ -2,11 +2,24 @@
  * Forwarding cases of `names.ts` (native module `DashSdkNames`), run by
  * `tests/forwarding.test.ts`.
  */
-import { C, forward, I, M, W } from '../helpers/forwarding';
+import { C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
 const DOC = 'dd'.repeat(32);
 const B58 = '4EfA9Jrvv3nnCFdSf7fad59851iiTRZ6Wcu6YVJ4iSeF';
+
+/**
+ * A registration that revealed a preorder an earlier call sent: its preorder
+ * step has no wait of this call, then the domain's wait.
+ */
+const registered: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [
+    { step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } },
+    ...(written('dpns_domain') as Extract<WalletWriteEvidenceResult, { kind: 'available' }>).steps,
+  ],
+};
 
 const marketplaceName = {
   documentId: DOC,
@@ -80,6 +93,14 @@ export const cases: ForwardCase[] = [
   forward('dpnsContestFundToJoin', [M, 'alice-long-name-x'], 'dpnsContestFundToJoin', [M, 'alice-long-name-x'], null, 'no contest'),
   forward('registerDpnsName', [M, W, I, 'alice'], 'registerDpnsName', [M, W, I, 'alice', null], 'alice.dash', 'no fund cap: null'),
   forward(
+    'registerDpnsNameWithWaitResult',
+    [M, W, I, 'alice'],
+    'registerDpnsNameWithWaitResult',
+    [M, W, I, 'alice', null],
+    { value: 'alice.dash', evidence: registered },
+    'no fund cap: null',
+  ),
+  forward(
     'registerDpnsName',
     [M, W, I, 'alice', '10000000000'],
     'registerDpnsName',
@@ -104,6 +125,20 @@ export const cases: ForwardCase[] = [
     method: 'tombstone',
     tombstoneId: C,
   }),
+  forward(
+    'giveUpDpnsNameWithWaitResult',
+    [M, W, giveUpArgs],
+    'giveUpDpnsNameWithWaitResult',
+    [M, W, giveUpArgs],
+    {
+      value: {
+        documentId: DOC,
+        method: 'tombstone',
+        tombstoneId: C,
+      },
+      evidence: written('dpns_name_tombstone'),
+    },
+  ),
   forward('dpnsGiveUpClearsMainName', [M, 'Alice', 'a11ce'], 'dpnsGiveUpClearsMainName', [M, 'Alice', 'a11ce'], true),
   forward('dpnsGiveUpClearsMainName', [M, null, 'alice'], 'dpnsGiveUpClearsMainName', [M, null, 'alice'], false, 'no main name'),
 
@@ -131,14 +166,42 @@ export const cases: ForwardCase[] = [
     [M, W, I, 'alice', '150000000000'],
     marketplaceName,
   ),
+  forward(
+    'setDpnsNamePriceWithWaitResult',
+    [M, W, I, 'alice', '150000000000'],
+    'setDpnsNamePriceWithWaitResult',
+    [M, W, I, 'alice', '150000000000'],
+    { value: marketplaceName, evidence: written('document_set_price') },
+  ),
   forward('delistDpnsName', [M, W, I, 'alice'], 'delistDpnsName', [M, W, I, 'alice'], marketplaceName),
+  forward(
+    'delistDpnsNameWithWaitResult',
+    [M, W, I, 'alice'],
+    'delistDpnsNameWithWaitResult',
+    [M, W, I, 'alice'],
+    { value: marketplaceName, evidence: written('document_transfer') },
+  ),
   forward('transferDpnsName', [M, W, I, 'alice', C], 'transferDpnsName', [M, W, I, 'alice', C], marketplaceName),
+  forward(
+    'transferDpnsNameWithWaitResult',
+    [M, W, I, 'alice', C],
+    'transferDpnsNameWithWaitResult',
+    [M, W, I, 'alice', C],
+    { value: marketplaceName, evidence: written('document_transfer') },
+  ),
   forward(
     'purchaseDpnsName',
     [M, W, C, 'alice', '150000000000'],
     'purchaseDpnsName',
     [M, W, C, 'alice', '150000000000'],
     marketplaceName,
+  ),
+  forward(
+    'purchaseDpnsNameWithWaitResult',
+    [M, W, C, 'alice', '150000000000'],
+    'purchaseDpnsNameWithWaitResult',
+    [M, W, C, 'alice', '150000000000'],
+    { value: marketplaceName, evidence: written('document_purchase') },
   ),
   forward('syncDpnsMarketplace', [M, W], 'syncDpnsMarketplace', [M, W], {
     tracked: 1,

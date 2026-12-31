@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const HASH = '11'.repeat(20);
 const P2PKH = `00${HASH}`;
 const TXID = 'ab'.repeat(32);
@@ -89,6 +91,7 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     { address: pqAddress, accountIndex: 0, keyClass: 0, keyType: 12, addressIndex: 0, funds: null, isUsed: false },
   ],
   postQuantumReceiveAddress: pqAddress,
+  discoverPostQuantumAddresses: { end: 'complete', derived: '40', passes: 3, showsEveryCredit: true, isComplete: true },
   platformAddressStorageBytes: P2PKH,
   getAddressTrunkState: {
     checkpointHeight: '100',
@@ -100,4 +103,12 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     leafBoundaries: [{ key: 'ab01', hash: '55'.repeat(32), estimatedCount: '3' }],
   },
   addressBranchQueryDepth: 4,
+  fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult: {
+    value: [],
+    evidence: written('address_funding_from_asset_lock'),
+  },
+  resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult: {
+    value: [],
+    evidence: written('address_funding_from_asset_lock'),
+  },
 };

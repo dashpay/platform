@@ -12,6 +12,8 @@ mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 pub mod v0;
 pub mod v1;
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod validate_base_structure;
 mod version;
 
 use crate::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0Signable;
@@ -289,7 +291,7 @@ mod test {
     fn test_estimated_fee_sufficient() {
         let t = make_withdrawal_v0();
         let fee = t
-            .calculate_min_required_fee(LATEST_PLATFORM_VERSION)
+            .calculate_min_required_fee_with_user_fee_increase(LATEST_PLATFORM_VERSION)
             .expect("fee calc should work");
         assert!(fee > 0);
         let result = t

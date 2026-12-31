@@ -1,5 +1,10 @@
 package org.dashfoundation.dashsdk.errors
 
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.IdentityStateBeforeBlock
+import org.dashfoundation.dashsdk.batch.RefusalStateAroundBlock
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -17,8 +22,86 @@ class DashSdkErrorTest {
         val text = String::class.java
         val boolean = Boolean::class.javaPrimitiveType!!
         val exception = DashSDKException::class.java
-        exception.getConstructor(int, text, int, int, text)
+        exception.getConstructor(int, text, int, int, text, text, text)
         exception.getConstructor(int, text, int, int, int, boolean, ByteArray::class.java, boolean, text)
+    }
+
+    /**
+     * The receipt JSON rs-sdk-ffi writes beside a refusal reaches [DashSdkError.refusalReceipt]
+     * as it was written, on a settled refusal with its consensus code and on an unconfirmed one
+     * without; the class Rust gave the error is kept either way. A receipt that does not decode
+     * is dropped, never the error.
+     */
+    @Test
+    fun shouldReadTheRefusalReceiptRustWroteBesideTheError() {
+        val json = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        val receipt = VerifiedTransactionReceipt(42u, 41107u, 4321L)
+
+        val settled = DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, json))
+        assertEquals(receipt, settled.refusalReceipt)
+        assertEquals(41107, settled.consensusError?.code)
+        assertFalse(settled is DashSdkError.StateTransitionResultUnconfirmed)
+
+        val unconfirmed = DashSdkError.fromNative(DashSDKException(11, "unconfirmed", 0, 0, null, json))
+        assertEquals(receipt, unconfirmed.refusalReceipt)
+        assertNull(unconfirmed.consensusError)
+        assertTrue(unconfirmed is DashSdkError.StateTransitionResultUnconfirmed)
+
+        for (unreadable in listOf(null, "", "{", "[]", "{\"block_height\":42}")) {
+            val error = DashSdkError.fromNative(DashSDKException(5, "refused", 41107, 4, null, unreadable))
+            assertNull(unreadable, error.refusalReceipt)
+            assertEquals(41107, error.consensusError?.code)
+        }
+        assertNull(DashSdkError.fromNative(DashSDKException(5, "refused")).refusalReceipt)
+    }
+
+    /**
+     * The state around a refusal's block rs-sdk-ffi writes beside its receipt
+     * reaches [DashSdkError.refusalStateAroundBlock] as it was written, each
+     * side decoded into the type the state before a block already has, on a
+     * settled refusal and on an unconfirmed one; the class Rust gave the error
+     * is kept either way. A pair that does not decode is dropped, never the
+     * error or its receipt.
+     */
+    @Test
+    fun shouldReadTheStateAroundTheRefusalsBlockRustWroteBesideItsReceipt() {
+        val receiptJson = "{\"block_height\":42,\"code\":41107,\"gas_used\":4321}"
+        fun side(height: Int, balance: Int) = "{\"type\":\"verified_identity\",\"tag\":4," +
+            "\"identity\":{\"identity_id\":\"a\",\"balance\":$balance,\"revision\":2}," +
+            "\"owner_balance\":null,\"metadata\":{\"height\":$height,\"core_chain_locked_height\":7," +
+            "\"epoch\":3,\"time_ms\":1,\"protocol_version\":16,\"chain_id\":\"c\"}}"
+        val pairJson = "{\"before\":${side(41, 10000)},\"after\":${side(42, 5679)}}"
+        fun verified(height: Int, balance: Int) = StateBeforeBlockVerification.VerifiedIdentity(
+            IdentityStateBeforeBlock("a", balance.toULong(), 2u),
+            null,
+            BatchResponseMetadata(height.toULong(), 7u, 3u, 1u, 16u, "c"),
+        )
+        val pair = RefusalStateAroundBlock(verified(41, 10000), verified(42, 5679))
+
+        val settled = DashSdkError.fromNative(
+            DashSDKException(5, "refused", 41107, 4, null, receiptJson, pairJson),
+        )
+        assertEquals(pair, settled.refusalStateAroundBlock)
+        assertEquals(42uL, settled.refusalReceipt?.blockHeight)
+        assertEquals(41107, settled.consensusError?.code)
+        assertFalse(settled is DashSdkError.StateTransitionResultUnconfirmed)
+
+        val unconfirmed = DashSdkError.fromNative(
+            DashSDKException(11, "unconfirmed", 0, 0, null, receiptJson, pairJson),
+        )
+        assertEquals(pair, unconfirmed.refusalStateAroundBlock)
+        assertNull(unconfirmed.consensusError)
+        assertTrue(unconfirmed is DashSdkError.StateTransitionResultUnconfirmed)
+
+        for (unreadable in listOf(null, "", "{", "[]", "{\"before\":${side(41, 1)}}")) {
+            val error = DashSdkError.fromNative(
+                DashSDKException(5, "refused", 41107, 4, null, receiptJson, unreadable),
+            )
+            assertNull(unreadable, error.refusalStateAroundBlock)
+            assertEquals(42uL, error.refusalReceipt?.blockHeight)
+            assertEquals(41107, error.consensusError?.code)
+        }
+        assertNull(DashSdkError.fromNative(DashSDKException(5, "refused")).refusalStateAroundBlock)
     }
 
     @Test
@@ -916,6 +999,23 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A payment refused while an earlier shielded transfer of the wallet is
+     * not settled has its own code (133), apart from a spend that may have
+     * left the wallet (18): nothing was sent, and the wallet lifts the hold
+     * when a shielded sync settles the earlier transfer.
+     */
+    @Test
+    fun shouldReportAnUnresolvedShieldedTransferByItsOwnCode() {
+        val detail = "An earlier shielded transfer from this wallet is not settled"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 133, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedTransferUnresolved)
+        assertFalse(mapped is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(detail, mapped.message)
+        assertFalse("a shielded sync lifts it, not a retry", mapped.isRetryable)
+    }
+
+    /**
      * The refusals of a key exchange, and of a contact request through one,
      * each have their own code (120 to 128), so a host tells an empty account
      * from a pending exchange without reading the message. Whether to call
@@ -1015,6 +1115,39 @@ class DashSdkErrorTest {
         assertTrue(mapped is DashSdkError.PlatformWallet.ContactInfoNotFullyReadable)
         assertEquals(detail, mapped.message)
         assertFalse("saving again meets the same refusal", mapped.isRetryable)
+    }
+
+    /**
+     * A payment refused while an unsettled one holds other shielded notes
+     * keeps its own code, so the app can say where they are; not retryable.
+     */
+    @Test
+    fun shouldReportAHeldShieldedBalanceByItsOwnCode() {
+        val detail = "Insufficient shielded balance: available 1, required 2; 3 more is held"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 130, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedBalanceHeld)
+        assertEquals(detail, mapped.message)
+        assertFalse("the same payment meets the same refusal", mapped.isRetryable)
+    }
+
+    /**
+     * A private request refused because the public one it waited on was
+     * delivered keeps its own code, so the app can say the pair is linked on
+     * chain already; nothing was sent, and it is not offered as a retry.
+     */
+    @Test
+    fun shouldReportADeliveredPublicContactRequestByItsOwnCode() {
+        val detail = "a public contact request to 4EfA was delivered"
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 131, detail, 0, 0, NOT_SENT, false,
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.PublicContactRequestAlreadyDelivered)
+        assertEquals(detail, mapped.message)
+        assertFalse("a second private request is the user's choice", mapped.isRetryable)
     }
 
     @Test

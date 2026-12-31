@@ -30,14 +30,16 @@ use std::os::raw::c_char;
 use std::ptr;
 
 use dash_sdk::platform::contract_fee_pots::ContractFeePotState;
-use dash_sdk::platform::transition::contract_fee_claim::ClaimedContractFees;
+use dash_sdk::platform::transition::contract_fee_claim::{
+    ClaimedContractFees, ContractFeeClaimResult, SharedOwnerPotClaim, SharedOwnerPotPayout,
+};
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use platform_wallet::{
-    panicked_payment_class, ContractFeeClaimEligibility, ModeratorsPotTeam, PlatformWalletError,
+use platform_wallet::{ContractFeeClaimEligibility, ModeratorsPotTeam, PlatformWalletError};
+use rs_sdk_ffi::{
+    contract_fee_pot_json, contract_fee_share_holding_json, SignerHandle, VTableSigner,
 };
-use rs_sdk_ffi::{contract_fee_pot_json, SignerHandle, VTableSigner};
 use serde_json::{json, Value as JsonValue};
 
 use crate::check_ptr;
@@ -45,7 +47,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::block_on_worker;
 use crate::types::read_identifier;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// The `pot` byte of the owner pot.
 pub const CONTRACT_FEE_POT_OWNER: u8 = 0;
@@ -81,23 +85,87 @@ fn pot_name(pot: ContractFeePot) -> &'static str {
 /// claim left it (its credits and its last claim, in the fee pot read's
 /// shape) and the balance after the claim of every identity the proof
 /// shows, in identity id order.
-pub(crate) fn claimed_contract_fees_json(claimed: &ClaimedContractFees) -> JsonValue {
-    let pot_after_claim = ContractFeePotState {
-        credits: claimed.remaining_credits,
-        last_claim: Some(claimed.last_claim),
+///
+/// The claim of the owner pot of a contract that shares it among the
+/// holders of its fee shares has the same four keys, so a host that reads
+/// only them reads a true answer: the owner pot in the proved state, whose
+/// last claim is the last payout of the whole pot (absent when there was
+/// none), and the claimant's balance. It carries `sharedOwnerPot` beside
+/// them: the claimant's holding and what the wait established about the
+/// payout the claim made.
+pub(crate) fn claimed_contract_fees_json(claimed: &ContractFeeClaimResult) -> JsonValue {
+    let (pot_after_claim, shared_owner_pot) = match claimed {
+        ContractFeeClaimResult::WholePot(ClaimedContractFees {
+            last_claim,
+            remaining_credits,
+            ..
+        }) => (
+            ContractFeePotState {
+                credits: *remaining_credits,
+                last_claim: Some(*last_claim),
+            },
+            None,
+        ),
+        ContractFeeClaimResult::SharedOwnerPot(claim) => (
+            ContractFeePotState {
+                credits: claim.state.pot_credits,
+                last_claim: claim.state.last_claim,
+            },
+            Some(shared_owner_pot_json(claim)),
+        ),
     };
     let balances: Vec<JsonValue> = claimed
-        .balances
+        .balances()
         .iter()
         .map(
             |(identity_id, balance)| json!({"identityId": base58(identity_id), "balance": balance}),
         )
         .collect();
-    json!({
-        "contractId": base58(&claimed.contract_id),
-        "pot": pot_name(claimed.pot),
+    let mut json = json!({
+        "contractId": base58(&claimed.contract_id()),
+        "pot": pot_name(claimed.pot()),
         "potAfterClaim": contract_fee_pot_json(&pot_after_claim),
         "balances": balances,
+    });
+    if let (Some(shared_owner_pot), Some(object)) = (shared_owner_pot, json.as_object_mut()) {
+        object.insert("sharedOwnerPot".to_string(), shared_owner_pot);
+    }
+    json
+}
+
+/// The name of what a claim's wait established about the payout the claim
+/// made out of a shared owner pot.
+fn shared_owner_pot_payout_name(payout: SharedOwnerPotPayout) -> &'static str {
+    match payout {
+        SharedOwnerPotPayout::Holding => "holding",
+        SharedOwnerPotPayout::WholePotOrHolding => "wholePotOrHolding",
+        SharedOwnerPotPayout::NotEstablished => "notEstablished",
+    }
+}
+
+/// The state of a shared owner pot beside the pot and the claimant's
+/// balance: what the wait established about the payout the claim made
+/// (`payout`), the claimant's holding (`null` when it has none: the claim
+/// removed one without shares), what the holding is owed again in the proved
+/// state, and what the holders were ever paid out. The two values 128 bits
+/// wide are decimal strings.
+///
+/// `payout` is `"holding"` when the claim paid the claimant's holding,
+/// `"wholePotOrHolding"` when the claim executed in a block that also
+/// records a payout of the whole pot by the claimant (`potAfterClaim`'s
+/// last claim, which names the claimant and the block's time): the contract
+/// gained its fee shares in that block, and the proof does not say whether
+/// this claim was that payout or paid the holding after it. It is
+/// `"notEstablished"` without a receipt of the claim in the proved block.
+/// No amount paid is given: no proof establishes one for every order of a
+/// block's transitions.
+fn shared_owner_pot_json(claim: &SharedOwnerPotClaim) -> JsonValue {
+    json!({
+        "claimantId": base58(&claim.state.claimant_id),
+        "payout": shared_owner_pot_payout_name(claim.payout),
+        "holding": claim.state.holding.as_ref().map(contract_fee_share_holding_json),
+        "owed": claim.state.owed,
+        "paidOut": claim.state.paid_out.to_string(),
     })
 }
 
@@ -111,14 +179,22 @@ pub(crate) fn moderators_pot_team_name(team: ModeratorsPotTeam) -> &'static str 
     }
 }
 
-/// Who of the wallet may claim which pot, each list in identity id order.
+/// Who of the wallet may claim which pot, each list in identity id order,
+/// and for a contract with fee shares what a claim of the owner pot would
+/// pay each of its claimants (`feeShareOwed`, empty for any other contract).
 pub(crate) fn contract_fee_claim_eligibility_json(
     eligibility: &ContractFeeClaimEligibility,
 ) -> JsonValue {
     let ids = |set: &BTreeSet<Identifier>| -> Vec<String> { set.iter().map(base58).collect() };
+    let fee_share_owed: Vec<JsonValue> = eligibility
+        .fee_share_owed
+        .iter()
+        .map(|(identity_id, owed)| json!({"identityId": base58(identity_id), "owed": owed}))
+        .collect();
     json!({
         "contractId": base58(&eligibility.contract_id),
         "ownerPotClaimants": ids(&eligibility.owner_pot_claimants),
+        "feeShareOwed": fee_share_owed,
         "moderatorsPotClaimants": ids(&eligibility.moderators_pot_claimants),
         "moderatorsPotTeam": moderators_pot_team_name(eligibility.moderators_pot_team),
     })
@@ -184,6 +260,28 @@ unsafe fn write_paid_json(
 /// what the split left over plus any fee collected since). Release it with
 /// `platform_wallet_string_free`. On any error `*out_json` is left null.
 ///
+/// The owner pot of a contract that declares fee shares is shared among the
+/// holders of those shares, and a claim of it pays the claimant's holding.
+/// The JSON then has the same four keys (the last claim of `potAfterClaim`
+/// is the last payout of the whole pot, absent when there was none, and
+/// `balances` holds the claimant alone) and also `"sharedOwnerPot":
+/// {"claimantId", "payout": "holding" | "wholePotOrHolding" |
+/// "notEstablished", "holding": {"shares", "settledIndex", "unclaimed"} |
+/// null, "owed", "paidOut"}`: what the wait established about the payout the
+/// claim made, the claimant's holding, what it is owed again and what the
+/// holders were ever paid out. `settledIndex` and `paidOut` are decimal
+/// strings. No amount paid is given: no proof establishes one for every
+/// order of a block's transitions, and the eligibility read gives what a
+/// holding is owed before a claim.
+///
+/// A contract can gain its fee shares in the block that executes a claim of
+/// its whole pot. When nothing was ever paid to a holding, the claim is
+/// established to be that payout and the JSON is the one of a whole pot,
+/// without `sharedOwnerPot`. When holdings were paid in that block too,
+/// `payout` is `"wholePotOrHolding"`: the last claim of `potAfterClaim`
+/// names the claimant and the block's time, and the proof does not say
+/// whether this claim was that payout or paid the holding after it.
+///
 /// # Errors
 /// - `ErrorInvalidParameter` for a `pot` other than 0 or 1;
 /// - `ErrorIdentityNotFound` when the wallet holds no signing identity
@@ -213,15 +311,11 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim(
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    // `block_on_worker` re-raises a worker's panic here, inside the
-    // `extern "C"` frame, where it would abort the host.
-    catch_panic_to_code(
+    guarded_write(
         "platform_wallet_contract_fee_claim",
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The write may be broadcast before the panic: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        CLAIM_PANIC_GUIDANCE,
-        || unsafe {
+        WritePanic::maybe_sent(CLAIM_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             contract_fee_claim_inner(
                 wallet_handle,
                 claimant_identity_id,
@@ -229,16 +323,55 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim(
                 pot,
                 signer_handle,
                 out_json,
+                evidence,
             )
         },
     )
 }
 
-/// The body of [`platform_wallet_contract_fee_claim`], run inside its panic
-/// guard.
+/// [`platform_wallet_contract_fee_claim`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
 ///
 /// # Safety
-/// As [`platform_wallet_contract_fee_claim`].
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_contract_fee_claim_with_wait_result(
+    wallet_handle: Handle,
+    claimant_identity_id: *const u8,
+    contract_id: *const u8,
+    pot: u8,
+    signer_handle: *mut SignerHandle,
+    out_json: *mut *mut c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_contract_fee_claim",
+        WritePanic::maybe_sent(CLAIM_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            contract_fee_claim_inner(
+                wallet_handle,
+                claimant_identity_id,
+                contract_id,
+                pot,
+                signer_handle,
+                out_json,
+                evidence,
+            )
+        },
+    )
+}
+
+/// The body of [`platform_wallet_contract_fee_claim`] and of its
+/// `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside their panic guard ([`guarded_write`]).
+///
+/// # Safety
+/// The contract of the exports that call it.
 unsafe fn contract_fee_claim_inner(
     wallet_handle: Handle,
     claimant_identity_id: *const u8,
@@ -246,6 +379,7 @@ unsafe fn contract_fee_claim_inner(
     pot: u8,
     signer_handle: *mut SignerHandle,
     out_json: *mut *mut c_char,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     // The out slot is checked and nulled before anything else can return,
     // so every error leaves it null.
@@ -267,11 +401,13 @@ unsafe fn contract_fee_claim_inner(
             let claimed = identity_wallet
                 .claim_contract_fees_with_signer(&claimant_id, &contract_id, pot, signer)
                 .await?;
-            Ok::<_, PlatformWalletError>(claimed_contract_fees_json(&claimed))
+            Ok::<_, PlatformWalletError>(
+                claimed.map(|claimed| claimed_contract_fees_json(&claimed)),
+            )
         })
     });
     let result = unwrap_option_or_return!(option);
-    let json = unwrap_result_or_return!(result);
+    let json = keep(evidence, unwrap_result_or_return!(result));
 
     unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
@@ -281,10 +417,12 @@ unsafe fn contract_fee_claim_inner(
 /// `contract_id`, read through `IdentityWallet::contract_fee_claim_eligibility`
 /// on the platform-wallet 8 MB worker stack.
 ///
-/// The owner pot is the contract owner's. The moderators pot is its seated
-/// team's (the charter's leader and active members) for an elected contract
-/// with a seated charter, and otherwise the team the contract's declaration
-/// names. It says who may sign a claim: whether the pot holds enough and
+/// The owner pot is the contract owner's, or, for a contract that declares
+/// fee shares, the identities' that hold a holding of them now, read with a
+/// proof for each of the wallet's signing identities. The moderators pot is
+/// its seated team's (the charter's leader and active members) for an
+/// elected contract with a seated charter, and otherwise the team the
+/// contract's declaration names. It says who may sign a claim: whether the pot holds enough and
 /// whether it was already paid out this epoch are Platform's to refuse at
 /// claim time.
 ///
@@ -293,8 +431,11 @@ unsafe fn contract_fee_claim_inner(
 /// and its claim fails at claim time with that error, which the host shows.
 ///
 /// On success writes to `*out_json` `{"contractId", "ownerPotClaimants":
-/// [base58], "moderatorsPotClaimants": [base58], "moderatorsPotTeam":
-/// "noModeration" | "declared" | "electedInterim" | "electedSeated"}`;
+/// [base58], "feeShareOwed": [{"identityId", "owed"}],
+/// "moderatorsPotClaimants": [base58], "moderatorsPotTeam":
+/// "noModeration" | "declared" | "electedInterim" | "electedSeated"}`,
+/// where `feeShareOwed` names what a claim would pay each owner pot
+/// claimant of a contract with fee shares and is empty for any other;
 /// release it with `platform_wallet_string_free`. On any error `*out_json`
 /// is left null.
 ///
@@ -361,6 +502,9 @@ mod tests {
     use dash_sdk::error::StateTransitionBroadcastError;
     use dpp::consensus::state::contract_moderation::ContractFeesAlreadyClaimedThisEpochError;
     use dpp::consensus::ConsensusError;
+    use dpp::data_contract::config::fee_shares::{
+        ContractFeeShareClaimState, ContractFeeShareHolding,
+    };
     use dpp::data_contract::document_type::action_fees::ContractFeePotLastClaim;
     use std::collections::BTreeMap;
 
@@ -400,7 +544,7 @@ mod tests {
             remaining_credits: 2,
             balances: BTreeMap::from([(id(4), 900), (id(3), 1_500)]),
         };
-        let json = claimed_contract_fees_json(&claimed);
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::WholePot(claimed.clone()));
         assert_eq!(
             json,
             json!({
@@ -426,11 +570,118 @@ mod tests {
             })
         );
         assert_eq!(
-            claimed_contract_fees_json(&ClaimedContractFees {
+            claimed_contract_fees_json(&ContractFeeClaimResult::WholePot(ClaimedContractFees {
                 pot: ContractFeePot::Owner,
                 ..claimed
-            })["pot"],
+            }))["pot"],
             "owner"
+        );
+    }
+
+    /// The claim of a shared owner pot is written with the keys of a whole pot's claim,
+    /// which a host that knows only those reads truly, and with the claimant's holding and
+    /// what the wait established about the payout beside them. It names no amount paid.
+    #[test]
+    fn should_write_the_claim_of_a_shared_owner_pot_beside_the_pot() {
+        let state = ContractFeeShareClaimState {
+            contract_id: id(1),
+            claimant_id: id(3),
+            balance: 9_000_000,
+            holding: Some(ContractFeeShareHolding {
+                shares: 600_000,
+                settled_index: u128::from(u64::MAX) + 1,
+                unclaimed: 0,
+            }),
+            pot_credits: 5_145_000,
+            paid_out: u128::MAX,
+            owed: 0,
+            last_claim: None,
+        };
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::SharedOwnerPot(
+            SharedOwnerPotClaim {
+                state,
+                payout: SharedOwnerPotPayout::Holding,
+            },
+        ));
+        assert_eq!(
+            json,
+            json!({
+                "contractId": base58(&id(1)),
+                "pot": "owner",
+                "potAfterClaim": contract_fee_pot_json(&ContractFeePotState {
+                    credits: 5_145_000,
+                    last_claim: None,
+                }),
+                "balances": [{"identityId": base58(&id(3)), "balance": 9_000_000}],
+                "sharedOwnerPot": {
+                    "claimantId": base58(&id(3)),
+                    "payout": "holding",
+                    "holding": {
+                        "shares": 600_000,
+                        "settledIndex": "18446744073709551616",
+                        "unclaimed": 0,
+                    },
+                    "owed": 0,
+                    "paidOut": "340282366920938463463374607431768211455",
+                },
+            })
+        );
+        assert!(json["sharedOwnerPot"].get("claimed").is_none());
+
+        // A claim in the block that added the fee shares, which also records the claimant's
+        // payout of the whole pot: the payout is left open, and the pot's last claim names
+        // the claimant and the block's time for the host to show. The holding was removed.
+        let last_claim = ContractFeePotLastClaim {
+            epoch_index: 2,
+            time_ms: 1_600_000_000_000,
+            claimant_id: id(3),
+        };
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::SharedOwnerPot(
+            SharedOwnerPotClaim {
+                state: ContractFeeShareClaimState {
+                    holding: None,
+                    last_claim: Some(last_claim),
+                    ..state
+                },
+                payout: SharedOwnerPotPayout::WholePotOrHolding,
+            },
+        ));
+        assert_eq!(json["sharedOwnerPot"]["payout"], "wholePotOrHolding");
+        assert_eq!(json["sharedOwnerPot"]["holding"], JsonValue::Null);
+        assert_eq!(
+            json["potAfterClaim"]["lastClaimantId"],
+            json["sharedOwnerPot"]["claimantId"]
+        );
+        assert_eq!(
+            json["potAfterClaim"]["lastClaimTimeMs"],
+            json!(1_600_000_000_000u64)
+        );
+
+        // Without a receipt of the claim in the proved block nothing is established.
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::SharedOwnerPot(
+            SharedOwnerPotClaim {
+                state,
+                payout: SharedOwnerPotPayout::NotEstablished,
+            },
+        ));
+        assert_eq!(json["sharedOwnerPot"]["payout"], "notEstablished");
+
+        let json = claimed_contract_fees_json(&ContractFeeClaimResult::SharedOwnerPot(
+            SharedOwnerPotClaim {
+                state: ContractFeeShareClaimState {
+                    holding: None,
+                    last_claim: Some(last_claim),
+                    ..state
+                },
+                payout: SharedOwnerPotPayout::WholePotOrHolding,
+            },
+        ));
+        assert_eq!(
+            json["potAfterClaim"],
+            contract_fee_pot_json(&ContractFeePotState {
+                credits: 5_145_000,
+                last_claim: Some(last_claim),
+            })
         );
     }
 
@@ -439,6 +690,7 @@ mod tests {
         let eligibility = ContractFeeClaimEligibility {
             contract_id: id(1),
             owner_pot_claimants: BTreeSet::from([id(2)]),
+            fee_share_owed: BTreeMap::from([(id(2), 7_200_000)]),
             moderators_pot_claimants: BTreeSet::from([id(5), id(2)]),
             moderators_pot_team: ModeratorsPotTeam::ElectedSeated,
         };
@@ -447,6 +699,7 @@ mod tests {
             json!({
                 "contractId": base58(&id(1)),
                 "ownerPotClaimants": [base58(&id(2))],
+                "feeShareOwed": [{"identityId": base58(&id(2)), "owed": 7_200_000}],
                 "moderatorsPotClaimants": [base58(&id(2)), base58(&id(5))],
                 "moderatorsPotTeam": "electedSeated",
             })
@@ -565,6 +818,8 @@ mod tests {
                 code: 41111,
                 message: cause.to_string(),
                 cause: Some(cause),
+                receipt: None,
+                state_around_block: None,
             }),
         )
         .into();
