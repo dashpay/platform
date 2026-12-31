@@ -445,32 +445,28 @@ impl From<ContactRequestOutcome> for ReplyOutcome {
 /// sender, to the recipient, with the account reference this send computes, is on Platform. It
 /// does not show which state transition created the document, on which device, or in which
 /// block.
-fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutcome> {
+pub(super) fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
-        evidence: WriteEvidence::absent(
-            WriteStep::DashPayContactRequest,
-            AbsentWait::EarlierResultAdopted,
-        ),
+        evidence: adopted_public_request_evidence(),
     }
+}
+
+/// The evidence of a public request that a proved read of this call returned from Platform and
+/// the call took over: its step, with the reason it holds no wait.
+pub(crate) fn adopted_public_request_evidence() -> WriteEvidence {
+    WriteEvidence::absent(
+        WriteStep::DashPayContactRequest,
+        AbsentWait::EarlierResultAdopted,
+    )
 }
 
 /// A public send that came to `request`, which the wallet tracked as sent already and no read of
 /// this call returned. The evidence has no step: this call sent nothing and holds no result of a
 /// wait. It does not say that nothing was sent, nor that any call waited for the request.
-fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
+pub(super) fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
-        evidence: WriteEvidence::none(),
-    }
-}
-
-/// A reply paid from the shielded pool, as an accept takes it from its sender: with no step. The
-/// payment's wait is not carried up to the accept yet, so the accept that sent such a reply
-/// returns its value alone.
-pub(crate) fn reply_paid_from_the_pool(reply: ReplyOutcome) -> Written<ReplyOutcome> {
-    Written {
-        value: reply,
         evidence: WriteEvidence::none(),
     }
 }
@@ -611,13 +607,24 @@ pub(super) struct SettledPublicRequest {
 /// (`DashPayView::read_sent_public_requests`): those of every document the read returned,
 /// whether or not the wallet tracked them before.
 #[derive(Debug, Default)]
-pub(super) struct SentRequestsRead(Vec<ContactRequest>);
+pub(crate) struct SentRequestsRead(Vec<ContactRequest>);
 
 impl SentRequestsRead {
     /// Whether the read found `request` on Platform: one of the requests it returned is this
     /// request ([`is_the_request_read`]).
-    pub(super) fn found(&self, request: &ContactRequest) -> bool {
+    pub(crate) fn found(&self, request: &ContactRequest) -> bool {
         self.0.iter().any(|read| is_the_request_read(read, request))
+    }
+
+    /// The same read with `request`, which another proved read of this call returned.
+    pub(super) fn and(mut self, request: Option<ContactRequest>) -> Self {
+        self.0.extend(request);
+        self
+    }
+
+    /// Adds what `other`, a later proved read of this call, returned.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
     }
 }
 

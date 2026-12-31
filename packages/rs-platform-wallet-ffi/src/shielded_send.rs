@@ -1971,6 +1971,11 @@ pub(crate) fn spend_panic() -> WritePanic {
 /// already taken stays in place. A sync can confirm an operation that landed, but one that does not
 /// see it proves nothing (a shield from Platform addresses keeps no record at all). The result's
 /// payment class is the wallet's [`panicked_payment_class`]; this guard only marshals it.
+///
+/// No export calls it any more: every note-spending export, and every DashPay write paid from
+/// the shielded pool, runs through `guarded_write` with [`spend_panic`], which this takes its
+/// report from. It is kept for the tests that hold that report to what this guard gave.
+#[cfg(test)]
 pub(crate) fn catch_spend_panic(
     operation: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,

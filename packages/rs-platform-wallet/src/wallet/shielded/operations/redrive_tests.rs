@@ -1056,7 +1056,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let started = PaymentStarted::default();
 
     let held = store.write().await;
-    let mut spend = Box::pin(private_document_create_from_pool_with_metadata(
+    let mut spend = Box::pin(private_document_create_from_pool_waited(
         &sdk,
         &store,
         None,
@@ -1239,7 +1239,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
 
     let paid = tokio::time::timeout(
         Duration::from_millis(500),
-        private_document_create_from_pool_with_metadata(
+        private_document_create_from_pool_waited(
             &sdk,
             &store,
             None,
@@ -3561,7 +3561,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
     let moved = || PlatformWalletError::ShieldedBuildError("the context moved".to_string());
 
     let calls = std::cell::Cell::new(0usize);
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",
@@ -3589,7 +3589,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
         failure.error
     );
 
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",
@@ -3907,7 +3907,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
                     "the row reaches the host, after its record, before the broadcast"
                 );
                 std::future::pending::<
-                    Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>,
+                    Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure>,
                 >()
             },
         ));
