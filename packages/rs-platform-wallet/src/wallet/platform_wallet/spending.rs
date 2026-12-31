@@ -765,7 +765,7 @@ impl PlatformWallet {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome> {
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
         let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
@@ -796,7 +796,7 @@ impl PlatformWallet {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome> {
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
         token_pool_spend(
             &self.core().sdk,
             coordinator.store(),
