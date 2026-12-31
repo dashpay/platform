@@ -314,7 +314,7 @@ async fn should_coalesce_deferred_restorations_and_keep_a_restored_wallet_availa
 async fn buy_token(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
     wallet
         .shielded_token_purchase_from_pool(
             coordinator,

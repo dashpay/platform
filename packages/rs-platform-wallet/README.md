@@ -135,13 +135,14 @@ The contracts are on the types they bind. These rules span more than one type:
   masternode writes, the app transition, the Platform address writes
   (transfer, withdrawal, funding from an asset lock), the shielded writes
   that spend the credit pool's notes or shield into it (shield, transfer and
-  tip, unshield, withdrawal, identity top-up and identity create) and the
-  DashPay writes (a public contact request and its accept, contact info, the
-  profile, the claim of an invitation, and those paid from the shielded pool:
-  a private contact request, a request through a key exchange, their accepts,
-  a key exchange and a private document entry) return it; the other shielded
-  writes (the token pool, the shield from an asset lock) follow. A contact
-  request that was sent before has a step that says it was taken over
+  tip, unshield, withdrawal, identity top-up and identity create), the token
+  pool writes, the shields from an asset lock (with the wallet drain and the
+  seed pool, which has a step for each of its batches) and the DashPay writes
+  (a public contact request and its accept, contact info, the profile, the
+  claim of an invitation, and those paid from the shielded pool: a private
+  contact request, a request through a key exchange, their accepts, a key
+  exchange and a private document entry) return it. A contact request that was
+  sent before has a step that says it was taken over
   (`earlier_result_adopted`) where a proved read of this call returned the
   very request the call hands back, and no step where the wallet only tracked
   it already. No step says that this call holds no result of a wait, and no

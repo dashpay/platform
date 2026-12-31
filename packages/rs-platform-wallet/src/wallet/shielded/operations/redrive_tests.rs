@@ -3855,7 +3855,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
     let moved = || PlatformWalletError::ShieldedBuildError("the context moved".to_string());
 
     let calls = std::cell::Cell::new(0usize);
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",
@@ -3883,7 +3883,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
         failure.error
     );
 
-    let failure = broadcast_shielded_spend_classified(
+    let failure = broadcast_shielded_spend_waited(
         &handle,
         &transition,
         "transfer",

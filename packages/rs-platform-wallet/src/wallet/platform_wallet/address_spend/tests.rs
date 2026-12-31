@@ -581,13 +581,18 @@ async fn should_look_for_an_open_transfer_before_it_asks_the_network() {
     let transfer = AddressFundsTransfer {
         account_index: ACCOUNT,
     };
-    let earlier = fixture
-        .wallet
-        .outbox()
-        .reserve(
+    let outbox = fixture.wallet.outbox();
+    let admission = outbox
+        .admit(
             fixture.wallet.wallet_id(),
-            OperationKind::AddressFundsTransfer(transfer),
             AddressSpend::Transfer(transfer).intent_key(),
+        )
+        .await
+        .expect("admitted");
+    let earlier = outbox
+        .reserve_admitted(
+            admission,
+            OperationKind::AddressFundsTransfer(transfer),
             vec![Gate::PlatformAddress(fixture.inputs[0])],
         )
         .expect("recorded");

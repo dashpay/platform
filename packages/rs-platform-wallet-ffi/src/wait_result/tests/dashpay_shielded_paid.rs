@@ -35,7 +35,6 @@ use platform_wallet::{
     PrivateDocumentEntryCreated,
 };
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
-use std::path::Path;
 
 /// A request from identity `from` to identity `to`.
 fn request(from: u8, to: u8) -> ContactRequest {
@@ -369,48 +368,25 @@ fn should_report_a_panicked_shielded_paid_write_as_its_own_guard_did() {
 }
 
 /// The evidence of a shielded-paid DashPay write is kept in a shared success exit and nowhere
-/// else: in the sources of these exports, every `keep(evidence` stands in a function named
-/// `kept_...`. So no export has a success tail of its own that the tests above do not reach.
+/// else (`guard::shared_success_exits`, the check the shielded exports are held to over their
+/// own files; the two lists of files share none). So no export here has a success tail of its
+/// own that the tests above do not reach.
 #[test]
 fn should_keep_the_evidence_of_a_shielded_paid_write_only_in_a_shared_success_exit() {
-    const KEEP: &str = "keep(evidence";
-    let mut exits = std::collections::BTreeSet::new();
-    for file in [
+    let exits = super::guard::shared_success_exits(&[
+        "dashpay.rs",
         "private_contact_request.rs",
         "key_exchange_contact_requests.rs",
         "key_exchanges.rs",
         "private_document_create.rs",
-    ] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
-        let source = std::fs::read_to_string(&path)
-            .expect("a source file is readable")
-            .replace("\r\n", "\n");
-        let exports = source.split("#[cfg(test)]").next().unwrap_or_default();
-        let mut searched = 0;
-        while let Some(at) = exports[searched..].find(KEEP) {
-            let at = searched + at;
-            searched = at + KEEP.len();
-            let function = exports[..at]
-                .rmatch_indices("fn ")
-                .map(|(start, _)| &exports[start + 3..])
-                .find_map(|rest| {
-                    let name = rest.split(['(', '<']).next()?;
-                    name.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        .then_some(name)
-                })
-                .expect("a function holds the call");
-            assert!(
-                function.starts_with("kept_"),
-                "{file}: {function} keeps the evidence of a write outside a shared success exit"
-            );
-            exits.insert(function.to_string());
-        }
-    }
-    // The private contact request exports use the exits of the public ones, in `dashpay.rs`.
+    ]);
+    // The first two are in `dashpay.rs`, where the public exports share them with the private
+    // contact request exports.
     assert_eq!(
-        exits.into_iter().collect::<Vec<_>>(),
+        exits,
         [
+            "kept_accepted_contact",
+            "kept_contact_request",
             "kept_key_exchange",
             "kept_key_exchange_contact",
             "kept_key_exchange_request",

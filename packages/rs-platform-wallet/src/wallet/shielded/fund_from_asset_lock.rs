@@ -44,6 +44,11 @@ use crate::wallet::asset_lock::orchestration::{
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformWallet;
+#[cfg(test)]
+use crate::write_evidence::test_waits::full_wait;
+use crate::write_evidence::{
+    split_typed_wait, AbsentWait, WaitResult, WriteEvidence, WriteStep, Written,
+};
 use crate::PlatformWalletError;
 
 /// What the funded phase of [`PlatformWallet::shielded_fund_from_asset_lock`]
@@ -111,6 +116,27 @@ impl PlatformWallet {
     /// [`PlatformWalletError::RefusedBeforeDispatch`]. A resume may already have sent the lock and
     /// does not get that guarantee. Inspect [`PlatformWalletError::dispatched_source`] for
     /// diagnostics, the outer error for delivery and retry.
+    ///
+    /// # The evidence
+    ///
+    /// A funding is one state transition, and it comes with what its wait established
+    /// ([`WriteStep::ShieldFromAssetLock`]). When the transition was submitted again with a
+    /// ChainLock proof, the evidence is of the submission whose wait returned. The proof in
+    /// that wait shows the state the transition affects (the lock, consumed), which alone
+    /// does not prove that this transition executed; a verified receipt of its success, when
+    /// the node sent one, does.
+    ///
+    /// A wallet drain can complete with no wait of this call, and its step then carries the
+    /// reason and no wait:
+    ///
+    /// - [`AbsentWait::EarlierResultAdopted`]: before anything was priced, proved or sent,
+    ///   Platform proved the drain's lock consumed by an earlier attempt. This call sent
+    ///   nothing.
+    /// - [`AbsentWait::ProvedByLaterRead`]: this call submitted the transition, a node refused
+    ///   it as spending a lock that is already consumed, and a proved read made afterwards
+    ///   showed the lock consumed. That read proves the lock is consumed. It does not say
+    ///   which submission consumed it, this call's or an earlier attempt's, so it is not
+    ///   proof that the transition this call sent executed.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(
@@ -125,7 +151,7 @@ impl PlatformWallet {
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
@@ -170,9 +196,9 @@ impl PlatformWallet {
         if let Some(operation) = operation {
             let snapshot = operation.snapshot();
             match result {
-                Ok(()) => {
+                Ok(shielded) => {
                     operation.set(AssetLockOperationState::Completed, snapshot.out_point);
-                    Ok(())
+                    Ok(shielded)
                 }
                 Err(error) if snapshot.out_point.is_none() => {
                     operation.set(AssetLockOperationState::NotSent, None);
@@ -202,7 +228,7 @@ impl PlatformWallet {
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
@@ -275,7 +301,10 @@ impl PlatformWallet {
                         "wallet drain completed without a new submission: its asset lock is \
                          proved consumed by an earlier attempt"
                     );
-                    return Ok(());
+                    return Ok(Written {
+                        value: (),
+                        evidence: drain_proved_consumed(DrainSubmission::NotMade),
+                    });
                 }
             }
         }
@@ -619,7 +648,10 @@ impl PlatformWallet {
             pool_fee_credits: submitted_pool_fee_credits,
         }) = funded
         else {
-            return Ok(());
+            return Ok(Written {
+                value: (),
+                evidence: drain_proved_consumed(DrainSubmission::RefusedAsConsumed),
+            });
         };
 
         self.record_shield_from_asset_lock_activity(
@@ -674,7 +706,10 @@ impl PlatformWallet {
             "Shielded fund-from-asset-lock succeeded"
         );
 
-        Ok(())
+        Ok(Written {
+            value: (),
+            evidence: WriteEvidence::waited(WriteStep::ShieldFromAssetLock, landed.wait),
+        })
     }
 
     pub(super) async fn shield_lock_floor(
@@ -958,11 +993,43 @@ async fn join_initial_proof(
     })
 }
 
+/// What this call did with a wallet drain's transition before Platform proved the drain's lock
+/// consumed, with no wait of this call returning a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainSubmission {
+    /// Nothing was priced, proved or sent: the proved read came first.
+    NotMade,
+    /// The transition was submitted, and a node refused it as spending a lock that is already
+    /// consumed. The proved read came after.
+    RefusedAsConsumed,
+}
+
+/// The evidence of a wallet drain that completed because Platform proved its lock consumed:
+/// its one step, with the reason it carries no wait.
+///
+/// - Nothing submitted: an earlier attempt's transition consumed the lock, and this call took
+///   that result over ([`AbsentWait::EarlierResultAdopted`]).
+/// - Submitted and refused as consumed: this call sent the transition and its wait returned
+///   no verified result ([`AbsentWait::ProvedByLaterRead`]). The read proves that the lock is
+///   consumed. It does not say which submission consumed it, this call's or an earlier
+///   attempt's.
+fn drain_proved_consumed(submission: DrainSubmission) -> WriteEvidence {
+    WriteEvidence::absent(
+        WriteStep::ShieldFromAssetLock,
+        match submission {
+            DrainSubmission::NotMade => AbsentWait::EarlierResultAdopted,
+            DrainSubmission::RefusedAsConsumed => AbsentWait::ProvedByLaterRead,
+        },
+    )
+}
+
 /// What a landed Type 18 submit returns to the orchestrator.
 struct LandedShield {
     actions: Vec<dpp::shielded::SerializedAction>,
     shield_amount: Credits,
     fully_consumed: bool,
+    /// What the wait of the submission that landed established.
+    wait: WaitResult,
 }
 
 struct ShieldBundleState {
@@ -1052,6 +1119,10 @@ tokio::task_local! {
     // The signed Orchard transition is randomized, so an exact-request mock cannot
     // know its bytes in advance. Scope the response to the submitting test.
     pub(super) static MOCK_SHIELD_BROADCAST: fn(&StateTransition) -> StateTransitionProofResult;
+    // A node that refuses the submit as spending a lock that is already consumed, and the
+    // state Platform proves for that lock from then on: a read made before the submit has no
+    // answer, so the two reads of one outpoint can differ.
+    pub(super) static MOCK_SHIELD_REFUSED_AS_CONSUMED: StoredAssetLockInfo;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1068,6 +1139,8 @@ async fn build_and_broadcast_shielded<AS>(
 where
     AS: ::key_wallet::signer::Signer,
 {
+    #[cfg(test)]
+    let submitted_out_point = out_point_from_proof(&proof);
     let st = bundle
         .build_transition_with_signer(
             proof,
@@ -1093,20 +1166,30 @@ where
         });
     }
 
-    let broadcast =
-        st.broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(&sdk, settings);
+    let broadcast = st
+        .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+            &sdk, settings,
+        );
     #[cfg(test)]
     let broadcast = async {
+        if let Ok(proved) = MOCK_SHIELD_REFUSED_AS_CONSUMED.try_with(Clone::clone) {
+            let mut node = (*sdk).clone();
+            node.mock()
+                .expect_fetch(submitted_out_point, Some(proved))
+                .await?;
+            return Err(tests::already_consumed_error(submitted_out_point));
+        }
         match MOCK_SHIELD_BROADCAST.try_with(|reply| reply(&st)) {
-            Ok(result) => Ok(result),
+            Ok(result) => Ok(full_wait(result)),
             Err(_) => broadcast.await,
         }
     };
-    let result = broadcast.await?;
+    let (result, wait) = split_typed_wait(broadcast.await?);
     Ok(LandedShield {
         actions,
         shield_amount: quote.amount,
         fully_consumed: proof_attests_full_consumption(&result),
+        wait,
     })
 }
 
