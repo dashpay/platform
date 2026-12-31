@@ -56,9 +56,9 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use self::admission::Admission;
 use self::admission::Turns;
 use self::crash_point::Stage;
+use self::kind::{ApplyError, DurablyApplied, HandlerContext, OperationKind};
 #[cfg(any(test, feature = "test-utils"))]
 use self::kind::{Attribution, Probe};
-use self::kind::{DurablyApplied, OperationKind};
 use self::policy::ResumePolicy;
 #[cfg(any(test, feature = "test-utils"))]
 use self::record::LandedBy;
@@ -154,7 +154,9 @@ impl Reservation {
     /// nothing of it is sent yet: where an operation tells the host that it
     /// is pending. Told earlier, a stop would leave the host with a pending
     /// entry of an operation nothing remembers. From the claim on the record
-    /// outlives a stop, and its outcome settles what the host was told.
+    /// outlives a stop, and its outcome settles what the host was told; when
+    /// nothing was sent, [`OperationKind::retract`] does, before the record is
+    /// withdrawn.
     #[cfg(feature = "shielded")]
     pub(crate) fn on_dispatch_claimed(&mut self, tell: impl FnOnce() + Send + 'static) {
         self.on_dispatch_claimed = Some(Box::new(tell));
@@ -259,10 +261,31 @@ pub(crate) enum SendError {
         /// Why the record stays.
         store: OutboxStoreError,
     },
+    /// No dispatch was sent, but what the wallet's state says of the
+    /// operation could not be put right, so the record, already marked
+    /// dispatched, was not withdrawn: a later rebroadcast may still send it.
+    #[error(
+        "the transition was not sent ({never_sent}), and its record was not withdrawn, as the \
+         wallet's state still shows it ({error}), so it may be sent later"
+    )]
+    NotRetracted {
+        /// Why no dispatch was sent.
+        never_sent: dash_sdk::Error,
+        /// What stopped the write.
+        error: ApplyError,
+    },
     /// The store failed between two dispatches, after one that may have
     /// delivered the transition. The record stays dispatched.
     #[error("the pending operation store failed after a dispatch: {0}")]
     StoreAfterDispatch(OutboxStoreError),
+}
+
+/// Why the record of an operation of which nothing was sent stays.
+enum TakeBackError {
+    /// The store failed, or the record refuses to be withdrawn.
+    Store(OutboxStoreError),
+    /// The kind could not write that nothing was sent.
+    NotRetracted(ApplyError),
 }
 
 /// Why a further attempt of a dispatched operation was not sent.
@@ -1016,16 +1039,15 @@ impl Outbox {
                     // The reservation withdraws the record as it drops.
                     return Err(SendError::NeverSent(never_sent));
                 }
-                match self.store.withdraw(id) {
-                    Ok(()) | Err(OutboxStoreError::NotFound(_)) => {
-                        Err(SendError::NeverSent(never_sent))
+                Err(match self.take_back(wallet, id).await {
+                    Ok(()) => SendError::NeverSent(never_sent),
+                    Err(TakeBackError::Store(store)) => {
+                        SendError::NotWithdrawn { never_sent, store }
                     }
-                    Err(
-                        store @ (OutboxStoreError::NotAllowed { .. }
-                        | OutboxStoreError::Unreadable(_)
-                        | OutboxStoreError::Storage(_)),
-                    ) => Err(SendError::NotWithdrawn { never_sent, store }),
-                }
+                    Err(TakeBackError::NotRetracted(error)) => {
+                        SendError::NotRetracted { never_sent, error }
+                    }
+                })
             }
             Err(DispatchStopped {
                 error,
@@ -1035,6 +1057,53 @@ impl Outbox {
                 error,
                 may_have_been_delivered: true,
             }) => Err(SendError::StoreAfterDispatch(error)),
+        }
+    }
+
+    /// Take back the claimed dispatch of the operation `id`, of which nothing
+    /// was sent: its kind first puts right what the wallet's state says of it
+    /// ([`OperationKind::retract`]), then the record is withdrawn. While the
+    /// first is not durable the record stays, and its outcome settles the
+    /// state as any other's does. The other way round, a stop in between would
+    /// leave the activity row of a shield pending with nothing to settle it.
+    ///
+    /// A stop between the two, or a withdrawal the store refuses, leaves the
+    /// row of a shield failed and its record dispatched, so its bytes are sent
+    /// again. The shielded scan confirms the row if they execute.
+    ///
+    /// The caller holds the lifecycle gate of the wallet's generation.
+    async fn take_back(
+        &self,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<(), TakeBackError> {
+        let record = match self.store.get(id) {
+            Ok(Some(record)) => record,
+            // Withdrawn already, as the withdrawal below would find.
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(TakeBackError::Store(error)),
+        };
+        // Refused before anything is written: a rebroadcast that ran beside
+        // the send may have delivered the bytes.
+        record
+            .check_withdraw()
+            .map_err(|refused| TakeBackError::Store(OutboxStoreError::not_allowed(id, refused)))?;
+        let context = HandlerContext {
+            wallet,
+            executed: None,
+        };
+        let _retracted = record
+            .kind
+            .retract(context, &record)
+            .await
+            .map_err(TakeBackError::NotRetracted)?;
+        match self.store.withdraw(id) {
+            Ok(()) | Err(OutboxStoreError::NotFound(_)) => Ok(()),
+            Err(
+                error @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)),
+            ) => Err(TakeBackError::Store(error)),
         }
     }
 

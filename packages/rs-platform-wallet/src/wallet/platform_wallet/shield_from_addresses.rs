@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -27,10 +28,10 @@ use crate::wallet::platform_addresses::{
     WithP2pqkhSigner, SHIELD_FROM_ADDRESSES,
 };
 use crate::wallet::shielded::operations::{
-    charged_fee, NoncedShieldInputs, PricedShieldInputs, ShieldOutput, StagedShieldRow,
+    NoncedShieldInputs, PricedShieldInputs, ShieldOutput, StagedShieldRow,
 };
 use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedActivityKind, SubwalletId};
-use crate::write_evidence::{WriteStep, Written};
+use crate::write_evidence::Written;
 use crate::WalletResult;
 
 /// A shield from the Platform addresses of an account that the wallet was asked for and has not
@@ -368,17 +369,17 @@ impl PlatformWallet {
             };
             Ok((signed, row))
         };
-        let mut sent_row = None;
         let send = async |(signed, row): (SignedAddressSpend, StagedShieldRow)| {
             let sent = send(signed).await;
-            match &sent {
-                Err(error) if error.payment_delivery() == PaymentDelivery::NotSent => {
-                    // A removed wallet has no row to fail.
+            if let Err(error) = &sent {
+                if error.payment_delivery() == PaymentDelivery::NotSent {
+                    // The row the host was given is failed already, before the record was
+                    // withdrawn; this one may have stopped before that. A removed wallet has no
+                    // row to fail.
                     if let Ok(_lifecycle) = self.admit_current_generation().await {
                         row.fail(coordinator.store(), self.persister()).await;
                     }
                 }
-                Ok(_) | Err(_) => sent_row = Some(row),
             }
             sent
         };
@@ -391,16 +392,6 @@ impl PlatformWallet {
             .spend_from_addresses_with(source, begun, InputSelection::Auto, sign, send)
             .await
             .map_err(|error| error.of_shielded_send(SHIELD_FROM_ADDRESSES))?;
-        let fee = evidence
-            .wait_of(WriteStep::Shield)
-            .and_then(|wait| charged_fee(wait.receipt));
-        if let (Some(row), Some(fee)) = (sent_row, fee) {
-            // Nor has it one to give the fee to.
-            if let Ok(_lifecycle) = self.admit_current_generation().await {
-                row.record_fee(coordinator.store(), self.persister(), fee)
-                    .await;
-            }
-        }
         drop(funding);
         Ok(Written {
             value: (),
@@ -443,24 +434,40 @@ impl PlatformWallet {
 
     /// Write the outcome of the shield `record` holds to the wallet's state: the balances of the
     /// addresses it took from ([`Self::apply_address_spend_outcome`]), then the activity row
-    /// ([`Self::apply_shield_row_outcome`]).
+    /// ([`Self::apply_shield_row_outcome`]). `executed` is the block result of a shield that
+    /// executed, where one was read.
     pub(crate) async fn apply_shield_from_addresses_outcome(
         &self,
         shield: &AddressShield,
         record: &PendingOperation,
         outcome: &OperationState,
+        executed: Option<VerifiedTransactionReceipt>,
     ) -> Result<DurablyApplied, ApplyError> {
         let applied = self.apply_address_spend_outcome(record, outcome).await?;
-        let signed = signed_shield(record);
-        let attempts: Vec<_> = signed
-            .iter()
-            .map(|(actions, _)| actions.as_slice())
-            .collect();
-        let rows = ShieldRows {
-            account: shield.shielded_account,
-            attempts: &attempts,
-        };
-        self.apply_shield_row_outcome(rows, outcome, applied).await
+        let rows = rows_of(shield, record);
+        self.apply_shield_row_outcome(&rows, outcome, executed, applied)
+            .await
+    }
+
+    /// Nothing of the shield `record` holds was sent ([`Self::retract_shield_rows`]). No balance
+    /// was changed for it.
+    pub(crate) async fn retract_shield_from_addresses(
+        &self,
+        shield: &AddressShield,
+        record: &PendingOperation,
+    ) -> Result<DurablyApplied, ApplyError> {
+        self.retract_shield_rows(&rows_of(shield, record)).await
+    }
+}
+
+/// What `record`, which holds `shield`, tells of the shield's activity row.
+fn rows_of(shield: &AddressShield, record: &PendingOperation) -> ShieldRows {
+    ShieldRows {
+        account: shield.shielded_account,
+        attempts: signed_shield(record)
+            .map(|(actions, _)| actions)
+            .into_iter()
+            .collect(),
     }
 }
 

@@ -236,33 +236,34 @@ pub(super) async fn record_activity_status<S: ShieldedStore>(
     .await
 }
 
-/// Give a row the `fee` its transition is proved to have paid, and leave its status as it is: the
-/// scan confirms a shield's row, and may have done so already. The host is asked to have it on
-/// disk, as only the receipt tells the fee and no later scan finds it again.
-pub(in crate::wallet::shielded) async fn record_charged_fee<S: ShieldedStore>(
+/// Give the row `entry_id` the `fee` its transition is proved to have paid, and leave its status as
+/// it is: the scan confirms a shield's row, and may have done so already. The host is asked to have
+/// it on disk, as only the receipt tells the fee and no scan finds it. A row that has that fee
+/// already is left alone.
+pub(in crate::wallet) async fn record_charged_fee<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     id: SubwalletId,
-    entry: &Option<ShieldedActivityEntry>,
+    entry_id: &[u8; 32],
     fee: Credits,
 ) {
-    let Some(entry) = entry else {
-        return;
-    };
     let mut saved = store.write().await;
-    let mut next = match saved.get_activity_by_entry_id(id, &entry.id) {
+    let mut next = match saved.get_activity_by_entry_id(id, entry_id) {
         Ok(Some(stored)) => stored,
         // The account's rows were cleared meanwhile: they must not come back.
         Ok(None) => return,
         Err(e) => {
             warn!(
-                entry_id = %hex::encode(entry.id),
+                entry_id = %hex::encode(entry_id),
                 error = %e,
                 "a proved fee was not recorded: its activity row could not be read"
             );
             return;
         }
     };
+    if next.fee == Some(fee) {
+        return;
+    }
     next.fee = Some(fee);
     if let Err(e) = saved.save_activity(id, &next) {
         warn!(

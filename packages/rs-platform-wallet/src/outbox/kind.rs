@@ -3,12 +3,13 @@
 //!
 //! Everything else (the record, the single flight, the send, the resolution,
 //! when a record is closed) is the engine's. A kind is a variant of
-//! [`OperationKind`], and each of its two functions is a `match` with no
-//! wildcard arm, so a new kind does not compile until it has both.
+//! [`OperationKind`], and each of its functions is a `match` with no wildcard
+//! arm, so a new kind does not compile until it has them all.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dashcore::OutPoint;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -618,6 +619,11 @@ pub(crate) struct HandlerContext<'a> {
     /// The wallet the operation belongs to, at the generation the caller
     /// holds the lifecycle gate of.
     pub(crate) wallet: &'a PlatformWallet,
+    /// To [`OperationKind::apply`] of an operation that executed: its
+    /// verified block result, when the look that applies the outcome has it.
+    /// Only a shield reads it.
+    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    pub(crate) executed: Option<VerifiedTransactionReceipt>,
 }
 
 impl OperationKind {
@@ -795,6 +801,32 @@ impl OperationKind {
         }
     }
 
+    /// Whether [`Self::apply`] writes something only the block result of the
+    /// operation tells. The result is then looked up once more when what
+    /// showed that the operation executed did not bring it.
+    pub(crate) fn wants_executed_receipt(&self) -> bool {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityCreateFromAssetLock(_)
+            | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_)
+            | OperationKind::AddressFundsTransfer(_)
+            | OperationKind::AddressCreditWithdrawal(_) => false,
+            // The fee of its activity row, which is written only where the
+            // record names the account of the row.
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromIdentity(IdentityShield {
+                shielded_account, ..
+            })
+            | OperationKind::ShieldFromAddresses(AddressShield {
+                shielded_account, ..
+            }) => shielded_account.is_some(),
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(_) => false,
+        }
+    }
+
     /// Whether `evidence` shows the operation's own outcome.
     pub(crate) async fn attribute(
         &self,
@@ -903,14 +935,20 @@ impl OperationKind {
             OperationKind::ShieldFromIdentity(shield) => {
                 context
                     .wallet
-                    .apply_shield_from_identity_outcome(shield, record, outcome, lifecycle)
+                    .apply_shield_from_identity_outcome(
+                        shield,
+                        record,
+                        outcome,
+                        context.executed,
+                        lifecycle,
+                    )
                     .await
             }
             #[cfg(feature = "shielded")]
             OperationKind::ShieldFromAddresses(shield) => {
                 context
                     .wallet
-                    .apply_shield_from_addresses_outcome(shield, record, outcome)
+                    .apply_shield_from_addresses_outcome(shield, record, outcome, context.executed)
                     .await
             }
             #[cfg(any(test, feature = "test-utils"))]
@@ -928,6 +966,45 @@ impl OperationKind {
                     Ok(DurablyApplied::nothing_to_store())
                 }
             }
+        }
+    }
+
+    /// Write to the wallet's state that nothing of the operation was sent:
+    /// what the wallet or its host was told once the dispatch was claimed
+    /// ([`Reservation::on_dispatch_claimed`](super::Reservation::on_dispatch_claimed))
+    /// must not outlive the record, which is withdrawn right after. It has no
+    /// outcome, so [`Self::apply`] never runs for it. Only a shield tells the
+    /// host anything then.
+    #[cfg_attr(not(feature = "shielded"), allow(unused_variables))]
+    pub(crate) async fn retract(
+        &self,
+        context: HandlerContext<'_>,
+        record: &PendingOperation,
+    ) -> Result<DurablyApplied, ApplyError> {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_)
+            | OperationKind::IdentityCreateFromAssetLock(_)
+            | OperationKind::IdentityCreditTransfer(_)
+            | OperationKind::IdentityCreditTransferToAddresses(_)
+            | OperationKind::AddressFundsTransfer(_)
+            | OperationKind::AddressCreditWithdrawal(_) => Ok(DurablyApplied::nothing_to_store()),
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromIdentity(shield) => {
+                context
+                    .wallet
+                    .retract_shield_from_identity(shield, record)
+                    .await
+            }
+            #[cfg(feature = "shielded")]
+            OperationKind::ShieldFromAddresses(shield) => {
+                context
+                    .wallet
+                    .retract_shield_from_addresses(shield, record)
+                    .await
+            }
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(_) => Ok(DurablyApplied::nothing_to_store()),
         }
     }
 }

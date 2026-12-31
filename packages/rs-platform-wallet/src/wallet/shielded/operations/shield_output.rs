@@ -11,8 +11,8 @@ use grovedb_commitment_tree::PaymentAddress;
 use tokio::sync::RwLock;
 
 use super::activity_log::{
-    queue_pending_row, record_activity_status, record_activity_status_by_id, record_charged_fee,
-    shielded_actions, stage_pending_activity, ActivityWrite,
+    queue_pending_row, record_activity_status, record_activity_status_by_id, shielded_actions,
+    stage_pending_activity, ActivityWrite,
 };
 use super::{resolve_shield_recipient, ShieldRecipient};
 use crate::error::PlatformWalletError;
@@ -73,7 +73,7 @@ impl ShieldOutput {
                 kind: self.recipient.kind.clone(),
                 direction: self.recipient.direction,
                 amount: self.amount,
-                // Known once Platform charged it ([`StagedShieldRow::record_fee`]).
+                // Known once Platform charged it (`record_charged_fee`).
                 fee: None,
                 counterparty: self.recipient.counterparty.clone(),
                 memo: non_zero_memo(&self.memo),
@@ -105,16 +105,6 @@ impl StagedShieldRow {
         queue_pending_row(Some(persister), self.id, &self.entry);
     }
 
-    /// Give the row the `fee` the shield is proved to have paid ([`record_charged_fee`]).
-    pub(in crate::wallet) async fn record_fee<S: ShieldedStore>(
-        &self,
-        store: &Arc<RwLock<S>>,
-        persister: &WalletPersister,
-        fee: Credits,
-    ) {
-        record_charged_fee(store, Some(persister), self.id, &self.entry, fee).await;
-    }
-
     /// The shield was never sent, and its record is withdrawn: the row reads failed.
     pub(in crate::wallet) async fn fail<S: ShieldedStore>(
         &self,
@@ -138,7 +128,7 @@ impl StagedShieldRow {
 /// `attempts` (the Orchard actions an attempt carries) it sees an output of: a row's id is that of
 /// the outputs its account sees.
 pub(in crate::wallet) fn shield_row_ids(
-    attempts: &[&[SerializedAction]],
+    attempts: &[Vec<SerializedAction>],
     keys: &AccountViewingKeys,
 ) -> Vec<[u8; 32]> {
     attempts

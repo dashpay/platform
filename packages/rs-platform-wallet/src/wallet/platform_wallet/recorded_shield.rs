@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{ShieldedNullifierStatuses, ShieldedNullifiersQuery};
 use dpp::shielded::SerializedAction;
@@ -12,21 +13,22 @@ use super::PlatformWallet;
 use crate::error::PlatformWalletError;
 use crate::outbox::kind::{ApplyError, Attribution, DurablyApplied};
 use crate::outbox::record::OperationState;
-use crate::wallet::shielded::operations::{settle_shield_row, shield_row_ids};
+use crate::wallet::shielded::operations::{
+    charged_fee, record_charged_fee, settle_shield_row, shield_row_ids,
+};
 use crate::wallet::shielded::{
     AccountViewingKeys, NetworkShieldedCoordinator, ShieldedActivityStatus, SubwalletId,
 };
 use crate::WalletResult;
 
 /// What a recorded shield tells of its activity rows.
-#[derive(Clone, Copy)]
-pub(super) struct ShieldRows<'a> {
+pub(super) struct ShieldRows {
     /// The shielded account they are of, as the record names it. A record an earlier build wrote
     /// names none: a row is then looked for in every bound account that sees an output.
     pub(super) account: Option<u32>,
     /// The Orchard actions each attempt of the shield carries, from its stored bytes. With none,
     /// nothing tells which rows they are.
-    pub(super) attempts: &'a [&'a [SerializedAction]],
+    pub(super) attempts: Vec<Vec<SerializedAction>>,
 }
 
 impl PlatformWallet {
@@ -100,12 +102,14 @@ impl PlatformWallet {
     /// what the outcome changed of the credits that paid.
     ///
     /// The row of a shield that executed is left to the shielded scan, which confirms it with the
-    /// height and the position of its note. Any other outcome is one no scan ever tells, so the
-    /// row gets it here, and until it has it the record stays open.
+    /// height and the position of its note; here it gets the fee that `executed`, the shield's
+    /// block result, proves. Any other outcome is one no scan ever tells, so the row gets it here,
+    /// and until it has it the record stays open.
     pub(super) async fn apply_shield_row_outcome(
         &self,
-        rows: ShieldRows<'_>,
+        rows: &ShieldRows,
         outcome: &OperationState,
+        executed: Option<VerifiedTransactionReceipt>,
         applied: DurablyApplied,
     ) -> Result<DurablyApplied, ApplyError> {
         let status = match outcome {
@@ -115,7 +119,10 @@ impl PlatformWallet {
             OperationState::Unattributed { .. } | OperationState::Abandoned => {
                 ShieldedActivityStatus::Unknown
             }
-            OperationState::Landed { .. } => return Ok(applied),
+            OperationState::Landed { .. } => {
+                self.record_shield_fee(rows, executed).await;
+                return Ok(applied);
+            }
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded
             | OperationState::Dispatched
@@ -125,10 +132,53 @@ impl PlatformWallet {
         Ok(applied)
     }
 
+    /// Nothing of a recorded shield was sent, and its record is about to be withdrawn: its activity
+    /// rows, which the host was given as the dispatch was claimed, read failed.
+    pub(super) async fn retract_shield_rows(
+        &self,
+        rows: &ShieldRows,
+    ) -> Result<DurablyApplied, ApplyError> {
+        self.settle_shield_rows(rows, ShieldedActivityStatus::Failed)
+            .await?;
+        Ok(DurablyApplied::nothing_to_store())
+    }
+
+    /// Give the activity row of a shield that executed the fee its block result proves.
+    ///
+    /// Nothing waits for it: without a block result, with the account of the row out of reach or
+    /// its rows cleared, the row has no fee and the record closes all the same. Nor is a fee
+    /// written for a record that does not name the account.
+    async fn record_shield_fee(
+        &self,
+        rows: &ShieldRows,
+        executed: Option<VerifiedTransactionReceipt>,
+    ) {
+        let (Some(fee), Some(_)) = (charged_fee(executed), rows.account) else {
+            return;
+        };
+        match self.reach_shield_rows(rows).await {
+            Ok((coordinator, rows)) => {
+                for (id, entry_id) in rows {
+                    record_charged_fee(
+                        coordinator.store(),
+                        Some(self.persister()),
+                        id,
+                        &entry_id,
+                        fee,
+                    )
+                    .await;
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the fee of a shield is not in its activity row")
+            }
+        }
+    }
+
     /// Give every one of `rows` the status `status`, durably.
     async fn settle_shield_rows(
         &self,
-        rows: ShieldRows<'_>,
+        rows: &ShieldRows,
         status: ShieldedActivityStatus,
     ) -> Result<(), ApplyError> {
         if rows.attempts.is_empty() {
@@ -153,7 +203,7 @@ impl PlatformWallet {
     /// restored yet: a row that is missing then tells nothing.
     async fn reach_shield_rows(
         &self,
-        ShieldRows { account, attempts }: ShieldRows<'_>,
+        ShieldRows { account, attempts }: &ShieldRows,
     ) -> Result<
         (
             Arc<NetworkShieldedCoordinator>,
@@ -162,7 +212,7 @@ impl PlatformWallet {
         ApplyError,
     > {
         let out_of_reach = || match account {
-            Some(account) => ApplyError::ShieldedAccountNotBound { account },
+            Some(account) => ApplyError::ShieldedAccountNotBound { account: *account },
             None => ApplyError::NotStored,
         };
         let bound = self.shielded().keys.read().await.clone();
@@ -170,7 +220,7 @@ impl PlatformWallet {
             return Err(out_of_reach());
         };
         if let Some(named) = account {
-            accounts.retain(|bound, _| *bound == named);
+            accounts.retain(|bound, _| bound == named);
             if accounts.is_empty() {
                 return Err(out_of_reach());
             }

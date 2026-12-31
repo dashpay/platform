@@ -102,6 +102,18 @@ pub(crate) async fn activity_rows(
         .unwrap()
 }
 
+/// The activity rows of `wallet` its `host` has on disk, each as often as it was written, in order.
+pub(crate) fn rows_on_disk(
+    host: &RecordingPersister,
+    wallet: &PlatformWallet,
+) -> Vec<ShieldedActivityEntry> {
+    host.committed(&wallet.wallet_id())
+        .into_iter()
+        .flat_map(|changes| changes.shielded)
+        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+        .collect()
+}
+
 /// The statuses `host` was given of the wallet's rows, in order.
 pub(crate) fn statuses_given(host: &RecordingPersister) -> Vec<ShieldedActivityStatus> {
     host.stored_changesets()

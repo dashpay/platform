@@ -3410,7 +3410,7 @@ async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
             }));
         } else {
             let store = coordinator.store();
-            record_charged_fee(store, Some(&persister), id, &Some(pending), FEE).await;
+            record_charged_fee(store, Some(&persister), id, &pending.id, FEE).await;
         }
         coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -5903,6 +5903,42 @@ async fn should_confirm_an_unknown_row_a_scan_sees_unless_it_has_a_height() {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The row of a shield that was not sent is failed before the shield's record is withdrawn. A stop
+/// in between leaves the record, and its bytes are sent after all: the scan that sees the note
+/// confirms the row, and keeps its fee.
+#[tokio::test]
+async fn should_confirm_the_failed_row_of_a_shield_a_scan_sees() {
+    let dir = temp_dir("failed_shield_seen");
+    let (coordinator, _, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    {
+        let mut store = coordinator.store().write().await;
+        let failed = ShieldedActivityEntry {
+            status: ShieldedActivityStatus::Failed,
+            fee: Some(123),
+            ..row.clone()
+        };
+        store.save_activity(id, &failed).unwrap();
+        let mut note = test_note([0xB4; 32], 1, false);
+        note.cmx = LEFT_CHANGE_CMX;
+        store.save_note(id, &note).unwrap();
+    }
+
+    end_completed_pass(&coordinator, id, keys).await;
+
+    let store = coordinator.store().read().await;
+    let seen = store
+        .get_activity_by_entry_id(id, &row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (seen.status, seen.fee),
+        (ShieldedActivityStatus::Confirmed, Some(123))
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The sweep hands a Failed row over with writers kept out, so that no later status of the row

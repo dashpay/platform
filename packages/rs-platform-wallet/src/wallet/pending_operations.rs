@@ -346,13 +346,11 @@ impl PlatformWallet {
             }
             // Nothing was sent, but the record stays and its bytes may be sent later: not a
             // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent {noun} could not be withdrawn from the pending operations; \
-                     it may be sent later");
+            Err(error @ (SendError::NotWithdrawn { .. } | SendError::NotRetracted { .. })) => {
+                tracing::warn!(%operation, %error,
+                    "an unsent {noun} stays among the pending operations; it may be sent later");
                 return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the {noun} was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
+                    "the {noun} stays pending: {error}"
                 ))));
             }
             Err(SendError::StoreAfterDispatch(error)) => (
