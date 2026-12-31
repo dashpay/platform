@@ -171,9 +171,6 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 /// call signed),
 /// which does not tell this call's transition from another that leaves the same state.
 ///
-/// Where an earlier attempt had already registered the identity, this call sent nothing, and
-/// the step carries no wait and `earlier_result_adopted`.
-///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -471,8 +468,10 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
 /// call signed),
 /// which does not tell this call's transition from another that leaves the same state.
 ///
-/// Where an earlier attempt had already registered the identity, this call sent nothing, and
-/// the step carries no wait and `earlier_result_adopted`.
+/// Where an earlier attempt had already registered the identity with this lock, this call sent
+/// nothing, and the step carries no wait and `earlier_result_adopted`. Only a resume can adopt:
+/// a registration that pays with a new lock
+/// ([`platform_wallet_register_identity_with_funding_signer`]) never does.
 ///
 /// # Safety
 /// - As for the plain form.
