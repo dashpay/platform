@@ -35,7 +35,15 @@
     "or unreadable.",
     "BatchMarshalWalletWriteTest builds the same host values in Kotlin and checks js;",
     "tests/wallet-write-evidence.test.ts checks that js is the public type and that every",
-    "...WithWaitResult call returns it unchanged."
+    "...WithWaitResult call returns it unchanged.",
+    "typedWrites are the evidence of a vote signed with a stored voting key, one wait read on its own",
+    "(WaitEvidenceResult of src/tokens.ts: available with the wait, or the two reasons of the wallet",
+    "writes), with evidenceJson and unreadableReason read as above: voteWaited, voteMalformedIdentity",
+    "(an identity id in the state before the block that is not base58: the Swift SDK cannot read it,",
+    "the Android module cannot convert it, and both give unreadable while the vote stands),",
+    "voteNotWritten, and voteUnreadable (text that is not the object the contract describes).",
+    "BatchMarshalTypedWriteTest checks them in Kotlin and tests/typed-write-evidence.test.ts in",
+    "TypeScript."
   ],
   "cases": [
     {
@@ -1231,6 +1239,65 @@
       "js": {
         "kind": "unreadable",
         "reason": "evidence.steps[0]: expected exactly one of wait_result and absent"
+      }
+    }
+  ],
+  "typedWrites": [
+    {
+      "name": "voteWaited",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":true,\"owner_balance\":null,\"metadata\":{\"height\":120,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000120,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":{\"block_height\":120,\"code\":0,\"gas_used\":1000},\"state_before_block\":{\"type\":\"not_in_response\",\"tag\":0}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "available",
+        "evidence": {
+          "guarantee": {
+            "type": "affectedState"
+          },
+          "executionProved": true,
+          "ownerBalance": null,
+          "metadata": {
+            "height": "120",
+            "coreChainLockedHeight": 7,
+            "epoch": 3,
+            "timeMs": "1800000000120",
+            "protocolVersion": 16,
+            "chainId": "dash-test-1"
+          },
+          "receipt": {
+            "blockHeight": "120",
+            "code": 0,
+            "gasUsed": "1000"
+          },
+          "stateBeforeBlock": {
+            "type": "notInResponse"
+          }
+        }
+      }
+    },
+    {
+      "name": "voteMalformedIdentity",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1},\"execution_proved\":false,\"owner_balance\":null,\"metadata\":{\"height\":121,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000121,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"},\"receipt\":null,\"state_before_block\":{\"type\":\"verified_identity\",\"tag\":4,\"identity\":{\"identity_id\":\"0OIl0OIl\",\"balance\":900,\"revision\":null},\"owner_balance\":null,\"metadata\":{\"height\":120,\"core_chain_locked_height\":7,\"epoch\":3,\"time_ms\":1800000000120,\"protocol_version\":16,\"chain_id\":\"dash-test-1\"}}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "voteNotWritten",
+      "evidenceJson": null,
+      "unreadableReason": null,
+      "js": {
+        "kind": "notWritten"
+      }
+    },
+    {
+      "name": "voteUnreadable",
+      "evidenceJson": "{\"guarantee\":{\"type\":\"affected_state\",\"tag\":1}}",
+      "unreadableReason": null,
+      "js": {
+        "kind": "unreadable",
+        "reason": "*"
       }
     }
   ]
