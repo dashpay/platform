@@ -441,19 +441,21 @@ pub(crate) async fn network_at_the_latest_protocol_version(sdk: &dash_sdk::Sdk) 
     sdk.mock_verified_protocol_version(latest).unwrap();
 }
 
-/// The mock `sdk` proves from here on that `registered` is the identity with the MASTER key of
-/// `keys`, `None` that there is none.
-pub(crate) async fn answer_for_the_master_key(
+/// The mock `sdk` proves from here on that `registered` is the identity with each of `keys`, `None`
+/// that no identity has any of them.
+pub(crate) async fn answer_for_the_keys(
     sdk: &dash_sdk::Sdk,
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     registered: Option<Identity>,
 ) {
-    let asked = PublicKeyHash(keys[&0].public_key_hash().unwrap());
     let mut sdk = sdk.clone();
     let mut mock = sdk.mock();
-    mock.remove_fetch_expectation::<Identity, _>(asked.clone())
-        .await;
-    mock.expect_fetch(asked, registered).await.unwrap();
+    for key in keys.values() {
+        let asked = PublicKeyHash(key.public_key_hash().unwrap());
+        mock.remove_fetch_expectation::<Identity, _>(asked.clone())
+            .await;
+        mock.expect_fetch(asked, registered.clone()).await.unwrap();
+    }
 }
 
 /// The reads of the current epoch answer that it runs protocol version `network_at`.

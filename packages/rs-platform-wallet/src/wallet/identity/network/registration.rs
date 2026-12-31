@@ -19,13 +19,15 @@ use dpp::identity::SecurityLevel;
 use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use futures::future::join_all;
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-use dash_sdk::platform::identity_keys::{look_up_identity_index, MasterKeyHash};
 use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentityWithWaitResult;
+use dash_sdk::platform::types::identity::PublicKeyHash;
 use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use crate::changeset::AssetLockRecipient;
@@ -98,40 +100,52 @@ pub(crate) fn refuse_keys_without_a_master(
 }
 
 impl IdentityWallet {
-    /// Refuses to pay with a new lock for a registration of `keys` at `identity_index` when an
-    /// identity on Platform has their MASTER key. The wallet may not hold that identity: it was
-    /// removed from the device, another device registered it, or no scan has found it since the
-    /// wallet was restored. Platform registers a key once, so it would refuse the registration and
-    /// charge the lock, which is for no other slot.
+    /// A new lock for a registration is paid only when Platform proves that none of the keys the
+    /// registration would register is registered. Refuses the registration of `keys` otherwise.
     ///
-    /// Without an answer the slot is not known to be free, and the lock is refused too.
-    async fn refuse_a_slot_registered_on_platform(
+    /// Platform refuses a registration, and charges its lock, when the hash of any of its keys is in
+    /// the index of the keys that belong to one identity alone
+    /// (`validate_unique_identity_public_key_hashes_in_state`). [`PublicKeyHash`] looks a hash up in
+    /// that index too, so every key is asked about, whatever its type, and the answer for each is
+    /// the one Platform's own check would get. A key several identities may have, such as a
+    /// hash-only or a key exchange one, is not in the index: an identity that shares only such keys
+    /// with this registration refuses nothing, neither here nor there.
+    ///
+    /// The wallet may not hold the identity found: it was removed from the device, another device
+    /// registered it, or no scan has found it since the wallet was restored. A key without an
+    /// answer is not proved to be free, so it refuses the registration as well.
+    async fn refuse_keys_registered_on_platform(
         &self,
-        identity_index: u32,
         keys: &BTreeMap<KeyID, IdentityPublicKey>,
     ) -> WalletResult<()> {
-        let master_keys = keys
-            .values()
-            .filter(|key| key.security_level() == SecurityLevel::MASTER)
-            .map(|key| {
-                key.public_key_hash().map(|hash| MasterKeyHash {
-                    key_type: key.key_type(),
-                    hash,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
+        let hashes = keys
+            .iter()
+            .map(|(key_id, key)| Ok((*key_id, PublicKeyHash(key.public_key_hash()?))))
+            .collect::<Result<Vec<_>, ProtocolError>>()
             .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
-        let lookup = look_up_identity_index(&self.core.sdk, &master_keys).await;
-        if let Some(registered) = lookup.found.first() {
-            return Err(PlatformWalletError::InvalidParameter(format!(
-                "identity slot {identity_index} of this wallet already has identity {} on \
-                 Platform: nothing was paid. Load that identity, or register at a free slot",
-                registered.identity.id()
-            )));
+        let answers = join_all(hashes.into_iter().map(|(key_id, hash)| async move {
+            let holder = fetch_large_identity(&self.core.sdk, hash, None).await;
+            (key_id, holder)
+        }))
+        .await;
+        let mut unanswered = None;
+        for (key_id, holder) in answers {
+            match holder {
+                Ok((Some(identity), _)) => {
+                    return Err(PlatformWalletError::InvalidParameter(format!(
+                        "key {key_id} of this registration is already registered on Platform, by \
+                         identity {}: nothing was paid. Load that identity if it is yours, or \
+                         register at another identity slot",
+                        identity.id()
+                    )))
+                }
+                Ok((None, _)) => {}
+                Err(error) => unanswered = Some(error),
+            }
         }
-        match lookup.unanswered.into_iter().next() {
+        match unanswered {
             None => Ok(()),
-            Some((_, error)) => Err(PlatformWalletError::Sdk(error)),
+            Some(error) => Err(PlatformWalletError::Sdk(error)),
         }
     }
 
@@ -223,8 +237,8 @@ impl IdentityWallet {
                         .map_err(PlatformWalletError::before_dispatch)?,
                     );
                 // Only now: the look at the earlier locks takes an identity one of them registered
-                // at this slot into the wallet, and a refusal here would leave it out.
-                self.refuse_a_slot_registered_on_platform(identity_index, keys)
+                // with these keys into the wallet, and a refusal here would leave it out.
+                self.refuse_keys_registered_on_platform(keys)
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
                 // The record of the registration names the keys that were checked, and it is

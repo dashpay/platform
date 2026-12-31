@@ -16,6 +16,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
@@ -177,18 +178,31 @@ impl Platform {
             .unwrap();
     }
 
-    /// `registered` is the identity with the MASTER key of `slot`, `None` that there is none.
-    async fn proves_at_slot(&self, slot: u32, registered: Option<Identity>) {
-        fixtures::answer_for_the_master_key(&self.0, &keys_at(slot), registered).await;
+    /// No identity has a key of `slot`.
+    async fn has_no_key_of(&self, slot: u32) {
+        fixtures::answer_for_the_keys(&self.0, &keys_at(slot), None).await;
     }
 
-    /// Reads of the identity with the MASTER key of `slot` fail from here on.
-    async fn stops_answering_for_slot(&self, slot: u32) {
-        let master = keys_at(slot)[&0].public_key_hash().unwrap();
+    /// `registered` is an identity on Platform. The lookup by a key of `slot` finds it as Platform's
+    /// does: only by a key of a type that belongs to one identity alone.
+    async fn has(&self, registered: &Identity, slot: u32) {
+        for (id, key) in keys_at(slot) {
+            let hash = key.public_key_hash().unwrap();
+            let found = registered.public_keys().values().any(|held| {
+                held.key_type().is_unique_key_type() && held.public_key_hash().unwrap() == hash
+            });
+            let holder = found.then(|| registered.clone());
+            fixtures::answer_for_the_keys(&self.0, &BTreeMap::from([(id, key)]), holder).await;
+        }
+    }
+
+    /// Reads of the identity with `key` fail from here on.
+    async fn stops_answering_for(&self, key: &IdentityPublicKey) {
+        let hash = key.public_key_hash().unwrap();
         self.0
             .clone()
             .mock()
-            .remove_fetch_expectation::<Identity, _>(PublicKeyHash(master))
+            .remove_fetch_expectation::<Identity, _>(PublicKeyHash(hash))
             .await;
     }
 
@@ -266,7 +280,7 @@ impl Fixture {
             keys: keys_at(SLOT),
         };
         for slot in [SLOT, SLOT + 1] {
-            fixture.platform.proves_at_slot(slot, None).await;
+            fixture.platform.has_no_key_of(slot).await;
         }
         (fixture, manager)
     }
@@ -1474,35 +1488,131 @@ async fn should_pay_beside_an_unfinished_lock_of_the_same_slot_once_the_user_agr
     assert_eq!(fixture.tracked_locks().await, 2);
 }
 
+/// The identity on Platform whose keys are `keys`.
+fn on_platform(keys: Keys) -> Identity {
+    fixtures::identity(Identifier::from([0xB3; 32]), keys)
+}
+
+/// The hash-only key several identities may have, of the key `key`.
+fn hash_only(key: &IdentityPublicKey) -> IdentityPublicKey {
+    let mut hash = key.clone();
+    hash.set_data(BinaryData::new(key.public_key_hash().unwrap().to_vec()));
+    hash.set_key_type(KeyType::ECDSA_HASH160);
+    hash
+}
+
 /// An identity removed from the device, or registered by another device with the same seed: only
-/// Platform knows that the slot is taken. Without its answer nothing is paid on a guess.
+/// Platform knows that a key is registered. Any one of them is enough for it to refuse the
+/// registration and charge the lock.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_pay_for_no_lock_at_a_slot_that_platform_does_not_prove_free() {
+async fn should_pay_for_no_lock_when_platform_has_any_one_key_of_the_registration() {
     let fixture = Fixture::with_an_invitation().await;
     fixture.fund().await;
     let locks = fixture.tracked_locks().await;
-    let registered = fixtures::identity(Identifier::from([0xB3; 32]), keys_at(SLOT));
-    fixture
-        .platform
-        .proves_at_slot(SLOT, Some(registered.clone()))
-        .await;
 
-    let taken = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+    let mut refused_for = Vec::new();
+    for (id, key) in keys_at(SLOT) {
+        if !key.key_type().is_unique_key_type() {
+            continue;
+        }
+        let mut keys = keys_at(SLOT + 1);
+        keys.insert(id, key);
+        let registered = on_platform(keys);
+        fixture.platform.has(&registered, SLOT).await;
 
-    assert_matches!(taken.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
-        if reason.contains(&format!("identity {} on Platform", registered.id())), "{taken:?}");
+        let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
 
-    fixture.platform.stops_answering_for_slot(SLOT).await;
-
-    let not_known = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
-
-    assert_matches!(
-        not_known.dispatched_source(),
-        PlatformWalletError::Sdk(_),
-        "{not_known:?}"
-    );
-    for refused in [taken, not_known] {
+        assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+            if reason.starts_with(&format!(
+                "key {id} of this registration is already registered on Platform, by identity {}",
+                registered.id()
+            )), "key {id}: {refused:?}");
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        refused_for.push(id);
+    }
+    // Not only the MASTER key.
+    assert!(refused_for.len() > 1, "{refused_for:?}");
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
+}
+
+/// The identity has the keys of the slot, its MASTER key as a hash only. Asked about the MASTER key
+/// alone, Platform finds no identity. It finds this one by the other keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_beside_an_identity_whose_master_key_is_of_another_type() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+    let mut keys = keys_at(SLOT);
+    let master = hash_only(&keys[&0]);
+    keys.insert(0, master);
+    let registered = on_platform(keys);
+    fixture.platform.has(&registered, SLOT).await;
+
+    let refused = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidParameter(reason)
+        if reason.contains(&format!("by identity {}:", registered.id())), "{refused:?}");
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.tracked_locks().await, locks);
+    assert!(fixture.recorded().is_empty());
+}
+
+/// Anyone can register the hash of a key they have seen, or a key that signs nothing. Platform
+/// registers the wallet's keys all the same, so neither must keep the wallet from its slot.
+#[tokio::test(start_paused = true)]
+async fn should_pay_for_a_lock_when_platform_has_only_keys_that_several_identities_may_have() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+    let mut keys = keys_at(SLOT + 1);
+    keys.insert(0, hash_only(&keys_at(SLOT)[&0]));
+    for (id, key) in keys_at(SLOT) {
+        if !key.key_type().is_unique_key_type() {
+            keys.insert(id, key);
+        }
+    }
+    fixture.platform.has(&on_platform(keys), SLOT).await;
+    let wallet = relaying_to(&fixture.wallet, &Arc::new(CountingSpvChannel::accepting()));
+    let signer = MismatchedStoredKeys::holding_every_key();
+
+    timeout(
+        Duration::from_secs(60),
+        wallet.register_identity_with_funding(
+            a_new_lock(),
+            SLOT,
+            keys_at(SLOT),
+            &signer,
+            &fixture.core_signer,
+            test_wallet_seed(),
+            None,
+        ),
+    )
+    .await
+    .expect_err("it waits for the proof of its lock");
+
+    assert_eq!(fixture.tracked_locks().await, locks + 1);
+}
+
+/// Without an answer for each key nothing is paid on a guess.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_pay_for_no_lock_while_platform_gives_no_answer_for_a_key() {
+    let fixture = Fixture::with_an_invitation().await;
+    fixture.fund().await;
+    let locks = fixture.tracked_locks().await;
+
+    for (id, key) in keys_at(SLOT) {
+        fixture.platform.has_no_key_of(SLOT).await;
+        fixture.platform.stops_answering_for(&key).await;
+
+        let not_known = fixture.register_from_a_new_lock_at(SLOT).await.unwrap_err();
+
+        assert_matches!(
+            not_known.dispatched_source(),
+            PlatformWalletError::Sdk(_),
+            "key {id}: {not_known:?}"
+        );
+        assert_eq!(not_known.payment_delivery(), PaymentDelivery::NotSent);
     }
     assert_eq!(fixture.tracked_locks().await, locks);
     assert!(fixture.recorded().is_empty());
