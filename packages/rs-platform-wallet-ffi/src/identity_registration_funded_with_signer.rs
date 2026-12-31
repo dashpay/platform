@@ -73,9 +73,12 @@
 //!   record yet, so nothing was built or signed for this one. It ends with
 //!   that call, which may wait for a ChainLock without a bound; call again
 //!   then. Also returned at an `identity_index` where a registration sent
-//!   from another lock may still register, and, for an invitation taken
-//!   back, at one with an identity or an unfinished registration: never at a
-//!   slot the wallet provisioned.
+//!   from another lock may still register, for an invitation taken back at
+//!   one with an identity or an unfinished registration, and for a new lock
+//!   at one the wallet has an identity at, or when any of the keys is
+//!   registered on Platform already. That can happen at a slot the wallet
+//!   provisioned: another device with the same seed may have registered at
+//!   it since.
 //! - `ErrorUnknown` (99), classed as not sent and not retryable, with a
 //!   message that says to check: an earlier registration was closed by this
 //!   call with nothing to show whether it executed. The refusal is made
