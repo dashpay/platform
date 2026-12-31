@@ -64,7 +64,7 @@ use platform_wallet::wallet::shielded::{
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
 use platform_wallet::{
-    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError,
+    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError, Written,
 };
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
@@ -902,12 +902,7 @@ unsafe fn shielded_transfer_inner(
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(
-        result.map(|sent| {
-            keep(evidence, sent);
-        }),
-        SHIELDED_TRANSFER_OPERATION,
-    )
+    kept_spend_result(evidence, result, SHIELDED_TRANSFER_OPERATION)
 }
 
 /// Unshield to a Platform address. V0 signs `amount` plus the quoted fee.
@@ -1191,10 +1186,7 @@ unsafe fn shielded_unshield_inner(
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(
-        result.map(|unshielded| keep(evidence, unshielded)),
-        SHIELDED_UNSHIELD_OPERATION,
-    )
+    kept_spend_result(evidence, result, SHIELDED_UNSHIELD_OPERATION)
 }
 
 /// Withdraw: spend shielded notes and send `amount` credits to a
@@ -1493,10 +1485,7 @@ unsafe fn shielded_withdraw_inner(
         poke_sync_on_unconfirmed(&r, handle);
         r
     });
-    map_spend_result(
-        result.map(|withdrawn| keep(evidence, withdrawn)),
-        SHIELDED_WITHDRAW_OPERATION,
-    )
+    kept_spend_result(evidence, result, SHIELDED_WITHDRAW_OPERATION)
 }
 
 /// On the AMBIGUOUS outcome (broadcast accepted, result unconfirmed),
@@ -1814,9 +1803,50 @@ pub(crate) const SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION: &str =
     "shielded shield from identity to recipient";
 pub(crate) const IDENTITY_TOP_UP_FROM_POOL_OPERATION: &str = "shielded identity top up from pool";
 
-/// How a panic in a note-spending or shielding export is reported through
-/// `guarded_write`: exactly as [`catch_spend_panic`] reports it, the code of a spend whose
-/// outcome is not known, the wallet's class for a call that panicked, and the same guidance.
+/// The result of a shielded write whose value the host is not handed, for both of its exported
+/// forms: on success the evidence of its wait is kept before success is reported
+/// ([`keep`]), and a failure is mapped as [`map_spend_result`] maps it, with no evidence.
+pub(crate) fn kept_spend_result<T>(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<T>, PlatformWalletError>,
+    operation: &str,
+) -> PlatformWalletFFIResult {
+    map_spend_result(
+        result.map(|written| {
+            keep(evidence, written);
+        }),
+        operation,
+    )
+}
+
+/// The result of a shield from an identity, for both of its exported forms: on success the
+/// evidence of its wait is kept, then the identity's proved balance is written to
+/// `out_new_balance` when that is not null. A failure is mapped as [`map_spend_result`] maps
+/// it, with no evidence and `out_new_balance` untouched.
+///
+/// # Safety
+/// `out_new_balance` is null or points to a writable `u64`.
+pub(crate) unsafe fn kept_shield_from_identity_result(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<Credits>, PlatformWalletError>,
+    out_new_balance: *mut u64,
+    operation: &str,
+) -> PlatformWalletFFIResult {
+    match result {
+        Ok(shielded) => {
+            let new_balance = keep(evidence, shielded);
+            if !out_new_balance.is_null() {
+                *out_new_balance = new_balance;
+            }
+            PlatformWalletFFIResult::ok()
+        }
+        Err(e) => map_spend_result(Err(e), operation),
+    }
+}
+
+/// How a panic in a note-spending or shielding export is reported, through `guarded_write`
+/// and through [`catch_spend_panic`], which takes its report from here: the code of a spend
+/// whose outcome is not known, the wallet's class for a call that panicked, and the guidance.
 pub(crate) fn spend_panic() -> WritePanic {
     WritePanic {
         code: PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
@@ -1838,13 +1868,12 @@ pub(crate) fn catch_spend_panic(
     operation: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        operation,
-        PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
-        Some(panicked_payment_class()),
-        SPEND_PANIC_GUIDANCE,
-        body,
-    )
+    let WritePanic {
+        code,
+        payment,
+        guidance,
+    } = spend_panic();
+    catch_panic_to_code(operation, code, Some(payment), guidance, body)
 }
 
 /// [`catch_panic_to_code`] for planning a shielded spend, which only reads the store: a panic
@@ -2085,6 +2114,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
 ///
+/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
+/// result and proved reads then found an identity at the id the create derives, holding every
+/// submitted key. Those reads show that such an identity exists, not which transition created
+/// it.
+///
 /// # Safety
 /// - As for the plain form.
 /// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
@@ -2227,6 +2261,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
 /// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
 /// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
 /// plain form's behaviour.
+///
+/// The create's one step carries `proved_by_later_read` and no wait when its wait returned no
+/// result and proved reads then found an identity at the id the create derives, holding every
+/// submitted key. Those reads show that such an identity exists, not which transition created
+/// it.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -3282,10 +3321,7 @@ unsafe fn shielded_shield_inner(
                 )
                 .await
         });
-        map_spend_result(
-            result.map(|shielded| keep(evidence, shielded)),
-            SHIELD_OPERATION,
-        )
+        kept_spend_result(evidence, result, SHIELD_OPERATION)
     }
 }
 
@@ -3445,16 +3481,12 @@ unsafe fn shielded_shield_from_identity_body(
             )
             .await
     });
-    match result {
-        Ok(shielded) => {
-            let new_balance = keep(evidence, shielded);
-            if !out_new_balance.is_null() {
-                *out_new_balance = new_balance;
-            }
-            PlatformWalletFFIResult::ok()
-        }
-        Err(e) => map_spend_result(Err(e), SHIELD_FROM_IDENTITY_OPERATION),
-    }
+    kept_shield_from_identity_result(
+        evidence,
+        result,
+        out_new_balance,
+        SHIELD_FROM_IDENTITY_OPERATION,
+    )
 }
 
 /// Shield credits from one of the wallet's Platform identities to an arbitrary
@@ -3692,16 +3724,12 @@ unsafe fn shielded_shield_from_identity_to_recipient_inner(
             .await
     });
     poke_sync_on_unconfirmed(&result, handle);
-    match result {
-        Ok(shielded) => {
-            let new_balance = keep(evidence, shielded);
-            if !out_new_balance.is_null() {
-                *out_new_balance = new_balance;
-            }
-            PlatformWalletFFIResult::ok()
-        }
-        Err(e) => map_spend_result(Err(e), SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION),
-    }
+    kept_shield_from_identity_result(
+        evidence,
+        result,
+        out_new_balance,
+        SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION,
+    )
 }
 
 /// Top up an existing Platform identity's balance from the wallet's shielded
@@ -3971,12 +3999,7 @@ unsafe fn shielded_identity_top_up_from_pool_inner(
         // wallet; this export reports only the outcome.
         r
     });
-    map_spend_result(
-        result.map(|topped_up| {
-            keep(evidence, topped_up);
-        }),
-        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
-    )
+    kept_spend_result(evidence, result, IDENTITY_TOP_UP_FROM_POOL_OPERATION)
 }
 
 /// Buy tokens at their direct purchase price from the wallet's shielded
@@ -5253,10 +5276,7 @@ unsafe fn shielded_shield_to_recipient_inner(
             )
             .await
     });
-    map_spend_result(
-        result.map(|shielded| keep(evidence, shielded)),
-        SHIELD_TO_RECIPIENT_OPERATION,
-    )
+    kept_spend_result(evidence, result, SHIELD_TO_RECIPIENT_OPERATION)
 }
 
 /// Fund the shielded pool from a Core L1 asset lock, orchestrated

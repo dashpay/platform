@@ -3,153 +3,59 @@
 //! identity top-ups and the identity creates.
 
 use super::keys_names_teams::refused_alike;
+use super::shielded_operations::SHIELDED_OPERATIONS;
 use super::*;
 use crate::shielded_send::*;
 use crate::shielded_tip::*;
+use platform_wallet::PlatformWalletError;
 use rs_sdk_ffi::MnemonicResolverHandle;
 
-/// One shielded export with the name it reports a refusal and a panic under: the constant its
-/// source gives the panic guard, as written and as valued, and the name a host has seen.
-struct ShieldedOperation {
-    export: &'static str,
-    constant: &'static str,
-    value: &'static str,
-    seen_by_hosts: &'static str,
-}
-
-macro_rules! operation {
-    ($export:literal, $constant:ident, $seen_by_hosts:literal) => {
-        ShieldedOperation {
-            export: $export,
-            constant: stringify!($constant),
-            value: $constant,
-            seen_by_hosts: $seen_by_hosts,
-        }
-    };
-}
-
-/// The shielded exports report a panic under the name of what they do, as they did when each
-/// had a guard of its own, and not under their own name.
-const SHIELDED_OPERATIONS: &[ShieldedOperation] = &[
-    operation!(
-        "platform_wallet_manager_shielded_transfer",
+/// Each constant a shielded export reports under, as written and as valued. The table of the
+/// exports ([`SHIELDED_OPERATIONS`]) is text, so that the source check reads it without this
+/// feature; the values are read here, where the constants exist.
+const OPERATION_VALUES: &[(&str, &str)] = &[
+    (
+        stringify!(SHIELDED_TRANSFER_OPERATION),
         SHIELDED_TRANSFER_OPERATION,
-        "shielded transfer"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_transfer_with_plan",
-        SHIELDED_TRANSFER_OPERATION,
-        "shielded transfer"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_unshield",
+    (
+        stringify!(SHIELDED_UNSHIELD_OPERATION),
         SHIELDED_UNSHIELD_OPERATION,
-        "shielded unshield"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_unshield_with_plan",
-        SHIELDED_UNSHIELD_OPERATION,
-        "shielded unshield"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_withdraw",
+    (
+        stringify!(SHIELDED_WITHDRAW_OPERATION),
         SHIELDED_WITHDRAW_OPERATION,
-        "shielded withdraw"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_withdraw_with_plan",
-        SHIELDED_WITHDRAW_OPERATION,
-        "shielded withdraw"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_identity_create_from_pool",
+    (
+        stringify!(IDENTITY_CREATE_FROM_POOL_OPERATION),
         IDENTITY_CREATE_FROM_POOL_OPERATION,
-        "shielded identity-create-from-pool"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_identity_create_from_pool_typed",
-        IDENTITY_CREATE_FROM_POOL_OPERATION,
-        "shielded identity-create-from-pool"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield",
-        SHIELD_OPERATION,
-        "shielded shield"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_within_fee_limit",
-        SHIELD_OPERATION,
-        "shielded shield"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_with_mnemonic_resolver",
-        SHIELD_OPERATION,
-        "shielded shield"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver",
-        SHIELD_OPERATION,
-        "shielded shield"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_from_identity",
+    (stringify!(SHIELD_OPERATION), SHIELD_OPERATION),
+    (
+        stringify!(SHIELD_FROM_IDENTITY_OPERATION),
         SHIELD_FROM_IDENTITY_OPERATION,
-        "shielded shield from identity"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_from_identity_to_recipient",
+    (
+        stringify!(SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION),
         SHIELD_FROM_IDENTITY_TO_RECIPIENT_OPERATION,
-        "shielded shield from identity to recipient"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_identity_top_up_from_pool",
+    (
+        stringify!(IDENTITY_TOP_UP_FROM_POOL_OPERATION),
         IDENTITY_TOP_UP_FROM_POOL_OPERATION,
-        "shielded identity top up from pool"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan",
-        IDENTITY_TOP_UP_FROM_POOL_OPERATION,
-        "shielded identity top up from pool"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_to_recipient",
+    (
+        stringify!(SHIELD_TO_RECIPIENT_OPERATION),
         SHIELD_TO_RECIPIENT_OPERATION,
-        "shielded shield to recipient"
     ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit",
-        SHIELD_TO_RECIPIENT_OPERATION,
-        "shielded shield to recipient"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver",
-        SHIELD_TO_RECIPIENT_OPERATION,
-        "shielded shield to recipient"
-    ),
-    operation!(
-        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver",
-        SHIELD_TO_RECIPIENT_OPERATION,
-        "shielded shield to recipient"
-    ),
-    operation!(
-        "platform_wallet_manager_send_shielded_tip",
-        SEND_TIP_OPERATION,
-        "shielded tip"
-    ),
-    operation!(
-        "platform_wallet_manager_send_shielded_tip_with_plan",
-        SEND_TIP_OPERATION,
-        "shielded tip"
-    ),
+    (stringify!(SEND_TIP_OPERATION), SEND_TIP_OPERATION),
 ];
 
-/// The constant a shielded export gives the panic guard as its operation, as its source
-/// writes it. `None` for an export that is not one of these.
-pub(super) fn named_operation(plain: &str) -> Option<&'static str> {
-    SHIELDED_OPERATIONS
+fn value_of(constant: &str) -> &'static str {
+    OPERATION_VALUES
         .iter()
-        .find(|operation| operation.export == plain)
-        .map(|operation| operation.constant)
+        .find(|(name, _)| *name == constant)
+        .map(|(_, value)| *value)
+        .unwrap_or_else(|| panic!("{constant} is not one of the shielded operation constants"))
 }
 
 /// The name in a refusal and in a panic's message is read by hosts and by people: each
@@ -160,9 +66,19 @@ fn should_report_each_shielded_write_under_the_name_hosts_have_seen() {
     assert_eq!(SHIELDED_OPERATIONS.len(), 22);
     for operation in SHIELDED_OPERATIONS {
         assert_eq!(
-            operation.value, operation.seen_by_hosts,
+            value_of(operation.constant),
+            operation.seen_by_hosts,
             "{} reports as {}",
-            operation.export, operation.constant
+            operation.export,
+            operation.constant
+        );
+    }
+    for (constant, _) in OPERATION_VALUES {
+        assert!(
+            SHIELDED_OPERATIONS
+                .iter()
+                .any(|operation| operation.constant == *constant),
+            "no shielded export reports as {constant}"
         );
     }
 }
@@ -228,6 +144,124 @@ fn should_write_the_reason_an_identity_create_confirmed_by_a_read_has_no_wait() 
             "absent": {"type": "proved_by_later_read", "tag": 1},
         }]})
     );
+}
+
+/// The wallet's answer to a shield from an identity that executed: the identity's proved
+/// balance with what the wait established.
+fn shielded_from_identity() -> Result<Written<u64>, PlatformWalletError> {
+    Ok(Written {
+        value: 5_000,
+        evidence: WriteEvidence::waited(WriteStep::ShieldFromIdentity, wait()),
+    })
+}
+
+/// The tail both forms of a shield from an identity end in, run as the export runs it, with the
+/// wallet's success scripted: the form with the evidence gets its ordinary output and a JSON
+/// it can read, the plain form the same output and nothing else.
+///
+/// No fixture of this crate reaches that tail through an export: the mock node answers a
+/// broadcast and a wait for the exact bytes it was told of, and an Orchard bundle is random at
+/// every build. The wallet crate's own test learns the bytes from its dispatch hook and runs
+/// the whole spend (`should_hand_back_the_wait_of_a_confirmed_payout_under_its_own_step`).
+#[test]
+fn should_hand_out_the_balance_and_the_evidence_of_a_shield_from_an_identity_that_succeeded() {
+    let export = |out: *mut *mut c_char, balance: *mut u64| unsafe {
+        guarded_write(
+            SHIELD_FROM_IDENTITY_OPERATION,
+            spend_panic(),
+            out,
+            |evidence| {
+                kept_shield_from_identity_result(
+                    evidence,
+                    shielded_from_identity(),
+                    balance,
+                    SHIELD_FROM_IDENTITY_OPERATION,
+                )
+            },
+        )
+    };
+
+    let mut out: *mut c_char = ptr::null_mut();
+    let mut balance = 0u64;
+    let result = export(&mut out, &mut balance);
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(balance, 5_000);
+    assert!(!out.is_null(), "a success hands out its evidence");
+    assert_eq!(
+        unsafe { take_string(out) },
+        Some(json!({"steps": [{
+            "step": "shield_from_identity",
+            "wait_result": wait_result_to_json(&wait()),
+            "absent": null,
+        }]}))
+    );
+
+    let mut balance = 0u64;
+    let result = export(ptr::null_mut(), &mut balance);
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(balance, 5_000, "the plain form writes the same output");
+}
+
+/// A shielded write whose value its host is not handed keeps the evidence of a success the
+/// same way, and a failure hands out nothing: the pointer stays null and no output is written.
+#[test]
+fn should_hand_out_the_evidence_of_a_spend_that_succeeded_and_none_of_one_that_failed() {
+    let mut out: *mut c_char = ptr::null_mut();
+    let result = unsafe {
+        guarded_write(
+            SHIELDED_TRANSFER_OPERATION,
+            spend_panic(),
+            &mut out,
+            |evidence| {
+                kept_spend_result(
+                    evidence,
+                    Ok(Written {
+                        value: [7u8; 32],
+                        evidence: WriteEvidence::waited(WriteStep::ShieldedTransfer, wait()),
+                    }),
+                    SHIELDED_TRANSFER_OPERATION,
+                )
+            },
+        )
+    };
+    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+    assert_eq!(
+        unsafe { take_string(out) },
+        Some(json!({"steps": [{
+            "step": "shielded_transfer",
+            "wait_result": wait_result_to_json(&wait()),
+            "absent": null,
+        }]}))
+    );
+
+    let unconfirmed = || PlatformWalletError::ShieldedSpendUnconfirmed {
+        operation: "shield from identity",
+        reason: "the wait returned no result".to_string(),
+        refusal: None,
+    };
+    let mut out: *mut c_char = ptr::null_mut();
+    let mut balance = 77u64;
+    let result = unsafe {
+        guarded_write(
+            SHIELD_FROM_IDENTITY_OPERATION,
+            spend_panic(),
+            &mut out,
+            |evidence| {
+                kept_shield_from_identity_result(
+                    evidence,
+                    Err(unconfirmed()),
+                    &mut balance,
+                    SHIELD_FROM_IDENTITY_OPERATION,
+                )
+            },
+        )
+    };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed
+    );
+    assert!(out.is_null());
+    assert_eq!(balance, 77, "a failure writes no balance");
 }
 
 /// The parts of a failed result a host reads.
