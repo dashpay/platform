@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const contractId = 'cc'.repeat(32);
 const identityId = 'bb'.repeat(32);
 const actionId = 'ab'.repeat(32);
@@ -128,6 +130,18 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokenHistoryEvents: [],
   calculateTokenId: 'ee'.repeat(32),
   tokenTransfer: { [identityId]: '995' },
+  tokenTransferWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_transfer') },
+  tokenMintWithWaitResult: { value: { [identityId]: '1000' }, evidence: written('token_mint') },
+  tokenBurnWithWaitResult: { value: { [identityId]: '995' }, evidence: written('token_burn') },
+  tokenFreezeWithWaitResult: written('token_freeze'),
+  tokenUnfreezeWithWaitResult: written('token_unfreeze'),
+  tokenDestroyFrozenFundsWithWaitResult: written('token_destroy_frozen_funds'),
+  tokenPauseWithWaitResult: written('token_pause'),
+  tokenResumeWithWaitResult: written('token_resume'),
+  tokenClaimWithWaitResult: written('token_claim'),
+  tokenSetPriceWithWaitResult: written('token_set_price'),
+  tokenSetPriceTiersWithWaitResult: written('token_set_price'),
+  tokenPurchaseWithWaitResult: written('token_direct_purchase'),
   tokenPendingGroupActions: [GROUP_ACTION],
   executeBatch: BATCH_RESULT,
   listPendingBatches: [PENDING_BATCH],

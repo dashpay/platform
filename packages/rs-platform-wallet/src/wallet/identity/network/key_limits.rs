@@ -3,9 +3,10 @@
 use super::signing_key::SignerRef;
 use crate::WalletResult;
 use dash_sdk::platform::readable::{dash_text, duration_text, utc_text, utc_text_pair};
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
-    raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
+    raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimitsWithWaitResult,
 };
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
@@ -29,6 +30,7 @@ use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 /// What a key limits update of one key would do, worked out from the identity as the wallet holds
 /// it and before anything is signed: see [`IdentityWallet::preview_identity_key_limits_update`].
@@ -357,6 +359,9 @@ impl IdentityWallet {
     ///
     /// Every failure before the signer returned a signature is
     /// [`PaymentDelivery::NotSent`](crate::PaymentDelivery::NotSent).
+    ///
+    /// Returns the key as its proof shows it after the update, with what the wait for the
+    /// update established ([`WriteStep::IdentityKeyLimitsUpdate`]).
     pub async fn update_identity_key_limits_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -365,7 +370,7 @@ impl IdentityWallet {
         expires_at: Option<TimestampMillis>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<IdentityPublicKey>
+    ) -> WalletResult<Written<IdentityPublicKey>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -441,13 +446,14 @@ impl IdentityWallet {
     /// identity moved since the review (a refresh, another update), so that the same change
     /// would now sign other limits or another key, it is refused before a nonce is taken.
     /// Preview again and show the new values. Failures are classed as
-    /// [`Self::update_identity_key_limits_with_external_signer`] classes them.
+    /// [`Self::update_identity_key_limits_with_external_signer`] classes them, and the evidence
+    /// is the one it returns.
     pub async fn update_identity_key_limits_as_reviewed_with_external_signer<S>(
         &self,
         reviewed: &IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<IdentityPublicKey>
+    ) -> WalletResult<Written<IdentityPublicKey>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -490,15 +496,15 @@ impl IdentityWallet {
         preview: IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> WalletResult<IdentityPublicKey>
+    ) -> WalletResult<Written<IdentityPublicKey>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let signing_key = identity.public_keys().get(&preview.signing_key_id);
 
         let gated = GatedSigner::new(signer, self);
-        let updated_key = identity
-            .update_key_limits(
+        let waited = identity
+            .update_key_limits_with_wait_result(
                 &self.core.sdk,
                 key_id,
                 preview.new_total_budget,
@@ -515,6 +521,19 @@ impl IdentityWallet {
                 false => PlatformWalletError::from(error),
             })?;
 
+        self.settle_key_limits_update(identity_id, key_id, waited)
+            .await
+    }
+
+    /// Stores the key a key limits update's wait proved, and hands it back with what that wait
+    /// established.
+    async fn settle_key_limits_update(
+        &self,
+        identity_id: &Identifier,
+        key_id: KeyID,
+        waited: TypedWaitResult<IdentityPublicKey>,
+    ) -> WalletResult<Written<IdentityPublicKey>> {
+        let (updated_key, wait) = split_typed_wait(waited);
         {
             let mut info = self.core.ledger().write().await?;
             let managed = info
@@ -537,7 +556,10 @@ impl IdentityWallet {
             )?;
         }
 
-        Ok(updated_key)
+        Ok(Written {
+            value: updated_key,
+            evidence: WriteEvidence::waited(WriteStep::IdentityKeyLimitsUpdate, wait),
+        })
     }
 }
 

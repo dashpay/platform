@@ -9,11 +9,15 @@
 import React, { useState } from 'react';
 import {
   delistDpnsName,
+  delistDpnsNameWithWaitResult,
   dpnsMarketplaceNameState,
   dpnsNameHistory,
   purchaseDpnsName,
+  purchaseDpnsNameWithWaitResult,
   setDpnsNamePrice,
+  setDpnsNamePriceWithWaitResult,
   transferDpnsName,
+  transferDpnsNameWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type { DpnsMarketplaceName, DpnsNameHistoryEvent } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
@@ -130,12 +134,34 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="setDpnsNamePriceWithWaitResult"
+        note="The same listing with the price above, returning the name's state with the evidence of its wait (one step, document_set_price). It is a listing of its own: press one of the two."
+        run={() =>
+          trade(hold, `setDpnsNamePriceWithWaitResult ${name}`, () =>
+            setDpnsNamePriceWithWaitResult(managerId, walletId, ownerIdentityId, name, priceCredits),
+          )
+        }
+        onSuccess={written => showState(written.value)}
+      />
+
+      <Action
         call="delistDpnsName"
         note="Uses managerId and walletId; signs with the owner's key. Removes the price and keeps the name. Refused while trades are on hold."
         run={() =>
           trade(hold, `delistDpnsName ${name}`, () => delistDpnsName(managerId, walletId, ownerIdentityId, name))
         }
         onSuccess={showState}
+      />
+
+      <Action
+        call="delistDpnsNameWithWaitResult"
+        note="The same delist, returning the name's state with the evidence of its wait (one step, document_transfer: a delist is a transfer to the owner). Press one of the two."
+        run={() =>
+          trade(hold, `delistDpnsNameWithWaitResult ${name}`, () =>
+            delistDpnsNameWithWaitResult(managerId, walletId, ownerIdentityId, name),
+          )
+        }
+        onSuccess={written => showState(written.value)}
       />
 
       <Action
@@ -155,6 +181,17 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
           onChangeText={setRecipientIdentityId}
         />
       </Action>
+
+      <Action
+        call="transferDpnsNameWithWaitResult"
+        note="The same transfer with the recipient above, returning the name's state with the evidence of its wait (one step, document_transfer). It is a transfer of its own and cannot be undone: press one of the two."
+        run={() =>
+          trade(hold, `transferDpnsNameWithWaitResult ${name}`, () =>
+            transferDpnsNameWithWaitResult(managerId, walletId, ownerIdentityId, name, recipientIdentityId),
+          )
+        }
+        onSuccess={written => showState(written.value)}
+      />
 
       <Action
         call="purchaseDpnsName"
@@ -179,6 +216,17 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
           onChangeText={setExpectedPriceCredits}
         />
       </Action>
+
+      <Action
+        call="purchaseDpnsNameWithWaitResult"
+        note="The same purchase with the fields above, returning the name's state with the evidence of its wait (one step, document_purchase). It is a purchase of its own: press one of the two."
+        run={() =>
+          trade(hold, `purchaseDpnsNameWithWaitResult ${name}`, () =>
+            purchaseDpnsNameWithWaitResult(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits),
+          )
+        }
+        onSuccess={written => showState(written.value)}
+      />
     </>
   );
 }

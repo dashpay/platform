@@ -39,6 +39,7 @@ import { Section, TextField } from '../../components/fields';
 import { withoutOmitted } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
+import { postQuantumSearches } from '../addresses/postQuantumSearches';
 import { usePalette } from '../../theme';
 import { Flow, Row, rowsOf, short } from './parts';
 import { orphanWalletIds, recoveryManager } from './walletLogic';
@@ -205,6 +206,7 @@ export function StoredWalletsScreen() {
                 birthHeight: metadata?.birthHeight ?? 0,
               }),
             );
+            postQuantumSearches.searchAgain(target.managerId, created);
             const listsRead = await reread(session);
             const sameId = created.toLowerCase() === id.toLowerCase();
             return {

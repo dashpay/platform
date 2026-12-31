@@ -34,6 +34,8 @@ All fee constants in the codebase are denominated in credits.
 ## Cost Components
 
 A transition can pay for state storage, block storage and processing.
+[What Moving Credits Costs](moving-credits-cost.md) gives the measured total of each way to
+move credits, and what each part of the fee pays for.
 
 ### Storage Fees
 
@@ -112,6 +114,19 @@ Signature verification adds a fixed cost per algorithm:
 | ECDSA hash160 | 15,500 |
 | BIP13 script hash | 300,000 |
 | EdDSA ed25519 hash160 | 3,500 |
+| `ML_DSA_44` | 60,000 |
+| `ML_DSA_65` | 100,000 |
+| `ML_DSA_65_HASH256` | 105,000 |
+| `SLH_DSA_SHA2_128S` | 75,000 |
+| `ECDSA_P384` | 400,000 |
+| `ML_DSA_65_ECDSA_P384` | 500,000 |
+| `ML_DSA_65_ECDSA_P384_HASH256` | 505,000 |
+
+The last seven are the signing key types of protocol version 16. Verification
+is the small part of what a post-quantum signature costs there. Its bytes pay
+the [archive fee](#archive-fee): an ML-DSA-65 signature is 3,309 bytes, 3,312
+with the length that precedes it, which is 22,356,000 credits in the legacy
+form and 2,795,328 in the split form.
 
 Hashing costs scale with the number of blocks processed:
 
@@ -142,11 +157,145 @@ signature verifies: a refused signature costs the identity nothing. A masternode
 vote on a poll pays a fixed amount from the poll's fund, and a vote on an
 emergency switch is free; this changes neither.
 
+### Withdrawals pay for the quorum's signature
+
+A withdrawal asks one thing of the validators that no other transition does.
+Each withdrawal becomes one asset unlock transaction of its own (pooling
+several into one is refused), and the validator quorum makes a threshold
+signature on each one before Core accepts it. A block signs at most 4 new
+ones (`withdrawal_transactions_per_block_limit`).
+
+That signature is charged as processing:
+`fee_version.processing.perform_network_threshold_signing`, 100,000,000
+credits (0.001 Dash), once per withdrawal. Only a withdrawal that goes on pays
+it. A refused one does not.
+
+| Withdrawal | Pays the charge | How |
+|---|---|---|
+| `IdentityCreditWithdrawal` | Since withdrawals exist (protocol version 4) | A validation operation, metered with the rest of the processing |
+| `AddressCreditWithdrawal` | From protocol version 16 | The same validation operation (`transform_into_action` 2) |
+| `ShieldedWithdrawal` | From protocol version 16 | Inside its flat fee (`compute_shielded_withdrawal_fee` 1), see [Shielded Fees](shielded-fees.md#fee-extraction-by-transition-type) |
+
+All three read the one number, so they cannot drift apart. Through protocol
+version 15 an address withdrawal and a shielded withdrawal did not pay it,
+although they queue the same document and are signed the same way.
+
+### Matching a document's texts against patterns
+
+From protocol version 16 a document write pays for matching its texts against
+the patterns of its document type: the `pattern` of each string property the
+text reaches, and, on a create, the `regexPattern` of each contested index that
+names its property. Matching takes time in proportion to the length of the text
+and to the size of the pattern, so both are charged:
+
+```
+for each text matched against a pattern:
+    (bytes of the text + 1) × (100 + 8 × steps + 8 × classes)
+```
+
+A step is a character, a group, a repetition or an anchor of the pattern. A
+class is whatever admits more than one character (`[a-z]`, `.`, `\d`), a word
+boundary, and each Unicode property a class names. A part under a counted
+repetition counts once for each time it may occur: `[a-z]{0,61}` is 61 classes
+and 61 steps. The counts are read from the pattern's syntax, so every node
+charges the same (`PatternSize` in `rs-dpp`, priced by the `document_validation`
+group of the fee schedule).
+
+| Text | Pattern | Charge (credits) |
+|---|---|---|
+| 63 bytes | `^[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$` | 70,912 |
+| 1,500 bytes | `^[a-z]*$` | 198,132 |
+| 1,500 bytes | `^[a-z]{0,2000}$` | 48,206,116 |
+
+The count is the most the match can take. Most patterns match far faster, and
+are charged for it all the same, because which ones do cannot be read from their
+syntax. So bound a length with `maxLength`, not with a repetition: the last two
+rows admit the same texts when the property declares `"maxLength": 2000`.
+
+The charge is made before anything is matched, so a document the pattern
+refuses pays it too. A create, a replace, an indexOnly delete and a moderator's
+change of a document's fields are charged. One transition is charged at most
+50,000,000 credits (`max_state_transition_pattern_match_fee`), a batch for all
+its items together: the document that would take it past the limit is refused
+without being matched (`DocumentPatternMatchFeeLimitExceededError`, 10436), and
+the batch with it. The refusal pays no charge for that document, and pays the
+charge of the batch's items before it, which were matched.
+
+The longest name the mainnet DPNS contract admits, 63 characters, is charged
+179,944 credits. No document of a type registered on mainnet or testnet can
+come to a tenth of the limit.
+
 ## Minimum Fees
 
-Every state transition type has a minimum fee that must be met regardless of the
-actual computation cost. This prevents zero-cost spam. The minimums are defined
-in `StateTransitionMinFees`:
+Every state transition type has a minimum: an amount its payer must be able to
+cover before the transition is executed. A transition whose payer cannot cover
+it is refused without a fee. This keeps a transition that cannot pay out of a
+block.
+
+The minimum is not the fee. The fee is what execution meters (state storage,
+the [archive fee](#archive-fee) and processing), and it can be above or below
+the minimum. Measured in Drive's tests at protocol version 16:
+
+| Transition | Minimum | Fee charged |
+|---|---|---|
+| Credit transfer between identities, signed with an `ECDSA_SECP256K1` key | 100,000 | 1,510,300 |
+| Transfer from one P2PKH address to an address that already holds credits | 6,500,000 | 1,459,590 |
+| Credit withdrawal from an identity, signed with an `ECDSA_SECP256K1` key and naming its output script | 340,000,000 | 212,419,450 |
+
+These figures are for the longest key ids. With short ones that withdrawal pays
+about 80,000 less, and one that takes its address from a transfer key of the
+identity instead pays 212,237,830 when one key is read and 218,307,050 when 256
+small ones are, the most a withdrawal may read
+(`max_transfer_keys_read_for_withdrawal`).
+
+Between the minimum and the charge there is one more check: the payer must also
+cover the fee Drive estimates before it executes the transition. The estimate
+assumes the worst case for every write, so it is above the fee charged. For a
+withdrawal from an identity it is about 39,000,000 above, and a post-quantum
+signature raises both through the archive fee:
+
+| Withdrawal from an identity, legacy form | Must be covered beside the amount | Fee charged |
+|---|---|---|
+| Signed with an `ECDSA_SECP256K1` key, naming its output script | 251,078,330 | 212,419,450 |
+| Signed with an `SLH_DSA_SHA2_128S` key, naming its output script | 303,741,080 | 265,082,200 |
+| The dearest: signed with an `SLH_DSA_SHA2_128S` key, and reading 256 transfer keys, nearly all of the largest type | 330,036,260 | 291,377,380 |
+
+The minimum of a withdrawal from an identity is set just above the dearest of
+these, because wallets leave the minimum behind when they withdraw everything
+and Drive must accept that withdrawal whichever key signs it. A
+`user_fee_increase` comes on top of these figures.
+
+`StateTransitionMinFees` holds the base amounts. At protocol version 16 the
+check adds to them:
+
+- Every check raises its minimum by the transition's
+  [`user_fee_increase`](#user-fee-increase), as the processing fee is raised
+  when it is charged: an increase of 100 doubles it. Where the minimum is above
+  the fee, the raised minimum is too. A withdrawal from an identity with an
+  increase of 100 needs 680,000,000 credits beside its amount, and pays about
+  315,000,000.
+- A transfer or a withdrawal must also cover its amount, which is not raised.
+- A data contract create or update must also cover the
+  [registration fees](#data-contract-registration-fees-protocol-version-9) of
+  its contract, which are not raised: they are charged once, whatever the
+  increase.
+- A batch must also cover the compute fee of the shielded bundles it carries,
+  which is raised with the base amount, and two amounts that are not raised: the
+  credits it spends (document purchases and the collateral of contested creates)
+  and the flat fee of each multiple-choice proposal.
+- A batch of more than one item must cover the archive fee of the whole signed
+  batch as well, and its signer must cover all of it even when its items ask
+  the contract owner to pay the gas. A batch of one item that asks for that is
+  checked as [Gas paid by the contract owner](#gas-paid-by-the-contract-owner)
+  describes.
+
+`calculate_min_required_fee_with_user_fee_increase` (`rs-dpp`) returns the
+raised minimum of a transition, and `min_fee_with_user_fee_increase` raises a
+minimum for a caller that has no transition yet. The checks and clients both use
+them. Through protocol version 15 only a batch raised its minimum (from protocol
+version 14), and both functions return the minimum unraised.
+
+The base amounts:
 
 ### Identity-Based Transitions (protocol versions 1--9)
 
@@ -154,7 +303,7 @@ in `StateTransitionMinFees`:
 |---|---|
 | Credit Transfer | 100,000 |
 | Credit Transfer to Addresses | 500,000 |
-| Credit Withdrawal | 400,000,000 |
+| Credit Withdrawal | 400,000,000 (340,000,000 from protocol version 16) |
 | Identity Update | 100,000 |
 | Document Batch (per sub-transition) | 100,000 |
 | Contract Create | 100,000 |
@@ -394,6 +543,11 @@ which may be left out. The `owner` parts collect in the contract's **owner
 pot** and the `moderators` parts in its **moderators pot**, and a
 `ContractFeeClaim` state transition pays a pot out (see
 [Contract Moderation](../data-model/contract-moderation.md#fee-pots-and-the-claim)).
+The owner pot is the contract owner's. From protocol version 16 a contract may
+instead divide it into [fee shares](../data-model/fee-shares.md) held by
+identities, each of whom claims what its own shares earned. The pot itself
+stays where it is: charging an action fee writes the same single addition to
+it, with or without fee shares.
 A `moderators` part needs a contract that declares moderation
 (`DocumentActionFeesWithoutModerationError`, 10902): the moderation team is
 who that pot is for.
@@ -510,12 +664,18 @@ gas and the fees back to the signer. The gas is estimated for the payer:
 first with the sponsor paying, then, when the sponsor does not pay, with the
 signer paying. Fee validation settles the payer through one function
 (`gas_sponsor_pays`) and hands it to execution, which charges that payer, so
-they always name the same one. The contract owner never pays the `owner` part:
-it would travel through the owner pot back to them and only cost writes. A
-sponsor is always the contract owner, so a sponsored action pays into the
-moderators pot only, which a contract that sponsors gas should price in. The
-fee counts against the budget of a budgeted signing key when its identity pays
-it.
+they always name the same one. On a contract without fee shares the contract
+owner never pays the `owner` part: it would travel through the owner pot back
+to them and only cost writes. A sponsor is always the contract owner, so a
+sponsored action there pays into the moderators pot only, which a contract that
+sponsors gas should price in. On a contract that declares fee shares the owner
+pot belongs to the holders, so the contract owner pays the `owner` part in
+full, as the signer and as the sponsor, and a sponsor's balance has to cover
+it. One function decides it for fee validation and for execution
+(`ResolvedDocumentActionFee::owed_by`); see
+[What the contract owner pays](../data-model/fee-shares.md#what-the-contract-owner-pays).
+The fee counts against the budget of a budgeted signing key when its identity
+pays it.
 
 **Only an action that executes is charged.** A transition that fails, in the
 transformer or later in state validation, becomes a nonce bump, and a bump owes
@@ -727,6 +887,7 @@ Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The
 | `rs-platform-version/src/version/fee/storage/v1.rs` | Storage fee rates |
 | `rs-platform-version/src/version/fee/signature/v1.rs` | Signature verification costs |
 | `rs-platform-version/src/version/fee/state_transition_min_fees/v1.rs` | Minimum fees per transition |
+| `rs-platform-version/src/version/fee/state_transition_min_fees/v2.rs` | Protocol version 16 change: lower minimum for a credit withdrawal from an identity |
 | `rs-platform-version/src/version/fee/data_contract_registration/v2.rs` | Contract registration fees |
 | `rs-platform-version/src/version/fee/data_contract_registration/v3.rs` | Protocol version 14 addition: once-per-identity distribution surcharge |
 | `rs-drive/src/fees/op.rs` | LowLevelDriveOperation and cost calculation |

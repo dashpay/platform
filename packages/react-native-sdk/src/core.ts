@@ -19,9 +19,12 @@
 import NativeDashSdk from './NativeDashSdk';
 import { call } from './internal/call';
 import { registerEmitter, subscribeAll } from './internal/events';
+import { stopSearches } from './internal/post-quantum-discovery';
+import type { WalletWriteEvidenceResult, WalletWriteResult } from './tokens';
 import type {
   ContactLists,
-  ContactRequestOutcome,
+  AcceptedContactRequest,
+  ContactRequestResult,
   CreateWalletOptions,
   Credits,
   DashPayProfile,
@@ -52,6 +55,7 @@ import type {
   ShieldFromPlatformAddressArgs,
   UInt64String,
   WalletId,
+  ShieldedAddressChoice,
 } from './types';
 
 registerEmitter((handler) => NativeDashSdk.onEvent(handler));
@@ -228,10 +232,18 @@ export function unlockWalletWithMnemonic(
  * is already reading the phrase finishes with it. Succeeds when nothing is
  * held. A stored mnemonic is untouched, so a `stored` wallet keeps signing.
  *
+ * It also stops the wallet's `discoverPostQuantumAddresses` calls made before
+ * it. This call does not wait for them: a step under way, such as a balance
+ * pass, is finished first and can still end or fail the search in its own
+ * way. Such a search may hold the seed until it settled.
+ *
  * iOS: `lockWallet(walletId:)`. Android: `lockWallet(walletId)`.
  */
 export function lockWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {
-  return call(() => NativeDashSdk.lockWallet(managerId, walletId));
+  return call(() => {
+    stopSearches(managerId, walletId);
+    return NativeDashSdk.lockWallet(managerId, walletId);
+  });
 }
 
 /**
@@ -556,6 +568,35 @@ export function sendShieldedTip(managerId: ManagerId, args: SendShieldedTipArgs)
 }
 
 /**
+ * {@link sendShieldedTip}, resolving with the evidence of the tip's wait (one
+ * step, `shielded_transfer`, always `waited`: a tip is a shielded transfer),
+ * or why the call handed out none. Resolving at all means the tip was sent.
+ * It refuses and fails as the plain form does: a rejection with
+ * `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may still execute and
+ * keeps its notes reserved until a shielded sync settles them, so never send
+ * the tip again; wallet code 85 (`shieldedTipPending`) sent nothing.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.sendShieldedTipWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.sendShieldedTipWithWaitResult`.
+ */
+export function sendShieldedTipWithWaitResult(
+  managerId: ManagerId,
+  args: SendShieldedTipArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdk.sendShieldedTipWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Pays a shielded address from one of the wallet's shielded accounts. Reads
  * the stored mnemonic.
  * iOS: `shieldedTransfer(walletId:resolver:account:recipientRaw43:amount:memo:)`.
@@ -563,6 +604,34 @@ export function sendShieldedTip(managerId: ManagerId, args: SendShieldedTipArgs)
  */
 export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldedTransfer(managerId, args));
+}
+
+/**
+ * {@link shieldedTransfer}, resolving with the evidence of the transfer's
+ * wait (one step, `shielded_transfer`, always `waited`), or why the call
+ * handed out none. Resolving at all means the transfer was sent. A rejection
+ * with `delivery: 'maybeSent'` (`shieldedSpendUnconfirmed`) may still
+ * execute: do not send it again; its notes stay reserved until a shielded
+ * sync settles them.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan).
+ * Android: `PlatformWalletManager.shieldedTransferWithWaitResult` (without a plan).
+ */
+export function shieldedTransferWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldedTransferArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdk.shieldedTransferWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -591,6 +660,34 @@ export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFrom
  */
 export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentityArgs): Promise<Credits> {
   return call(() => NativeDashSdk.shieldFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldFromIdentity}, returning the identity's proven balance after
+ * the debit with the evidence of the shield's wait (one step,
+ * `shield_from_identity`, always `waited`). A shield spends no notes. A
+ * rejection with `delivery: 'maybeSent'` may still execute and leaves the
+ * identity's debit to reconcile, which a sync may not do: read
+ * {@link shieldedIdentityDebitRecoveryRecords} before shielding again.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`.
+ * Android: `PlatformWalletManager.shieldedShieldFromIdentityWithWaitResult`.
+ */
+export function shieldFromIdentityWithWaitResult(
+  managerId: ManagerId,
+  args: ShieldFromIdentityArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdk.shieldFromIdentityWithWaitResult(
+        managerId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -648,8 +745,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
  * the sender's and the recipient's classical DashPay keys. An identity created
  * at protocol version 16 has none until it adds them
  * (`prepareClassicalDashPayKeys`, then `updateIdentity`). Resolves with whether
- * this call sent the request the contact now has.
- * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:intent:accountLabel:autoAcceptProof:signer:)`.
+ * this call sent the request the contact now has, and why one it sent carries no
+ * shielded address, which `args.shieldedAddress` can ask for.
+ * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:intent:shieldedAddress:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.
  */
@@ -657,8 +755,8 @@ export function sendContactRequest(
   managerId: ManagerId,
   walletId: WalletId,
   args: SendContactRequestArgs,
-): Promise<ContactRequestOutcome> {
-  return call(() => NativeDashSdk.sendContactRequest(managerId, walletId, args) as Promise<ContactRequestOutcome>);
+): Promise<ContactRequestResult> {
+  return call(() => NativeDashSdk.sendContactRequest(managerId, walletId, args) as Promise<ContactRequestResult>);
 }
 
 /**
@@ -667,17 +765,19 @@ export function sendContactRequest(
  * recipient was awaiting its outcome and Platform now proves it: the wallet
  * records that request, and signs and pays for nothing, because the two
  * identities are linked on chain already. Tell the user; a call with `intent`
- * `again` sends a private request as well. Resolves with whether this call paid.
- * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:intent:accountLabel:autoAcceptProof:signer:)`.
- * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, autoAcceptProof, account)`.
+ * `again` sends a private request as well. Resolves with whether this call paid,
+ * and why a request it paid for carries no shielded address, which
+ * `args.shieldedAddress` can ask for.
+ * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:intent:shieldedAddress:accountLabel:autoAcceptProof:signer:)`.
+ * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, intent, accountLabel, autoAcceptProof, account, shieldedAddress)`.
  */
 export function sendPrivateContactRequest(
   managerId: ManagerId,
   walletId: WalletId,
   args: SendPrivateContactRequestArgs,
-): Promise<ContactRequestOutcome> {
+): Promise<ContactRequestResult> {
   return call(
-    () => NativeDashSdk.sendPrivateContactRequest(managerId, walletId, args) as Promise<ContactRequestOutcome>,
+    () => NativeDashSdk.sendPrivateContactRequest(managerId, walletId, args) as Promise<ContactRequestResult>,
   );
 }
 
@@ -724,10 +824,12 @@ export function contactLists(managerId: ManagerId, walletId: WalletId, identityI
  * and the module rejects with a `bridge` error (code `null`, not retryable)
  * without calling accept. For an identity the wallet does not hold, iOS
  * rejects with the SDK's `wallet` error and Android with that `bridge` error.
+ * Resolves with why a reply this call sent carries no shielded address, which
+ * `shieldedAddress` can ask for (omitted: `give`).
  * iOS: `managedIdentity(identityId:).getIncomingContactRequest(senderId:)`, then
- * `acceptContactRequestReplyingInKind(walletId:resolver:account:request:signer:)`.
+ * `acceptContactRequestReplyingInKind(walletId:resolver:account:request:shieldedAddress:signer:)`.
  * Android: `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
- * `acceptContactRequestReplyingInKind(walletId, request, account)`.
+ * `acceptContactRequestReplyingInKind(walletId, request, account, shieldedAddress)`.
  */
 export function acceptContactRequest(
   managerId: ManagerId,
@@ -735,9 +837,17 @@ export function acceptContactRequest(
   ourIdentityId: IdentityId,
   senderIdentityId: IdentityId,
   account: number,
-): Promise<void> {
+  shieldedAddress?: ShieldedAddressChoice,
+): Promise<AcceptedContactRequest> {
   return call(
-    () => NativeDashSdk.acceptContactRequest(managerId, walletId, ourIdentityId, senderIdentityId, account),
+    () => NativeDashSdk.acceptContactRequest(
+      managerId,
+      walletId,
+      ourIdentityId,
+      senderIdentityId,
+      account,
+      shieldedAddress ?? null,
+    ) as Promise<AcceptedContactRequest>,
   );
 }
 

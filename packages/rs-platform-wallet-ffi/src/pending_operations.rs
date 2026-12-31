@@ -17,7 +17,18 @@ use crate::check_ptr;
 use crate::dpns_marketplace::publish_array;
 use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
+use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+
+/// What a host should know after a write the wallet keeps as a pending operation panicked (a
+/// credit transfer to an identity, a credit withdrawal): where the record is and that the
+/// wallet goes on looking.
+pub(crate) const PENDING_OPERATION_PANIC_GUIDANCE: &str = "The write may have been signed and \
+     broadcast and may still execute: do NOT send it again. If it was sent, the wallet holds a \
+     record of it among its pending operations and looks for its outcome itself; until then a \
+     second write of its kind for this identity is refused. Read the pending operations for \
+     the record and its outcome: a record that is only dispatched does not show whether it \
+     was sent.";
 
 /// What kind of operation a pending operation is.
 #[repr(C)]
@@ -36,6 +47,12 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to another identity, which the row
     /// does not name.
     IdentityCreditTransfer = 16,
+    /// A transfer from Platform addresses of the wallet to other Platform
+    /// addresses. The row does not carry which ones: `identity_id` is zeros.
+    AddressFundsTransfer = 19,
+    /// A withdrawal from Platform addresses of the wallet to Core. The row
+    /// carries neither them nor the Core address: `identity_id` is zeros.
+    AddressCreditWithdrawal = 20,
 }
 
 /// Where a pending operation stands.
@@ -138,8 +155,16 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
-            // A registration paid by an asset lock has no value of its own here yet.
+            PendingOperationKind::AddressFundsTransfer { .. } => {
+                (PendingOperationKindFFI::AddressFundsTransfer, 0, [0; 32])
+            }
+            PendingOperationKind::AddressCreditWithdrawal { .. } => {
+                (PendingOperationKindFFI::AddressCreditWithdrawal, 0, [0; 32])
+            }
+            // A registration paid by an asset lock and a shield from an identity have no
+            // value of their own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
+            | PendingOperationKind::ShieldFromIdentity { .. }
             | PendingOperationKind::Unknown { .. }) => {
                 (PendingOperationKindFFI::Unknown, kind.stored_tag(), [0; 32])
             }
@@ -284,8 +309,11 @@ pub unsafe extern "C" fn platform_wallet_pending_operations_free(
 /// balance before sending again. A host says so to the user first and passes `acknowledge_possible_execution` only once the
 /// user accepted it; without it the call changes nothing.
 ///
-/// Taken only for an operation whose `can_abandon` is set. Every refusal
-/// changes nothing and returns `ErrorPendingOperationNotAbandoned`.
+/// Taken only for an operation whose `can_abandon` is set, and only once the
+/// wallet wrote what giving up leaves in its state (the activity row of a
+/// shield then reads as unknown). Every refusal leaves the operation as it
+/// was and returns `ErrorPendingOperationNotAbandoned`; one because the
+/// wallet is busy comes after a second at most.
 ///
 /// # Safety
 /// - `wallet_id`, when not null, must point to 32 readable bytes.
@@ -307,14 +335,21 @@ pub unsafe extern "C" fn platform_wallet_manager_abandon_pending_operation(
             check_ptr!(operation_id);
             let wallet_id: [u8; 32] = unsafe { ptr::read_unaligned(wallet_id.cast()) };
             let operation_id: [u8; 16] = unsafe { ptr::read_unaligned(operation_id.cast()) };
-            let abandoned = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE.with_item(
-                manager_handle,
-                |manager| manager.abandon_pending_operation(
-                    &wallet_id,
-                    operation_id,
-                    acknowledge_possible_execution
-                )
-            ));
+            // Polled on the big-stack thread: a host calls this on any thread
+            // it has, and the future borrows the manager.
+            let spawned = run_on_big_stack_thread(|| {
+                PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
+                    runtime().block_on(manager.abandon_pending_operation(
+                        &wallet_id,
+                        operation_id,
+                        acknowledge_possible_execution,
+                    ))
+                })
+            });
+            let abandoned = match spawned {
+                Ok(abandoned) => unwrap_option_or_return!(abandoned),
+                Err(error) => return big_stack_spawn_failed("giving up on an operation", error),
+            };
             unwrap_result_or_return!(abandoned);
             PlatformWalletFFIResult::ok()
         },
@@ -435,6 +470,28 @@ mod tests {
     }
 
     #[test]
+    fn should_name_a_spend_from_addresses_and_no_identity() {
+        for (spend, named) in [
+            (
+                PendingOperationKind::AddressFundsTransfer { account_index: 3 },
+                PendingOperationKindFFI::AddressFundsTransfer,
+            ),
+            (
+                PendingOperationKind::AddressCreditWithdrawal { account_index: 3 },
+                PendingOperationKindFFI::AddressCreditWithdrawal,
+            ),
+        ] {
+            let row = PendingOperationFFI::from(&info(spend, PendingOperationStatus::Dispatched));
+
+            assert_eq!(row.kind, named);
+            // The stored tag and the C value are the same number.
+            assert_eq!(row.kind as u16, spend.stored_tag());
+            assert_eq!(row.kind_tag, 0);
+            assert_eq!(row.identity_id, [0; 32]);
+        }
+    }
+
+    #[test]
     fn should_carry_the_height_and_code_of_each_known_outcome() {
         let top_up = PendingOperationKind::IdentityTopUpFromAddresses {
             identity_id: Identifier::from([5; 32]),
@@ -516,18 +573,22 @@ mod tests {
     }
 
     #[test]
-    fn should_carry_a_registration_paid_by_an_asset_lock_as_unknown_with_its_tag() {
-        let registration = PendingOperationKind::IdentityCreateFromAssetLock {
-            identity_id: Identifier::from([8; 32]),
-        };
+    fn should_carry_a_kind_with_no_value_of_its_own_as_unknown_with_its_tag() {
+        let identity_id = Identifier::from([8; 32]);
+        for (kind, tag) in [
+            (
+                PendingOperationKind::IdentityCreateFromAssetLock { identity_id },
+                3,
+            ),
+            (PendingOperationKind::ShieldFromIdentity { identity_id }, 23),
+        ] {
+            let row = PendingOperationFFI::from(&info(kind, PendingOperationStatus::Dispatched));
 
-        let row =
-            PendingOperationFFI::from(&info(registration, PendingOperationStatus::Dispatched));
-
-        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
-        assert_eq!(row.kind_tag, 3);
-        assert_eq!(row.identity_id, [0; 32]);
-        assert!(row.can_abandon);
+            assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+            assert_eq!(row.kind_tag, tag);
+            assert_eq!(row.identity_id, [0; 32]);
+            assert!(row.can_abandon);
+        }
     }
 
     #[test]

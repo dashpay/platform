@@ -39,6 +39,7 @@ use crate::test_support::outbox::{refuse_broadcasts_of, still_possible, Scripted
 use crate::test_support::prelude::*;
 use crate::test_support::scenario::WalletScenario;
 use crate::wallet::identity::network::UNADMITTED_SETTLE_TIME;
+use crate::write_evidence::Written;
 
 /// The nonce the spend of [`Fixture`] signs.
 const SPEND_NONCE: u64 = NONCE_ON_PLATFORM + 1;
@@ -164,7 +165,7 @@ async fn spend(
     sender: &PlatformWallet,
     reads: &ScriptedReads,
     transfer: bool,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     let identity = fixture.wallet.identity();
     let id = &fixture.identity_id;
     let signer = &fixture.signer;
@@ -175,14 +176,17 @@ async fn spend(
             .await
     };
     if transfer {
-        let sign = identity.sign_credit_transfer(id, &RECIPIENT, AMOUNT, signer, None);
+        let sign = |admission| {
+            identity.sign_credit_transfer(admission, id, &RECIPIENT, AMOUNT, signer, None)
+        };
         fixture
             .wallet
             .spend_identity_credits_with(reads, transfer_of(*id), sign, send)
             .await
     } else {
         let address = core_address();
-        let sign = identity.sign_withdrawal(id, AMOUNT, &address, signer, None);
+        let sign =
+            |admission| identity.sign_withdrawal(admission, id, AMOUNT, &address, signer, None);
         fixture
             .wallet
             .spend_identity_credits_with(reads, withdrawal_of(*id), sign, send)
@@ -200,7 +204,7 @@ async fn spend_through(
     node: &RefusingNode,
     reads: &ScriptedReads,
     transfer: bool,
-) -> WalletResult<()> {
+) -> WalletResult<Written<()>> {
     let sender = WalletScenario::on(node.sdk().await)
         .pending_operations(Arc::clone(fixture.wallet.outbox().store()))
         .wallet()

@@ -3,6 +3,7 @@
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::ptr;
 use std::str::FromStr;
 
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
@@ -13,9 +14,12 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
 use crate::manager_diagnostics::invalid_manager_handle;
+use crate::pending_operations::PENDING_OPERATION_PANIC_GUIDANCE;
 use crate::runtime::block_on_worker;
 use crate::types::*;
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::WaitEvidence;
 
 /// Returns the Core fee rate, in duffs per byte, a credit withdrawal pays
 /// when its caller does not choose one: the rate identity withdrawals and
@@ -109,6 +113,12 @@ pub unsafe extern "C" fn platform_wallet_manager_identity_withdrawal_amounts(
 ///   executed. Nothing was signed. The refusal is made once; calling again
 ///   withdraws.
 ///
+/// A panic in the call, where panics unwind, is reported as
+/// `ErrorTransactionBroadcastUnconfirmed` (20), maybe sent. Check the
+/// pending-operations list for a record and its outcome. A record that is
+/// only dispatched does not establish whether the withdrawal was sent: it is
+/// marked so before the first send, and a panic can come in between.
+///
 /// An error whose delivery class is "maybe sent" usually leaves the
 /// operation open: the host must not withdraw again on its own, and a
 /// second call is refused with 101 until the first is resolved. The class
@@ -123,6 +133,72 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
     amount: u64,
     to_address: *const c_char,
     signer_handle: *mut SignerHandle,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_withdraw_credits_with_signer",
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            withdraw_credits(
+                wallet_handle,
+                identity_id,
+                amount,
+                to_address,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_withdraw_credits_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    amount: u64,
+    to_address: *const c_char,
+    signer_handle: *mut SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_withdraw_credits_with_signer",
+        WritePanic::maybe_sent(PENDING_OPERATION_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            withdraw_credits(
+                wallet_handle,
+                identity_id,
+                amount,
+                to_address,
+                signer_handle,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_withdraw_credits_with_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+unsafe fn withdraw_credits(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    amount: u64,
+    to_address: *const c_char,
+    signer_handle: *mut SignerHandle,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
     check_ptr!(to_address);
@@ -145,7 +221,7 @@ pub unsafe extern "C" fn platform_wallet_withdraw_credits_with_signer(
             .withdraw_identity_credits(&id, amount, &to_address_parsed, signer, None)
             .await
     });
-    unwrap_result_or_return!(result);
+    keep(evidence, unwrap_result_or_return!(result));
     PlatformWalletFFIResult::ok()
 }
 

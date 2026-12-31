@@ -847,6 +847,20 @@ pub struct SystemLimits {
     /// protocol version 16; `None` in the earlier tables, where generation 0 writes every
     /// left-out value.
     pub max_document_generated_bytes: Option<u32>,
+    /// Most credits one state transition may be charged for matching the texts of its
+    /// documents against the patterns of their document types (the `document_validation`
+    /// group of the fee schedule): the `pattern` each text reaches and the `regexPattern`
+    /// of each contested index that names its property. The charge is the most the
+    /// matching can take, counted from the texts' lengths and the patterns' syntax before
+    /// anything is matched or compiled, so this bounds the time the patterns take a node
+    /// for one transition, whoever pays. It holds the documents of a batch together, also
+    /// where the batch is judged one item at a time, and the document a moderator's change
+    /// of fields changes. The document that would take the transition past it is refused
+    /// before it is matched, and the transition with it. Read by the batch
+    /// `advanced_structure` 3, by the mempool's recheck of a batch, and by the moderation
+    /// state validation, from protocol version 16; `None` in the earlier tables, where
+    /// nothing is counted.
+    pub max_state_transition_pattern_match_fee: Option<u64>,
     /// Most different contracts the references of one document write read. A referenced
     /// contract is read from state and built, once for a write however many of its references
     /// name it. A write whose references reach one contract more is refused. Registration
@@ -856,14 +870,26 @@ pub struct SystemLimits {
     /// protocol version 16; `None` in the earlier tables, which select neither.
     pub max_referenced_contracts_per_document: Option<u16>,
     /// Most shares of its owner fee pot a contract may declare (`config.feeShares.total`): a
-    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, which no
-    /// protocol version selects yet; every table holds the same value.
+    /// declaration's `total` is from 1 to this. Read by `validate_fee_shares` 0, from
+    /// protocol version 16; every table holds the same value.
     pub max_contract_fee_shares: u32,
     /// Most allocations a contract's fee shares declaration may hand its shares out in
     /// (`config.feeShares.allocations`), each to a different identity. Read by
-    /// `validate_fee_shares` 0, which no protocol version selects yet; every table holds the
-    /// same value.
+    /// `validate_fee_shares` 0, from protocol version 16; every table holds the same value.
     pub max_contract_fee_share_allocations: u16,
+    /// Earliest time, in milliseconds, a contract's fee shares declaration may name
+    /// (`lockedUntil`, and the `start`, `firstRelease` and `end` of a release rule): 9
+    /// September 2001. With `max_contract_fee_share_time_ms` it tells a time in milliseconds
+    /// from one in another unit: today's time is about 1.8 billion in seconds and 1.8 million
+    /// billion in microseconds, both outside. A declaration never changes, so a time in
+    /// seconds would leave the contract without its lock for good. Read by
+    /// `validate_fee_shares` 0, from protocol version 16; `None` in the earlier tables, which
+    /// admit no declaration.
+    pub min_contract_fee_share_time_ms: Option<u64>,
+    /// Latest time, in milliseconds, a contract's fee shares declaration may name: 20
+    /// November 2286. Read by `validate_fee_shares` 0, from protocol version 16; `None` in the
+    /// earlier tables, which admit no declaration.
+    pub max_contract_fee_share_time_ms: Option<u64>,
 }
 
 #[cfg(test)]

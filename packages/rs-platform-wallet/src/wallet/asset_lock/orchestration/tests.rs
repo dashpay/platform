@@ -23,7 +23,7 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
 }
 
-/// Pins the resume refusal of every variant: the nine listed refuse, every other one does not.
+/// Pins the resume refusal of every variant: the ten listed refuse, every other one does not.
 /// The answer is that of the error a payment-class wrapper carries.
 #[test]
 fn should_refuse_a_resume_for_exactly_the_listed_variants() {
@@ -37,6 +37,7 @@ fn should_refuse_a_resume_for_exactly_the_listed_variants() {
                 | E::AssetLockFundingMismatch { .. }
                 | E::AssetLockRegistrationSlotMismatch { .. }
                 | E::AssetLockInputConflict { .. }
+                | E::TransactionSuperseded { .. }
                 | E::AssetLockTooManyInputs { .. }
                 | E::AssetLockRecipientUnknown(_)
                 | E::AssetLockConsumptionUnknown(_)
@@ -47,7 +48,7 @@ fn should_refuse_a_resume_for_exactly_the_listed_variants() {
             refusing.insert(discriminant(&error));
         }
     }
-    assert_eq!(refusing.len(), 9);
+    assert_eq!(refusing.len(), 10);
 }
 
 /// A new identity's keys refused by the check made again before submitting (the classical

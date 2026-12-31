@@ -47,6 +47,7 @@
 - [Platform Address Fees](fees/platform-address-fees.md)
 - [Shielded Transaction Fees](fees/shielded-fees.md)
 - [What a Document Costs](fees/document-cost.md)
+- [What Moving Credits Costs](fees/moving-credits-cost.md)
 
 # Error Handling
 
@@ -69,6 +70,7 @@
 - [Data Contracts](data-model/data-contracts.md)
 - [Contract Groups](data-model/contract-groups.md)
 - [Contract Moderation](data-model/contract-moderation.md)
+- [Fee Shares](data-model/fee-shares.md)
 - [Documents](data-model/documents.md)
 - [Document Time To Live](data-model/document-ttl.md)
 - [Contested Documents](data-model/contested-documents.md)

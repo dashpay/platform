@@ -229,7 +229,8 @@ impl Sdk {
     /// # Arguments
     ///
     /// * `prefix` - The prefix to search for (e.g., "ali" to find "alice", "alicia", etc.)
-    /// * `limit` - Maximum number of results to return (default: 10)
+    /// * `limit` - Maximum number of results to return (`None`: 10; `Some(0)`
+    ///   leaves the query's limit unset, which gives the server's default of 100)
     ///
     /// # Returns
     ///

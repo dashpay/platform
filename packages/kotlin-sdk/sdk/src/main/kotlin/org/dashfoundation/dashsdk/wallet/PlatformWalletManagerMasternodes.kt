@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.MasternodesNative
 import org.dashfoundation.dashsdk.ffi.SyncStatusNative
@@ -291,18 +293,91 @@ suspend fun PlatformWalletManager.masternodeWithdraw(
     destinationAddress: String? = null,
     ownerKeyIndexHint: Long? = null,
 ): Long = teardownGate.opReturningCompletedResult {
-    mapNativeErrors {
-        MasternodesNative.withdraw(
-            managerHandle,
-            walletId,
-            proTxHash,
-            amountCredits,
-            signingKey == MasternodeWithdrawalSigningKey.OWNER,
-            destinationAddress,
-            ownerKeyIndexHint != null,
-            ownerKeyIndexHint ?: 0L,
-            mnemonicResolverHandle,
+    sendMasternodeWithdraw(
+        managerHandle, walletId, proTxHash, amountCredits, signingKey, destinationAddress, ownerKeyIndexHint,
+        mnemonicResolverHandle, null, MasternodeWithdrawNativeCall.Jni,
+    )
+}
+
+/**
+ * [masternodeWithdraw] with the evidence of its wait beside the remaining balance: the same call,
+ * refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.IdentityCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.IdentityCreditWithdrawal]
+ * (a masternode's claim is a credit withdrawal of its identity), always holds what the wait
+ * established: a withdrawal succeeds only with a result of its wait, so this write gives no
+ * absent reason. Port of Swift's `PlatformWalletManager.masternodeWithdrawWithWaitResult`.
+ *
+ * A returned result means the write succeeded. A thrown error is the plain form's, and does not
+ * by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before running it
+ * again. A panic in the native call is such an error, classed as possibly sent. An evidence with
+ * no steps means this call holds no result of a wait; it never means that nothing was sent.
+ */
+@Suppress("LongParameterList")
+suspend fun PlatformWalletManager.masternodeWithdrawWithWaitResult(
+    walletId: ByteArray,
+    proTxHash: ByteArray,
+    amountCredits: Long,
+    signingKey: MasternodeWithdrawalSigningKey,
+    destinationAddress: String? = null,
+    ownerKeyIndexHint: Long? = null,
+): WalletWriteResult<Long> = teardownGate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        sendMasternodeWithdraw(
+            managerHandle, walletId, proTxHash, amountCredits, signingKey, destinationAddress, ownerKeyIndexHint,
+            mnemonicResolverHandle, out, MasternodeWithdrawNativeCall.Jni,
         )
+    }
+}
+
+/** The body [masternodeWithdraw] and its twin share, run inside the gate. */
+@Suppress("LongParameterList")
+internal fun sendMasternodeWithdraw(
+    managerHandle: Long,
+    walletId: ByteArray,
+    proTxHash: ByteArray,
+    amountCredits: Long,
+    signingKey: MasternodeWithdrawalSigningKey,
+    destinationAddress: String?,
+    ownerKeyIndexHint: Long?,
+    mnemonicResolverHandle: Long,
+    waitResultOut: Array<String?>?,
+    native: MasternodeWithdrawNativeCall,
+): Long = mapNativeErrors {
+    native.call(
+        managerHandle,
+        walletId,
+        proTxHash,
+        amountCredits,
+        signingKey == MasternodeWithdrawalSigningKey.OWNER,
+        destinationAddress,
+        ownerKeyIndexHint != null,
+        ownerKeyIndexHint ?: 0L,
+        mnemonicResolverHandle,
+        waitResultOut,
+    )
+}
+
+/** The JNI call behind [masternodeWithdraw], a seam for the JVM tests. */
+internal fun interface MasternodeWithdrawNativeCall {
+    @Suppress("LongParameterList")
+    fun call(
+        managerHandle: Long,
+        walletId: ByteArray,
+        proTxHash: ByteArray,
+        amountCredits: Long,
+        ownerKey: Boolean,
+        destinationAddress: String?,
+        hasOwnerKeyIndexHint: Boolean,
+        ownerKeyIndexHint: Long,
+        resolverHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): Long
+
+    companion object {
+        /** [MasternodesNative.withdraw]. */
+        val Jni = MasternodeWithdrawNativeCall(MasternodesNative::withdraw)
     }
 }
 

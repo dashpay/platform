@@ -84,6 +84,11 @@ pub struct DataContractMethodVersions {
     /// rule: the method refuses nothing there, so the shipped
     /// `create_document_types_from_document_schemas` 1 that calls it is inert.
     pub validate_schema_patterns: OptionalFeatureVersion,
+    /// `DataContract::document_pattern_match_fee`: what matching a document's texts against
+    /// the patterns of its document type is charged, counted before anything is matched, or
+    /// some number above the most the caller allows once it passes that. `None` on versions
+    /// that predate the charge: the method counts nothing there and returns 0.
+    pub document_pattern_match_fee: OptionalFeatureVersion,
     /// `DataContract::validate_no_transient_summed_property` and the same method of a
     /// `DocumentTypeRef`: refuses a document type that sums a property it lists as transient.
     /// Contract registration and update run it on the contract they would store, and a document
@@ -103,8 +108,7 @@ pub struct DataContractMethodVersions {
     /// `ContractFeeShares::validate`: the pure-data rules of a contract's fee shares declaration
     /// (`config.feeShares`). `None` where fee shares are not active: a contract create or update
     /// declaring them is refused there, unpaid, as not active
-    /// (`StateTransition::check_active_version`). No protocol version selects it yet, protocol
-    /// version 16 included: only the test version `TEST_PLATFORM_V10` does.
+    /// (`StateTransition::check_active_version`). Selected from protocol version 16.
     pub validate_fee_shares: OptionalFeatureVersion,
     /// `DataContract::validate_other_contracts_named`: registration and update refuse a
     /// document type naming more other contracts, in its references and roles, than

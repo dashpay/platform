@@ -806,7 +806,8 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
 }
 
 /// `wallet` with an asset-lock manager whose every relay goes to `channel`, which counts it and
-/// sends nothing.
+/// sends nothing. For identity operations only: the Platform address part of the wallet keeps the
+/// manager it has.
 pub(crate) fn relaying_to(
     wallet: &PlatformWallet,
     channel: &Arc<CountingSpvChannel>,

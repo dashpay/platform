@@ -86,32 +86,73 @@ extension PlatformWalletManager {
         addressSigner: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws {
+        try await shieldedShieldWithP2pqkh(
+            walletId: walletId, shieldedAccount: shieldedAccount, paymentAccount: paymentAccount,
+            amount: amount, maxFeeCredits: maxFeeCredits, addressSigner: addressSigner,
+            storage: storage, waitEvidence: .discard)
+    }
+
+    /// ``shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:maxFeeCredits:addressSigner:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the shield succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
+    /// which it must not be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
+    /// established: a shield succeeds only once its wait returned, so this
+    /// write gives no absent reason.
+    public func shieldedShieldWithP2pqkhWithWaitResult(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        paymentAccount: UInt32 = 0,
+        amount: UInt64,
+        maxFeeCredits: UInt64? = nil,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedShieldWithP2pqkh(
+            walletId: walletId, shieldedAccount: shieldedAccount, paymentAccount: paymentAccount,
+            amount: amount, maxFeeCredits: maxFeeCredits, addressSigner: addressSigner,
+            storage: storage, waitEvidence: .keepWalletWrite)
+    }
+
+    private func shieldedShieldWithP2pqkh<Evidence>(
+        walletId: Data,
+        shieldedAccount: UInt32,
+        paymentAccount: UInt32,
+        amount: UInt64,
+        maxFeeCredits: UInt64?,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try checkShieldWithP2pqkhArguments(walletId: walletId)
         let resolver = MnemonicResolver(storage: storage)
         let calls = nativeShieldedSpendCalls
-        try await withAdmittedNativeOperation("shieldedShieldWithP2pqkh") { handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedShieldWithP2pqkh") {
+            handle -> Evidence in
             // Rust calls back into both, which their handles do not retain.
             // The handles are read in here because the raw pointers are not
             // `Sendable` (their owners are).
-            try withExtendedLifetime((addressSigner, resolver)) {
+            try withExtendedLifetime((addressSigner, resolver)) { () -> Evidence in
                 let signerHandle = addressSigner.handle
                 let resolverHandle = try Self.handle(of: resolver)
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    if let maxFeeCredits {
-                        try calls.shieldWithP2pqkhWithinFeeLimit(
+                    return try waitEvidence.walletCall({ waitResultOut in
+                        if let maxFeeCredits {
+                            return calls.shieldWithP2pqkhWithinFeeLimit(
+                                handle, widPtr, shieldedAccount, paymentAccount, amount,
+                                maxFeeCredits, signerHandle, resolverHandle, waitResultOut)
+                        }
+                        return calls.shieldWithP2pqkh(
                             handle, widPtr, shieldedAccount, paymentAccount, amount,
-                            maxFeeCredits, signerHandle, resolverHandle
-                        ).check()
-                    } else {
-                        try calls.shieldWithP2pqkh(
-                            handle, widPtr, shieldedAccount, paymentAccount, amount,
-                            signerHandle, resolverHandle
-                        ).check()
-                    }
+                            signerHandle, resolverHandle, waitResultOut)
+                    }, value: {}).evidence
                 }
             }
         }
@@ -135,6 +176,53 @@ extension PlatformWalletManager {
         addressSigner: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws {
+        try await shieldedShieldToRecipientWithP2pqkh(
+            walletId: walletId, shieldedAccount: shieldedAccount, paymentAccount: paymentAccount,
+            recipientRaw43: recipientRaw43, amount: amount, memo: memo,
+            maxFeeCredits: maxFeeCredits, addressSigner: addressSigner, storage: storage,
+            waitEvidence: .discard)
+    }
+
+    /// ``shieldedShieldToRecipientWithP2pqkh(walletId:shieldedAccount:paymentAccount:recipientRaw43:amount:memo:maxFeeCredits:addressSigner:storage:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the shield succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, `.shieldedSpendUnconfirmed` included, after
+    /// which it must not be sent again.
+    ///
+    /// Its one step, ``WalletWriteStep/shield``, always holds what the wait
+    /// established: a shield succeeds only once its wait returned, so this
+    /// write gives no absent reason.
+    public func shieldedShieldToRecipientWithP2pqkhWithWaitResult(
+        walletId: Data,
+        shieldedAccount: UInt32 = 0,
+        paymentAccount: UInt32 = 0,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String? = nil,
+        maxFeeCredits: UInt64? = nil,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await shieldedShieldToRecipientWithP2pqkh(
+            walletId: walletId, shieldedAccount: shieldedAccount, paymentAccount: paymentAccount,
+            recipientRaw43: recipientRaw43, amount: amount, memo: memo,
+            maxFeeCredits: maxFeeCredits, addressSigner: addressSigner, storage: storage,
+            waitEvidence: .keepWalletWrite)
+    }
+
+    private func shieldedShieldToRecipientWithP2pqkh<Evidence>(
+        walletId: Data,
+        shieldedAccount: UInt32,
+        paymentAccount: UInt32,
+        recipientRaw43: Data,
+        amount: UInt64,
+        memo: String?,
+        maxFeeCredits: UInt64?,
+        addressSigner: KeychainSigner,
+        storage: WalletStorage,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         try checkShieldWithP2pqkhArguments(walletId: walletId)
         guard recipientRaw43.count == 43 else {
             throw PlatformWalletError.invalidParameter(
@@ -150,18 +238,18 @@ extension PlatformWalletManager {
         }
         let resolver = MnemonicResolver(storage: storage)
         let calls = nativeShieldedSpendCalls
-        try await withAdmittedNativeOperation("shieldedShieldToRecipientWithP2pqkh") {
-            handle -> Void in
+        return try await withAdmittedNativeOperation("shieldedShieldToRecipientWithP2pqkh") {
+            handle -> Evidence in
             // Keepalive and handles as in `shieldedShieldWithP2pqkh`.
-            try withExtendedLifetime((addressSigner, resolver)) {
+            try withExtendedLifetime((addressSigner, resolver)) { () -> Evidence in
                 let signerHandle = addressSigner.handle
                 let resolverHandle = try Self.handle(of: resolver)
-                try walletId.withUnsafeBytes { widRaw in
+                return try walletId.withUnsafeBytes { widRaw -> Evidence in
                     guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try recipientRaw43.withUnsafeBytes { recipientRaw in
+                    return try recipientRaw43.withUnsafeBytes { recipientRaw -> Evidence in
                         guard let recipientPtr = recipientRaw.baseAddress?
                             .assumingMemoryBound(to: UInt8.self)
                         else {
@@ -171,25 +259,24 @@ extension PlatformWalletManager {
                         }
                         // `nil` / empty → null pointer (no memo); otherwise the
                         // text as a C string. Rust checks the 32-byte limit.
-                        let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            if let maxFeeCredits {
-                                try calls.shieldToRecipientWithP2pqkhWithinFeeLimit(
+                        let send: (UnsafePointer<CChar>?) throws -> Evidence = { memoCStr in
+                            try waitEvidence.walletCall({ waitResultOut in
+                                if let maxFeeCredits {
+                                    return calls.shieldToRecipientWithP2pqkhWithinFeeLimit(
+                                        handle, widPtr, shieldedAccount, paymentAccount,
+                                        recipientPtr, amount, memoCStr, maxFeeCredits,
+                                        signerHandle, resolverHandle, waitResultOut)
+                                }
+                                return calls.shieldToRecipientWithP2pqkh(
                                     handle, widPtr, shieldedAccount, paymentAccount,
-                                    recipientPtr, amount, memoCStr, maxFeeCredits,
-                                    signerHandle, resolverHandle
-                                ).check()
-                            } else {
-                                try calls.shieldToRecipientWithP2pqkh(
-                                    handle, widPtr, shieldedAccount, paymentAccount,
-                                    recipientPtr, amount, memoCStr, signerHandle, resolverHandle
-                                ).check()
-                            }
+                                    recipientPtr, amount, memoCStr, signerHandle, resolverHandle,
+                                    waitResultOut)
+                            }, value: {}).evidence
                         }
                         if let memo, !memo.isEmpty {
-                            try memo.withCString { try send($0) }
-                        } else {
-                            try send(nil)
+                            return try memo.withCString { try send($0) }
                         }
+                        return try send(nil)
                     }
                 }
             }

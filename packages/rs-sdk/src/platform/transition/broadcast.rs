@@ -4,6 +4,10 @@ use super::broadcast_request::{
     checked_broadcast_request, checked_raw_broadcast_request, decode_submission, wait_request,
     wait_request_v1, TransitionSubmission,
 };
+use super::contract_fee_claim::{
+    owner_pot_claim_contract, verify_owner_pot_claim_wait, wait_proof_shows_fee_shares,
+};
+use super::fee_shares::{fee_shares_requirement, needs_fee_shares};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
@@ -69,6 +73,7 @@ use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, Req
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
 use std::mem;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
@@ -349,6 +354,29 @@ impl<T> TypedWaitResult<T> {
         }
     }
 
+    /// `value`, and the rest of what the wait established without it. Nothing is copied.
+    pub fn split(self) -> (T, TypedWaitResult<()>) {
+        let TypedWaitResult {
+            value,
+            guarantee,
+            owner_balance,
+            metadata,
+            receipt,
+            state_before_block,
+        } = self;
+        (
+            value,
+            TypedWaitResult {
+                value: (),
+                guarantee,
+                owner_balance,
+                metadata,
+                receipt,
+                state_before_block,
+            },
+        )
+    }
+
     /// The same evidence beside `f(value)`.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TypedWaitResult<U> {
         TypedWaitResult {
@@ -481,6 +509,15 @@ pub fn transition_protocol_requirement(
         }
         StateTransition::TokenUnshieldWithShieldedFee(_) => {
             Some(token_unshield_with_shielded_fee_requirement())
+        }
+        // A batch carrying a fee share item, and a contract create or update that declares
+        // fee shares: a node before protocol version 16 cannot decode either
+        StateTransition::Batch(_)
+        | StateTransition::DataContractCreate(_)
+        | StateTransition::DataContractUpdate(_)
+            if needs_fee_shares(transition) =>
+        {
+            Some(fee_shares_requirement())
         }
         _ => None,
     }
@@ -1666,6 +1703,9 @@ impl TransitionSubmission<'_> {
         settings: Option<PutSettings>,
         policy: WaitPolicy,
     ) -> Result<StateTransitionWaitResult, E> {
+        // Whether this wait fetched the claimed contract again: once, whatever the number of
+        // answers it reads.
+        let refetched_contract = &AtomicBool::new(false);
         self.wait_with_verifier(
             sdk,
             settings,
@@ -1683,12 +1723,32 @@ impl TransitionSubmission<'_> {
                     });
                 }
                 let provider = sdk.context_provider_arc();
-                sdk.verify_wait_fetching_quorum_keys(
-                    request,
-                    response,
-                    inclusion,
-                    provider.as_ref(),
-                    arrival,
+                let provider = provider.as_ref();
+                // The proof of a claim of an owner fee pot is read with the contract this
+                // client holds, which may be from before the contract declared its fee
+                // shares: then it is fetched again, once, and the same answer read with it.
+                let Some(contract_id) = owner_pot_claim_contract(self.transition) else {
+                    return sdk
+                        .verify_wait_fetching_quorum_keys(
+                            request, response, inclusion, provider, arrival,
+                        )
+                        .await;
+                };
+                let (request, response, inclusion) = (&request, &response, &inclusion);
+                verify_owner_pot_claim_wait(
+                    sdk,
+                    contract_id,
+                    refetched_contract,
+                    || wait_proof_shows_fee_shares(sdk, request, response, provider),
+                    || {
+                        sdk.verify_wait_fetching_quorum_keys(
+                            request.clone(),
+                            response.clone(),
+                            inclusion.clone(),
+                            provider,
+                            arrival,
+                        )
+                    },
                 )
                 .await
             },
@@ -2047,18 +2107,8 @@ impl TransitionSubmission<'_> {
                 future.await.into_inner()
             }
         };
-        // A switch flipped after check tx took the transition refuses it in the block, so
-        // the refusal by the switch of a key type can arrive here too. The read comes after
-        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
-        // a timeout.
-        let wait = match result {
-            Err(error) => {
-                sdk.read_switches_after_refusal(&error).await;
-                return Err(error.into());
-            }
-            Ok(Err(refusal)) => {
-                sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
-                    .await;
+        let wait = match result? {
+            Err(refusal) => {
                 // A V1 error may describe a timeout or a failed proof after
                 // execution. Only a signed nonzero code proves a paid refusal.
                 if policy.require == ExecutionProved
@@ -2068,7 +2118,7 @@ impl TransitionSubmission<'_> {
                 }
                 return Err(refusal.into());
             }
-            Ok(Ok(wait)) => wait,
+            Ok(wait) => wait,
         };
         match policy.require {
             ExecutionProved => Ok(wait.require_execution_proved()?),

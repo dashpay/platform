@@ -17,9 +17,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use dash_sdk::dapi_client::mock::MockResult;
 use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::Result as WaitAnswer;
+use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
 use dash_sdk::dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
 };
+use dash_sdk::platform::transition::broadcast::{StateBeforeBlockVerification, TypedWaitResult};
 use dash_sdk::platform::shielded::try_decrypt_note_with_memo;
 use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
 use dash_sdk::SdkBuilder;
@@ -47,6 +50,9 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
+};
 use dpp::state_transition::StateTransition;
 use dpp::util::slh_dsa_sha2_128s;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -69,6 +75,8 @@ use super::{CachedOrchardProver, NetworkShieldedCoordinator, ShieldedNote, Subwa
 use crate::error::PlatformWalletError;
 use crate::test_support::mock_testnet;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
+use crate::write_evidence::{WaitResult, WriteEvidence, WriteStep};
+use crate::AbsentWait;
 
 const SEED: [u8; 64] = [0x42; 64];
 const OTHER_SEED: [u8; 64] = [0x43; 64];
@@ -197,6 +205,9 @@ struct TestHook {
     /// The mock SDK whose node takes each transition the hook accepted, and
     /// no other. Unset, it answers no broadcast.
     node: Mutex<Option<dash_sdk::Sdk>>,
+    /// What the node answers the wait of a transition it took with. Unset, it
+    /// answers no wait.
+    confirmed: Mutex<Option<Confirmed>>,
     /// The store's directory, removed when the coordinator that holds the
     /// hook is dropped.
     _dir: tempfile::TempDir,
@@ -214,8 +225,14 @@ impl ShieldedDispatch for TestHook {
         let id = SubwalletId::new(payload.wallet_id, payload.account_index);
         let durable_record =
             durable_record(&self.db_path, id, &payload.activity_id, &payload.st_bytes);
-        if let Some(sdk) = self.node.lock().unwrap().as_mut() {
-            admit_broadcast(sdk, &payload.st_bytes);
+        let node = self.node.lock().unwrap().clone();
+        let confirmed = self.confirmed.lock().unwrap().clone();
+        match (node, confirmed) {
+            (Some(mut sdk), Some(confirmed)) => {
+                confirm_wait(&mut sdk, &payload.st_bytes, confirmed).await
+            }
+            (Some(mut sdk), None) => admit_broadcast(&mut sdk, &payload.st_bytes),
+            (None, _) => {}
         }
         self.seen.lock().unwrap().push(Seen {
             payload,
@@ -257,6 +274,45 @@ fn admit_broadcast(sdk: &mut dash_sdk::Sdk, st_bytes: &[u8]) {
     sdk.mock()
         .load_expectations_sync(directory.path())
         .expect("the expectation");
+}
+
+/// What a node answers the wait of a transition with: whether its proof is
+/// read as proving that the transition executed, or only the state it
+/// affects, and the metadata of the answer.
+#[derive(Clone)]
+struct Confirmed {
+    guarantee: StateTransitionProofGuarantee,
+    metadata: ResponseMetadata,
+}
+
+impl Confirmed {
+    fn outcome(&self) -> StateTransitionProofOutcome {
+        let spent =
+            StateTransitionProofResult::VerifiedShieldedNullifiers(vec![(vec![1; 32], true)]);
+        match self.guarantee {
+            StateTransitionProofGuarantee::ExecutionProved => {
+                StateTransitionProofOutcome::execution_proved(spent)
+            }
+            _ => StateTransitionProofOutcome::affected_state(spent),
+        }
+    }
+}
+
+/// Have `sdk`'s node take a broadcast of exactly `st_bytes` and answer its
+/// wait with `confirmed`. Only the reading of the state proof is stubbed.
+async fn confirm_wait(sdk: &mut dash_sdk::Sdk, st_bytes: &[u8], confirmed: Confirmed) {
+    let transition =
+        StateTransition::deserialize_from_bytes_trusted(st_bytes).expect("decode transition");
+    let outcome = confirmed.outcome();
+    let answer = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitAnswer::Proof(Proof::default())),
+        metadata: Some(confirmed.metadata),
+        ..Default::default()
+    };
+    sdk.mock()
+        .expect_batch_wait(&transition, answer.into(), Some(outcome))
+        .await
+        .expect("the wait's answer");
 }
 
 /// Whether `id`'s recovery record for `activity_id` is on disk holding
@@ -356,6 +412,13 @@ where
     without_writes_holding(wallet, coordinator, spend, context, true).await
 }
 
+/// `spend` without the evidence of its wait: these tests look at its refusal.
+async fn unit<T>(
+    spend: impl Future<Output = Result<T, PlatformWalletError>>,
+) -> Result<(), PlatformWalletError> {
+    spend.await.map(drop)
+}
+
 /// [`without_writes`], holding `wallet`'s funding lock only if `shield`.
 async fn without_writes_holding<F>(
     wallet: &PlatformWallet,
@@ -432,6 +495,7 @@ async fn hooked_coordinator_holding(
         accept: hook_accepts,
         seen: Mutex::new(Vec::new()),
         node: Mutex::new(None),
+        confirmed: Mutex::new(None),
         _dir: dir,
     });
     coordinator
@@ -531,31 +595,29 @@ async fn spend_with_keyset(
             )
             .await
             .map(drop),
-        Kind::Withdraw => {
-            wallet
-                .shielded_withdraw_to_with_keyset(
-                    coordinator,
-                    keys,
-                    account,
-                    &core_address(),
-                    AMOUNT,
-                    CORE_FEE_PER_BYTE,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Unshield => {
-            wallet
-                .shielded_unshield_to_with_keyset(
-                    coordinator,
-                    keys,
-                    account,
-                    &platform_recipient_bech32m(),
-                    AMOUNT,
-                    &prover,
-                )
-                .await
-        }
+        Kind::Withdraw => wallet
+            .shielded_withdraw_to_with_keyset(
+                coordinator,
+                keys,
+                account,
+                &core_address(),
+                AMOUNT,
+                CORE_FEE_PER_BYTE,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Unshield => wallet
+            .shielded_unshield_to_with_keyset(
+                coordinator,
+                keys,
+                account,
+                &platform_recipient_bech32m(),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(drop),
         Kind::TopUp => wallet
             .shielded_identity_top_up_from_pool_with_keyset(
                 coordinator,
@@ -592,44 +654,41 @@ async fn spend_with_seed(
 ) -> Result<(), PlatformWalletError> {
     let prover = CachedOrchardProver::new();
     match kind {
-        Kind::Transfer => {
-            wallet
-                .shielded_transfer_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &recipient(),
-                    AMOUNT,
-                    MEMO,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Withdraw => {
-            wallet
-                .shielded_withdraw_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &core_address(),
-                    AMOUNT,
-                    CORE_FEE_PER_BYTE,
-                    &prover,
-                )
-                .await
-        }
-        Kind::Unshield => {
-            wallet
-                .shielded_unshield_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &platform_recipient_bech32m(),
-                    AMOUNT,
-                    &prover,
-                )
-                .await
-        }
+        Kind::Transfer => wallet
+            .shielded_transfer_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &recipient(),
+                AMOUNT,
+                MEMO,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Withdraw => wallet
+            .shielded_withdraw_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &core_address(),
+                AMOUNT,
+                CORE_FEE_PER_BYTE,
+                &prover,
+            )
+            .await
+            .map(drop),
+        Kind::Unshield => wallet
+            .shielded_unshield_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &platform_recipient_bech32m(),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(drop),
         Kind::TopUp => wallet
             .shielded_identity_top_up_from_pool(
                 coordinator,
@@ -881,7 +940,7 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
     let withdraw = without_writes(
         &wallet,
         &coordinator,
-        wallet.shielded_withdraw_to_with_keyset(
+        unit(wallet.shielded_withdraw_to_with_keyset(
             &coordinator,
             &other,
             ACCOUNT,
@@ -889,21 +948,21 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             AMOUNT,
             CORE_FEE_PER_BYTE,
             &prover,
-        ),
+        )),
         "unparsable recipient, withdraw",
     )
     .await;
     let unshield = without_writes(
         &wallet,
         &coordinator,
-        wallet.shielded_unshield_to_with_keyset(
+        unit(wallet.shielded_unshield_to_with_keyset(
             &coordinator,
             &other,
             ACCOUNT,
             "not a platform address",
             AMOUNT,
             &prover,
-        ),
+        )),
         "unparsable recipient, unshield",
     )
     .await;
@@ -969,7 +1028,8 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             CORE_FEE_PER_BYTE,
             &prover,
         )
-        .await;
+        .await
+        .map(drop);
     let unshield = wallet
         .shielded_unshield_to_with_keyset(
             &coordinator,
@@ -979,7 +1039,8 @@ async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
             AMOUNT,
             &prover,
         )
-        .await;
+        .await
+        .map(drop);
     let create = wallet
         .shielded_identity_create_from_pool_with_keyset(
             &coordinator,
@@ -1609,6 +1670,130 @@ async fn should_hand_the_hook_the_same_artifact_on_the_seed_and_keyset_paths() {
     }
 }
 
+/// The evidence a payout of `kind` hands back on the keyset path.
+async fn evidence_of_keyset_spend(
+    wallet: &PlatformWallet,
+    coordinator: &Arc<NetworkShieldedCoordinator>,
+    keys: &OrchardKeySet,
+    kind: Kind,
+) -> Result<WriteEvidence, PlatformWalletError> {
+    let prover = CachedOrchardProver::new();
+    match kind {
+        Kind::Transfer => wallet
+            .shielded_transfer_to_with_keyset(
+                coordinator,
+                keys,
+                ACCOUNT,
+                &recipient(),
+                AMOUNT,
+                MEMO,
+                &prover,
+            )
+            .await
+            .map(|written| written.evidence),
+        Kind::Withdraw => wallet
+            .shielded_withdraw_to_with_keyset(
+                coordinator,
+                keys,
+                ACCOUNT,
+                &core_address(),
+                AMOUNT,
+                CORE_FEE_PER_BYTE,
+                &prover,
+            )
+            .await
+            .map(|written| written.evidence),
+        Kind::Unshield => wallet
+            .shielded_unshield_to_with_keyset(
+                coordinator,
+                keys,
+                ACCOUNT,
+                &platform_recipient_bech32m(),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(|written| written.evidence),
+        Kind::TopUp => wallet
+            .shielded_identity_top_up_from_pool_with_keyset(
+                coordinator,
+                keys,
+                ACCOUNT,
+                &Identifier::new(TOP_UP_IDENTITY),
+                AMOUNT,
+                &prover,
+            )
+            .await
+            .map(|written| written.evidence),
+        Kind::Create => unreachable!("a create is not a payout"),
+    }
+}
+
+/// A confirmed transfer, withdrawal, unshield and top-up each hand back what the wait of the
+/// spend path they share established, whole, under the step of their own transition. The node
+/// answers each wait at a height of its own, so a step given another payout's wait, or a wait
+/// reported under another payout's step, fails here.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hand_back_the_wait_of_a_confirmed_payout_under_its_own_step() {
+    use StateTransitionProofGuarantee::{AffectedState, ExecutionProved};
+    let payouts = [
+        (Kind::Transfer, WriteStep::ShieldedTransfer, ExecutionProved),
+        (
+            Kind::Withdraw,
+            WriteStep::ShieldedWithdrawal,
+            ExecutionProved,
+        ),
+        (Kind::Unshield, WriteStep::Unshield, ExecutionProved),
+        // A top-up's proof shows the state it affects, not that it executed.
+        (
+            Kind::TopUp,
+            WriteStep::IdentityTopUpFromShieldedPool,
+            AffectedState,
+        ),
+    ];
+    for (height, (kind, step, guarantee)) in (40u64..).zip(payouts) {
+        let own = keyset(&SEED, ACCOUNT);
+        let note = owned_note(&own);
+        let (coordinator, hook, anchor) =
+            hooked_coordinator(&format!("confirmed_{kind:?}"), &note, true).await;
+        let (wallet, _persister) = bound_wallet(&coordinator, anchor, &note).await;
+        let metadata = ResponseMetadata {
+            height,
+            protocol_version: LATEST_VERSION,
+            ..Default::default()
+        };
+        *hook.node.lock().unwrap() = Some((*wallet.sdk_arc()).clone());
+        *hook.confirmed.lock().unwrap() = Some(Confirmed {
+            guarantee,
+            metadata: metadata.clone(),
+        });
+
+        let evidence = evidence_of_keyset_spend(&wallet, &coordinator, &own, kind)
+            .await
+            .unwrap_or_else(|error| panic!("{kind:?}: the payout is confirmed, got {error:?}"));
+
+        let waited: WaitResult = TypedWaitResult {
+            value: (),
+            guarantee,
+            owner_balance: None,
+            metadata,
+            receipt: None,
+            state_before_block: StateBeforeBlockVerification::NotInResponse,
+        };
+        assert_eq!(
+            evidence.wait_of(step),
+            Some(&waited),
+            "{kind:?}: its own wait, under its own step"
+        );
+        assert_eq!(
+            evidence,
+            WriteEvidence::waited(step, waited),
+            "{kind:?}: one transition, and nothing beside its wait"
+        );
+        assert_eq!(hook.seen().len(), 1, "{kind:?}: one dispatch");
+    }
+}
+
 /// A create on the keyset path that Platform confirms registers the new
 /// identity locally, at the requested slot. The mock's node takes the
 /// broadcast but can't answer its result wait, so the confirmation is the
@@ -1665,7 +1850,7 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
     }
 
     let prover = CachedOrchardProver::new();
-    let identity_id = if by_seed {
+    let created = if by_seed {
         wallet
             .shielded_identity_create_from_pool(
                 &coordinator,
@@ -1695,6 +1880,17 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
             .await
     }
     .expect("the create is confirmed");
+    // The node of this test answers the read of the identity and no wait: the create is
+    // confirmed by that read, and its evidence says so instead of naming a wait.
+    assert_eq!(
+        created.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreateFromShieldedPool,
+            AbsentWait::ProvedByLaterRead
+        ),
+        "one transition, confirmed by a read made after its wait returned nothing"
+    );
+    let identity_id = created.value;
 
     assert_eq!(identity_id, expected_id, "the id the nullifiers derive");
     let seen = hook.seen();

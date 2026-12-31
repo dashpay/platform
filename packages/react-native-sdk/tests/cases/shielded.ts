@@ -2,8 +2,9 @@
  * Forwarding cases of `shielded.ts` (native module `DashSdkShielded`), run
  * by `tests/forwarding.test.ts`.
  */
-import { ADDR, C, forward, I, M, W } from '../helpers/forwarding';
+import { ADDR, C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
 
 const OPERATION = '6f1c2b0e-8d3a-4b5c-9e7f-0a1b2c3d4e5f';
 const TXID = 'ee'.repeat(32);
@@ -119,6 +120,54 @@ export const cases: ForwardCase[] = [
       fallbackAddress: '00'.concat('12'.repeat(20)),
     };
     return forward('shieldedIdentityCreateFromPool', [M, args], 'shieldedIdentityCreateFromPool', [M, args], I);
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, toPlatformAddress: 'tdash1qq', amount: '100000' };
+    return forward('shieldedUnshieldWithWaitResult', [M, args], 'shieldedUnshieldWithWaitResult', [M, args], written('unshield'));
+  })(),
+  (() => {
+    const args = { walletId: W, account: 0, toCoreAddress: 'yXy', amount: '100000', coreFeePerByte: 1 };
+    return forward(
+      'shieldedWithdrawWithWaitResult',
+      [M, args],
+      'shieldedWithdrawWithWaitResult',
+      [M, args],
+      written('shielded_withdrawal'),
+    );
+  })(),
+  (() => {
+    const args = { walletId: W, account: 1, identityId: I, amount: '100000' };
+    return forward(
+      'shieldedIdentityTopUpFromPoolWithWaitResult',
+      [M, args],
+      'shieldedIdentityTopUpFromPoolWithWaitResult',
+      [M, args],
+      written('identity_top_up_from_shielded_pool'),
+    );
+  })(),
+  (() => {
+    const args = {
+      walletId: W,
+      account: 0,
+      identityIndex: 2,
+      keys: [key],
+      denomination: '10000000000',
+      fallbackAddress: '00'.concat('12'.repeat(20)),
+    };
+    // A create whose wait returned nothing, and whose identity proved reads found later.
+    const proved: WalletWriteEvidenceResult = {
+      kind: 'available',
+      steps: [
+        { step: 'identity_create_from_shielded_pool', wait: { kind: 'absent', reason: { type: 'provedByLaterRead' } } },
+      ],
+    };
+    return forward(
+      'shieldedIdentityCreateFromPoolWithWaitResult',
+      [M, args],
+      'shieldedIdentityCreateFromPoolWithWaitResult',
+      [M, args],
+      { value: I, evidence: proved },
+    );
   })(),
 
   // Identity debit recovery

@@ -4,8 +4,8 @@ package org.dashfoundation.dashsdk.ffi
  * Raw JNI surface for multiple choice proposals (protocol version 15): mirrors
  * `rs-unified-sdk-jni/src/multiple_choice_proposals.rs`, one export per C function: each
  * `dash_sdk_multiple_choice_proposal_*` function of `rs-sdk-ffi` (the reads, the two amounts
- * and the masternode vote), and `platform_wallet_multiple_choice_proposal_create` / `_edit` /
- * `_enter_choice` of `platform-wallet-ffi` (the writes).
+ * and the masternode vote), and `platform_wallet_multiple_choice_proposal_create_with_wait_result` /
+ * `_edit_with_wait_result` / `_enter_choice_with_wait_result` of `platform-wallet-ffi` (the writes).
  *
  * Internal: the public API is [org.dashfoundation.dashsdk.voting.MultipleChoiceProposals]
  * (reads and the masternode vote) and
@@ -14,15 +14,20 @@ package org.dashfoundation.dashsdk.ffi
  * `Sdk.handle`, `walletHandle` a `ManagedPlatformWallet` handle and `signerHandle` the
  * manager's `PlatformWalletManager.signerHandle`. Ids are base58 strings except where a
  * `ByteArray` is named. Errors throw [DashSDKException].
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object MultipleChoiceProposalsNative {
 
     /**
      * Create + broadcast a multiple choice proposal of [ownerId] asking [title], signed via
-     * [signerHandle]. Bridges `platform_wallet_multiple_choice_proposal_create`: the wallet
-     * builds the proposal, picks the signing key, broadcasts and waits for Platform to
-     * confirm; Platform charges the owner the processing fee [getProcessingFee] reads on top
-     * of the fees.
+     * [signerHandle]. Bridges `platform_wallet_multiple_choice_proposal_create_with_wait_result`:
+     * the wallet builds the proposal, picks the signing key, broadcasts and waits for Platform to
+     * confirm; Platform charges the owner the processing fee [getProcessingFee] reads on top of
+     * the fees.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param descriptionDocumentId the 32-byte id of the document saying what is being
@@ -47,14 +52,15 @@ internal object MultipleChoiceProposalsNative {
         open: Boolean,
         signerHandle: Long,
         outProposalId: ByteArray,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
-     * Give the proposal [proposalId] of [ownerId] what the arguments change and broadcast
-     * the replace, signed via [signerHandle]. Bridges
-     * `platform_wallet_multiple_choice_proposal_edit`: the wallet reads the proposal once,
-     * edits it at the revision after the one read and picks the signing key as [create]
-     * does.
+     * Give the proposal [proposalId] of [ownerId] what the arguments change and broadcast the
+     * replace, signed via [signerHandle]. Bridges
+     * `platform_wallet_multiple_choice_proposal_edit_with_wait_result`: the wallet reads the
+     * proposal once, edits it at the revision after the one read and picks the signing key as
+     * [create] does.
      *
      * @param ownerId the proposer's 32-byte identity id.
      * @param proposalId the proposal's 32-byte id.
@@ -79,14 +85,15 @@ internal object MultipleChoiceProposalsNative {
         url: String?,
         removeUrl: Boolean,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
      * Enter a choice of [ownerId] for the proposal [proposalId] and broadcast it, signed via
-     * [signerHandle]. Bridges `platform_wallet_multiple_choice_proposal_enter_choice`: the
-     * wallet builds the choice, whose put states the contest fund [getChoiceFundToJoin]
-     * reads (paid by the owner on top of the fees), picks the signing key, broadcasts and
-     * waits for Platform to confirm.
+     * [signerHandle]. Bridges
+     * `platform_wallet_multiple_choice_proposal_enter_choice_with_wait_result`: the wallet builds
+     * the choice, whose put states the contest fund [getChoiceFundToJoin] reads (paid by the owner
+     * on top of the fees), picks the signing key, broadcasts and waits for Platform to confirm.
      *
      * @param ownerId the 32-byte id of the identity entering the choice.
      * @param proposalId the proposal's 32-byte id.
@@ -103,6 +110,7 @@ internal object MultipleChoiceProposalsNative {
         description: String?,
         signerHandle: Long,
         outChoiceId: ByteArray,
+        waitResultOut: Array<String?>?,
     ): String
 
     /**
@@ -159,7 +167,7 @@ internal object MultipleChoiceProposalsNative {
 
     /**
      * Vote among [proposalId]'s choices for a masternode and wait for the response. Bridges
-     * `dash_sdk_multiple_choice_proposal_cast_vote`.
+     * `dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result`.
      *
      * @param voteChoice `0` for the choice [choiceId] names, `1` none of the choices, `2`
      *   abstain.
@@ -182,9 +190,10 @@ internal object MultipleChoiceProposalsNative {
 
     /**
      * Vote among [proposalId]'s choices for a masternode with a host signer and wait for the
-     * response. Bridges `dash_sdk_multiple_choice_proposal_cast_vote_with_signer`: Rust
-     * builds the ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to
-     * sign with it.
+     * response. Bridges
+     * `dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result`: Rust builds
+     * the ECDSA_HASH160 voting key from [votingAddress] and asks [signerHandle] to sign with
+     * it.
      *
      * @param voteChoice `0` for the choice [choiceId] names, `1` none of the choices, `2`
      *   abstain.

@@ -12,12 +12,14 @@ import org.dashfoundation.dashsdk.wallet.lastShieldedSyncUnixSeconds
 import org.dashfoundation.dashsdk.wallet.locateMasternode
 import org.dashfoundation.dashsdk.wallet.masternodeProTxHashes
 import org.dashfoundation.dashsdk.wallet.masternodeWithdraw
+import org.dashfoundation.dashsdk.wallet.masternodeWithdrawWithWaitResult
 import org.dashfoundation.dashsdk.wallet.masternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.masternodes
 import org.dashfoundation.dashsdk.wallet.refreshTrackedMasternode
 import org.dashfoundation.dashsdk.wallet.setTrackedMasternodeLabel
 import org.dashfoundation.dashsdk.wallet.trackMasternode
 import org.dashfoundation.dashsdk.wallet.trackedMasternodeWithdraw
+import org.dashfoundation.dashsdk.wallet.trackedMasternodeWithdrawWithWaitResult
 import org.dashfoundation.dashsdk.wallet.trackedMasternodes
 import org.dashfoundation.dashsdk.wallet.trackedMasternodesAreDurable
 import org.dashfoundation.dashsdk.wallet.untrackMasternode
@@ -288,7 +290,24 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         proTxHash: String?,
         args: ReadableMap?,
         promise: Promise,
-    ) = calls.run(promise) {
+    ) = calls.run(promise) { masternodeWithdraw(managerId, walletId, proTxHash, args, wantWaitResult = false) }
+
+    /** [masternodeWithdraw] with `PlatformWalletManager.masternodeWithdrawWithWaitResult`: `WalletWriteResult`. */
+    override fun masternodeWithdrawWithWaitResult(
+        managerId: String?,
+        walletId: String?,
+        proTxHash: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) { masternodeWithdraw(managerId, walletId, proTxHash, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.masternodeWithdraw(
+        managerId: String?,
+        walletId: String?,
+        proTxHash: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
         val wallet = walletIdBytes(walletId)
         val proTx = proTxHashBytes(proTxHash)
         val withdraw = Args.of(args, "args")
@@ -298,7 +317,19 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         val hint = withdraw.optNumber("ownerKeyIndexHint")?.let {
             Marshal.uint(it, "args.ownerKeyIndexHint").toLong()
         }
-        val remaining = syncManager(managerId).masternodeWithdraw(
+        val manager = syncManager(managerId)
+        if (!wantWaitResult) {
+            val remaining = manager.masternodeWithdraw(
+                walletId = wallet,
+                proTxHash = proTx,
+                amountCredits = amount,
+                signingKey = signingKey,
+                destinationAddress = destination,
+                ownerKeyIndexHint = hint,
+            )
+            return Marshal.decimal(remaining)
+        }
+        val written = manager.masternodeWithdrawWithWaitResult(
             walletId = wallet,
             proTxHash = proTx,
             amountCredits = amount,
@@ -306,7 +337,7 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
             destinationAddress = destination,
             ownerKeyIndexHint = hint,
         )
-        Marshal.decimal(remaining)
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
     }
 
     /** `PlatformWalletManager.masternodeProTxHashes(votingKeyId)`. */
@@ -391,22 +422,43 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
      * identity's remaining balance.
      */
     override fun trackedMasternodeWithdraw(managerId: String?, args: ReadableMap?, promise: Promise) =
-        calls.run(promise) {
-            val withdraw = Args.of(args, "args")
-            val proTx = withdraw.hex("proTxHash", PRO_TX_HASH_LENGTH)
-            val amount = withdraw.decimal("amountCredits")
-            val keyRole = SyncArgs.keyRole(withdraw.string("role"), "args.role")
-            val text = withdraw.string("key")
-            val destination = withdraw.optString("destinationAddress")
-            val remaining = syncManager(managerId).trackedMasternodeWithdraw(
+        calls.run(promise) { trackedMasternodeWithdraw(managerId, args, wantWaitResult = false) }
+
+    /** [trackedMasternodeWithdraw] with `PlatformWalletManager.trackedMasternodeWithdrawWithWaitResult`: `WalletWriteResult`. */
+    override fun trackedMasternodeWithdrawWithWaitResult(managerId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) { trackedMasternodeWithdraw(managerId, args, wantWaitResult = true) }
+
+    private suspend fun ModuleCalls.trackedMasternodeWithdraw(
+        managerId: String?,
+        args: ReadableMap?,
+        wantWaitResult: Boolean,
+    ): Any? {
+        val withdraw = Args.of(args, "args")
+        val proTx = withdraw.hex("proTxHash", PRO_TX_HASH_LENGTH)
+        val amount = withdraw.decimal("amountCredits")
+        val keyRole = SyncArgs.keyRole(withdraw.string("role"), "args.role")
+        val text = withdraw.string("key")
+        val destination = withdraw.optString("destinationAddress")
+        val manager = syncManager(managerId)
+        if (!wantWaitResult) {
+            val remaining = manager.trackedMasternodeWithdraw(
                 proTxHash = proTx,
                 amountCredits = amount,
                 role = keyRole,
                 key = text,
                 destinationAddress = destination,
             )
-            Marshal.decimal(remaining)
+            return Marshal.decimal(remaining)
         }
+        val written = manager.trackedMasternodeWithdrawWithWaitResult(
+            proTxHash = proTx,
+            amountCredits = amount,
+            role = keyRole,
+            key = text,
+            destinationAddress = destination,
+        )
+        return map(BatchMarshal.walletWriteResult(Marshal.decimal(written.value), written.evidence))
+    }
 
     /** `MasternodeCapabilities.holding(roles)`: Rust decides; no manager is involved. */
     override fun masternodeCapabilities(roles: ReadableArray?, promise: Promise) = calls.run(promise) {

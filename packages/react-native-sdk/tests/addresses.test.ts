@@ -162,6 +162,19 @@ describe('native spends from the wallet\'s Platform addresses', () => {
     return (rest ?? '').split(new RegExp(declaration))[0].replace(/^\s*(\/\*|\*|\/\/).*$/gm, '');
   };
 
+  /**
+   * An Android method with the helper it shares with its `...WithWaitResult`
+   * form (`private suspend fun ModuleCalls.<plain form>(`), which makes the
+   * SDK call for both, when it has one.
+   */
+  const kotlinBody = (module: string, method: string) => {
+    const source = kotlin(module);
+    const plain = method.replace(/WithWaitResult$/, '');
+    const [, rest] = source.split(new RegExp(`private suspend fun ModuleCalls\\.${plain}\\(`));
+    const helper = (rest ?? '').split(/override fun|private suspend fun/)[0];
+    return body(source, 'override fun', method) + helper.replace(/^\s*(\/\*|\*|\/\/).*$/gm, '');
+  };
+
   // Each SDK also has a call of nearly the same name that spends from P2PKH
   // addresses alone. From protocol version 16 no such address can receive
   // credits, so with that call the wallet's credits cannot be moved. The
@@ -174,10 +187,22 @@ describe('native spends from the wallet\'s Platform addresses', () => {
     ['DashSdkAddresses', 'withdrawPlatformCredits', 'withdrawWithP2pqkh', 'withdrawWithP2pqkh'],
     ['DashSdkAddresses', 'withdrawPlatformCreditsAmount', 'withdrawWithP2pqkh', 'withdrawWithP2pqkh'],
     ['DashSdkIdentities', 'registerIdentityFromAddresses', 'registerFromAccountAddresses', 'registerIdentityFromAccountAddresses'],
+    [
+      'DashSdkIdentities',
+      'registerIdentityFromAddressesWithWaitResult',
+      'registerFromAccountAddressesWithWaitResult',
+      'registerIdentityFromAccountAddressesWithWaitResult',
+    ],
     ['DashSdkIdentities', 'topUpIdentityFromAccountAddresses', 'topUpIdentityFromAccountAddresses', 'topUpIdentityFromAccountAddresses'],
+    [
+      'DashSdkIdentities',
+      'topUpIdentityFromAccountAddressesWithWaitResult',
+      'topUpIdentityFromAccountAddressesWithWaitResult',
+      'topUpIdentityFromAccountAddressesWithWaitResult',
+    ],
     ['DashSdk', 'shieldFromPlatformAddress', 'shieldedShieldWithP2pqkh', 'shieldedShieldWithP2pqkh'],
   ])('should have %s.%s count the post-quantum addresses, through %s on Android and %s on iOS', (module, method, onAndroid, onIOS) => {
-    expect(body(kotlin(module), 'override fun', method)).toContain(`.${onAndroid}(`);
+    expect(kotlinBody(module, method)).toContain(`.${onAndroid}(`);
     if (onIOS !== null) {
       expect(body(swift(module), 'public func', method)).toContain(`.${onIOS}(`);
     }

@@ -1,12 +1,10 @@
 //! Signing and sending a transition that spends an identity's credits over its identity nonce, as
-//! a pending operation of the wallet: what a withdrawal to a Core address and a transfer to
-//! another identity share.
+//! a pending operation of the wallet: what a withdrawal to a Core address, a transfer to another
+//! identity and a shield into the shielded pool share.
 
 use std::future::{ready, Future};
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
-use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::consensus::ConsensusError;
@@ -15,21 +13,25 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofResult,
-};
+use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionBaseStructureValidation};
 use dpp::version::PlatformVersion;
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
+#[cfg(feature = "shielded")]
+use crate::error::preserve_platform_verdict_or;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
+#[cfg(feature = "shielded")]
+use crate::outbox::kind::IdentityShield;
 use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal, OperationKind};
 use crate::outbox::record::{IntentKey, OperationId};
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::outbox::{Reservation, SentDelivery};
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{AbsentWait, WaitResult, WriteEvidence, WriteStep};
 use crate::WalletResult;
 
 /// A spend of an identity's credits that the wallet keeps as a pending operation.
@@ -39,7 +41,15 @@ pub(crate) enum CreditSpend {
     Withdrawal(IdentityWithdrawal),
     /// To another identity.
     Transfer(IdentityCreditTransfer),
+    /// Into the shielded pool.
+    #[cfg(feature = "shielded")]
+    Shield(IdentityShield),
 }
+
+/// What [`PlatformWalletError::ShieldedSpendUnconfirmed`] calls a shield from an identity, after
+/// its "Shielded".
+#[cfg(feature = "shielded")]
+pub(crate) const SHIELD_FROM_IDENTITY: &str = "deposit from identity";
 
 impl CreditSpend {
     /// The identity whose credits are spent.
@@ -47,6 +57,8 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(withdrawal) => &withdrawal.identity_id,
             CreditSpend::Transfer(transfer) => &transfer.identity_id,
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(shield) => &shield.identity_id,
         }
     }
 
@@ -60,6 +72,10 @@ impl CreditSpend {
             CreditSpend::Transfer(IdentityCreditTransfer { identity_id, .. }) => {
                 format!("identity-credit-transfer:{identity_id}")
             }
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(IdentityShield { identity_id }) => {
+                format!("identity-shield:{identity_id}")
+            }
         })
     }
 
@@ -69,6 +85,8 @@ impl CreditSpend {
                 OperationKind::IdentityCreditWithdrawal(withdrawal)
             }
             CreditSpend::Transfer(transfer) => OperationKind::IdentityCreditTransfer(transfer),
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(shield) => OperationKind::ShieldFromIdentity(shield),
         }
     }
 
@@ -77,6 +95,8 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "withdrawal",
             CreditSpend::Transfer(_) => "credit transfer",
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => "shield from identity",
         }
     }
 
@@ -85,6 +105,18 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "a credit withdrawal",
             CreditSpend::Transfer(_) => "a credit transfer",
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => "a shield from an identity",
+        }
+    }
+
+    /// The name of the spend's one state transition where its evidence is written.
+    pub(crate) fn step(&self) -> WriteStep {
+        match self {
+            CreditSpend::Withdrawal(_) => WriteStep::IdentityCreditWithdrawal,
+            CreditSpend::Transfer(_) => WriteStep::IdentityCreditTransfer,
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => WriteStep::ShieldFromIdentity,
         }
     }
 
@@ -93,10 +125,13 @@ impl CreditSpend {
         match self {
             CreditSpend::Withdrawal(_) => "nothing was withdrawn",
             CreditSpend::Transfer(_) => "nothing was transferred",
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => "nothing was shielded",
         }
     }
 
-    /// The error an SDK failure of the spend ends with.
+    /// The error an SDK failure of the spend ends with, when it was not sent or is proved not to
+    /// have executed.
     pub(crate) fn failure(&self, error: dash_sdk::Error) -> PlatformWalletError {
         match self {
             CreditSpend::Withdrawal(_) => promote_identity_insufficient_balance_or(
@@ -105,6 +140,37 @@ impl CreditSpend {
             ),
             CreditSpend::Transfer(_) => {
                 PlatformWalletError::signed_write_failure("Failed to transfer credits")(error)
+            }
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => preserve_platform_verdict_or(error, |error| {
+                PlatformWalletError::ShieldedBroadcastFailed(error.to_string())
+            }),
+        }
+    }
+
+    /// The error of a spend the first node it reached refused with `refusal`
+    /// ([`SpendAnswer::RefusedOnArrival`]). Its record stays open.
+    pub(crate) fn refused_on_arrival(&self, refusal: dash_sdk::Error) -> PlatformWalletError {
+        match self {
+            CreditSpend::Withdrawal(_) | CreditSpend::Transfer(_) => self.failure(refusal),
+            // Like every shielded send a node refused: its host reads it as possibly sent, and
+            // shows the refusal as the reason.
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: SHIELD_FROM_IDENTITY,
+                reason: format!("the node it was sent to refused it: {refusal}"),
+                refusal: refusal.consensus_error().cloned().map(Box::new),
+            },
+        }
+    }
+
+    /// The error of a spend that was not signed because the identity's nonce could not be read.
+    fn nonce_unread(&self, error: dash_sdk::Error) -> PlatformWalletError {
+        match self {
+            CreditSpend::Withdrawal(_) | CreditSpend::Transfer(_) => self.failure(error),
+            #[cfg(feature = "shielded")]
+            CreditSpend::Shield(_) => {
+                PlatformWalletError::ShieldedBuildError(format!("fetch identity nonce: {error}"))
             }
         }
     }
@@ -133,6 +199,17 @@ impl CreditSpend {
     }
 }
 
+/// A spend of an identity's credits, recorded as a pending operation and not signed yet: its
+/// transition is signed over `nonce`, by the rules of `version`.
+pub(crate) struct RecordedCreditSpend {
+    spend: CreditSpend,
+    settings: Option<PutSettings>,
+    /// Its pending operation, recorded and not yet dispatched.
+    reservation: Reservation,
+    pub(crate) nonce: IdentityNonce,
+    pub(crate) version: &'static PlatformVersion,
+}
+
 /// A spend of an identity's credits, built and signed and not yet sent: the output of
 /// [`IdentityWallet::sign_credit_spend`], the input of
 /// [`IdentityWallet::send_signed_credit_spend`]. The split lets the composite sign (the host's
@@ -147,6 +224,15 @@ pub(crate) struct SignedCreditSpend {
     reservation: Reservation,
 }
 
+#[cfg(feature = "shielded")]
+impl SignedCreditSpend {
+    /// Run `tell` when the spend's record is marked dispatched and nothing of it is sent yet
+    /// ([`Reservation::on_dispatch_claimed`]).
+    pub(crate) fn on_dispatch_claimed(&mut self, tell: impl FnOnce() + Send + 'static) {
+        self.reservation.on_dispatch_claimed(tell);
+    }
+}
+
 /// A spend of an identity's credits whose bytes were handed to the network.
 pub(crate) struct SentCreditSpend {
     /// Its pending operation, dispatched.
@@ -157,7 +243,8 @@ pub(crate) struct SentCreditSpend {
 /// What the network answered a spend it was handed. No answer closes the record.
 pub(crate) enum SpendAnswer {
     /// Platform's rules refused it at the first node it reached, and no dispatch before that
-    /// one may have been delivered ([`Sent::refusal`]). Its result was not waited for.
+    /// one may have been delivered ([`crate::outbox::Sent::refusal`]). Its result was not waited
+    /// for.
     RefusedOnArrival(dash_sdk::Error),
     /// What the result wait answered, or why there is no result. What its proof tells of the
     /// spend is for the operation's kind to say.
@@ -168,6 +255,18 @@ pub(crate) enum SpendAnswer {
 }
 
 impl SpendAnswer {
+    /// The evidence a spend proved executed hands back: what its result wait established when it
+    /// returned a verified result, and [`AbsentWait::ProvedByLaterRead`] when it returned none
+    /// (the wait failed, or the node that refused the transition on arrival was not waited on).
+    pub(crate) fn into_evidence(self, step: WriteStep) -> WriteEvidence {
+        match self {
+            SpendAnswer::Waited(Ok(waited)) => WriteEvidence::waited(step, waited.wait),
+            SpendAnswer::Waited(Err(_)) | SpendAnswer::RefusedOnArrival(_) => {
+                WriteEvidence::absent(step, AbsentWait::ProvedByLaterRead)
+            }
+        }
+    }
+
     /// Why the spend has no result, when that is what was answered.
     pub(crate) fn into_error(self) -> Option<dash_sdk::Error> {
         match self {
@@ -180,9 +279,10 @@ impl SpendAnswer {
 /// The proved answer of a result wait.
 pub(crate) struct WaitedResult {
     pub(crate) result: StateTransitionProofResult,
-    pub(crate) metadata: ResponseMetadata,
-    /// The verified block result of the transition, when the node's answer carried it.
-    pub(crate) receipt: Option<VerifiedTransactionReceipt>,
+    /// The rest of what the wait established: the metadata of its proof and, when the node's
+    /// answer carried it, the verified block result of the transition among it. It is what the
+    /// spend hands back as its evidence once it is proved executed.
+    pub(crate) wait: WaitResult,
 }
 
 impl WaitedResult {
@@ -210,8 +310,10 @@ impl IdentityWallet {
     /// From the record until it is closed, a second spend of the same intent is refused. Dropped
     /// unsent (the signer refused, the caller went away), the reservation withdraws the record.
     /// When nothing was signed, the identity's next transition is offered the nonce.
+    #[allow(clippy::too_many_arguments)] // the admission and what the spend is built from
     pub(super) async fn sign_credit_spend<S, Built>(
         &self,
+        admission: Admission,
         spend: CreditSpend,
         identity: &Identity,
         signer: &SigningAttempts<'_, S>,
@@ -235,18 +337,12 @@ impl IdentityWallet {
         self.refuse_what_the_network_refuses(&spend, unsigned, checked)
             .await?;
 
-        let reservation = self.reserve_credit_spend(spend).await?;
-        self.core.outbox.reached(Stage::Reserved);
-
-        let nonce = self
-            .next_identity_nonce(spend.identity_id(), settings, |error| spend.failure(error))
-            .await?;
-        // The nonce read, or the read of the network's version above, can teach the SDK a
-        // newer protocol version, whose rules then apply. Nothing was signed or sent yet: the
-        // reservation withdraws the record as it drops.
-        let version = self.core.sdk.version();
+        let recorded = self.record_credit_spend(admission, spend, settings).await?;
+        let (nonce, version) = (recorded.nonce, recorded.version);
         let build = &build;
-        let signed = async {
+        self.sign_recorded_credit_spend(recorded, async {
+            // The nonce read, or the read of the network's version above, can teach the SDK a
+            // newer protocol version, whose rules then apply.
             if version.protocol_version != checked.protocol_version {
                 spend.ensure_the_network_takes(unsigned, self.core.sdk.network, version)?;
             }
@@ -257,9 +353,53 @@ impl IdentityWallet {
                         .map_err(|error| spend.failure(error))
                 })
                 .await
-        }
-        .await;
-        let raw = signed.inspect_err(|_| {
+        })
+        .await
+    }
+
+    /// Record `spend` as a pending operation, and take the identity's next nonce for it with the
+    /// protocol version the SDK holds once that nonce is read.
+    ///
+    /// The record comes first, so a second spend of the same intent is refused while this one is
+    /// being proved and signed.
+    pub(crate) async fn record_credit_spend(
+        &self,
+        admission: Admission,
+        spend: CreditSpend,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<RecordedCreditSpend> {
+        let reservation = self.reserve_credit_spend(admission, spend).await?;
+        self.core.outbox.reached(Stage::Reserved);
+
+        let nonce = self
+            .next_identity_nonce(spend.identity_id(), settings, |error| {
+                spend.nonce_unread(error)
+            })
+            .await?;
+        Ok(RecordedCreditSpend {
+            spend,
+            settings,
+            reservation,
+            nonce,
+            version: self.core.sdk.version(),
+        })
+    }
+
+    /// Have `signing` sign the spend `recorded`. When it fails nothing was sent: the reservation
+    /// withdraws the record as it drops, and the identity's next transition is offered the nonce.
+    pub(crate) async fn sign_recorded_credit_spend(
+        &self,
+        recorded: RecordedCreditSpend,
+        signing: impl Future<Output = WalletResult<RawStateTransition>>,
+    ) -> WalletResult<SignedCreditSpend> {
+        let RecordedCreditSpend {
+            spend,
+            settings,
+            reservation,
+            nonce,
+            version,
+        } = recorded;
+        let raw = signing.await.inspect_err(|_| {
             // Nothing that holds the nonce left the wallet. Without this each refusal of the
             // host's signer would leave a gap, and Platform takes a limited number of them.
             self.core
@@ -321,34 +461,29 @@ impl IdentityWallet {
     /// the signer is asked: a removal purges the wallet's records under its teardown gate, and a
     /// record inserted after that purge would hold the identity's next spend against a wallet
     /// re-created under the same id.
-    async fn reserve_credit_spend(&self, spend: CreditSpend) -> WalletResult<Reservation> {
+    async fn reserve_credit_spend(
+        &self,
+        admission: Admission,
+        spend: CreditSpend,
+    ) -> WalletResult<Reservation> {
         let _lifecycle = self.core.generation().payment_guard().await;
         {
             self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
             })?;
         }
-        Ok(self.core.outbox.reserve(
-            self.core.wallet_id,
-            spend.kind(),
-            spend.intent_key(),
-            Vec::new(),
-        )?)
+        Ok(self
+            .core
+            .outbox
+            .reserve_admitted(admission, spend.kind(), Vec::new())?)
     }
 
-    /// Send a signed spend through the wallet's pending operations
-    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
-    ///
-    /// The transition's exact bytes are stored, and its record marked dispatched, before the
-    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for
-    /// a removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it.
+    /// Send a signed spend through the pending operations of `wallet`, which this identity wallet
+    /// belongs to, and wait for its result ([`PlatformWallet::send_recorded_and_wait`]).
     ///
     /// What the wait answered is returned, not judged: the result proof shows the balance of the
     /// identity that paid, not that this transition executed, which only the receipt that may
-    /// come with it does. [`crate::outbox::Outbox::resolve`] alone closes the record. A node that
-    /// refused the transition is not waited on when its refusal is the reason the send ended
-    /// ([`result_unless_refused`]).
+    /// come with it does.
     pub(crate) async fn send_signed_credit_spend(
         &self,
         wallet: &PlatformWallet,
@@ -361,86 +496,29 @@ impl IdentityWallet {
             settings,
             reservation,
         } = signed;
-        let noun = spend.noun();
-        let operation = reservation.id();
-        let sent = self
-            .core
-            .outbox
-            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
-            .await;
-        let (delivery, refusal) = match sent {
-            Ok(Sent {
-                id,
-                hash,
-                delivery,
-                refusal,
-            }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                        "the recorded {noun} does not match the submission"
-                    ))));
-                }
-                (delivery, refusal)
-            }
-            Err(SendError::NeverSent(error)) => return Err(spend.failure(error).before_dispatch()),
-            Err(SendError::WalletRemoved) => {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.core.wallet_id,
-                )))
-            }
-            Err(
-                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
-            ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
-            }
-            // Nothing was sent, but the record stays and its bytes may be sent later: not a
-            // transition that never left the wallet, and no result to wait for now.
-            Err(SendError::NotWithdrawn { never_sent, store }) => {
-                tracing::warn!(%operation, error = %store,
-                    "an unsent {noun} could not be withdrawn from the pending operations; \
-                     it may be sent later");
-                return Err(unconfirmed(dash_sdk::Error::Generic(format!(
-                    "the {noun} was not sent ({never_sent}), but its record could not be \
-                     withdrawn and its bytes may be sent later"
-                ))));
-            }
-            Err(SendError::StoreAfterDispatch(error)) => (
-                SentDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string())),
-                None,
-            ),
-        };
-        let answer = result_unless_refused(operation, noun, delivery, refusal, || async {
-            self.core
-                .sdk
-                .wait_for_raw_outcome_in_version(
-                    &raw,
-                    StateTransitionProofGuarantee::AffectedState,
-                    settings,
-                    version,
-                )
-                .await
-                .map(|wait| WaitedResult {
-                    result: wait.outcome.into_result(),
-                    metadata: wait.metadata,
-                    receipt: wait.receipt,
-                })
-        })
-        .await;
+        let (operation, answer) = wallet
+            .send_recorded_and_wait(
+                reservation,
+                &raw,
+                settings,
+                spend.noun(),
+                |error| spend.failure(error),
+                version,
+            )
+            .await?;
         Ok(SentCreditSpend { operation, answer })
     }
 }
 
 /// What a sent spend was answered: its result, from `wait`, or the refusal its send ended with.
 ///
-/// `wait` does not run when `refusal` is the reason the send ended ([`Sent::refusal`]): the only
-/// node the bytes reached answered with it, so no node holds a result to wait for. The answer is
-/// not proved, so the record stays as it is.
+/// `wait` does not run when `refusal` is the reason the send ended
+/// ([`crate::outbox::Sent::refusal`]): the only node the bytes reached answered with it, so no
+/// node holds a result to wait for. The answer is not proved, so the record stays as it is.
 ///
 /// A refusal that is not the reason can be the effect of an earlier dispatch that was delivered
 /// (the nonce it used), so it is not the answer, and the result is waited for.
-async fn result_unless_refused<Fut>(
+pub(crate) async fn result_unless_refused<Fut>(
     operation: OperationId,
     noun: &str,
     delivery: SentDelivery,
@@ -465,7 +543,7 @@ where
 
 /// The bytes to send of `signed`, which carries its signature in its body, checked as a node at
 /// `version` checks them on arrival.
-pub(super) fn legacy_form(
+pub(crate) fn legacy_form(
     signed: &StateTransition,
     version: &PlatformVersion,
 ) -> Result<RawStateTransition, dash_sdk::Error> {

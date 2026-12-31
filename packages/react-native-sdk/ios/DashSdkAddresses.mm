@@ -129,6 +129,11 @@ RCT_EXPORT_MODULE(DashSdkAddresses)
   [_impl fundPlatformAddressesFromAssetLockToDestinations:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)resumeFundPlatformAddressesFromAssetLock:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeFundPlatformAddressesFromAssetLock:managerId walletId:walletId args:args resolve:resolve reject:reject];
@@ -137,6 +142,11 @@ RCT_EXPORT_MODULE(DashSdkAddresses)
 - (void)resumeFundPlatformAddressesFromAssetLockToDestinations:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl resumeFundPlatformAddressesFromAssetLockToDestinations:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
 - (void)walletAssetLocks:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -179,6 +189,16 @@ RCT_EXPORT_MODULE(DashSdkAddresses)
 - (void)refreshPostQuantumAddresses:(NSString *)managerId walletId:(NSString *)walletId addresses:(NSArray *)addresses resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl refreshPostQuantumAddresses:managerId walletId:walletId addresses:addresses resolve:resolve reject:reject];
+}
+
+- (void)discoverPostQuantumAddresses:(NSString *)managerId walletId:(NSString *)walletId options:(NSDictionary *)options searchId:(NSString *)searchId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl discoverPostQuantumAddresses:managerId walletId:walletId options:options searchId:searchId resolve:resolve reject:reject];
+}
+
+- (void)stopPostQuantumDiscovery:(NSString *)searchId
+{
+  [_impl stopPostQuantumDiscovery:searchId];
 }
 
 // MARK: - Address queries

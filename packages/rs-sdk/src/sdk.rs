@@ -353,8 +353,7 @@ pub struct Sdk {
     pub(crate) own_submissions: Arc<OwnSubmissions>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
-    /// when a node refuses a state transition by the switch of a key type. Shared between
-    /// clones.
+    /// when a node refuses a broadcast by the switch of a key type. Shared between clones.
     pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
     /// Context provider used by the SDK. All clones share it, so
@@ -394,7 +393,7 @@ pub struct Sdk {
     inside_version_probe: bool,
 
     /// Enforce the protocol version gate on a mock SDK, as on a network one.
-    #[cfg(all(test, feature = "mocks"))]
+    #[cfg(feature = "mocks")]
     enforce_protocol_gate_on_mock: bool,
 
     /// Last seen height; used to determine if the remote node is stale.
@@ -439,7 +438,7 @@ impl Clone for Sdk {
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
-            #[cfg(all(test, feature = "mocks"))]
+            #[cfg(feature = "mocks")]
             enforce_protocol_gate_on_mock: self.enforce_protocol_gate_on_mock,
             metadata_last_seen_height: Arc::clone(&self.metadata_last_seen_height),
             metadata_height_tolerance: self.metadata_height_tolerance,
@@ -2136,7 +2135,7 @@ impl SdkBuilder {
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(
                         self.trusted_initial_height.unwrap_or(0),
@@ -2188,7 +2187,7 @@ impl SdkBuilder {
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
-                    #[cfg(all(test, feature = "mocks"))]
+                    #[cfg(feature = "mocks")]
                     enforce_protocol_gate_on_mock: false,
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,

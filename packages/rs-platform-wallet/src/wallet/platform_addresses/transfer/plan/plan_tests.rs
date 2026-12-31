@@ -15,8 +15,9 @@ use super::*;
 use crate::error::PaymentDelivery;
 use crate::test_support::cold_mock_sdk_on_network_at;
 use crate::wallet::platform_addresses::transfer::p2pqkh_auto_select_tests::{
-    wallet_on, SignsP2pqkhOnly,
+    full_wallet_on, SignsP2pqkhOnly,
 };
+use crate::PlatformWallet;
 
 const DASH: Credits = 100_000_000_000;
 
@@ -521,8 +522,8 @@ impl Signer<PlatformAddress> for CountsSignatures {
 /// A wallet whose first `P2pqkh` address holds 5 DASH on a network at 16, on an SDK that has
 /// not learned the network's version. It answers the lookup of the candidates and that of the
 /// first address alone, which a transfer makes for the nonce of its input.
-async fn funded_wallet() -> (PlatformAddressWallet, Vec<PlatformAddress>) {
-    wallet_on(|addresses| {
+async fn funded_wallet() -> (PlatformWallet, Vec<PlatformAddress>) {
+    full_wallet_on(|addresses| {
         let mut sdk = cold_mock_sdk_on_network_at(16);
         for asked in [addresses, &addresses[..1]] {
             let mut answer = AddressInfos::new();
@@ -555,7 +556,8 @@ async fn funded_wallet() -> (PlatformAddressWallet, Vec<PlatformAddress>) {
 /// most it reports leaves the fee reserve behind.
 #[tokio::test]
 async fn should_preflight_the_plan_the_transfer_makes() {
-    let (platform, addresses) = funded_wallet().await;
+    let (wallet, addresses) = funded_wallet().await;
+    let platform = wallet.platform();
     let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
     let latest = PlatformVersion::latest();
     assert!(platform.sdk.version().protocol_version < latest.protocol_version);
@@ -593,7 +595,8 @@ async fn should_preflight_the_plan_the_transfer_makes() {
 /// An amount the account cannot fund is the plan's refusal, beside the most that can be sent.
 #[tokio::test]
 async fn should_report_the_most_beside_a_transfer_that_cannot_be_funded() {
-    let (platform, _) = funded_wallet().await;
+    let (wallet, _) = funded_wallet().await;
+    let platform = wallet.platform();
     let outputs = BTreeMap::from([(p2pqkh(0xEE), 6 * DASH)]);
 
     let preflight = platform
@@ -609,7 +612,8 @@ async fn should_report_the_most_beside_a_transfer_that_cannot_be_funded() {
 /// limit it goes on to the SDK, which this mock does not answer.
 #[tokio::test]
 async fn should_refuse_a_transfer_above_its_fee_limit_before_signing() {
-    let (platform, addresses) = funded_wallet().await;
+    let (wallet, addresses) = funded_wallet().await;
+    let platform = wallet.platform();
     let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
     let fee = platform
         .preflight_transfer(0, &outputs, &DEDUCT, &SignsP2pqkhOnly)
@@ -678,7 +682,8 @@ async fn should_refuse_a_transfer_above_its_fee_limit_before_signing() {
 /// from the lookup of the inputs, before the limit is compared.
 #[tokio::test]
 async fn should_hold_named_inputs_to_the_fee_of_the_version_the_network_runs() {
-    let (warmed, _) = funded_wallet().await;
+    let (wallet, _) = funded_wallet().await;
+    let warmed = wallet.platform();
     let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
     let fee = warmed
         .preflight_transfer(0, &outputs, &DEDUCT, &SignsP2pqkhOnly)
@@ -688,7 +693,8 @@ async fn should_hold_named_inputs_to_the_fee_of_the_version_the_network_runs() {
         .unwrap()
         .fee_reserve;
 
-    let (cold, addresses) = funded_wallet().await;
+    let (wallet, addresses) = funded_wallet().await;
+    let cold = wallet.platform();
     let latest = PlatformVersion::latest().protocol_version;
     assert!(cold.sdk.version().protocol_version < latest);
     let signer = CountsSignatures::default();
@@ -747,7 +753,8 @@ impl Signer<PlatformAddress> for StoresItsKey {
 /// transfer held to a limit refuses a signer that asks for it, and nothing is sent.
 #[tokio::test]
 async fn should_refuse_a_signer_that_stores_a_key_in_a_transfer_held_to_a_limit() {
-    let (platform, _) = funded_wallet().await;
+    let (wallet, _) = funded_wallet().await;
+    let platform = wallet.platform();
     let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
 
     let refusal = platform

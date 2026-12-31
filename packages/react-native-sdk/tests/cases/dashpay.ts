@@ -11,6 +11,41 @@ import {
   W,
 } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { WalletWriteEvidenceResult } from '../../src/tokens';
+
+/** A reclaim as a top-up: its one step waited for, with no receipt sent. */
+const toppedUpEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [
+    {
+      step: 'identity_top_up',
+      wait: {
+        kind: 'waited',
+        evidence: {
+          guarantee: { type: 'executionProved' },
+          executionProved: true,
+          ownerBalance: null,
+          metadata: {
+            height: '43',
+            coreChainLockedHeight: 7,
+            epoch: 3,
+            timeMs: '1800000000043',
+            protocolVersion: 16,
+            chainId: 'dash-test-1',
+          },
+          receipt: null,
+          stateBeforeBlock: { type: 'notInResponse' },
+        },
+      },
+    },
+  ],
+};
+
+/** A reclaim as a new identity that took in the identity an earlier reclaim of the voucher registered. */
+const adoptedEvidence: WalletWriteEvidenceResult = {
+  kind: 'available',
+  steps: [{ step: 'identity_create', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } }],
+};
 
 const profile = {
   displayName: 'Alice',
@@ -146,8 +181,16 @@ export const cases: ForwardCase[] = [
     'sendContactRequestFromQr',
     [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
     'sendContactRequestFromQr',
-    [M, W, I, 'dash:?du=bob&dapk=ef', 'first'],
-    'sent',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', null],
+    { outcome: 'sent', missingShieldedAddress: null },
+  ),
+  forward(
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef', 'first', 'leaveOut'],
+    { outcome: 'sent', missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
   ),
   forward('showContactCode', [M, W, I, 'alice'], 'showContactCode', [M, W, I, 'alice'], {
     code: 'dash:?du=alice&dapk=abcd',
@@ -185,8 +228,28 @@ export const cases: ForwardCase[] = [
     [M, I],
     [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
   ),
-  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], undefined),
-  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C], undefined),
+  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0, null], {
+    missingShieldedAddress: { reason: 'shieldedNotSetUp', isExpected: false },
+  }),
+  forward(
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    'acceptPrivateContactRequest',
+    [M, W, I, C, 0, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
+  forward('acceptPublicContactRequest', [M, W, I, C], 'acceptPublicContactRequest', [M, W, I, C, null], {
+    missingShieldedAddress: null,
+  }),
+  forward(
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    'acceptPublicContactRequest',
+    [M, W, I, C, 'leaveOut'],
+    { missingShieldedAddress: { reason: 'notWanted', isExpected: true } },
+    'no shielded address wanted',
+  ),
   forward(
     'privateContactReadiness',
     [M, W, I],
@@ -354,10 +417,24 @@ export const cases: ForwardCase[] = [
     '12000000000',
   ),
   forward(
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    'reclaimInvitationAsTopUpWithWaitResult',
+    [M, W, { identityId: I, outPointTxid: 'cd'.repeat(32), outPointVout: 1 }],
+    { value: '12000000000', evidence: toppedUpEvidence },
+  ),
+  forward(
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentity',
     [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     C,
+  ),
+  forward(
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    'reclaimInvitationAsNewIdentityWithWaitResult',
+    [M, W, { outPointTxid: 'cd'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    { value: C, evidence: adoptedEvidence },
   ),
 ];

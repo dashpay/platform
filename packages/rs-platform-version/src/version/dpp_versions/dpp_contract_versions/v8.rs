@@ -123,6 +123,12 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   written (`DocumentGeneratedPropertiesTooLargeError`, 10435). A value the document sends
 ///   is not counted, and a client setting the values of a document it is about to send is not
 ///   limited.
+/// - `methods.document_pattern_match_fee`, `Some(0)` rather than `None`: a document write is
+///   charged for matching its texts against the patterns of its document type, by the
+///   length of each text and the size of the pattern it reaches (the `document_validation`
+///   group of the fee schedule). A transition whose documents pass
+///   `max_state_transition_pattern_match_fee` together is refused
+///   (`DocumentPatternMatchFeeLimitExceededError`, 10436).
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
@@ -134,9 +140,8 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     // Config V3 carries the shared roles of document permissions. The default stays 2, so a
     // contract carries a V3 config only where it declares one, and a chain born at this
     // version stores its system contracts as a chain upgraded to it does
-    // Config V3 also has a place for a contract's fee shares, which this version does not
-    // select (`validate_fee_shares` is `None`): a contract declaring them is refused as not
-    // active
+    // Config V3 also has a place for a contract's fee shares, which this version selects
+    // (`validate_fee_shares`): a contract may declare them from protocol version 16
     config: FeatureVersionBounds {
         min_version: 1,
         max_version: 3,
@@ -147,10 +152,11 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_gained_requirements: Some(1),
         validate_distinct_index_properties: Some(0), // registration and update (note 50)
         validate_added_tokens: Some(0), // an update holds the tokens it adds to the rules of a new token (note 56)
-        validate_fee_shares: None,      // no protocol version selects fee shares yet
+        validate_fee_shares: Some(0),   // a contract may declare fee shares (note 61)
         validate_other_contracts_named: Some(0), // registration and update (note 57)
         validate_compiled_size: 1,
         validate_document: 3,
+        document_pattern_match_fee: Some(0), // a document write is charged for matching its texts, up to a limit
         validate_new_contract_description: 1,
         ..CONTRACT_VERSIONS_V7.methods
     },

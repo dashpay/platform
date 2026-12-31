@@ -1,11 +1,11 @@
 use super::*;
 use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
+use crate::write_evidence::test_waits::full_wait;
 
 use crate::PaymentDelivery;
 
 use crate::{
-    changeset::IdentityKeyDerivationIndices,
     error::is_instant_lock_timeout,
     test_support::prelude::*,
     wallet::{
@@ -20,81 +20,6 @@ use key_wallet::managed_account::transaction_record::{TransactionDirection, Tran
 use key_wallet::transaction_checking::TransactionType;
 
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-use std::sync::Mutex;
-use zeroize::Zeroizing;
-
-/// Refuses every changeset that carries an identity and records the rest.
-#[derive(Default)]
-struct IdentityRefusingStore(Mutex<Vec<PlatformWalletChangeSet>>);
-
-impl PlatformWalletPersistence for IdentityRefusingStore {
-    fn store(
-        &self,
-        _: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        if changeset.identities.is_some() || changeset.identity_keys.is_some() {
-            return Err(PersistenceError::backend("identity rows refused"));
-        }
-        self.0.lock().unwrap().push(changeset);
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-#[tokio::test]
-async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stored() {
-    let store = Arc::new(IdentityRefusingStore::default());
-    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
-    let wallet = wallet.identity();
-    let transaction = fixtures::transaction(3, vec![], vec![]);
-    let out_point = OutPoint::new(transaction.txid(), 0);
-    {
-        let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.core.wallet_id);
-        info.tracked_asset_locks.insert(
-            out_point,
-            TrackedAssetLock {
-                identity_recipient: None,
-                platform_address_recipients: None,
-                operation_id: None,
-                out_point,
-                transaction,
-                account_index: 0,
-                funding_type: AssetLockFundingType::IdentityRegistration,
-                identity_index: 1,
-                amount: 10_000,
-                status: AssetLockStatus::ChainLocked,
-                proof: None,
-                shielded_recipient: None,
-                minimum_recipient_credits: None,
-            },
-        );
-    }
-    let identity = fixtures::identity(Identifier::from([0xA1; 32]), BTreeMap::new());
-    store.0.lock().unwrap().clear();
-
-    wallet
-        .finish_accepted_registration(&identity, 1, Some(out_point), None, None)
-        .await;
-
-    let wm = wallet.core.wallet_manager.read().await;
-    let info = wm.info(&wallet.core.wallet_id);
-    assert!(info.identity_manager.identity(&identity.id()).is_some());
-    assert_eq!(
-        info.tracked_asset_locks[&out_point].status,
-        AssetLockStatus::Consumed
-    );
-    let stored = store.0.lock().unwrap();
-    let consumed = stored
-        .iter()
-        .filter_map(|changeset| changeset.asset_locks.as_ref())
-        .find_map(|locks| locks.asset_locks.get(&out_point))
-        .unwrap();
-    assert_eq!(consumed.status, AssetLockStatus::Consumed);
-}
 
 use crate::test_support::{
     funded_wallet_manager, platform_wallet_in, platform_wallet_with_sdk, WalletSigner,
@@ -518,6 +443,28 @@ async fn should_record_a_top_up_balance_on_an_identity_the_wallet_holds() {
     );
 }
 
+/// What a Core-funded top-up's wait established reaches the caller whole, beside the proved
+/// balance, which is stored on an identity the wallet holds.
+#[tokio::test]
+async fn should_return_the_evidence_of_a_core_funded_top_ups_wait() {
+    let own = Identifier::default();
+    let wallet =
+        wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
+            .await;
+
+    let topped_up = wallet
+        .identity()
+        .settle_core_top_up(&own, full_wait(7_000_000))
+        .await;
+
+    assert_eq!(topped_up.value, (7_000_000, 7_000_000));
+    assert_eq!(
+        topped_up.evidence,
+        WriteEvidence::waited(WriteStep::IdentityTopUp, full_wait(()))
+    );
+    assert_eq!(wallet.managed_balance(&own).await, 7_000_000);
+}
+
 /// An assignment is permanent, so an identity Platform does not know is
 /// refused before anything is recorded: the lock stays unassigned.
 #[tokio::test]
@@ -543,6 +490,52 @@ async fn should_refuse_to_assign_an_identity_platform_does_not_know() {
     );
     let tracked = wallet.asset_locks().list_tracked_locks().await;
     assert!(tracked[0].is_unassigned_identity_top_up());
+}
+
+/// The recipient is someone else's identity: that its owner gave it more keys than a plain
+/// fetch returns does not stop a lock from paying it.
+#[tokio::test]
+async fn should_find_an_identity_to_pay_that_holds_more_keys_than_a_plain_fetch_returns() {
+    use dash_sdk::platform::types::identity_with_keys::WHOLE_IDENTITY_MAX_KEYS;
+    use dash_sdk::platform::Fetch;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+
+    let recipient = Identifier::from([0x6au8; 32]);
+    let public_keys = (0..=WHOLE_IDENTITY_MAX_KEYS as KeyID)
+        .map(|id| {
+            let key = IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type: dpp::identity::KeyType::ECDSA_SECP256K1,
+                read_only: false,
+                data: vec![2; 33].into(),
+                disabled_at: None,
+            };
+            (id, key.into())
+        })
+        .collect();
+    let identity: Identity = dpp::identity::v0::IdentityV0 {
+        id: recipient,
+        public_keys,
+        balance: 7,
+        revision: 1,
+    }
+    .into();
+    let (wallet, _signer) = wallet_where_platform_answers(recipient, Some(identity.clone())).await;
+    let wallet = wallet.identity();
+    assert!(
+        Identity::fetch(&wallet.core.sdk, recipient).await.is_err(),
+        "the plain fetch refuses it"
+    );
+    assert_eq!(
+        wallet
+            .fetch_identity_to_pay(&recipient)
+            .await
+            .expect("the recipient is found"),
+        identity
+    );
 }
 
 /// The resume names no identity: it pays the one the lock recorded (or,
@@ -803,148 +796,6 @@ async fn should_name_a_mismatched_lock_as_held_only_while_it_is_resumable() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
 }
 
-const WALLET_SEED: [u8; 64] = [7; 64];
-
-fn stored_breadcrumb(
-    store: &RecordingPersister,
-    identity_id: Identifier,
-    key_id: u32,
-) -> Option<IdentityKeyDerivationIndices> {
-    store
-        .stored_changesets()
-        .iter()
-        .rev()
-        .find_map(|changeset| {
-            changeset
-                .identity_keys
-                .as_ref()?
-                .upserts
-                .get(&(identity_id, key_id))
-        })
-        .unwrap()
-        .derivation_indices
-}
-
-#[tokio::test]
-async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_breadcrumbs() {
-    const IDENTITY_INDEX: u32 = 1;
-    for with_seed in [true, false] {
-        let store = Arc::new(RecordingPersister::default());
-        let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
-        let wallet = wallet.identity();
-        let keys = new_identity_keys(
-            &WALLET_SEED,
-            wallet.core.sdk.network,
-            IDENTITY_INDEX,
-            PlatformVersion::latest().protocol_version,
-        )
-        .unwrap()
-        .keys;
-        assert!(keys
-            .iter()
-            .all(|key| key.key.key_type() != KeyType::ECDSA_SECP256K1));
-        let identity = fixtures::identity(
-            Identifier::from([0xB2; 32]),
-            keys.iter()
-                .map(|key| (key.key.id(), key.key.clone()))
-                .collect(),
-        );
-        let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
-        store.clear_stored();
-
-        wallet
-            .finish_accepted_registration(
-                &identity,
-                IDENTITY_INDEX,
-                None,
-                with_seed.then_some(&resolve as IdentityKeySeedResolver<'_>),
-                None,
-            )
-            .await;
-
-        for key in &keys {
-            let key_id = key.key.id();
-            let expected = with_seed.then_some(IdentityKeyDerivationIndices {
-                identity_index: IDENTITY_INDEX,
-                key_index: key_id,
-            });
-            assert_eq!(
-                stored_breadcrumb(&store, identity.id(), key_id),
-                expected,
-                "key {key_id}, with seed: {with_seed}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() {
-    const IDENTITY_INDEX: u32 = 1;
-    let store = Arc::new(RecordingPersister::default());
-    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
-    let wallet = wallet.identity();
-    let keys = new_identity_keys(
-        &[0x33; 64],
-        wallet.core.sdk.network,
-        IDENTITY_INDEX,
-        PlatformVersion::latest().protocol_version,
-    )
-    .unwrap()
-    .keys;
-    let identity = fixtures::identity(
-        Identifier::from([0xB3; 32]),
-        keys.iter()
-            .map(|key| (key.key.id(), key.key.clone()))
-            .collect(),
-    );
-    let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
-
-    wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
-        .await;
-
-    for key in &keys {
-        assert_eq!(stored_breadcrumb(&store, identity.id(), key.key.id()), None);
-    }
-}
-
-#[tokio::test]
-async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
-    const IDENTITY_INDEX: u32 = 1;
-    const OTHER_WALLET_SEED: [u8; 64] = [0x33; 64];
-    let store = Arc::new(RecordingPersister::default());
-    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
-    let wallet = wallet.identity();
-    let keys = new_identity_keys(
-        &OTHER_WALLET_SEED,
-        wallet.core.sdk.network,
-        IDENTITY_INDEX,
-        PlatformVersion::latest().protocol_version,
-    )
-    .unwrap()
-    .keys;
-    let identity = fixtures::identity(
-        Identifier::from([0xB4; 32]),
-        keys.iter()
-            .map(|key| (key.key.id(), key.key.clone()))
-            .collect(),
-    );
-    let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(OTHER_WALLET_SEED)) };
-
-    wallet
-        .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve), None)
-        .await;
-
-    {
-        let wm = wallet.core.wallet_manager.read().await;
-        let info = wm.info(&wallet.core.wallet_id);
-        assert!(info.identity_manager.identity(&identity.id()).is_some());
-    }
-    for key in &keys {
-        assert_eq!(stored_breadcrumb(&store, identity.id(), key.key.id()), None);
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
     let version = PlatformVersion::latest();
@@ -1038,6 +889,7 @@ async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
     let previous = identity
         .registration_proof(
             instant.clone(),
+            None,
             keys.iter(),
             0,
             PlatformVersion::get(15).unwrap(),
@@ -1045,8 +897,17 @@ async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
         .await
         .unwrap();
     assert_eq!(previous, instant);
+    // Judged by what is left of a lock a failed attempt has charged: enough for this proof, or too
+    // little for either.
+    for rest in [amount * CREDITS_PER_DUFF * 10, 1] {
+        let kept = identity
+            .registration_proof(instant.clone(), Some(rest), keys.iter(), 0, version)
+            .await
+            .unwrap();
+        assert_eq!(kept, instant, "{rest} credits left");
+    }
     let proof = identity
-        .registration_proof(instant, keys.iter(), 0, version)
+        .registration_proof(instant, None, keys.iter(), 0, version)
         .await
         .unwrap();
     assert_matches!(&proof, AssetLockProof::Chain(chain) if chain.out_point == out_point && chain.core_chain_locked_height == 120);

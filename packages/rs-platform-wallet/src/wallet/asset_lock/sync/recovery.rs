@@ -3,6 +3,7 @@
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::WalletResult;
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,12 +20,14 @@ use super::super::orchestration::verified_network_version;
 use crate::changeset::{AssetLockChangeSet, CoreChangeSet, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::mark_funding_addresses_paid_by;
+use crate::wallet::core::WatchedSend;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
+use super::super::catch_up::{CatchUpAttempt, Sent};
 use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
-use super::super::orchestration::UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
+use super::super::orchestration::{CatchUpSend, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT};
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::tracking::{ResumeAuthorization, ResumeDispatchClaim, TrackedResumeMetadata};
 
@@ -41,41 +44,30 @@ struct PendingDispatch<'a> {
     conflict: bool,
     proof: Option<AssetLockProof>,
     shield_amount_and_minimum: Option<(u64, Option<u64>)>,
+    /// From the read of the row on: a load or an earlier send already recorded the transaction.
+    watched: WatchedSend,
 }
 
-/// How a host reports the failure of one [`AssetLockManager::catch_up_asset_lock`]
-/// when it runs a pass of them (one per stuck lock) and has a single place
-/// to show an error.
-///
-/// The host shows the first [`Self::AtOnce`] failure when it arrives. If the
-/// pass ends with none shown, it shows one held-back failure: the lowest in
-/// this order, the earliest of them on a tie. The order is decided here, from
-/// the wallet's own error, so every host reports the same lock for the same
-/// pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AssetLockCatchUpReport {
-    /// Nothing to show. The lock stays tracked and the next pass resumes it.
-    NotReported,
-    /// Shown as soon as it arrives: a sibling catch-up can sit in its proof
-    /// wait for minutes, and the host must not wait for that to learn why
-    /// this lock is stuck.
-    AtOnce,
-    /// Held back to the end of the pass: it returns at once on every pass,
-    /// and shown first it would take the place of an [`Self::AtOnce`] one.
-    AfterPass,
-    /// Held back behind [`Self::AfterPass`]. Also what a binding reports for
-    /// a failure of its own that no wallet error stands behind (a handle
-    /// that is no longer valid, a worker it could not start).
-    AfterPassLast,
+/// What a resume and its caller tell each other about the send.
+#[derive(Default)]
+struct ResumeSend {
+    /// The transport has the transaction and keeps announcing it, so only the proof is awaited.
+    /// Set by the caller.
+    already_out: bool,
+    /// The transport was not ready in time.
+    transport_missed: bool,
+    /// This resume sent the transaction, and it may have reached the network.
+    handed_over: bool,
 }
 
-impl AssetLockCatchUpReport {
-    /// The report class of `error`, the failure of one catch-up.
-    pub fn of_failure(error: &PlatformWalletError) -> Self {
-        // Read through the payment-class wrapper, as the resume's own
-        // readers do.
-        error.dispatched_source().class().catch_up_report()
-    }
+/// Whether an asset lock was left between its build and its proof: its Core transaction may not
+/// have been sent, or not have reached the network.
+pub(in crate::wallet::asset_lock) fn needs_a_proof(lock: &TrackedAssetLock) -> bool {
+    lock.proof.is_none()
+        && matches!(
+            lock.status,
+            AssetLockStatus::Built | AssetLockStatus::Broadcast
+        )
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -217,7 +209,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-const BROADCAST_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(15);
+pub(in crate::wallet::asset_lock) const BROADCAST_TRANSPORT_READY_WAIT: Duration =
+    Duration::from_secs(15);
 
 const DEFERRED_RESUME_TRANSPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 
@@ -605,11 +598,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// `timeout` bounds proof acquisition, including the fallback for a recovered row missing its
     /// proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an infinite wait: even
-    /// an accepted send can lose to a competing spend. Expiry on `Built` or `Broadcast` reports
-    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and preserves the row for a later
-    /// proof.
+    /// an accepted send can lose to a competing spend. Expiry on `Built` or `Broadcast` preserves
+    /// the row for a later proof, and reports [`PlatformWalletError::FinalityTimeout`] for a
+    /// `timeout` the caller chose and [`PlatformWalletError::TransactionBroadcastUnconfirmed`] for
+    /// `None`.
     ///
-    /// An apparent input conflict can shorten the wait, never veto the attempt. Restored records
+    /// An input that an InstantSend-locked transaction already spent ends the attempt with
+    /// [`PlatformWalletError::TransactionSuperseded`]: the lock can never confirm, and its row is
+    /// removed.
+    ///
+    /// Any other input conflict can shorten the wait, never veto the attempt. Restored records
     /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
     /// provisional conflict; a recoverable proof wins, and finality without a proof suppresses the
     /// conflict but leaves submission unconfirmed. If a `Broadcast` retry missed readiness and
@@ -646,7 +644,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        let mut transport_missed = false;
+        let mut send = ResumeSend::default();
         // The row `authorize` approved, so a deferred retry resumes that lock
         // and no other: cleanup may remove it meanwhile and a build for
         // another recipient recreate the same outpoint.
@@ -657,9 +655,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Ok(())
         };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &mut transport_missed, &recording)
+            .resume_asset_lock_with(out_point, timeout, &mut send, &recording)
             .await;
-        if transport_missed {
+        if send.transport_missed {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let (Some(approved), Some(current)) =
                 (approved, self.row_needing_a_send(out_point).await)
@@ -675,28 +673,115 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// The catch-up of a tracked lock that the host runs, unasked by the user, for every row
-    /// still `Built` or `Broadcast` when a wallet loads (and again on foreground or
-    /// reconnect): [`Self::resume_asset_lock`], except where that resume would broadcast the
-    /// lock's Core transaction for a payment Platform may refuse at the protocol version the
-    /// network runs ([`Self::refuse_uncreditable_catch_up_send`]).
-    pub async fn catch_up_asset_lock(
+    /// One attempt to get the interrupted lock at `out_point` its proof, unasked by the user: what
+    /// [`Self::resume_asset_lock`] does, except that
+    ///
+    /// - it does not send a lock whose payment Platform may refuse at the protocol version the
+    ///   network runs ([`Self::catch_up_send`]);
+    /// - without a connection to send over it sends nothing, and defers no retry of its own: the
+    ///   loop that calls it comes back;
+    /// - it does not send twice in one run of a transport that keeps announcing what it was given
+    ///   ([`TransactionBroadcaster::sending_run`]), as long as it does. `sent` is the send of an
+    ///   earlier attempt, and is set to the one of this attempt.
+    ///
+    /// A lock the wallet's own record already proves final needs no send, and gets its proof from
+    /// the record. `connected` answers whether there is a connection to send over, and may wait
+    /// for one.
+    pub(in crate::wallet::asset_lock) async fn catch_up_asset_lock<Fut>(
         &self,
         out_point: &OutPoint,
-        timeout: Option<Duration>,
-    ) -> WalletResult<Option<(AssetLockProof, DerivationPath)>> {
-        if let Err(refusal) = self.refuse_uncreditable_catch_up_send(out_point).await {
-            tracing::warn!(
-                outpoint = %out_point,
-                %refusal,
-                "catch_up_asset_lock: resuming the lock would broadcast its Core transaction, \
-                 and the network's protocol version, asked afresh, does not show that Platform \
-                 takes what its payment can credit; not sending it, and leaving the row as it \
-                 is for the next catch-up or an explicit resume"
-            );
-            return Ok(None);
+        limit: Duration,
+        sent: &mut Option<Sent>,
+        connected: impl FnOnce() -> Fut,
+    ) -> CatchUpAttempt
+    where
+        Fut: Future<Output = bool>,
+    {
+        if !self.lock_needs_a_proof(out_point).await {
+            return CatchUpAttempt::Settled;
         }
-        self.resume_asset_lock(out_point, timeout).await.map(Some)
+        let already_final = self
+            .wait_for_proof(out_point, Some(Duration::ZERO))
+            .await
+            .is_ok();
+        if !already_final && !connected().await {
+            return CatchUpAttempt::NotConnected;
+        }
+        let sending_run = || self.core.broadcaster.sending_run();
+        let announced_in = |run| sent.is_some_and(|sent| sent.is_announced_in(run));
+        if !already_final && !announced_in(sending_run()) {
+            match self.catch_up_send(out_point).await {
+                Ok(CatchUpSend::Allowed) => {}
+                Ok(CatchUpSend::NotCredited(refusal)) => {
+                    tracing::warn!(
+                        %out_point,
+                        %refusal,
+                        "catch-up: Platform would not credit what this asset lock pays; leaving \
+                         it for a resume the user asks for"
+                    );
+                    return CatchUpAttempt::NotCredited;
+                }
+                Err(error) => return CatchUpAttempt::Failed(error),
+            }
+        }
+        // Read before the send: a run that begins meanwhile is then not taken for the one that has
+        // the transaction.
+        let run = sending_run();
+        let mut send = ResumeSend {
+            already_out: announced_in(run),
+            ..Default::default()
+        };
+        let result = self
+            .resume_asset_lock_with(out_point, Some(limit), &mut send, &|_| Ok(()))
+            .await;
+        if send.handed_over {
+            *sent = run.map(Sent::in_run);
+        }
+        match result {
+            Ok(_) => CatchUpAttempt::Settled,
+            // Used, removed or settled by another flow meanwhile.
+            Err(_) if !self.lock_needs_a_proof(out_point).await => CatchUpAttempt::Settled,
+            Err(PlatformWalletError::FinalityTimeout(_)) => CatchUpAttempt::AwaitingProof,
+            // The connection was lost after `connected` answered.
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
+                if send.transport_missed =>
+            {
+                CatchUpAttempt::NotConnected
+            }
+            Err(error) => CatchUpAttempt::Failed(error),
+        }
+    }
+
+    /// Whether the tracked lock at `out_point` still [needs a proof](needs_a_proof). `false` for
+    /// one the wallet does not track.
+    pub(in crate::wallet::asset_lock) async fn lock_needs_a_proof(
+        &self,
+        out_point: &OutPoint,
+    ) -> bool {
+        self.core.read_info().await.is_ok_and(|info| {
+            info.tracked_asset_locks
+                .get(out_point)
+                .is_some_and(needs_a_proof)
+        })
+    }
+
+    /// Remove the locks of `txid`, a transaction that lost an input to an InstantSend-locked one.
+    ///
+    /// The sweep is not enough: it names only transactions the wallet recorded, and one that had
+    /// already lost when it was loaded never is. Its row would stand against every new registration
+    /// or top-up. A lock that has a proof meanwhile stays.
+    async fn remove_superseded_locks(&self, txid: &Txid) {
+        let mut removal = AssetLockChangeSet::default();
+        if let Ok(mut info) = self.core.write_info().await {
+            info.tracked_asset_locks.retain(|out_point, lock| {
+                let lost = out_point.txid == *txid && needs_a_proof(lock);
+                if lost {
+                    removal.removed.insert(*out_point);
+                }
+                !lost
+            });
+        }
+        self.queue_asset_lock_changeset(removal);
     }
 
     async fn resume_asset_lock_attempt(
@@ -705,7 +790,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        self.resume_asset_lock_with(out_point, timeout, &mut false, authorize)
+        self.resume_asset_lock_with(out_point, timeout, &mut ResumeSend::default(), authorize)
             .await
     }
 
@@ -714,7 +799,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         pending: PendingDispatch<'_>,
         timeout: Option<Duration>,
-        transport_missed: &mut bool,
+        send: &mut ResumeSend,
     ) -> WalletResult<AssetLockProof> {
         let PendingDispatch {
             transaction,
@@ -722,6 +807,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             built,
             conflict,
             shield_amount_and_minimum,
+            watched,
             ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
@@ -736,15 +822,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
             PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
         }
-        let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
-        let delivery = {
+        let (timeout, ready, delivery) = if send.already_out {
+            (timeout, true, Ok(transaction.txid()))
+        } else {
+            let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
             let _generation = self.core.try_asset_lock_dispatch_guard().await?;
-            *transport_missed = !ready;
+            send.transport_missed = !ready;
             if built {
                 claim.preserve_on_drop();
             }
-            self.core.broadcaster.broadcast(&transaction).await
+            let delivery = self.core.send(&transaction).await;
+            send.handed_over = !delivery.as_ref().is_err_and(BroadcastError::frees_inputs);
+            // No proof can come any more. The guard stays until the row is gone: a wallet removed
+            // in between would leave it stored.
+            if let Err(lost @ BroadcastError::Superseded { .. }) = delivery {
+                claim.release_on_drop();
+                self.remove_superseded_locks(&transaction.txid()).await;
+                return Err(lost.into());
+            }
+            (timeout, ready, delivery)
         };
+        drop(watched);
         let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
@@ -802,6 +900,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     (true, Err(BroadcastError::MaybeSent { reason })) => format!(
                         "asset lock {out_point} was re-broadcast with an unknown outcome and no \
                          InstantSend/ChainLock proof arrived within {limit:?}: {reason}"),
+                    (true, Err(lost @ BroadcastError::Superseded { .. })) => return Err(lost.into()),
                     (true, Ok(_)) => format!("asset lock {out_point} was re-broadcast but no \
                         InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
                 };
@@ -858,7 +957,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-        transport_missed: &mut bool,
+        send: &mut ResumeSend,
         authorize: &ResumeAuthorization<'_>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
         let (step, status, account_index) = {
@@ -883,6 +982,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
                         proof: lock.proof.clone(),
+                        watched: info.generation.sends_in_flight().watch(&lock.transaction),
                         shield_amount_and_minimum: (lock.funding_type
                             == AssetLockFundingType::AssetLockShieldedAddressTopUp
                             || lock.shielded_recipient.is_some())
@@ -927,7 +1027,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     local_claim = Some(pending.claim);
                     proof
                 } else {
-                    self.resume_pending(out_point, pending, timeout, transport_missed)
+                    self.resume_pending(out_point, pending, timeout, send)
                         .await?
                 }
             }

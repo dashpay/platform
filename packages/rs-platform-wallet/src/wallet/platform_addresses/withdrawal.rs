@@ -11,6 +11,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
 use dpp::prelude::AddressNonce;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
 use dpp::state_transition::address_credit_withdrawal_transition::v0::AddressCreditWithdrawalTransitionV0;
 use dpp::state_transition::address_credit_withdrawal_transition::{
     AddressCreditWithdrawalTransition, MIN_CORE_FEE_PER_BYTE,
@@ -22,16 +23,19 @@ use dpp::withdrawal::{
 };
 
 use super::archive_reserve::archive_fee_of_size;
+use super::spend::{gates_of, AddressSpend, SignedAddressSpend};
 use super::transfer::{
     candidates_by_witness_kind, counts_per_kind, names_a_post_quantum_input,
     refuse_fee_above_limit, AutoSelectCandidates,
 };
 use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
-use crate::error::promote_address_nonce_error_or_sdk;
+use crate::outbox::admission::Admission;
+use crate::outbox::kind::AddressCreditWithdrawal;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
+use crate::wallet::platform_wallet::BegunAddressSpend;
 use crate::wallet::PlatformAddressWallet;
+use crate::write_evidence::Written;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
-use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
@@ -83,6 +87,85 @@ pub struct WithdrawalPlan {
     pub max_withdrawable: Credits,
 }
 
+/// A withdrawal the wallet was asked for and has not sent yet, from
+/// [`PlatformAddressWallet::begin_withdrawal`], the only place that makes one.
+///
+/// It is to the withdrawals of the account what a [`BegunTransfer`](super::BegunTransfer) is to
+/// its transfers: one recorded from then on counts as earlier, it holds up no other call, and
+/// dropped it has sent nothing and leaves nothing behind.
+#[must_use = "a withdrawal that was begun is not sent yet"]
+pub struct BegunWithdrawal {
+    pub(super) wallet: PlatformAddressWallet,
+    pub(super) spend: BegunAddressSpend,
+    pub(super) inputs: InputSelection,
+    output_script: CoreScript,
+    core_fee_per_byte: u32,
+    fee_strategy: AddressFundsFeeStrategy,
+    max_fee_credits: Option<Credits>,
+}
+
+impl BegunWithdrawal {
+    /// Send it, signed with `address_signer` ([`PlatformAddressWallet::withdraw_within_fee_limit`]).
+    pub(super) async fn send<S: Signer<PlatformAddress> + Send + Sync>(
+        self,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let Self {
+            wallet,
+            spend,
+            inputs,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            max_fee_credits,
+        } = self;
+        if matches!(
+            inputs,
+            InputSelection::Explicit(_) | InputSelection::ExplicitWithNonces(_)
+        ) {
+            return wallet
+                .send_withdrawal(
+                    spend,
+                    inputs,
+                    output_script,
+                    core_fee_per_byte,
+                    fee_strategy,
+                    None,
+                    platform_version,
+                    address_signer,
+                )
+                .await;
+        }
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        wallet
+            .send_withdrawal(
+                spend,
+                inputs,
+                output_script,
+                core_fee_per_byte,
+                fee_strategy,
+                max_fee_credits,
+                platform_version,
+                &address_signer,
+            )
+            .await
+            .map_err(|error| {
+                if address_signer.refused_a_stored_key() {
+                    stored_input_key_withdrawal_refusal()
+                } else {
+                    error
+                }
+            })
+    }
+
+    /// As [`BegunTransfer::execute_for_test`](super::BegunTransfer::execute_for_test).
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn execute_for_test(self) {
+        self.wallet.execute_begun_for_test(self.spend).await;
+    }
+}
+
 impl PlatformAddressWallet {
     /// Withdraw platform credits to a Core L1 address.
     ///
@@ -98,6 +181,15 @@ impl PlatformAddressWallet {
     ///
     /// A `core_fee_per_byte` of 0 pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`],
     /// as in rs-sdk-ffi and the preflights; any other rate is submitted as given.
+    ///
+    /// # The evidence
+    ///
+    /// A withdrawal is one state transition, and it succeeds once it is proved executed. What
+    /// changed comes with what its wait established
+    /// ([`WriteStep::AddressCreditWithdrawal`](crate::write_evidence::WriteStep)), or with
+    /// [`AbsentWait::ProvedByLaterRead`](crate::write_evidence::AbsentWait) and no change when
+    /// that wait returned no verified result: the balances are then in the wallet's state, or are
+    /// written there later, and the pending operation stays open until they are.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
@@ -108,7 +200,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
         self.withdraw_within_fee_limit(
             account_index,
             input_selection,
@@ -145,10 +237,39 @@ impl PlatformAddressWallet {
         max_fee_credits: Option<Credits>,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> WalletResult<PlatformAddressChangeSet> {
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        self.begin_withdrawal(
+            account_index,
+            input_selection,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            max_fee_credits,
+        )?
+        .send(platform_version, address_signer)
+        .await
+    }
+
+    /// Begin the withdrawal [`Self::withdraw_within_fee_limit`] sends, without waiting for
+    /// anything: the first step of a host that has to read the recovery phrase before it can send
+    /// one ([`BegunWithdrawal`]).
+    ///
+    /// # Errors
+    /// All of them are refusals before anything was sent: a malformed withdrawal, a wallet that
+    /// was removed, and [`PlatformWalletError::PendingOperationStore`] when the wallet's earlier
+    /// operations could not be read.
+    pub fn begin_withdrawal(
+        &self,
+        account_index: u32,
+        inputs: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+    ) -> WalletResult<BegunWithdrawal> {
         if max_fee_credits.is_some()
             && !matches!(
-                input_selection,
+                inputs,
                 InputSelection::Auto | InputSelection::AutoForAmount(_)
             )
         {
@@ -158,14 +279,77 @@ impl PlatformAddressWallet {
                     .to_string(),
             ));
         }
-        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
-        // Validate that the output script is a supported type (P2PKH or P2SH).
-        if !output_script.is_p2pkh() && !output_script.is_p2sh() {
-            return Err(PlatformWalletError::AddressOperation(
-                "Output script must be P2PKH or P2SH".to_string(),
-            ));
-        }
+        require_withdrawal_well_formed(&inputs, &output_script)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let spend = self.begin_spend(AddressSpend::Withdrawal(AddressCreditWithdrawal {
+            account_index,
+        }))?;
+        Ok(BegunWithdrawal {
+            wallet: self.clone(),
+            spend,
+            inputs,
+            output_script,
+            core_fee_per_byte,
+            fee_strategy,
+            max_fee_credits,
+        })
+    }
 
+    /// The withdrawal as a pending operation of the wallet: recorded before it is signed, stored
+    /// before it is sent, and open until its outcome is proved.
+    ///
+    /// Until then a second withdrawal from the account is refused, and so is any other spend from
+    /// the addresses this one takes from. Every error before the send is `NotSent`.
+    #[allow(clippy::too_many_arguments)] // `withdraw_within_fee_limit`
+    async fn send_withdrawal<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        begun: BegunAddressSpend,
+        input_selection: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<Written<PlatformAddressChangeSet>> {
+        let account_index = begun.account_index();
+        let sign = |admission, input_selection| {
+            self.sign_withdrawal(
+                admission,
+                account_index,
+                input_selection,
+                output_script,
+                core_fee_per_byte,
+                fee_strategy,
+                max_fee_credits,
+                platform_version,
+                address_signer,
+            )
+        };
+        self.owner()?
+            .spend_from_addresses(begun, input_selection, sign)
+            .await
+    }
+
+    /// Choose the inputs of a withdrawal, then build, record and sign it. Nothing is sent.
+    ///
+    /// This starts once the wallet's earlier operations are settled
+    /// ([`PlatformWallet::spend_from_addresses`](crate::PlatformWallet)): the nonces of the
+    /// inputs are read here.
+    #[allow(clippy::too_many_arguments)] // `withdraw_within_fee_limit`
+    pub(crate) async fn sign_withdrawal<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        admission: Admission,
+        account_index: u32,
+        input_selection: InputSelection,
+        output_script: CoreScript,
+        core_fee_per_byte: u32,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<SignedAddressSpend> {
+        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Refused before anything is asked, as in a transfer: a node of a network without the
         // address type refuses even the nonce lookup of such an input.
         if names_a_post_quantum_input(&input_selection) {
@@ -176,99 +360,53 @@ impl PlatformAddressWallet {
             )
             .await?;
         }
-
-        let (address_infos, proof_height) = match input_selection {
+        let amount = match &input_selection {
+            InputSelection::AutoForAmount(amount) => Some(*amount),
+            _ => None,
+        };
+        let (inputs, fee_strategy) = match input_selection {
             InputSelection::Explicit(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Withdrawal requires at least one input address".to_string(),
-                    ));
-                }
-                self.ensure_no_pending_spend(inputs.keys())?;
-                self.sdk
-                    .withdraw_address_funds(
-                        inputs,
-                        None,
-                        fee_strategy,
-                        core_fee_per_byte,
-                        Pooling::Never,
-                        output_script,
-                        address_signer,
-                        None,
-                    )
-                    .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
+                (self.with_next_nonces(&inputs).await?, fee_strategy)
             }
-            InputSelection::ExplicitWithNonces(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Withdrawal requires at least one input address".to_string(),
-                    ));
-                }
-                self.ensure_no_pending_spend(inputs.keys())?;
-                self.sdk
-                    .withdraw_address_funds_with_nonce(
-                        inputs,
-                        None,
-                        fee_strategy,
-                        core_fee_per_byte,
-                        Pooling::Never,
-                        output_script,
-                        address_signer,
-                        None,
-                    )
-                    .await
-                    .map_err(promote_address_nonce_error_or_sdk)?
-            }
-            selection @ (InputSelection::Auto | InputSelection::AutoForAmount(_)) => {
-                let amount = match selection {
-                    InputSelection::AutoForAmount(amount) => Some(amount),
-                    _ => None,
-                };
-                let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-                // Planning signs and sends nothing, so a failure there,
-                // including its balance read, is refused before dispatch.
-                // The transition is signed with the nonces from that same
-                // read: a second read after planning could fail too, and its
-                // failure would read as possibly sent.
+            InputSelection::ExplicitWithNonces(inputs) => (inputs, fee_strategy),
+            InputSelection::Auto | InputSelection::AutoForAmount(_) => {
+                // Signed with the nonces of the read the plan was made from: the inputs and
+                // their nonces are then of one state of the addresses.
                 let (plan, nonces) = self
                     .plan_withdrawal_with_nonces(
                         account_index,
                         amount,
                         core_fee_per_byte,
-                        &address_signer,
+                        address_signer,
                         platform_version,
                     )
-                    .await
-                    .map_err(PlatformWalletError::before_dispatch)?;
-                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                    .await?;
                 refuse_fee_above_limit(plan.estimated_fee, max_fee_credits)?;
-                let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
-                self.sdk
-                    .withdraw_address_funds_with_nonce(
-                        inputs,
-                        None,
-                        plan.fee_strategy,
-                        core_fee_per_byte,
-                        Pooling::Never,
-                        output_script,
-                        &address_signer,
-                        None,
-                    )
-                    .await
-                    .map_err(|error| {
-                        if address_signer.refused_a_stored_key() {
-                            stored_input_key_withdrawal_refusal()
-                        } else {
-                            promote_address_nonce_error_or_sdk(error)
-                        }
-                    })?
+                (
+                    inputs_with_next_nonce(plan.inputs, &nonces)?,
+                    plan.fee_strategy,
+                )
             }
         };
-
-        Ok(self
-            .reconcile_address_infos(&address_infos, proof_height, "address withdrawal")
-            .await)
+        let version = self.sdk.version();
+        self.sign_address_spend(
+            admission,
+            AddressSpend::Withdrawal(AddressCreditWithdrawal { account_index }),
+            gates_of(inputs.keys()),
+            version,
+            AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+                inputs,
+                None,
+                fee_strategy,
+                core_fee_per_byte,
+                Pooling::Never,
+                output_script,
+                address_signer,
+                0,
+                version,
+            ),
+        )
+        .await
     }
 
     /// Plan an AUTO withdrawal for `account_index` against the SDK's
@@ -277,7 +415,11 @@ impl PlatformAddressWallet {
     ///
     /// Because the plan it returns is the exact same object `withdraw(...)`'s
     /// AUTO path executes, gating the UI on this can never enable a withdrawal
-    /// the spend path would then reject (or vice versa).
+    /// the spend path would then reject for its amount or fee (or vice versa).
+    ///
+    /// Nor does it offer a plan that takes from an address a pending operation holds. One held
+    /// beside the plan's is left to the withdrawal: it looks at the earlier operation first, and
+    /// goes through when that one is settled by then.
     pub async fn preflight_withdrawal(
         &self,
         account_index: u32,
@@ -475,6 +617,30 @@ impl PlatformAddressWallet {
         }?;
         Ok((plan, nonces))
     }
+}
+
+/// Refuse a withdrawal that names no input or pays a script no withdrawal takes, before anything
+/// is asked.
+fn require_withdrawal_well_formed(
+    input_selection: &InputSelection,
+    output_script: &CoreScript,
+) -> WalletResult<()> {
+    if !output_script.is_p2pkh() && !output_script.is_p2sh() {
+        return Err(PlatformWalletError::AddressOperation(
+            "Output script must be P2PKH or P2SH".to_string(),
+        ));
+    }
+    let names_none = match input_selection {
+        InputSelection::Explicit(inputs) => inputs.is_empty(),
+        InputSelection::ExplicitWithNonces(inputs) => inputs.is_empty(),
+        InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
+    };
+    if names_none {
+        return Err(PlatformWalletError::AddressOperation(
+            "Withdrawal requires at least one input address".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The plan's inputs with the nonce each must be signed with: one past the

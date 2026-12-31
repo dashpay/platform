@@ -2,7 +2,7 @@
 
 pub mod book;
 pub mod derivation;
-mod registered_signer;
+pub mod discovery;
 pub(crate) mod scan;
 pub mod signer;
 mod wallet;
@@ -17,5 +17,10 @@ pub use derivation::{
     seed_derives_platform_payment_account, DerivedP2pqkhAddressKey, P2pqkhAddressBranch,
     P2pqkhAddressHash, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_KEY_CLASS,
 };
+pub use discovery::{
+    P2pqkhDiscovery, P2pqkhDiscoveryEnd, P2pqkhDiscoveryStop, P2pqkhSeedResolver,
+    P2PQKH_DISCOVERY_PASS_LIMIT,
+};
+pub(crate) use discovery::{P2pqkhDiscoveryControl, P2pqkhDiscoveryEnds, P2pqkhDiscoveryPass};
 pub use signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
 pub(crate) use wallet::p2pqkh_addresses_since;

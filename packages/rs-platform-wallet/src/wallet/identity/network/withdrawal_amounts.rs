@@ -81,7 +81,7 @@ mod tests {
     /// The smallest payout, 1,000,000 credits, and the Core fee of a 190-byte asset unlock at 144
     /// duffs per byte.
     const MINIMUM: Credits = 28_360_000;
-    const FEE_RESERVE: Credits = 400_000_000;
+    const FEE_RESERVE: Credits = 340_000_000;
 
     fn amounts(balance: Credits) -> IdentityWithdrawalAmounts {
         IdentityWithdrawalAmounts::for_balance(balance, PlatformVersion::latest()).unwrap()
@@ -102,6 +102,15 @@ mod tests {
             };
             assert_eq!(amounts(balance), expected, "{balance}");
         }
+    }
+
+    #[test]
+    fn should_reserve_what_the_protocol_version_requires() {
+        let version_15 = PlatformVersion::get(15).unwrap();
+        let before = IdentityWithdrawalAmounts::for_balance(0, version_15).unwrap();
+
+        assert_eq!(before.fee_reserve, 400_000_000);
+        assert_eq!(amounts(0).fee_reserve, FEE_RESERVE);
     }
 
     /// Core pays whole duffs, so the rest of a duff would be lost.

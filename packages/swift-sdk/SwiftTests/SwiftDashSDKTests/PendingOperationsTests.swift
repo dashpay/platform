@@ -65,6 +65,18 @@ final class PendingOperationsTests: XCTestCase {
             operation.kind, .identityCreditTransfer(identityId: Data(repeating: 5, count: 32)))
     }
 
+    /// A kind without a case of its own would fail the whole list.
+    func testShouldReadASpendFromPlatformAddresses() throws {
+        let transfer = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_ADDRESS_FUNDS_TRANSFER)))
+        let withdrawal = try XCTUnwrap(PendingOperation.decode(
+            row(kind: PENDING_OPERATION_KIND_FFI_ADDRESS_CREDIT_WITHDRAWAL)))
+
+        XCTAssertEqual(transfer.kind, .platformAddressTransfer)
+        XCTAssertEqual(withdrawal.kind, .platformAddressWithdrawal)
+        XCTAssertEqual(withdrawal.status, .dispatched)
+    }
+
     func testShouldCarryTheHeightAndCodeOfEachKnownOutcome() throws {
         func status(_ status: PendingOperationStatusFFI) throws -> PendingOperationStatus {
             var ffi = row(status: status)

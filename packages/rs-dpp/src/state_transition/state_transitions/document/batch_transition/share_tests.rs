@@ -25,6 +25,7 @@ use crate::state_transition::batch_transition::batched_transition::token_transit
 use crate::state_transition::batch_transition::batched_transition::{
     BatchedTransition, BatchedTransitionRef,
 };
+use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::share_base_transition::v0::ShareBaseTransitionV0;
 use crate::state_transition::batch_transition::share_base_transition::ShareBaseTransition;
 use crate::state_transition::batch_transition::share_transfer_transition::{
@@ -47,8 +48,7 @@ use dashcore::Network;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::{BinaryData, Identifier};
 use platform_version::version::feature_initial_protocol_versions::CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION;
-use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
-use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
+use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
 use platform_version::version::{PlatformVersion, LATEST_VERSION};
 
 const OWNER: [u8; 32] = [0x11; 32];
@@ -202,25 +202,23 @@ fn should_leave_the_bytes_of_document_and_token_items_unchanged() {
     );
 }
 
-/// No protocol version selects fee shares, so a batch carrying a share item decodes under
-/// none: each refuses it as not active, naming the version to reach, which is what software
-/// that cannot decode the item at all amounts to. Only the test version selecting fee shares
-/// decodes it, and a mock version that does not select them refuses it too.
+/// Fee shares exist from protocol version 16. A batch carrying a share item decodes under no
+/// earlier version: each of 1 to 15 refuses it as not active, naming the version to reach,
+/// which is what software that cannot decode the item at all amounts to. Protocol version 16
+/// decodes it, and a mock version that does not select fee shares refuses it too.
 #[test]
-fn should_refuse_a_batch_carrying_a_share_item_as_not_active_on_every_protocol_version() {
+fn should_refuse_a_batch_carrying_a_share_item_as_not_active_before_protocol_version_16() {
     let transition = share_batch(250_000);
-    let active = transition.active_version_range();
+    assert_eq!(CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION, 16);
     assert_eq!(
-        *active.start(),
-        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+        transition.active_version_range(),
+        CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
     );
-    assert_eq!(*active.end(), LATEST_VERSION);
-    assert!(active.is_empty(), "{active:?} holds a protocol version");
     let bytes = transition
         .serialize_to_bytes()
         .expect("expected to serialize");
 
-    for protocol_version in 1..=LATEST_VERSION {
+    for protocol_version in 1..CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION {
         let platform_version = PlatformVersion::get(protocol_version).expect("known version");
         for decoded in [
             StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, platform_version),
@@ -242,28 +240,39 @@ fn should_refuse_a_batch_carrying_a_share_item_as_not_active_on_every_protocol_v
             assert_eq!(current_protocol_version, protocol_version);
             assert_eq!(state_transition_type, transition.name());
             assert_eq!(
-                *active_version_range.start(),
-                CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION
+                active_version_range,
+                CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
             );
-            assert!(!active_version_range.contains(&protocol_version));
         }
     }
-    assert_eq!(LATEST_VERSION, 16);
 
-    // A mock version is not bound by the range, and this one does not select fee shares
+    for protocol_version in CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION {
+        let platform_version = PlatformVersion::get(protocol_version).expect("known version");
+        for decoded in [
+            StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, platform_version),
+            StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
+                &bytes,
+                platform_version,
+            ),
+        ] {
+            assert_eq!(
+                decoded.expect("a version from 16 decodes the batch"),
+                transition,
+                "protocol version {protocol_version}"
+            );
+        }
+    }
+
+    // A mock version is not bound by the range, and this one, built on protocol version 15,
+    // does not select fee shares
     let decoded =
-        StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, &TEST_PLATFORM_V8);
+        StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, &TEST_PLATFORM_V4);
     assert_matches!(
         decoded,
         Err(ProtocolError::StateTransitionError(
             StateTransitionError::StateTransitionIsNotActiveError { state_transition_type, .. }
         )) if state_transition_type == CONTRACT_FEE_SHARES_FEATURE_NAME
     );
-
-    let decoded =
-        StateTransition::deserialize_from_bytes_untrusted_in_version(&bytes, &TEST_PLATFORM_V10)
-            .expect("the test version selecting fee shares decodes the batch");
-    assert_eq!(decoded, transition);
 
     // A batch without a share item is active where it always was
     let other: StateTransition = batch_of(vec![BatchedTransition::Token(TokenTransition::Burn(
@@ -385,7 +394,13 @@ async fn should_sign_a_lone_transfer_with_the_keys_the_network_takes() {
 
         let mut external_split = unsigned.clone();
         let result = external_split
-            .sign_external_split(&key, &signer, requirement, options, &TEST_PLATFORM_V10)
+            .sign_external_split(
+                &key,
+                &signer,
+                requirement,
+                options,
+                PlatformVersion::latest(),
+            )
             .await;
         assert_eq!(result.is_ok(), taken, "external split, {case}: {result:?}");
 
@@ -395,7 +410,7 @@ async fn should_sign_a_lone_transfer_with_the_keys_the_network_takes() {
             &PRIVATE_KEY,
             requirement,
             options,
-            &TEST_PLATFORM_V10,
+            PlatformVersion::latest(),
         );
         assert_eq!(result.is_ok(), taken, "split, {case}: {result:?}");
 
@@ -495,10 +510,28 @@ fn should_answer_for_a_share_item_as_for_the_other_kinds() {
 }
 
 #[test]
+fn should_only_expose_a_scalar_nonce_for_a_single_share_transfer() {
+    let first = BatchedTransition::Share(transfer(1, RECIPIENT, 5));
+    let mut single = batch_of(vec![first.clone()]);
+    assert_eq!(single.identity_contract_nonce(), Some(1));
+    single.try_set_identity_contract_nonce(42).unwrap();
+    assert_eq!(single.identity_contract_nonce(), Some(42));
+
+    let mut batch = batch_of(vec![
+        first,
+        BatchedTransition::Share(transfer(2, RECIPIENT, 5)),
+    ]);
+    let original = batch.clone();
+    assert_eq!(batch.identity_contract_nonce(), None);
+    assert!(batch.try_set_identity_contract_nonce(42).is_err());
+    assert_eq!(batch, original);
+}
+
+#[test]
 fn should_hold_a_batch_to_the_rules_of_its_share_items() {
     let valid = batch_of(vec![BatchedTransition::Share(transfer(1, RECIPIENT, 5))]);
     assert!(valid
-        .validate_base_structure(&TEST_PLATFORM_V10)
+        .validate_base_structure(PlatformVersion::latest())
         .expect("expected the structure to be judged")
         .is_valid());
 
@@ -514,7 +547,7 @@ fn should_hold_a_batch_to_the_rules_of_its_share_items() {
     ];
     for (item, code) in cases {
         let result = batch_of(vec![BatchedTransition::Share(item)])
-            .validate_base_structure(&TEST_PLATFORM_V10)
+            .validate_base_structure(PlatformVersion::latest())
             .expect("expected the structure to be judged");
         let codes: Vec<u32> = result.errors.iter().map(|error| error.code()).collect();
         assert_eq!(codes, vec![code]);
@@ -522,11 +555,13 @@ fn should_hold_a_batch_to_the_rules_of_its_share_items() {
 }
 
 /// A batch that did not come through the decoder is refused by its structure rules wherever
-/// fee shares are not selected, with the same error decoding gives.
+/// fee shares are not selected, which is every protocol version before 16, with the same
+/// error decoding gives.
 #[test]
-fn should_refuse_a_share_item_as_not_active_in_the_structure_rules_of_real_versions() {
+fn should_refuse_a_share_item_as_not_active_in_the_structure_rules_before_protocol_version_16() {
     let batch = batch_of(vec![BatchedTransition::Share(transfer(1, RECIPIENT, 5))]);
-    for protocol_version in [15, 16] {
+    // The batch's structure rules exist from protocol version 9
+    for protocol_version in 9..CONTRACT_FEE_SHARES_INITIAL_PROTOCOL_VERSION {
         let platform_version = PlatformVersion::get(protocol_version).expect("known version");
         let result = batch
             .validate_base_structure(platform_version)
@@ -535,6 +570,8 @@ fn should_refuse_a_share_item_as_not_active_in_the_structure_rules_of_real_versi
             result.errors.as_slice(),
             [ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error))]
                 if error.state_transition_type() == CONTRACT_FEE_SHARES_FEATURE_NAME
+                    && error.required_protocol_version() == 16,
+            "protocol version {protocol_version}"
         );
     }
 }
@@ -544,22 +581,29 @@ fn should_refuse_a_share_item_as_not_active_in_the_structure_rules_of_real_versi
 #[test]
 fn should_carry_a_share_item_through_the_split_form() {
     let transition = share_batch(250_000);
-    let raw = RawStateTransition::split(&transition, None, &TEST_PLATFORM_V10)
+    let raw = RawStateTransition::split(&transition, None, PlatformVersion::latest())
         .expect("expected to split the batch");
     assert_eq!(raw.form(), StateTransitionForm::Split);
     let DecodedStateTransition::Split(SplitStateTransition::V0(decoded)) = raw
-        .decode(None, &TEST_PLATFORM_V10)
+        .decode(None, PlatformVersion::latest())
         .expect("expected to decode the split batch")
     else {
         panic!("expected the split form");
     };
     assert_eq!(decoded.transition, transition);
 
-    // And a version that does not select fee shares refuses it in this form too
+    // And a version whose tables do not select fee shares refuses it in this form too. No
+    // protocol version has the split form without fee shares, so this one is made for it.
+    let mut not_selecting = PlatformVersion::latest().clone();
+    not_selecting
+        .dpp
+        .contract_versions
+        .methods
+        .validate_fee_shares = None;
     assert_matches!(
-        raw.decode(None, &TEST_PLATFORM_V8),
+        raw.decode(None, &not_selecting),
         Err(ProtocolError::StateTransitionError(
-            StateTransitionError::StateTransitionIsNotActiveError { .. }
-        ))
+            StateTransitionError::StateTransitionIsNotActiveError { state_transition_type, .. }
+        )) if state_transition_type == CONTRACT_FEE_SHARES_FEATURE_NAME
     );
 }

@@ -6,6 +6,8 @@ pub(crate) mod fixtures;
 #[cfg(test)]
 pub(crate) mod outbox;
 #[cfg(test)]
+pub(crate) mod overlap;
+#[cfg(test)]
 pub(crate) mod prelude;
 #[cfg(test)]
 pub(crate) mod scenario;
@@ -13,8 +15,12 @@ pub(crate) mod scenario;
 pub(crate) mod signing;
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use dashcore::blockdata::script::Builder;
@@ -31,6 +37,8 @@ use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
 use dpp::prelude::Identifier;
 #[cfg(all(test, feature = "shielded"))]
 use dpp::shielded::builder::OrchardProver;
+#[cfg(test)]
+use futures::future::BoxFuture;
 #[cfg(all(test, feature = "shielded"))]
 use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
@@ -218,6 +226,56 @@ impl TransactionBroadcaster for AlwaysMaybeSentBroadcaster {
     }
 }
 
+/// Broadcaster whose sends nobody answers, for what the wallet learns while one waits.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct UnansweredBroadcaster {
+    sent: AtomicUsize,
+    meanwhile: Mutex<Option<Meanwhile>>,
+}
+
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(Transaction) -> BoxFuture<'static, ()> + Send>;
+
+#[cfg(test)]
+impl UnansweredBroadcaster {
+    /// Run `event` during the next send, on the transaction it sends.
+    pub(crate) fn meanwhile<F>(&self, event: impl FnOnce(Transaction) -> F + Send + 'static)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        *self.meanwhile.lock().unwrap() = Some(Box::new(|sent| Box::pin(event(sent))));
+    }
+
+    /// During the next send, the wallet of `generation` sweeps the transaction for `winner`, which
+    /// is InstantSend-locked.
+    pub(crate) fn sweep_meanwhile(&self, generation: &Arc<WalletGeneration>, winner: Txid) {
+        let generation = Arc::clone(generation);
+        self.meanwhile(move |sent| async move {
+            generation
+                .sends_in_flight()
+                .note_swept(&[sent.txid()], winner);
+        });
+    }
+
+    pub(crate) fn sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl TransactionBroadcaster for UnansweredBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile(transaction.clone()).await;
+        }
+        AlwaysMaybeSentBroadcaster.broadcast(transaction).await
+    }
+}
+
 /// Soft signer that derives keys straight from a test wallet's seed. Stands
 /// in for the FFI keychain-backed signer used in production.
 #[derive(Clone)]
@@ -293,6 +351,8 @@ pub mod core_fixtures {
         Address, BlockHash, Network, OutPoint, PubkeyHash, Transaction, TxIn, TxOut, Txid,
     };
     use key_wallet::bip32::ChildIndex;
+    use key_wallet::managed_account::address_pool::PublicKeyType;
+    use key_wallet::managed_account::managed_account_ref::ManagedAccountRef;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::{
         BlockInfo, TransactionCheckResult, TransactionContext, WalletTransactionChecker,
@@ -350,6 +410,28 @@ pub mod core_fixtures {
         let mut utxo = Utxo::new(outpoint, output, address, 100, false);
         utxo.is_confirmed = true;
         utxo
+    }
+
+    /// `tx` with input `index` redeemed the P2PKH way, `<sig> <pubkey>`.
+    pub fn signed_by(mut tx: Transaction, index: usize, pubkey: &[u8]) -> Transaction {
+        let signature = [0x30; 71];
+        tx.input[index].script_sig = dashcore::script::Builder::new()
+            .push_slice(<&dashcore::script::PushBytes>::try_from(&signature[..]).unwrap())
+            .push_slice(<&dashcore::script::PushBytes>::try_from(pubkey).unwrap())
+            .into_script();
+        tx
+    }
+
+    /// The compressed public key behind one of the wallet's own addresses.
+    pub fn owned_pubkey(info: &ManagedWalletInfo, address: &Address) -> Vec<u8> {
+        let account = &info.accounts.standard_bip44_accounts[&ChildIndex::ZERO];
+        match ManagedAccountRef::Funds(account)
+            .get_address_info(address)
+            .and_then(|info| info.public_key)
+        {
+            Some(PublicKeyType::ECDSA(bytes)) => bytes,
+            other => panic!("the wallet derived {address} from an ECDSA key, got {other:?}"),
+        }
     }
 
     /// A fresh random testnet wallet and its first BIP44 receive address.

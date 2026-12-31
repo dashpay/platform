@@ -11,17 +11,29 @@ import React, { useState } from 'react';
 import {
   persistProvenTokenBalances,
   tokenBurn,
+  tokenBurnWithWaitResult,
   tokenClaim,
+  tokenClaimWithWaitResult,
   tokenDestroyFrozenFunds,
+  tokenDestroyFrozenFundsWithWaitResult,
   tokenFreeze,
+  tokenFreezeWithWaitResult,
   tokenMint,
+  tokenMintWithWaitResult,
   tokenPause,
+  tokenPauseWithWaitResult,
   tokenPurchase,
+  tokenPurchaseWithWaitResult,
   tokenResume,
+  tokenResumeWithWaitResult,
   tokenSetPrice,
+  tokenSetPriceWithWaitResult,
   tokenSetPriceTiers,
+  tokenSetPriceTiersWithWaitResult,
   tokenTransfer,
+  tokenTransferWithWaitResult,
   tokenUnfreeze,
+  tokenUnfreezeWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   TokenBalances,
@@ -157,6 +169,19 @@ export function TokenActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="tokenTransferWithWaitResult"
+        note="The same transfer with the fields above, returning the proved balances with the evidence of its wait (value and evidence). It is a transfer of its own: press one of the two."
+        run={() =>
+          tokenTransferWithWaitResult(managerId, walletId, {
+            ...base(),
+            recipientId,
+            amount: transferAmount,
+          })
+        }
+        onSuccess={written => keepBalances(written.value)}
+      />
+
+      <Action
         call="tokenMint"
         run={() =>
           tokenMint(managerId, walletId, {
@@ -182,6 +207,19 @@ export function TokenActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="tokenMintWithWaitResult"
+        note="The same mint with the fields above, returning the proved balances with the evidence of its wait (value and evidence). It is a mint of its own: press one of the two."
+        run={() =>
+          tokenMintWithWaitResult(managerId, walletId, {
+            ...withGroup(),
+            recipientId: optionalText(mintRecipient),
+            amount: mintAmount,
+          })
+        }
+        onSuccess={written => keepBalances(written.value)}
+      />
+
+      <Action
         call="tokenBurn"
         run={() =>
           tokenBurn(managerId, walletId, { ...withGroup(), amount: burnAmount })
@@ -195,6 +233,15 @@ export function TokenActionsScreen({ params }: ScreenProps) {
           onChangeText={setBurnAmount}
         />
       </Action>
+
+      <Action
+        call="tokenBurnWithWaitResult"
+        note="The same burn with the fields above, returning the proved balance with the evidence of its wait (value and evidence). It is a burn of its own: press one of the two."
+        run={() =>
+          tokenBurnWithWaitResult(managerId, walletId, { ...withGroup(), amount: burnAmount })
+        }
+        onSuccess={written => keepBalances(written.value)}
+      />
 
       <Section title="Frozen identity" testID="tokenAction-frozen-section">
         <TextField
@@ -210,10 +257,29 @@ export function TokenActionsScreen({ params }: ScreenProps) {
           tokenFreeze(managerId, walletId, { ...withGroup(), frozenIdentityId })
         }
       />
+
+      <Action
+        call="tokenFreezeWithWaitResult"
+        note="The same freeze with the fields above, resolving with the evidence of its wait alone. It is a freeze of its own: press one of the two."
+        run={() =>
+          tokenFreezeWithWaitResult(managerId, walletId, { ...withGroup(), frozenIdentityId })
+        }
+      />
       <Action
         call="tokenUnfreeze"
         run={() =>
           tokenUnfreeze(managerId, walletId, {
+            ...withGroup(),
+            frozenIdentityId,
+          })
+        }
+      />
+
+      <Action
+        call="tokenUnfreezeWithWaitResult"
+        note="The same unfreeze with the fields above, resolving with the evidence of its wait alone. It is a unfreeze of its own: press one of the two."
+        run={() =>
+          tokenUnfreezeWithWaitResult(managerId, walletId, {
             ...withGroup(),
             frozenIdentityId,
           })
@@ -230,12 +296,35 @@ export function TokenActionsScreen({ params }: ScreenProps) {
       />
 
       <Action
+        call="tokenDestroyFrozenFundsWithWaitResult"
+        note="The same destruction with the fields above, resolving with the evidence of its wait alone. It is a destruction of its own: press one of the two."
+        run={() =>
+          tokenDestroyFrozenFundsWithWaitResult(managerId, walletId, {
+            ...withGroup(),
+            frozenIdentityId,
+          })
+        }
+      />
+
+      <Action
         call="tokenPause"
         run={() => tokenPause(managerId, walletId, withGroup())}
+      />
+
+      <Action
+        call="tokenPauseWithWaitResult"
+        note="The same pause with the fields above, resolving with the evidence of its wait alone. It is a pause of its own: press one of the two."
+        run={() => tokenPauseWithWaitResult(managerId, walletId, withGroup())}
       />
       <Action
         call="tokenResume"
         run={() => tokenResume(managerId, walletId, withGroup())}
+      />
+
+      <Action
+        call="tokenResumeWithWaitResult"
+        note="The same resume with the fields above, resolving with the evidence of its wait alone. It is a resume of its own: press one of the two."
+        run={() => tokenResumeWithWaitResult(managerId, walletId, withGroup())}
       />
 
       <Action
@@ -258,6 +347,17 @@ export function TokenActionsScreen({ params }: ScreenProps) {
       </Action>
 
       <Action
+        call="tokenClaimWithWaitResult"
+        note="The same claim with the fields above, resolving with the evidence of its wait alone. It is a claim of its own: press one of the two."
+        run={() =>
+          tokenClaimWithWaitResult(managerId, walletId, {
+            ...base(),
+            distributionType: distribution,
+          })
+        }
+      />
+
+      <Action
         call="tokenSetPrice"
         note="0 switches direct purchase off."
         run={() =>
@@ -274,6 +374,17 @@ export function TokenActionsScreen({ params }: ScreenProps) {
           onChangeText={setPrice}
         />
       </Action>
+
+      <Action
+        call="tokenSetPriceWithWaitResult"
+        note="The same price update with the fields above, resolving with the evidence of its wait alone. It is a price update of its own: press one of the two."
+        run={() =>
+          tokenSetPriceWithWaitResult(managerId, walletId, {
+            ...withGroup(),
+            pricePerToken: price,
+          })
+        }
+      />
 
       <Action
         call="tokenSetPriceTiers"
@@ -294,6 +405,19 @@ export function TokenActionsScreen({ params }: ScreenProps) {
           onChangeText={setTiers}
         />
       </Action>
+
+      <Action
+        call="tokenSetPriceTiersWithWaitResult"
+        note="The same price update with the fields above, resolving with the evidence of its wait alone. It is a price update of its own: press one of the two."
+        run={() =>
+          tokenSetPriceTiersWithWaitResult(managerId, walletId, {
+            ...targetOf(target),
+            publicNote: optionalText(publicNote),
+            groupAction: groupActionOf(group),
+            tiers: tiersOf(tiers),
+          })
+        }
+      />
 
       <Action
         call="tokenPurchase"
@@ -320,6 +444,19 @@ export function TokenActionsScreen({ params }: ScreenProps) {
           onChangeText={setExpectedTotalCost}
         />
       </Action>
+
+      <Action
+        call="tokenPurchaseWithWaitResult"
+        note="The same purchase with the fields above, resolving with the evidence of its wait alone. It is a purchase of its own: press one of the two."
+        run={() =>
+          tokenPurchaseWithWaitResult(managerId, walletId, {
+            ...targetOf(target),
+            amount: purchaseAmount,
+            expectedTotalCost,
+            signingKeyId: requiredNumberArg(signingKeyId),
+          })
+        }
+      />
 
       <Action
         call="persistProvenTokenBalances"

@@ -1,10 +1,10 @@
 package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
+import org.dashfoundation.dashsdk.batch.waitResultSlot
 import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
-import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.WalletDrainNative
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -105,6 +105,10 @@ suspend fun PlatformWalletManager.shieldedWalletDrainPreview(
  * that lacks this entry point is a packaging error, not a failed drain: the
  * JVM's `UnsatisfiedLinkError` is not caught, and nothing has run by then.
  * Blocks for the asset-lock proof wait and the Halo 2 proof.
+ *
+ * Cancellation: a drain that completed after its caller was cancelled still
+ * returns its outcome ([opReturningCompletedResult]). Handle the result before
+ * the next suspension point.
  */
 suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     walletId: ByteArray,
@@ -113,6 +117,112 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     recipientRaw43: ByteArray,
     minimumLockDuffs: Long? = null,
     minimumRecipientCredits: Long? = null,
+): WalletDrainOutcome = walletDrain(
+    walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits, null,
+)
+
+/**
+ * [shieldedFundFromWalletDrain] with the evidence of its wait beside its outcome, which is the
+ * plain call's in every case: the same call, never throwing for a failed drain either. The
+ * evidence form of Swift's `shieldedFundFromWalletDrainWithWaitResult`, which returns the same
+ * pair.
+ *
+ * The drain does not throw: it reports a failure in [WalletDrainOutcome.error], and the wallet
+ * writes evidence only for a drain that succeeded. So [WalletDrainWithEvidence.evidence] is null
+ * whenever the outcome carries an error (a failed drain, or a failure before Rust was reached:
+ * read the outcome's state for whether anything was sent, and do what [WalletDrainRules] returns
+ * for it, as for the plain call), and otherwise holds what the call handed back, or why there is
+ * none to read. This is the one wallet write whose twin returns no
+ * [WalletWriteResult][org.dashfoundation.dashsdk.batch.WalletWriteResult]: that type means the
+ * write succeeded, and a drain's outcome does not.
+ *
+ * It never trades a drain that ran for an [OutOfMemoryError]: evidence the heap cannot hold
+ * leaves the outcome with
+ * [WalletWriteEvidenceResult.NotWritten][org.dashfoundation.dashsdk.batch.WalletWriteEvidenceResult.NotWritten],
+ * and when the pair itself cannot be held it returns the one built before dispatch, a pending
+ * outcome carrying Rust's prepared handback failure and no evidence, as the plain form falls
+ * back; read the operation's status by its stored id.
+ *
+ * The drain is one state transition, so its evidence has one step,
+ * [WriteStep.ShieldFromAssetLock][org.dashfoundation.dashsdk.batch.WriteStep.ShieldFromAssetLock],
+ * with what its wait established: the state the transition affects (the lock, consumed), which
+ * alone does not prove that this transition executed. A verified receipt of its success, when
+ * the node sent one, does: the step's
+ * [WaitEvidence.executionProved][org.dashfoundation.dashsdk.batch.WaitEvidence.executionProved]
+ * says which. A drain can complete with no wait of this call, and the step then carries the
+ * reason and no wait:
+ *  - [AbsentWait.EarlierResultAdopted][org.dashfoundation.dashsdk.batch.AbsentWait.EarlierResultAdopted]:
+ *    before anything was priced, proved or sent, Platform proved the drain's lock consumed by an
+ *    earlier attempt. This call sent nothing.
+ *  - [AbsentWait.ProvedByLaterRead][org.dashfoundation.dashsdk.batch.AbsentWait.ProvedByLaterRead]:
+ *    this call submitted the transition, a node refused it as spending a lock that is already
+ *    consumed, and a proved read made afterwards showed the lock consumed. That read proves the
+ *    lock is consumed. It does not say which submission consumed it, this call's or an earlier
+ *    attempt's. Whether this case gets a reason of its own is open
+ *    (https://github.com/dashpay/platform/issues/8218); until it is answered this form reads the
+ *    reason as the wallet writes it, and a reason this version does not know reads as
+ *    [AbsentWait.Other][org.dashfoundation.dashsdk.batch.AbsentWait.Other].
+ *
+ * The drain holds an asset lock: an outcome that is not completed goes on only as
+ * [WalletDrainRules] says for its operation id, never as a new drain. A panic in the native call
+ * comes back as an outcome whose error is
+ * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+ * (maybe sent, not retryable), with no evidence.
+ */
+suspend fun PlatformWalletManager.shieldedFundFromWalletDrainWithWaitResult(
+    walletId: ByteArray,
+    operationId: UUID,
+    fundingAccountIndex: Int = 0,
+    recipientRaw43: ByteArray,
+    minimumLockDuffs: Long? = null,
+    minimumRecipientCredits: Long? = null,
+): WalletDrainWithEvidence {
+    // Built before dispatch: the pair returned when, after the drain ran, the heap cannot hold
+    // one built for its outcome. Pending, with Rust's prepared handback failure (MAYBE_SENT) and
+    // no evidence: no second drain is offered, and the status read finds the operation by its id.
+    // A library that cannot prepare it fails the drain below, which returns that as its outcome.
+    val prepared = try {
+        preparedDrainOutcome()?.let { WalletDrainWithEvidence(it, null) }
+    } catch (e: IllegalStateException) {
+        null
+    }
+    val out = waitResultSlot()
+    val outcome = walletDrain(
+        walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits, out,
+    )
+    return walletDrainWithEvidence(outcome, out, prepared)
+}
+
+/**
+ * The pending outcome a drain falls back to when, after it ran, the heap cannot hold one: Rust's
+ * prepared handback failure, which [NativeLoader.ensureLoaded] installs. The loader runs first,
+ * so the first drain of a process has it too, whatever loaded the library before; `null` only
+ * when none was prepared. A library that cannot prepare it throws here (`IllegalStateException`),
+ * and one that is missing (`UnsatisfiedLinkError`). [load] and [prepared] are replaced by tests;
+ * inline, so nothing is allocated for them.
+ */
+internal inline fun preparedDrainOutcome(
+    load: () -> Unit = NativeLoader::ensureLoaded,
+    prepared: () -> DashSdkError? = { DashSdkError.preparedHandbackFailure },
+): WalletDrainOutcome? {
+    load()
+    return prepared()?.let(WalletDrainOutcome::unresolved)
+}
+
+/**
+ * The drain both [shieldedFundFromWalletDrain] and its twin run, the evidence going to
+ * [waitResultOut] (null for none). It opens the teardown gate with
+ * [opReturningCompletedResult], so a drain that completed after its caller was cancelled hands
+ * back its outcome; it is the one the lint of completed results holds to that.
+ */
+internal suspend fun PlatformWalletManager.walletDrain(
+    walletId: ByteArray,
+    operationId: UUID,
+    fundingAccountIndex: Int,
+    recipientRaw43: ByteArray,
+    minimumLockDuffs: Long?,
+    minimumRecipientCredits: Long?,
+    waitResultOut: Array<String?>?,
 ): WalletDrainOutcome {
     val entry = WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
     var handbackOutcome: WalletDrainOutcome? = null
@@ -123,35 +233,13 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
         // ran, the heap cannot hold one built for its error. Pending, with
         // Rust's prepared handback failure (MAYBE_SENT): no second drain is
         // offered, and the status read finds the operation by its id.
-        handbackOutcome = DashSdkError.preparedHandbackFailure?.let(WalletDrainOutcome::unresolved)
-        return teardownGate.op {
-            require(walletId.size == 32) {
-                "walletId must be exactly 32 bytes, got ${walletId.size}"
-            }
-            require(fundingAccountIndex >= 0) {
-                "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
-            }
-            require(recipientRaw43.size == 43) {
-                "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
-            }
-            val packed = mapNativeErrors {
-                WalletDrainNative.fundFromWalletDrainV5(
-                    managerHandle,
-                    walletId,
-                    operationId.toWalletDrainOperationIdBytes(),
-                    fundingAccountIndex,
-                    recipientRaw43,
-                    minimumLockDuffs ?: 0L,
-                    minimumRecipientCredits ?: 0L,
-                    mnemonicResolverHandle,
-                )
-            }
-            // The drain ran: an outcome Kotlin cannot read carries Rust's
-            // handback class, whether decoding throws (returned unresolved
-            // below) or reports it (kept pending with any readable outpoint).
-            readingPaidOutput("the wallet drain outcome") {
-                WalletDrainOutcome.decode(packed).withHandbackClass(::handbackFailure)
-            }
+        handbackOutcome = preparedDrainOutcome()
+        return teardownGate.opReturningCompletedResult {
+            runWalletDrain(
+                managerHandle, { mnemonicResolverHandle }, walletId, operationId, fundingAccountIndex,
+                recipientRaw43, minimumLockDuffs, minimumRecipientCredits, waitResultOut,
+                ShieldedAssetLockWritesNative.Jni,
+            )
         }
     } catch (e: CancellationException) {
         throw e
@@ -171,7 +259,8 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
  * This outcome of a drain that ran, with an error [decode][WalletDrainOutcome.decode]
  * reported itself (an outcome it could not read in full) replaced by
  * [failure]'s, which carries Rust's handback class. An error Rust returned
- * keeps its own class. [failure] as in [readingPaidOutput].
+ * keeps its own class. [failure] as in
+ * [readingPaidOutput][org.dashfoundation.dashsdk.errors.readingPaidOutput].
  */
 internal inline fun WalletDrainOutcome.withHandbackClass(
     failure: (String, Throwable) -> DashSdkError,

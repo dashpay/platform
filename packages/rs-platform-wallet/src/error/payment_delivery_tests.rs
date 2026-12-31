@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 197;
+const VARIANT_COUNT: usize = 198;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -223,11 +223,12 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::UnfinishedAssetLocks { .. } => 194,
         E::EarlierOperationUnattributed { .. } => 195,
         E::UnfinishedAssetLockNotNamed(_) => 196,
+        E::TransactionSuperseded { .. } => 197,
     }
 }
 
 /// One row at least for every variant, with the delivery class it has. The tests of the other
-/// per-variant answers (resume refusal, catch-up report) run over the same rows.
+/// per-variant answers (resume refusal, stuck lock reason) run over the same rows.
 pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
@@ -384,6 +385,13 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::AssetLockTransaction(s()), MaybeSent),
         (E::TransactionBroadcast(s()), NotSent),
+        (
+            E::TransactionSuperseded {
+                txid: dashcore::Txid::from_byte_array([3; 32]),
+                by: dashcore::Txid::from_byte_array([4; 32]),
+            },
+            NotSent,
+        ),
         (E::TransactionBroadcastUnconfirmed(s()), MaybeSent),
         (E::StaleReservation, NotSent),
         (E::TransactionBuild(s()), NotSent),

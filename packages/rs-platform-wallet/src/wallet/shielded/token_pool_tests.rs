@@ -7,10 +7,6 @@ use std::{
     },
 };
 
-use grovedb_commitment_tree::{
-    DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
-    RandomSeed, Rho, ValueCommitTrapdoor, ValueCommitment,
-};
 use rand::{rngs::OsRng, RngCore};
 
 use super::*;
@@ -135,72 +131,19 @@ fn views(seed: u8, account: u32) -> AccountViewingKeys {
     fixtures::orchard_keys(&[seed; 64], account).viewing_keys()
 }
 
-fn random_rho() -> ([u8; 32], Rho) {
-    let mut rng = OsRng;
-    loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let (Some(_), Some(rho)) = (
-            Nullifier::from_bytes(&b).into_option(),
-            Rho::from_bytes(&b).into_option(),
-        ) {
-            return (b, rho);
-        }
-    }
-}
-
 fn note_to(
     to: &AccountViewingKeys,
     value: u64,
     spends: Option<[u8; 32]>,
 ) -> (ShieldedEncryptedNote, [u8; 32]) {
-    let mut rng = OsRng;
-    let (nf, rho) = match spends {
-        Some(nf) => (nf, Rho::from_bytes(&nf).into_option().unwrap()),
-        None => random_rho(),
-    };
-    let rseed = loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let Some(rseed) = RandomSeed::from_bytes(b, &rho).into_option() {
-            break rseed;
-        }
-    };
-    let note_value = NoteValue::from_raw(value);
-    let note = Note::from_parts(to.default_address, note_value, rho, rseed)
-        .into_option()
-        .unwrap();
-    let cmx = ExtractedNoteCommitment::from(note.commitment());
-    let rcv = loop {
-        let mut b = [0u8; 32];
-        rng.fill_bytes(&mut b);
-        if let Some(rcv) = ValueCommitTrapdoor::from_bytes(b).into_option() {
-            break rcv;
-        }
-    };
-    let cv = ValueCommitment::derive(note_value - NoteValue::from_raw(0), rcv);
-    let encryption = grovedb_commitment_tree::OrchardNoteEncryption::<DashMemo>::new(
-        Some(to.outgoing_viewing_key.clone()),
-        note,
-        [0; 36],
-    );
-    let epk = OrchardDomain::<DashMemo>::epk_bytes(encryption.epk());
-    let mut encrypted_note = epk.0.to_vec();
-    encrypted_note.extend_from_slice(encryption.encrypt_note_plaintext().as_ref());
-    encrypted_note.extend_from_slice(&encryption.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng));
-    (
-        ShieldedEncryptedNote {
-            cmx: cmx.to_bytes().to_vec(),
-            nullifier: nf.to_vec(),
-            cv_net: cv.to_bytes().to_vec(),
-            encrypted_note,
-        },
-        note.nullifier(&to.full_viewing_key).to_bytes(),
-    )
+    let (wire, note) =
+        fixtures::encrypted_note(to.default_address, &to.outgoing_viewing_key, value, spends);
+    let nullifier = note.nullifier(&to.full_viewing_key).to_bytes();
+    (wire, nullifier)
 }
 
 fn foreign_entry() -> ShieldedEncryptedNote {
-    let (nf, _) = random_rho();
+    let (nf, _) = fixtures::random_rho();
     let mut cmx = [0u8; 32];
     OsRng.fill_bytes(&mut cmx);
     cmx[31] &= 0x3F;

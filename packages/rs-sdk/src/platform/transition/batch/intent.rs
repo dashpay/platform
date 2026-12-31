@@ -4,7 +4,7 @@ use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
 use crate::platform::transition::broadcast::{
     batch_broadcast_error, finish_broadcast, handle_broadcast_error, track_admission,
-    StateTransitionWaitResult, WaitPolicy,
+    transition_protocol_requirement, StateTransitionWaitResult, WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
@@ -258,6 +258,16 @@ impl<'a> BatchIntent<'a> {
             return Err(Error::InvalidRequest("batch already resolved".into()).into());
         }
         let attempt = Self::current_attempt(&self.attempts)?;
+        // The network has to serve what the batch carries before any form of it is sent, to
+        // this SDK's nodes or to a relay: the legacy send below checks again
+        // ([`TransitionSubmission::submit_request`]), and the split form has no other check.
+        // A refusal here sent nothing, so it is not an admission.
+        self.sdk
+            .ensure_network_serves(
+                transition_protocol_requirement(&attempt.transition),
+                Some(self.settings.request_settings),
+            )
+            .await?;
         if attempt.raw.form() == StateTransitionForm::Split {
             let mut settings = self.settings;
             // A custom relay owns one dispatch. The SDK's DAPI client handles
@@ -265,13 +275,25 @@ impl<'a> BatchIntent<'a> {
             if relay.is_some() {
                 settings.request_settings.retries = Some(0);
             }
-            let relay = relay.unwrap_or(self.sdk);
-            match track_admission(
-                &mut self.possibly_admitted,
-                relay.broadcast_pair_in_version(&attempt.raw, settings, self.plan.platform_version),
-            )
-            .await
-            {
+            let sdk = self.sdk;
+            let platform_version = self.plan.platform_version;
+            let dispatch = async {
+                let Some(relay) = relay else {
+                    return sdk
+                        .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                        .await;
+                };
+                let result = relay
+                    .broadcast_pair_in_version(&attempt.raw, settings, platform_version)
+                    .await;
+                // The SDK's own relay does this itself. A custom one cannot, and without it
+                // the SDK would never learn of a key type an emergency switch stops.
+                if let Err(error) = &result {
+                    handle_broadcast_error(None, sdk, error).await;
+                }
+                result
+            };
+            match track_admission(&mut self.possibly_admitted, dispatch).await {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if !self.fallback_signed

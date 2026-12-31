@@ -1831,13 +1831,6 @@ mod tests {
     }
 
     #[test]
-    fn index_structure_returns_index_level() {
-        let doc_type = get_test_document_type();
-        let _structure = doc_type.index_structure();
-        // Just ensure it does not panic
-    }
-
-    #[test]
     fn flattened_properties_contains_expected_fields() {
         let doc_type = get_test_document_type();
         let props = doc_type.flattened_properties();
@@ -1867,27 +1860,6 @@ mod tests {
         let _transient = doc_type.transient_fields();
         // The fixture does not define transient fields, so it should be empty
         assert!(doc_type.transient_fields().is_empty());
-    }
-
-    #[test]
-    fn identifier_paths_returns_set() {
-        let doc_type = get_test_document_type();
-        let _paths = doc_type.identifier_paths();
-        // Should not panic
-    }
-
-    #[test]
-    fn binary_paths_returns_set() {
-        let doc_type = get_test_document_type();
-        let _paths = doc_type.binary_paths();
-        // Should not panic
-    }
-
-    #[test]
-    fn documents_keep_history_returns_bool() {
-        let doc_type = get_test_document_type();
-        // Default is false for the fixture
-        let _keep = doc_type.documents_keep_history();
     }
 
     #[test]

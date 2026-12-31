@@ -122,6 +122,8 @@ class ContactRequestTextColorsTest {
                 isInFlight = true,
                 runningMessage = "Sending your private reply to bob.",
                 errorMessage = ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                noShieldedAddress = false,
+                onNoShieldedAddressChange = {},
                 onAccept = {},
                 onIgnore = {},
                 retryAnswer = ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,

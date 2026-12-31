@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
+import org.dashfoundation.dashsdk.batch.sendWithWaitResult
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.P2pqkhNative
@@ -16,18 +18,21 @@ import org.json.JSONObject
 // calls that count or derive addresses throw the storage-unsupported error.
 //
 // Every level of their derivation path is hardened, so the wallet cannot
-// extend them without its mnemonic, and it does so in groups. A host tops
-// them up itself, at a moment the mnemonic can be read:
+// extend them without its mnemonic, and it does so in groups. A balance sync
+// can therefore mark an address used and cannot derive the ones after it. A
+// host hands the wallet its mnemonic for that once when the wallet is
+// restored and once each time it is unlocked, with the one call that finds
+// every address (`PlatformWalletManagerP2pqkhDiscovery.kt`):
 //
-//     if (wallet.p2pqkhAddressesToDerive() > 0) {
-//         wallet.deriveP2pqkhAddresses(manager.mnemonicResolverHandle)
-//     }
+//     val found = manager.discoverP2pqkhAddresses(wallet.walletId)
+//     if (!found.showsEveryCredit) { /* say that the balance may be missing credits */ }
 //
-// Do so once after turning the storage on for a wallet that is already
-// stored, and from time to time after that: receiving at an address makes
-// the wallet want a further one. How many addresses, which keys and which
-// address comes next are all `platform-wallet`'s to decide; this file copies
-// values.
+// Rust derives what is missing, syncs, and does both again until nothing is
+// missing. A host never loops over `deriveP2pqkhAddresses` and a sync itself.
+// `p2pqkhAddressesToDerive` and `deriveP2pqkhAddresses` stay for a screen
+// that needs an address now and finds none to receive at. How many
+// addresses, which keys and which address comes next are all
+// `platform-wallet`'s to decide; this file copies values.
 
 /**
  * One P2PQKH address in each form it is used in, as Rust writes it out. A
@@ -176,6 +181,31 @@ internal object P2pqkhCodec {
         )
     }
 
+    /**
+     * What `P2pqkhNative.discover` returns:
+     * `{"end","derived","passes","showsEveryCredit"}`. `showsEveryCredit` is
+     * true only for a JSON `true`: missing, null or of another type it reads
+     * as false, so a balance is never shown as whole on a field that could
+     * not be read. Nor is it true beside an end Kotlin does not know.
+     */
+    fun discovery(json: String): P2pqkhDiscovery {
+        val value = JSONObject(json)
+        // Read as a Long: narrowing a number past an Int could land on a
+        // known end, and an end Kotlin does not know must not read as one.
+        val raw = value.getLong("end")
+        val end = if (raw == raw.toInt().toLong()) {
+            P2pqkhDiscoveryEnd.fromRaw(raw.toInt())
+        } else {
+            P2pqkhDiscoveryEnd.NOT_ENDED
+        }
+        return P2pqkhDiscovery(
+            end = end,
+            derived = value.getLong("derived"),
+            passes = value.getInt("passes"),
+            showsEveryCredit = value.opt("showsEveryCredit") == true && end != P2pqkhDiscoveryEnd.NOT_ENDED,
+        )
+    }
+
     /** The hashes of [addresses] end to end, as `P2pqkhNative.refresh` takes them. */
     fun hashes(addresses: List<P2pqkhAddress>): ByteArray =
         addresses.fold(ByteArray(0)) { packed, address -> packed + address.hash }
@@ -229,8 +259,10 @@ suspend fun ManagedPlatformWallet.p2pqkhReceiveAddress(
 /**
  * How many P2PQKH addresses the wallet should hold and does not: those of
  * [keyType], and those missing from its addresses of other key types. Above
- * zero, [deriveP2pqkhAddresses] is due. No mnemonic and no network call.
- * Port of Swift's `p2pqkhAddressesToDerive(keyType:)`.
+ * zero, [deriveP2pqkhAddresses] derives them. No mnemonic and no network
+ * call. For a screen that shows the count or needs an address now: at
+ * restore and at unlock call [discoverP2pqkhAddresses], which asks this
+ * itself. Port of Swift's `p2pqkhAddressesToDerive(keyType:)`.
  */
 suspend fun ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType: Int = P2pqkhDefaults.keyType): Long = gate.op {
     mapNativeErrors { P2pqkhNative.addressesToDerive(handle, keyType) }
@@ -243,6 +275,11 @@ suspend fun ManagedPlatformWallet.p2pqkhAddressesToDerive(keyType: Int = P2pqkhD
  * call only when an address is missing, so call it while the mnemonic can
  * be read. A failure to store the addresses fails the call, and the same
  * call derives them again. Port of Swift's `deriveP2pqkhAddresses(keyType:storage:)`.
+ *
+ * For a screen that needs an address now. It derives one group and runs no
+ * sync, so it does not find the addresses past a used group: at restore and
+ * at unlock call [discoverP2pqkhAddresses] instead, and do not loop over
+ * this and a sync.
  */
 suspend fun ManagedPlatformWallet.deriveP2pqkhAddresses(
     resolverHandle: Long,
@@ -330,19 +367,50 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
     coreFeePerByte: Int,
     maxFeeCredits: Long,
 ): List<ManagedPlatformWallet.UpdatedBalance> = gate.opReturningCompletedResult {
-    val blob = mapNativeErrors {
-        P2pqkhNative.withdrawWithinFeeLimit(
-            handle,
-            accountIndex,
-            coreAddress,
-            coreFeePerByte,
-            maxFeeCredits,
-            checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }(),
-            checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }(),
+    sendWithdrawalWithinFeeLimit(
+        handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits, ownSignerHandle(), ownResolverHandle(), null,
+        PlatformAddressWritesNative.Jni,
+    )
+}
+
+/**
+ * [withdrawWithP2pqkh] within a fee limit, with the evidence of its wait beside the updated
+ * balances: the same call, refusing, failing and succeeding exactly as it does. Its one step,
+ * [WriteStep.AddressCreditWithdrawal][org.dashfoundation.dashsdk.batch.WriteStep.AddressCreditWithdrawal],
+ * always holds what the wait established: this write gives no absent reason. The evidence form of
+ * Swift's `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
+ *
+ * A returned result means the withdrawal succeeded. A thrown error is the plain form's, and does
+ * not by itself mean that nothing was sent: read its payment class
+ * ([DashSdkError.delivery][org.dashfoundation.dashsdk.errors.DashSdkError.delivery],
+ * [isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]) before withdrawing
+ * again. A panic in the native call is such an error, possibly sent
+ * ([TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]).
+ * An evidence with no steps means this call holds no result of a wait; it never means that
+ * nothing was sent. A withdrawal that completed after the caller was cancelled still returns its
+ * result.
+ */
+suspend fun ManagedPlatformWallet.withdrawWithP2pqkhWithWaitResult(
+    accountIndex: Int,
+    coreAddress: String,
+    coreFeePerByte: Int,
+    maxFeeCredits: Long,
+): WalletWriteResult<List<ManagedPlatformWallet.UpdatedBalance>> = gate.opReturningCompletedResult {
+    sendWithWaitResult { out ->
+        sendWithdrawalWithinFeeLimit(
+            handle, accountIndex, coreAddress, coreFeePerByte, maxFeeCredits, ownSignerHandle(), ownResolverHandle(),
+            out, PlatformAddressWritesNative.Jni,
         )
     }
-    readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }
 }
+
+/** The manager's signer, read inside the gate. */
+private fun ManagedPlatformWallet.ownSignerHandle(): Long =
+    checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }()
+
+/** The manager's mnemonic resolver, read inside the gate. */
+private fun ManagedPlatformWallet.ownResolverHandle(): Long =
+    checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }()
 
 /**
  * Withdraw the credits [inputs] name, each from the address its row names,

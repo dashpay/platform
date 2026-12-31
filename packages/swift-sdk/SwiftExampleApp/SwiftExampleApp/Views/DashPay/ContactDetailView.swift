@@ -27,10 +27,8 @@ struct ContactDetailView: View {
     @Query private var pairRows: [PersistentDashpayContactRequest]
 
     @ObservedObject private var activity = ContactRequestActivity.shared
-    @State private var rotationHolds = PrivateRepliesPendingSnapshot()
-    /// What the wallet says of the latest requests between the two.
-    @State private var latest = LatestRequestsRead()
-    @State private var latestReads = 0
+    /// How the wallet says that the requests between the two stand.
+    @StateObject private var answers = ContactRequestAnswers()
 
     @State private var showPaymentSheet = false
     @State private var showTipSheet = false
@@ -109,7 +107,13 @@ struct ContactDetailView: View {
 
     /// Whether this identity's latest request to the contact went through a key
     /// exchange: only such a one can be followed by another.
-    private var sentThroughKeyExchange: Bool { latest.last(of: pair)?.isSentThroughKeyExchange == true }
+    private var sentThroughKeyExchange: Bool { answers.lastKnown(of: pair)?.sent == .throughKeyExchange }
+
+    private var rotation: KeyExchangeRotationState {
+        KeyExchangeRotationState(
+            of: pair, activity: activity, standing: answers.standing(of: pair, activity),
+            isRead: answers.isAsked(about: pair))
+    }
 
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
@@ -169,24 +173,20 @@ struct ContactDetailView: View {
             )
             sendSection(PrivatePaymentOffer(
                 reads: reads.state(of: identity.persistentModelID), address: shieldedAddress))
-            if latest.showsRotationSection(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
+            if answers.showsRotation(of: pair, hasSentRequest: pairRows.contains(where: \.isOutgoing)) {
                 KeyExchangeRotationSection(
                     identity: identity, contactId: contactId,
                     contactName: knownName ?? shortIdentityId(contactId),
                     lastSent: lastPrivateAddressSentText(
                         rows: pairRows, sentThroughKeyExchange: sentThroughKeyExchange),
-                    latest: latest, holds: $rotationHolds)
+                    state: rotation)
             }
             paymentsSection(isReachedPrivately: ((try? shieldedAddress.get()) ?? nil) != nil)
             localSettingsSection
         }
-        .bringsRotationAnswerIntoView(
-            KeyExchangeRotationState(of: pair, activity: activity, holds: rotationHolds, latest: latest)
-        )
-        .readsLatestRequests(of: pair, walletId: identity.wallet?.walletId, reads: latestReads, into: $latest)
+        .bringsRotationAnswerIntoView(rotation)
+        .asksWallet(about: [pair], walletId: identity.wallet?.walletId, into: answers)
         .readsReceivedPayments(of: identity, reload: privatePaymentReads, into: $receivedPrivately)
-        // An attempt that began or ended, here or on another screen
-        .onChange(of: activity.running) { _, _ in latestReads += 1 }
         .navigationTitle(displayName)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPaymentSheet) {
@@ -251,10 +251,7 @@ struct ContactDetailView: View {
             // changeset/store path does not persist DashPay payments).
             // Re-pull on each completed DashPay sync pass so the status
             // updates live here without a manual Refresh.
-            if !syncing {
-                refreshPayments()
-                latestReads += 1
-            }
+            if !syncing { refreshPayments() }
         }
     }
 
@@ -335,7 +332,7 @@ struct ContactDetailView: View {
     /// answer.
     @ViewBuilder
     private func sendDashRows(_ privatePayment: PrivatePaymentOffer) -> some View {
-        if let text = privatePayment.textInPlaceOfSendDash(for: latest.last(of: pair)?.received) {
+        if let text = privatePayment.textInPlaceOfSendDash(for: answers.lastKnown(of: pair)?.received) {
             Text(text)
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -407,7 +404,7 @@ struct ContactDetailView: View {
         }
         guard let address = (try? latest()) ?? nil else {
             // The page looks again, and says why
-            latestReads += 1
+            activity.noteSync()
             return
         }
         privateRecipient = FixedShieldedRecipient(name: displayName, address: address, latest: latest)

@@ -40,6 +40,7 @@ pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
 mod contract_save;
+mod fee_shares;
 pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
@@ -58,14 +59,19 @@ pub use document_erase::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
 mod credit_spend;
-#[cfg(test)]
-pub(crate) use credit_spend::WaitedResult;
-pub(crate) use credit_spend::{unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer};
+pub(crate) use credit_spend::{
+    legacy_form, result_unless_refused, unconfirmed, CreditSpend, SentCreditSpend, SpendAnswer,
+    WaitedResult,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use credit_spend::{SignedCreditSpend, SHIELD_FROM_IDENTITY};
 mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
 mod identity_nonce;
+#[cfg(feature = "shielded")]
+pub(crate) use identity_nonce::signed_identity_shield;
 #[cfg(test)]
 pub(crate) use identity_nonce::{signed_credit_transfer, UNADMITTED_SETTLE_TIME};
 pub(crate) use identity_nonce::{signed_identity_nonce, signed_withdrawal};
@@ -146,6 +152,7 @@ pub use contact_code::ShownContactCode;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
+pub use contact_shielded_address::MissingShieldedAddress;
 mod contacts;
 mod dashpay_view;
 mod invitation;
@@ -195,7 +202,9 @@ pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 mod contact_request_intent;
 #[cfg(feature = "shielded")]
 pub use contact_request_intent::AskedContactRequest;
-pub use contact_request_intent::{ContactRequestIntent, ContactRequestOutcome};
+pub use contact_request_intent::{
+    AcceptedContactRequest, ContactRequestIntent, ContactRequestOutcome, ShieldedAddressChoice,
+};
 // Which kind of request an identity sends to a contact.
 mod contact_request_route;
 pub use contact_request_route::ContactRequestRoute;
@@ -209,6 +218,8 @@ mod payments;
 pub(crate) use payments::{record_incoming_dashpay_payments, sent_payment_status_for_record};
 mod prepared_payment;
 pub use prepared_payment::PreparedDashPayPayment;
+#[cfg(feature = "shielded")]
+pub(crate) use tokens::write_step::TokenPoolWrite;
 pub use tokens::TokenConfigUpdateOutcome;
 mod private_contact_requests;
 #[cfg(feature = "shielded")]
@@ -252,6 +263,8 @@ pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
 pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::{adopted_public_request_evidence, SentRequestsRead};
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,

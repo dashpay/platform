@@ -1,12 +1,9 @@
 //! Withdraw credits from an identity.
 
-use std::future::ready;
-
 use dashcore::Address as DashAddress;
 use dpp::consensus::ConsensusError;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
-use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
 use dpp::prelude::Identifier;
@@ -20,9 +17,9 @@ use dpp::withdrawal::Pooling;
 
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::IdentityWithdrawal;
 use crate::WalletResult;
 
@@ -30,7 +27,7 @@ use super::credit_spend::{legacy_form, CreditSpend, SignedCreditSpend};
 use super::key_selection::{
     check_signing_key_eligibility, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
 };
-use super::signing_key::{credit_signing_key, SignerRef, SigningAttempts, CREDIT_SIGNING_LEVELS};
+use super::signing_key::{SignerRef, SigningAttempts, CREDIT_SIGNING_LEVELS};
 use super::*;
 
 impl IdentityWallet {
@@ -41,6 +38,7 @@ impl IdentityWallet {
     /// It pays the SDK's [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`].
     pub(crate) async fn sign_withdrawal<S>(
         &self,
+        admission: Admission,
         identity_id: &Identifier,
         amount: u64,
         to_address: &DashAddress,
@@ -69,6 +67,7 @@ impl IdentityWallet {
                 signature: Default::default(),
             });
         self.sign_credit_spend(
+            admission,
             CreditSpend::Withdrawal(IdentityWithdrawal {
                 identity_id: *identity_id,
             }),
@@ -113,54 +112,6 @@ impl IdentityWallet {
             .sdk
             .fetch_all_identity_withdrawals(*identity_id)
             .await?)
-    }
-
-    /// Withdraw credits using an externally-provided identity and signer.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
-        &self,
-        identity: &Identity,
-        to_address: Option<DashAddress>,
-        amount: u64,
-        signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
-        signer: S,
-        settings: Option<PutSettings>,
-    ) -> Result<u64, dash_sdk::Error> {
-        check_withdrawal_destination(to_address.as_ref(), signing_withdrawal_key_to_use)?;
-
-        let allow_owner = signing_withdrawal_key_to_use.is_some() || to_address.is_none();
-        let signer = &SigningAttempts::new(&signer);
-        let to_address = &to_address;
-        let stopped = &self.core.sdk.stopped_key_types();
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    ready(
-                        credit_signing_key(
-                            identity,
-                            signing_withdrawal_key_to_use,
-                            signer,
-                            allow_owner,
-                            stopped,
-                        )
-                        .cloned(),
-                    )
-                },
-                |signing_key| async move {
-                    identity
-                        .withdraw(
-                            &self.core.sdk,
-                            to_address.clone(),
-                            amount,
-                            None, // core_fee_per_byte: the SDK's DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
-                            Some(&signing_key),
-                            SignerRef(signer),
-                            settings,
-                        )
-                        .await
-                },
-            )
-            .await
     }
 }
 

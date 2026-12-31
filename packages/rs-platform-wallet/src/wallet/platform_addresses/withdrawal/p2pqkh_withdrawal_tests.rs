@@ -4,7 +4,7 @@ use crate::{
     wallet::platform_addresses::{
         archive_reserve::{version_charging_archive_fee, version_without_archive_fee},
         p2pqkh::signer::P2pqkhSeedSigner,
-        transfer::p2pqkh_auto_select_tests::{wallet_on, SignsP2pqkhOnly},
+        transfer::p2pqkh_auto_select_tests::{full_wallet_on, wallet_on, SignsP2pqkhOnly},
         P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
     },
     PaymentDelivery,
@@ -387,7 +387,7 @@ impl Signer<PlatformAddress> for StoresItsPublicKeys {
 
 #[tokio::test]
 async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key() {
-    let (platform, _) = wallet_on(|addresses| {
+    let (wallet, _) = full_wallet_on(|addresses| {
         let mut sdk = cold_mock_sdk_on_network_at(16);
         answer_funding_the_first(&mut sdk, addresses);
         answer_funding_the_first(&mut sdk, &addresses[..1]);
@@ -395,7 +395,8 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
     })
     .await;
 
-    let error = platform
+    let error = wallet
+        .platform()
         .withdraw(
             0,
             InputSelection::Auto,
@@ -421,13 +422,14 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
 /// anything is signed, with the fee it would keep. At the limit it goes on to its signer.
 #[tokio::test]
 async fn should_refuse_a_withdrawal_above_its_fee_limit_before_signing() {
-    let (platform, addresses) = wallet_on(|addresses| {
+    let (wallet, addresses) = full_wallet_on(|addresses| {
         let mut sdk = cold_mock_sdk_on_network_at(16);
         answer_funding_the_first(&mut sdk, addresses);
         answer_funding_the_first(&mut sdk, &addresses[..1]);
         sdk
     })
     .await;
+    let platform = wallet.platform();
     let fee = platform
         .plan_withdrawal(0, Some(DASH), CORE_FEE_PER_BYTE, &SignsP2pqkhOnly, None)
         .await
@@ -522,12 +524,13 @@ async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
 #[tokio::test]
 async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
     let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
-    let (platform, addresses) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+    let (wallet, addresses) = full_wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
     for inputs in [
         InputSelection::Explicit([(addresses[0], DASH)].into()),
         InputSelection::ExplicitWithNonces([(addresses[0], (1, DASH))].into()),
     ] {
-        let error = platform
+        let error = wallet
+            .platform()
             .withdraw(
                 0,
                 inputs,

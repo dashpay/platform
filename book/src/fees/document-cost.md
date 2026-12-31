@@ -68,7 +68,15 @@ before each insert.
   From protocol version 16 also hashing the batch's signable bytes
   (`signedBytesHash`): 100 credits and 5,000 for each whole 64-byte block,
   15,100 for a small document. Only the estimate with the archive fee
-  (`documentCreateCost`) has this part, because it builds the batch.
+  (`documentCreateCost`) has this part, because it builds the batch. And, for a
+  type with patterns, matching the document's texts, transient ones included,
+  against them (`patternMatching`); see
+  [Matching a document's texts against patterns](overview.md#matching-a-documents-texts-against-patterns).
+  It is exact for the document priced, whose strings are ASCII, a byte for each
+  character; a text with other characters has more bytes and is charged more. A
+  `generatedFrom` text is priced as what its function gives for the texts it
+  reads. In Rust the estimate needs Drive's `document-create-cost` feature
+  outside a node, which the SDKs turn on.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

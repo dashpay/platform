@@ -17,7 +17,8 @@ use crate::platform_address_amounts::{non_negative_u32, non_negative_u64};
 use crate::platform_address_p2pqkh::signers;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{guard, paid_byte_array, take_pwffi_error};
-use jni::objects::{JByteArray, JClass};
+use crate::wait_result::{wanted_into, WaitResultOut};
+use jni::objects::{JByteArray, JClass, JObjectArray};
 use jni::sys::{jbyteArray, jint, jlong};
 use jni::JNIEnv;
 use platform_wallet_ffi::error::platform_wallet_ffi_result_free;
@@ -35,6 +36,9 @@ use std::ptr;
 /// `signerHandle` signs for the P2PKH addresses; Rust reads the mnemonic
 /// through `resolverHandle` only when a P2PQKH address may be spent from.
 /// Both handles stay the caller's.
+///
+/// Calls the `_with_wait_result` form: `waitResultOut` is null, or a
+/// `String?[1]` that receives the write's evidence JSON on success.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_topUpIdentity(
@@ -47,6 +51,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_t
     fee_reserve_credits: jlong,
     signer_handle: jlong,
     resolver_handle: jlong,
+    wait_result_out: JObjectArray,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
@@ -65,9 +70,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_t
         if !signers(env, signer_handle, resolver_handle) {
             return 0;
         }
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return 0;
+        };
         let mut new_balance: u64 = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver(
+            platform_wallet_ffi::platform_wallet_top_up_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result(
                 wallet_handle as Handle,
                 &id,
                 account,
@@ -76,11 +85,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_t
                 signer_handle as *mut SignerHandle,
                 resolver_handle as *mut MnemonicResolverHandle,
                 &mut new_balance,
+                evidence.slot(wanted),
             )
         };
         if take_pwffi_error(env, result) {
             return 0;
         }
+        evidence.deliver(env, &wait_result_out);
         // The top-up is paid: its balance is handed back as its bit pattern,
         // never refused.
         new_balance as jlong
@@ -98,6 +109,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_t
 /// the identity keys and the P2PKH addresses); `resolverHandle` as for
 /// [`topUpIdentity`].
 ///
+/// `waitResultOut` as for [`topUpIdentity`].
+///
 /// [`topUpIdentity`]: Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_topUpIdentity
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -111,6 +124,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_r
     resolver_handle: jlong,
     account_index: jint,
     amount_credits: jlong,
+    wait_result_out: JObjectArray,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
         let Some(identity_index) = non_negative_u32(env, identity_index, "identityIndex") else {
@@ -129,11 +143,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_r
             return ptr::null_mut();
         };
         let rows: Vec<IdentityPubkeyFFI> = decoded.iter().map(|row| row.to_ffi()).collect();
+        let Some(wanted) = wanted_into(env, &wait_result_out) else {
+            return ptr::null_mut();
+        };
 
         let mut identity_id = [0u8; 32];
         let mut managed: Handle = 0;
+        let mut evidence = WaitResultOut::wallet();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver(
+            platform_wallet_ffi::platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver_with_wait_result(
                 wallet_handle as Handle,
                 identity_index,
                 rows.as_ptr(),
@@ -145,6 +163,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_r
                 amount,
                 &mut identity_id,
                 &mut managed,
+                evidence.slot(wanted),
             )
         };
         // `decoded` and `rows` own the buffers the pointers name; they stay in
@@ -156,6 +175,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhFundingNative_r
             let mut destroyed = unsafe { platform_wallet_ffi::managed_identity_destroy(managed) };
             unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
         }
-        paid_byte_array(env, &identity_id)
+        // A failed id allocation leaves the handback failure pending, and
+        // `deliver` then hands back nothing.
+        let identity_id = paid_byte_array(env, &identity_id);
+        evidence.deliver(env, &wait_result_out);
+        identity_id
     })
 }

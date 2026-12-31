@@ -19,6 +19,7 @@ use crate::outbox::kind::{IdentityCreditTransfer, IdentityWithdrawal};
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::PendingOperation;
 use crate::outbox::resolve::Resolution;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::test_support::fixtures::core_address;
 use crate::test_support::outbox::ScriptedReads;
 use crate::test_support::prelude::*;
@@ -26,6 +27,8 @@ use crate::test_support::scenario::WalletScenario;
 use crate::test_support::signing::{transfer_public_key, MismatchedStoredKeys};
 use crate::wallet::identity::network::{CreditSpend, SentCreditSpend, SpendAnswer, WaitedResult};
 use crate::wallet::platform_wallet::identity_withdrawal::tests::expect_withdrawal_document;
+use crate::write_evidence::test_waits::waited_at;
+use crate::write_evidence::Written;
 
 pub(crate) const AMOUNT: u64 = 30_000_000;
 /// The nonce Platform holds for the identity; its next transition signs the next one.
@@ -95,7 +98,22 @@ impl Fixture {
         Self::on(fixtures::latest_sdk()).await
     }
 
-    pub(crate) async fn on(mut sdk: dash_sdk::Sdk) -> Self {
+    pub(crate) async fn on(sdk: dash_sdk::Sdk) -> Self {
+        Self::stored_by(
+            sdk,
+            Arc::new(NoPlatformPersistence),
+            Arc::new(InMemoryOutboxStore::new()),
+        )
+        .await
+    }
+
+    /// The same with the wallet's changes stored by `host` and its pending operations in
+    /// `operations`.
+    pub(crate) async fn stored_by<P: PlatformWalletPersistence + 'static>(
+        mut sdk: dash_sdk::Sdk,
+        host: Arc<P>,
+        operations: Arc<dyn OutboxStore>,
+    ) -> Self {
         let identity_id = Identifier::from([5; 32]);
         // A provider holding no contract: the withdrawals contract is fetched, as on a
         // wallet that has not read it yet.
@@ -122,6 +140,8 @@ impl Fixture {
             .into(),
         );
         let wallet = WalletScenario::on(sdk.clone())
+            .persisting_to(host)
+            .pending_operations(operations)
             .managing(identity)
             .wallet()
             .await;
@@ -135,7 +155,7 @@ impl Fixture {
 
     /// The withdrawal as a host asks for it. The mock answers neither the broadcast nor the
     /// result wait, so it is sent and left unconfirmed.
-    pub(crate) async fn withdraw(&self) -> WalletResult<()> {
+    pub(crate) async fn withdraw(&self) -> WalletResult<Written<()>> {
         self.wallet
             .withdraw_identity_credits(
                 &self.identity_id,
@@ -153,7 +173,7 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         waited: Result<Option<(u64, ResponseMetadata)>, dash_sdk::Error>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let waited = waited.map(|proved| self.waited_for_withdrawal(proved));
         self.withdraw_answered(reads, SpendAnswer::Waited(waited))
             .await
@@ -161,28 +181,35 @@ impl Fixture {
 
     /// The withdrawal with its real steps, the first node it reaches refusing it for the
     /// identity's balance and the proved reads answering as `reads`.
-    pub(crate) async fn withdraw_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+    pub(crate) async fn withdraw_refused(
+        &self,
+        reads: &ScriptedReads,
+    ) -> WalletResult<Written<()>> {
         let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
         self.withdraw_answered(reads, refusal).await
     }
 
-    async fn withdraw_answered(
+    pub(crate) async fn withdraw_answered(
         &self,
         reads: &ScriptedReads,
         answer: SpendAnswer,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
+        let address = core_address();
         self.wallet
             .spend_identity_credits_with(
                 reads,
                 withdrawal_of(self.identity_id),
-                identity.sign_withdrawal(
-                    &self.identity_id,
-                    AMOUNT,
-                    &core_address(),
-                    &self.signer,
-                    None,
-                ),
+                |admission| {
+                    identity.sign_withdrawal(
+                        admission,
+                        &self.identity_id,
+                        AMOUNT,
+                        &address,
+                        &self.signer,
+                        None,
+                    )
+                },
                 async |signed| {
                     let sent = identity
                         .send_signed_credit_spend(&self.wallet, signed)
@@ -204,14 +231,13 @@ impl Fixture {
                 self.identity_id,
                 balance,
             )),
-            metadata: metadata.unwrap_or_default(),
-            receipt: None,
+            wait: waited_at(metadata.unwrap_or_default()),
         }
     }
 
     /// The credit transfer as a host asks for it. The mock answers neither the broadcast nor
     /// the result wait, so it is sent and left unconfirmed.
-    pub(crate) async fn transfer(&self) -> WalletResult<()> {
+    pub(crate) async fn transfer(&self) -> WalletResult<Written<()>> {
         self.wallet
             .transfer_identity_credits(&self.identity_id, &RECIPIENT, AMOUNT, &self.signer, None)
             .await
@@ -223,14 +249,17 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         waited: Result<WaitedResult, dash_sdk::Error>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.transfer_answered(reads, SpendAnswer::Waited(waited))
             .await
     }
 
     /// The credit transfer with its real steps, the first node it reaches refusing it for the
     /// identity's balance and the proved reads answering as `reads`.
-    pub(crate) async fn transfer_refused(&self, reads: &ScriptedReads) -> WalletResult<()> {
+    pub(crate) async fn transfer_refused(
+        &self,
+        reads: &ScriptedReads,
+    ) -> WalletResult<Written<()>> {
         let refusal = SpendAnswer::RefusedOnArrival(insufficient_balance());
         self.transfer_answered(reads, refusal).await
     }
@@ -239,19 +268,36 @@ impl Fixture {
         &self,
         reads: &ScriptedReads,
         answer: SpendAnswer,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
+        self.transfer_paused(reads, answer, async || Ok(())).await
+    }
+
+    /// The credit transfer with its real steps, `before_record` running between its look at the
+    /// earlier operations and its record.
+    pub(crate) async fn transfer_paused(
+        &self,
+        reads: &ScriptedReads,
+        answer: SpendAnswer,
+        before_record: impl AsyncFnOnce() -> WalletResult<()>,
+    ) -> WalletResult<Written<()>> {
         let identity = self.wallet.identity();
         self.wallet
             .spend_identity_credits_with(
                 reads,
                 transfer_of(self.identity_id),
-                identity.sign_credit_transfer(
-                    &self.identity_id,
-                    &RECIPIENT,
-                    AMOUNT,
-                    &self.signer,
-                    None,
-                ),
+                async |admission| {
+                    before_record().await?;
+                    identity
+                        .sign_credit_transfer(
+                            admission,
+                            &self.identity_id,
+                            &RECIPIENT,
+                            AMOUNT,
+                            &self.signer,
+                            None,
+                        )
+                        .await
+                },
                 async |signed| {
                     let sent = identity
                         .send_signed_credit_spend(&self.wallet, signed)

@@ -68,6 +68,7 @@ use drive_proof_verifier::block_proof::{
     BlockProofError, MerkleTree,
 };
 use drive_proof_verifier::{
+    owner_pot_claim_proof_shows_fee_shares,
     verify_state_transition_refusal_around_verified_inclusion,
     verify_state_transition_result_around_block,
     verify_state_transition_result_around_verified_inclusion, verify_wait_inclusion,
@@ -2395,4 +2396,357 @@ fn should_verify_both_sides_of_the_block_that_pays_an_owner_pot_out_and_then_add
         };
         assert_eq!(verified.outcome.result(), &expected, "{known}");
     }
+}
+
+/// A holder's claim on a contract that gained its fee shares after the client fetched it: the
+/// contract as the client holds it, from before the declaration, the contract as the network
+/// holds it, and the proofs of the claim's keys before and after the block that pays the
+/// holding.
+struct StaleContractClaimFixture {
+    request: BroadcastStateTransitionRequest,
+    before: (Proof, ResponseMetadata),
+    after: TransitionBlockState,
+    stale_contract: Arc<DataContract>,
+    contract: Arc<DataContract>,
+    holder_id: Identifier,
+    holder_balance_before: u64,
+    last_claim: Option<ContractFeePotLastClaim>,
+}
+
+/// What the holder's 600,000 shares earned when the claim's block pays them: the pot took in
+/// 12,345,000 credits for a million shares, 12 a share.
+const HOLDER_PAID: u64 = 7_200_000;
+const FEES_TAKEN_IN: u64 = 12_345_000;
+
+/// `whole_pot_paid_before`: the owner was paid the whole pot out once, before the contract
+/// declared its fee shares, so the pot has a last claim.
+fn stale_contract_claim_fixture(whole_pot_paid_before: bool) -> StaleContractClaimFixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let holder = Identity::random_identity(3, Some(21), platform_version).unwrap();
+    drive
+        .add_new_identity(
+            holder.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .unwrap();
+    let stale_contract = DataContract::from_json(
+        json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([0x76; 32]).to_string(Encoding::Base58),
+            "ownerId": holder.id().to_string(Encoding::Base58),
+            "version": 1,
+            "config": { "$formatVersion": "1" },
+            "documentSchemas": {
+                "note": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string", "position": 0, "maxLength": 50 }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        true,
+        platform_version,
+    )
+    .expect("expected the contract to register");
+    let store = |contract: &DataContract| {
+        drive
+            .apply_contract(
+                contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to store the contract")
+    };
+    let apply = |operation: ContractFeePotOperationType| {
+        drive
+            .apply_drive_operations(
+                vec![DriveOperation::ContractFeePotOperation(operation)],
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the operation")
+    };
+    store(&stale_contract);
+    let contract_id = stale_contract.id();
+
+    // What the client saw when it fetched the contract: no fee shares, and a pot the owner
+    // may have been paid out of once.
+    let last_claim = whole_pot_paid_before.then_some(ContractFeePotLastClaim {
+        epoch_index: 0,
+        time_ms: 1_000,
+        claimant_id: holder.id(),
+    });
+    if let Some(last_claim) = last_claim {
+        apply(ContractFeePotOperationType::SetLastClaim {
+            contract_id,
+            pot: ContractFeePot::Owner,
+            last_claim,
+        });
+    }
+
+    // Then the update that declares the fee shares lands, and fees arrive
+    let mut contract = stale_contract.clone();
+    contract.set_version(2);
+    contract.set_config(
+        contract
+            .config()
+            .clone()
+            .with_fee_shares(Some(ContractFeeShares::V0(ContractFeeSharesV0 {
+                total: 1_000_000,
+                locked_until: None,
+                allocations: vec![
+                    ContractFeeShareAllocation {
+                        identity: holder.id(),
+                        shares: 600_000,
+                        release: None,
+                    },
+                    ContractFeeShareAllocation {
+                        identity: Identifier::from([0x77; 32]),
+                        shares: 400_000,
+                        release: None,
+                    },
+                ],
+            }))),
+    );
+    store(&contract);
+    apply(ContractFeePotOperationType::AddToPot {
+        contract_id,
+        pot: ContractFeePot::Owner,
+        amount: FEES_TAKEN_IN,
+    });
+
+    let transition: StateTransition =
+        ContractFeeClaimTransition::V0(ContractFeeClaimTransitionV0 {
+            owner_id: holder.id(),
+            data_contract_id: contract_id,
+            identity_contract_nonce: 1,
+            pot: ContractFeePot::Owner,
+            ..Default::default()
+        })
+        .into();
+
+    // The state the block before the claim's left
+    let before = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    // The claim of the holding, as its conversion writes it
+    drive
+        .apply_drive_operations(
+            vec![
+                DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::DeductFromPot {
+                        contract_id,
+                        pot: ContractFeePot::Owner,
+                        amount: HOLDER_PAID,
+                    },
+                ),
+                DriveOperation::IdentityOperation(IdentityOperationType::AddToIdentityBalance {
+                    identity_id: holder.id().to_buffer(),
+                    added_balance: HOLDER_PAID,
+                }),
+                DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::AddToFeeSharesPaidOut {
+                        contract_id,
+                        amount: HOLDER_PAID,
+                    },
+                ),
+                DriveOperation::ContractFeePotOperation(
+                    ContractFeePotOperationType::SetFeeShareHolding {
+                        contract_id,
+                        identity_id: holder.id(),
+                        holding: ContractFeeShareHolding {
+                            shares: 600_000,
+                            settled_index: 12,
+                            unclaimed: 0,
+                        },
+                    },
+                ),
+            ],
+            true,
+            &BlockInfo::default(),
+            None,
+            platform_version,
+        )
+        .expect("expected to apply the claim");
+    let after = transition_block_state(&drive, &transition, &TEST_QUORUM);
+
+    StaleContractClaimFixture {
+        request: BroadcastStateTransitionRequest {
+            witness: Vec::new(),
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        before,
+        after,
+        stale_contract: Arc::new(stale_contract),
+        contract: Arc::new(contract),
+        holder_id: holder.id(),
+        holder_balance_before: holder.balance(),
+        last_claim,
+    }
+}
+
+/// The update that adds the fee shares lands between a client's fetch of the contract and the
+/// block that executes its claim. The claim pays the client's holding. Read with the contract
+/// the client holds, from before the declaration, the proof is the payout of the whole pot
+/// with the last claim the pot had before the shares, or cannot be read at all when the pot
+/// had none: neither is what happened. The proof itself says its state holds fee shares, so
+/// the client knows its contract is out of date, and the same answer read with the contract
+/// fetched again is the claim of the holding, with what the block paid.
+#[test]
+fn should_read_the_claim_of_a_holding_once_the_contract_from_before_the_fee_shares_is_replaced() {
+    for whole_pot_paid_before in [true, false] {
+        let fixture = stale_contract_claim_fixture(whole_pot_paid_before);
+        let contract_id = fixture.contract.id();
+        let answer = || response(fixture.after.clone(), Some(fixture.before.clone()));
+
+        // With the contract from before the declaration
+        let stale = verify_with(
+            &ContractProvider(fixture.stale_contract.clone()),
+            fixture.request.clone(),
+            answer(),
+        );
+        match (fixture.last_claim, stale) {
+            (Some(last_claim), Ok(verified)) => assert_eq!(
+                verified.outcome.result(),
+                &StateTransitionProofResult::VerifiedContractFeeClaim(
+                    contract_id,
+                    ContractFeePot::Owner,
+                    last_claim,
+                    FEES_TAKEN_IN - HOLDER_PAID,
+                    BTreeMap::from([(
+                        fixture.holder_id,
+                        fixture.holder_balance_before + HOLDER_PAID
+                    )]),
+                ),
+                "an earlier payout of the whole pot is read as this claim"
+            ),
+            (None, Err(error)) => assert!(
+                error
+                    .to_string()
+                    .contains("the verifier's contract is from before the fee shares"),
+                "{error}"
+            ),
+            (last_claim, stale) => panic!("{last_claim:?}: {stale:?}"),
+        }
+
+        // The proof says its state holds fee shares, whatever contract the client holds
+        let shown = owner_pot_claim_proof_shows_fee_shares(
+            &fixture.request,
+            &answer(),
+            &ContractProvider(fixture.stale_contract.clone()),
+            PlatformVersion::latest(),
+        )
+        .expect("expected the proof to be asked");
+        assert_eq!(shown, Some(true));
+
+        // The same answer, with the contract fetched again
+        let verified = verify_with(
+            &ContractProvider(fixture.contract.clone()),
+            fixture.request.clone(),
+            answer(),
+        )
+        .expect("expected the answer to verify with the contract that declares the fee shares");
+        let holding_after = ContractFeeShareHolding {
+            shares: 600_000,
+            settled_index: 12,
+            unclaimed: 0,
+        };
+        assert_eq!(
+            verified.outcome.result(),
+            &StateTransitionProofResult::VerifiedContractFeeShareClaim(
+                ContractFeeShareClaimState {
+                    contract_id,
+                    claimant_id: fixture.holder_id,
+                    balance: fixture.holder_balance_before + HOLDER_PAID,
+                    holding: Some(holding_after),
+                    pot_credits: FEES_TAKEN_IN - HOLDER_PAID,
+                    paid_out: u128::from(HOLDER_PAID),
+                    owed: 0,
+                    last_claim: fixture.last_claim,
+                }
+            )
+        );
+        assert!(verified.receipt.is_some());
+
+        // The state before the block is read beside it. It is the same for every transition
+        // of the block, so it cannot say what one of them paid: the reading carries the
+        // receipt, which says the claim executed in this block, and the state the block left.
+        assert!(matches!(
+            verified.state_before_block,
+            StateBeforeBlockVerification::Verified(_)
+        ));
+        assert_eq!(
+            verified.receipt.as_ref().map(|receipt| receipt.code),
+            Some(0)
+        );
+    }
+}
+
+/// A state without fee shares says so, and a claim that is not of an owner pot is not asked.
+#[test]
+fn should_tell_that_the_state_of_an_owner_pot_claim_holds_no_fee_shares() {
+    let fixture = owner_pot_claim_fixture();
+    let provider = ContractProvider(fixture.contract_before_update.clone());
+    // The state before the block of that fixture holds no fee shares yet: its proof, signed
+    // for its own block, is asked as the answer of a wait.
+    let (proof, metadata) = fixture.before.clone();
+    let before_as_an_answer = WaitForStateTransitionResultResponse {
+        version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
+            result: Some(WaitResult::Proof(proof)),
+            metadata: Some(metadata),
+            state_before_block: None,
+            transaction_receipt: None,
+        })),
+    };
+    assert_eq!(
+        owner_pot_claim_proof_shows_fee_shares(
+            &fixture.request,
+            &before_as_an_answer,
+            &provider,
+            PlatformVersion::latest(),
+        )
+        .expect("expected the proof to be asked"),
+        Some(false)
+    );
+    // The state the block left holds them: the update added them after the claim.
+    assert_eq!(
+        owner_pot_claim_proof_shows_fee_shares(
+            &fixture.request,
+            &response(fixture.after.clone(), None),
+            &provider,
+            PlatformVersion::latest(),
+        )
+        .expect("expected the proof to be asked"),
+        Some(true)
+    );
+
+    // A transition that is no claim of an owner pot is not asked at all.
+    let transfer = fixture_with(true, PlatformVersion::latest().protocol_version);
+    assert_eq!(
+        owner_pot_claim_proof_shows_fee_shares(
+            &transfer.request,
+            &response(transfer.after, None),
+            &Provider,
+            PlatformVersion::latest(),
+        )
+        .expect("expected the transition to be read"),
+        None
+    );
 }

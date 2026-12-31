@@ -1,10 +1,11 @@
 //! A verified state transition wait and the errors a batch intent can report.
 
 use crate::{ResponseMetadataWasm, WasmSdkError};
+use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::platform::transition::batch::{BatchError, VerifiedTransactionReceipt};
 use dash_sdk::platform::transition::broadcast::{
     RefusalStateAroundBlock, StateBeforeBlock, StateBeforeBlockVerification,
-    StateTransitionWaitResult,
+    StateTransitionWaitResult, TypedWaitResult,
 };
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -73,6 +74,28 @@ impl TryFrom<StateTransitionWaitResult> for StateTransitionWaitResultWasm {
             receipt: wait.receipt.map(Into::into),
             execution_proved,
             state_before_block: wait.state_before_block.try_into()?,
+        })
+    }
+}
+
+impl StateTransitionWaitResultWasm {
+    /// What the wait of a typed write established, as the wait of the transition itself
+    /// gives it: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the block are the wait's own, and `result` is the write's value as the proof
+    /// result `proof_result` says it is.
+    pub(crate) fn from_typed<T>(
+        waited: TypedWaitResult<T>,
+        proof_result: impl FnOnce(T) -> StateTransitionProofResult,
+    ) -> Result<Self, WasmSdkError> {
+        let execution_proved = waited.is_execution_proved();
+        Ok(Self {
+            result: convert_proof_result(proof_result(waited.value))?,
+            guarantee: waited.guarantee.into(),
+            owner_balance: waited.owner_balance,
+            metadata: waited.metadata.into(),
+            receipt: waited.receipt.map(Into::into),
+            execution_proved,
+            state_before_block: waited.state_before_block.try_into()?,
         })
     }
 }
@@ -239,18 +262,16 @@ impl BatchErrorWasm {
 
     #[wasm_bindgen(getter)]
     pub fn required(&self) -> Option<u64> {
-        match self.0.as_ref() {
-            BatchError::InsufficientBalance { required, .. } => Some(*required),
-            _ => None,
-        }
+        self.0
+            .insufficient_balance_amounts()
+            .map(|amounts| amounts.required)
     }
 
     #[wasm_bindgen(getter)]
     pub fn found(&self) -> Option<u64> {
-        match self.0.as_ref() {
-            BatchError::InsufficientBalance { found, .. } => Some(*found),
-            _ => None,
-        }
+        self.0
+            .insufficient_balance_amounts()
+            .map(|amounts| amounts.found)
     }
 
     #[wasm_bindgen(getter)]
@@ -270,7 +291,8 @@ impl BatchErrorWasm {
 }
 
 /// Only receipt.code and receipt.gasUsed at receipt.blockHeight are proved.
-/// The node's consensusError, missingDetail and itemIndex are unverified.
+/// Local preflight reads itemIndex from the DPP consensusError. For a remote
+/// refusal, consensusError, missingDetail and itemIndex are unverified node hints.
 #[wasm_bindgen(js_name = BatchRefusal)]
 pub struct BatchRefusalWasm(Arc<BatchError>);
 
@@ -371,6 +393,7 @@ mod tests {
     use super::*;
     use crate::error::WasmSdkErrorKind;
     use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
+    use dash_sdk::dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dash_sdk::dpp::prelude::Identifier;
     use dash_sdk::dpp::state_transition::proof_result::{
         StateTransitionProofOutcome, StateTransitionProofResult,
@@ -724,6 +747,13 @@ mod tests {
         let detail = unproved.refusal().unwrap();
         assert_eq!(detail.item_index(), Some(4));
         assert!(!detail.proved_included_paid());
+        let indexed = refusal(
+            Some(IdentityInsufficientBalanceError::new(Identifier::from([2; 32]), 60, 100).into()),
+            None,
+        );
+        assert_eq!(indexed.kind(), "Refused");
+        assert_eq!(indexed.refusal().unwrap().item_index(), Some(4));
+        assert_eq!((indexed.required(), indexed.found()), (Some(100), Some(60)));
         let reserve = BatchErrorWasm::from(BatchError::InsufficientBalance {
             required: 42,
             found: 7,

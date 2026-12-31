@@ -2,8 +2,8 @@ use crate::consensus::state::identity::IdentityInsufficientBalanceError;
 use crate::fee::Credits;
 use crate::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
 use crate::state_transition::{
-    StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
-    StateTransitionOwned,
+    validate_identity_balance_covers, StateTransitionEstimatedFeeValidation,
+    StateTransitionIdentityEstimatedFeeValidation, StateTransitionOwned,
 };
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
@@ -24,7 +24,7 @@ impl StateTransitionEstimatedFeeValidation for ContractFeeClaimTransition {
 }
 
 impl StateTransitionIdentityEstimatedFeeValidation for ContractFeeClaimTransition {
-    fn validate_estimated_fee(
+    fn validate_estimated_fee_v0(
         &self,
         identity_known_balance: Credits,
         platform_version: &PlatformVersion,
@@ -43,5 +43,20 @@ impl StateTransitionIdentityEstimatedFeeValidation for ContractFeeClaimTransitio
         }
 
         Ok(SimpleConsensusValidationResult::new())
+    }
+
+    fn validate_estimated_fee_v1(
+        &self,
+        identity_known_balance: Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let required_fee =
+            self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
+
+        Ok(validate_identity_balance_covers(
+            self.owner_id(),
+            identity_known_balance,
+            required_fee,
+        ))
     }
 }

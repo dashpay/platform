@@ -15,7 +15,7 @@ use dpp::prelude::Identifier;
 use platform_wallet::wallet::shielded::CachedOrchardProver;
 use platform_wallet::{
     parse_shielded_tip_amount, PlatformWalletError, ShieldedIdentityBalance, ShieldedTipRecipient,
-    ShieldedTipRecipientChange, ShieldedTipReview, ShieldedTipSource,
+    ShieldedTipRecipientChange, ShieldedTipReview, ShieldedTipSource, Written,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
 
@@ -25,11 +25,14 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_send::{
-    catch_spend_panic, encode_memo_text, map_spend_result, read_plan_digest,
-    resolve_wallet_and_coordinator,
+    encode_memo_text, map_spend_result, read_plan_digest, resolve_wallet_and_coordinator,
+    spend_panic,
 };
 use crate::shielded_sync::{catch_query_panic, map_shielded_error};
 use crate::types::read_identifier;
+use crate::wait_result::{guarded_write, keep};
+use rs_sdk_ffi::wait_result::WaitEvidence;
+use std::ptr;
 
 /// How a tip recipient compares with the one this wallet last confirmed for
 /// the same name (`ShieldedTipRecipientChange`).
@@ -461,24 +464,114 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
     amount: u64,
     memo_text: *const c_char,
 ) -> PlatformWalletFFIResult {
-    // A panic can strike after the notes were reserved or the transfer was
-    // broadcast, so it reports the unconfirmed code, never a failure.
-    catch_spend_panic(SEND_TIP_OPERATION, || {
-        send_shielded_tip_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            source_identity_id,
-            source_account,
-            username,
-            expected_identity_id,
-            expected_address,
-            contact_identity_id,
-            amount,
-            memo_text,
-            None,
-        )
-    })
+    guarded_write(
+        SEND_TIP_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_shielded_tip_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                source_identity_id,
+                source_account,
+                username,
+                expected_identity_id,
+                expected_address,
+                contact_identity_id,
+                amount,
+                memo_text,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_send_shielded_tip`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_TIP_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_shielded_tip_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                source_identity_id,
+                source_account,
+                username,
+                expected_identity_id,
+                expected_address,
+                contact_identity_id,
+                amount,
+                memo_text,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_send_shielded_tip`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn send_shielded_tip_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    send_shielded_tip_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        source_identity_id,
+        source_account,
+        username,
+        expected_identity_id,
+        expected_address,
+        contact_identity_id,
+        amount,
+        memo_text,
+        None,
+        evidence,
+    )
 }
 
 /// [`platform_wallet_manager_send_shielded_tip`] against a transfer plan of
@@ -519,30 +612,124 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip_with_plan(
     memo_text: *const c_char,
     expected_plan_digest: *const u8,
 ) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_TIP_OPERATION,
+        spend_panic(),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            send_shielded_tip_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                source_identity_id,
+                source_account,
+                username,
+                expected_identity_id,
+                expected_address,
+                contact_identity_id,
+                amount,
+                memo_text,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_manager_send_shielded_tip_with_plan`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip_with_plan_with_wait_result(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        SEND_TIP_OPERATION,
+        spend_panic(),
+        wait_result_json_out,
+        |evidence| unsafe {
+            send_shielded_tip_with_plan_body(
+                handle,
+                wallet_id_bytes,
+                mnemonic_resolver_handle,
+                source_identity_id,
+                source_account,
+                username,
+                expected_identity_id,
+                expected_address,
+                contact_identity_id,
+                amount,
+                memo_text,
+                expected_plan_digest,
+                evidence,
+            )
+        },
+    )
+}
+
+/// Body of
+/// [`platform_wallet_manager_send_shielded_tip_with_plan`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`,
+/// run inside the panic guard of the export that calls it.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn send_shielded_tip_with_plan_body(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(expected_plan_digest);
     let expected_plan = read_plan_digest(expected_plan_digest);
-    // A panic can strike after the notes were reserved or the transfer was
-    // broadcast, so it reports the unconfirmed code, never a failure.
-    catch_spend_panic(SEND_TIP_OPERATION, || {
-        send_shielded_tip_inner(
-            handle,
-            wallet_id_bytes,
-            mnemonic_resolver_handle,
-            source_identity_id,
-            source_account,
-            username,
-            expected_identity_id,
-            expected_address,
-            contact_identity_id,
-            amount,
-            memo_text,
-            Some(expected_plan),
-        )
-    })
+    send_shielded_tip_inner(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        source_identity_id,
+        source_account,
+        username,
+        expected_identity_id,
+        expected_address,
+        contact_identity_id,
+        amount,
+        memo_text,
+        Some(expected_plan),
+        evidence,
+    )
 }
 
 /// The operation name the tip send export reports.
-const SEND_TIP_OPERATION: &str = "shielded tip";
+pub(crate) const SEND_TIP_OPERATION: &str = "shielded tip";
 
 /// Body of [`platform_wallet_manager_send_shielded_tip`] and
 /// [`platform_wallet_manager_send_shielded_tip_with_plan`], with the plan
@@ -565,6 +752,7 @@ unsafe fn send_shielded_tip_inner(
     amount: u64,
     memo_text: *const c_char,
     expected_plan: Option<[u8; 32]>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -680,7 +868,16 @@ unsafe fn send_shielded_tip_inner(
             }
         }
     });
-    map_tip_send_result(result)
+    kept_tip_send_result(evidence, result)
+}
+
+/// The result of a tip send, for both of its exported forms: the evidence of a sent tip is
+/// kept, then the result is mapped ([`map_tip_send_result`]).
+pub(crate) fn kept_tip_send_result(
+    evidence: &mut WaitEvidence,
+    result: Result<Written<()>, PlatformWalletError>,
+) -> PlatformWalletFFIResult {
+    map_tip_send_result(result.map(|sent| keep(evidence, sent)))
 }
 
 /// Map the outcome of a tip send as the shielded spends map theirs

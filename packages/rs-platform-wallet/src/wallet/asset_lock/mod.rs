@@ -8,6 +8,8 @@ use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_trans
 use crate::error::PlatformWalletError;
 
 mod build;
+pub(crate) mod catch_up;
+pub(crate) mod fee_increase;
 #[cfg(test)]
 pub(crate) mod funded_lock_tests;
 pub(crate) mod funding_account;
@@ -32,10 +34,10 @@ pub(crate) mod unsettled_spends;
 
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 pub(crate) use build::{HeldLifecycleGate, InvitationTerms};
+pub use catch_up::AssetLockStuckReason;
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use registration_slot::UNKNOWN_REGISTRATION_SLOT;
-pub use sync::recovery::AssetLockCatchUpReport;
 pub use top_up_floor::min_top_up_duffs;
 pub use unfinished::{UnfinishedLock, UnfinishedLockAction, UnfinishedLocksRefresh};
 

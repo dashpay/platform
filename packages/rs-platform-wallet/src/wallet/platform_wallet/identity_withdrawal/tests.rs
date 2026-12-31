@@ -21,8 +21,12 @@ use crate::test_support::outbox::{
 };
 use crate::test_support::prelude::*;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::network::{SentCreditSpend, SpendAnswer, UNADMITTED_SETTLE_TIME};
+use crate::wallet::identity::network::{
+    SentCreditSpend, SpendAnswer, WaitedResult, UNADMITTED_SETTLE_TIME,
+};
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
+use crate::write_evidence::test_waits::{full_wait, identity_with_balance};
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
 /// The nonce the withdrawal of [`Fixture`] signs.
 const WITHDRAWAL_NONCE: u64 = NONCE_ON_PLATFORM + 1;
@@ -276,7 +280,6 @@ async fn should_keep_an_unconfirmed_withdrawal_recorded_with_its_signed_bytes() 
     assert_eq!(signed.identity_id(), fixture.identity_id);
     assert_eq!(signed.nonce(), NONCE_ON_PLATFORM + 1);
     assert_eq!(signed.amount(), AMOUNT);
-    assert_eq!(signed.output_script(), Some(output_script()));
     // What a host is shown.
     let shown =
         PendingOperationInfo::of(&OperationSummary::of(&record), &ResumePolicy::DEFAULT).kind;
@@ -286,6 +289,22 @@ async fn should_keep_an_unconfirmed_withdrawal_recorded_with_its_signed_bytes() 
             identity_id: fixture.identity_id
         }
     );
+}
+
+/// A record whose nonce was used and whose document is absent closes as not executed, without
+/// reading the balance again. That is right only while a withdrawal cannot fail at a fee: Drive
+/// charges for refusing one only when it names no output script, because it then reads the
+/// identity's TRANSFER keys. A withdrawal signed without a script could pay that fee, and the
+/// wallet would show it as not executed over a balance that is too high.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_name_the_output_script_in_the_withdrawal_it_signs() {
+    let fixture = Fixture::new().await;
+
+    fixture.withdraw().await.unwrap_err();
+
+    let record = fixture.wallet.pending_operation();
+    let signed = signed_withdrawal(&record).expect("the stored bytes are the withdrawal");
+    assert_eq!(signed.output_script(), Some(output_script()));
 }
 
 /// While the first withdrawal may still execute, a second one of the same identity is
@@ -307,6 +326,33 @@ async fn should_refuse_a_second_withdrawal_while_the_first_may_still_execute() {
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(fixture.signer.asked().len(), 1);
     assert_eq!(fixture.wallet.open_operations().len(), 1);
+}
+
+/// The nonce of the first withdrawal is used and its document cannot be read (the mock expects no
+/// such read): the first may have executed, so a second one is refused by its name, not with the
+/// read's own error.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_withdrawal_while_the_document_of_the_first_cannot_be_read() {
+    let fixture = Fixture::new().await;
+    fixture.withdraw().await.unwrap_err();
+    let first = fixture.wallet.pending_operation();
+
+    let refused = fixture
+        .withdraw_with(&ScriptedReads::answering(consumed_by(0)), Ok(None))
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        &refused,
+        PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == first.id.to_string()
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Dispatched
+    );
 }
 
 /// The nonce is used and the withdrawal's document is on Platform with the signed amount: the
@@ -492,6 +538,53 @@ async fn should_succeed_when_proved_reads_show_the_withdrawal_executed() {
     assert!(fixture.wallet.open_operations().is_empty());
 }
 
+/// The proved reads decide that the withdrawal executed; what its result wait established
+/// comes back beside that, whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_evidence_of_an_executed_withdrawals_wait() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_withdrawal_document(Some(AMOUNT)).await;
+    fixture.expect_balance_on_platform().await;
+
+    let withdrawn = fixture
+        .withdraw_answered(
+            &ScriptedReads::answering(consumed_by(0)),
+            SpendAnswer::Waited(Ok(WaitedResult {
+                result: identity_with_balance(BALANCE_AFTER),
+                wait: full_wait(()),
+            })),
+        )
+        .await
+        .expect("the withdrawal executed");
+
+    assert_eq!(
+        withdrawn.evidence,
+        WriteEvidence::waited(WriteStep::IdentityCreditWithdrawal, full_wait(()))
+    );
+}
+
+/// A node that refuses the withdrawal as it arrives is not waited on. When proved reads show
+/// that it executed all the same, the call succeeds and says that it holds no wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_an_executed_withdrawal_has_no_wait_when_its_node_refused_it() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_withdrawal_document(Some(AMOUNT)).await;
+    fixture.expect_balance_on_platform().await;
+
+    let withdrawn = fixture
+        .withdraw_refused(&ScriptedReads::answering(consumed_by(0)))
+        .await
+        .expect("the withdrawal executed");
+
+    assert_eq!(
+        withdrawn.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditWithdrawal,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
+}
+
 /// The node answered the result wait and no proved read shows the withdrawal yet. The wait
 /// proves the balance, which is stored, and not the execution: the call is unconfirmed and
 /// the record stays open to be resolved later.
@@ -526,7 +619,7 @@ async fn should_succeed_when_the_withdrawal_is_proved_and_its_balance_is_not_sto
     let mut fixture = Fixture::new().await;
     fixture.expect_withdrawal_document(Some(AMOUNT)).await;
 
-    fixture
+    let withdrawn = fixture
         .withdraw_with(
             &ScriptedReads::answering(consumed_by(0)),
             Err(dash_sdk::Error::Generic("the wait timed out".to_string())),
@@ -534,6 +627,14 @@ async fn should_succeed_when_the_withdrawal_is_proved_and_its_balance_is_not_sto
         .await
         .expect("the withdrawal is proved executed");
 
+    // The wait returned nothing verified, so there is no evidence of it, and none is made up.
+    assert_eq!(
+        withdrawn.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditWithdrawal,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
     assert_matches!(
         fixture.wallet.pending_operation().state,
         OperationState::Landed { .. }
@@ -737,6 +838,7 @@ async fn should_keep_a_refused_withdrawals_nonce_when_no_read_shows_it_unused() 
 async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
     let fixture = Fixture::new().await;
     let identity = fixture.wallet.identity();
+    let address = core_address();
     let reads = ScriptedReads::answering(still_possible());
 
     let error = fixture
@@ -744,13 +846,16 @@ async fn should_keep_the_nonce_of_a_withdrawal_a_node_admitted() {
         .spend_identity_credits_with(
             &reads,
             withdrawal_of(fixture.identity_id),
-            identity.sign_withdrawal(
-                &fixture.identity_id,
-                AMOUNT,
-                &core_address(),
-                &fixture.signer,
-                None,
-            ),
+            |admission| {
+                identity.sign_withdrawal(
+                    admission,
+                    &fixture.identity_id,
+                    AMOUNT,
+                    &address,
+                    &fixture.signer,
+                    None,
+                )
+            },
             async |signed| {
                 let sent = identity
                     .send_signed_credit_spend(&fixture.wallet, signed)

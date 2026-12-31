@@ -4,12 +4,14 @@ use jni::errors::{Error as JniError, JniError as JniCallError};
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JThrowable, JValue};
 use jni::sys::{jbyteArray, jint, jlongArray, jstring};
 use jni::{JNIEnv, JavaVM};
-use platform_wallet_ffi::contact_request_destroy;
 use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
     PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
 };
 use platform_wallet_ffi::handle::Handle;
+use platform_wallet_ffi::{
+    contact_request_destroy, established_contact_destroy, MissingShieldedAddressFFI,
+};
 use rs_sdk_ffi::{DashSDKConsensusErrorKind, DashSDKErrorCode, FFINetwork};
 use std::ffi::{CStr, CString};
 use std::fmt;
@@ -864,24 +866,69 @@ pub fn guard<T>(env: &mut JNIEnv, default: T, f: impl FnOnce(&mut JNIEnv) -> T) 
     }
 }
 
-/// The longs every send of a contact request returns: the request's handle, then which outcome it
-/// is, one of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers for the older types and of its
-/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers for a request through a key exchange.
+/// The longs a send of a contact request through a key exchange returns: the request's handle, then
+/// which outcome it is, one of the C interface's `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers.
 pub(crate) fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
     [request as i64, i64::from(outcome)]
 }
 
-/// The longs of [`contact_send_longs`] as an array. Where the array cannot be made, the request is
-/// released and an exception says that it may have been paid for, never a bare allocation error.
-pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, request: Handle, outcome: u8) -> jlongArray {
-    let longs = contact_send_longs(request, outcome);
+/// The longs a send of a contact request of DashPay's older types returns: the request's handle, one
+/// of the C interface's `CONTACT_REQUEST_OUTCOME_*` numbers, then why the request that was sent
+/// carries no shielded address ([`missing_address_longs`]).
+pub(crate) fn older_contact_send_longs(
+    request: Handle,
+    outcome: u8,
+    missing: MissingShieldedAddressFFI,
+) -> [i64; 4] {
+    let [reason, is_expected] = missing_address_longs(missing);
+    [request as i64, i64::from(outcome), reason, is_expected]
+}
+
+/// The longs an accept with a reply of DashPay's older types returns: the contact's handle, then why
+/// the reply that was sent carries no shielded address ([`missing_address_longs`]).
+pub(crate) fn accepted_contact_longs(
+    contact: Handle,
+    missing: MissingShieldedAddressFFI,
+) -> [i64; 3] {
+    let [reason, is_expected] = missing_address_longs(missing);
+    [contact as i64, reason, is_expected]
+}
+
+/// One of the C interface's `MISSING_SHIELDED_ADDRESS_*` numbers, then 1 where the reason is nothing
+/// to tell the user and 0 where it is.
+fn missing_address_longs(missing: MissingShieldedAddressFFI) -> [i64; 2] {
+    [i64::from(missing.reason), i64::from(missing.is_expected)]
+}
+
+/// `longs`, which start with the handle of a request that was sent, as an array. Where the array
+/// cannot be made, the request is released and an exception says that it may have been paid for,
+/// never a bare allocation error.
+pub(crate) fn hand_back_sent_request(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    hand_back_paid_longs(env, longs, |request| contact_request_destroy(request))
+}
+
+/// [`hand_back_sent_request`] for `longs` that start with the handle of a contact that was accepted.
+pub(crate) fn hand_back_accepted_contact(env: &mut JNIEnv, longs: &[i64]) -> jlongArray {
+    hand_back_paid_longs(env, longs, |contact| {
+        // SAFETY: takes a handle, which the storage looks up
+        unsafe { established_contact_destroy(contact) }
+    })
+}
+
+fn hand_back_paid_longs(
+    env: &mut JNIEnv,
+    longs: &[i64],
+    destroy: impl FnOnce(Handle) -> PlatformWalletFFIResult,
+) -> jlongArray {
     let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
-        env.set_long_array_region(&out, 0, &longs)?;
+        env.set_long_array_region(&out, 0, longs)?;
         Ok(out.into_raw())
     });
     handed_back.unwrap_or_else(|_| {
-        let mut destroyed = contact_request_destroy(request);
-        unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        if let Some(handle) = longs.first() {
+            let mut destroyed = destroy(*handle as Handle);
+            unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+        }
         throw_handback_failure(
             env,
             PlatformWalletFFIResultCode::ErrorSerialization,
@@ -908,17 +955,45 @@ mod tests {
     fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
         use super::contact_send_longs;
         use platform_wallet_ffi::{
-            CONTACT_REQUEST_OUTCOME_ALREADY_SENT, CONTACT_REQUEST_OUTCOME_SENT,
             KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
         };
         for (outcome, number) in [
-            (CONTACT_REQUEST_OUTCOME_SENT, 0),
-            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, 1),
             (KEY_EXCHANGE_REQUEST_OUTCOME_SENT, 0),
             (KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, 1),
         ] {
             assert_eq!(contact_send_longs(41, outcome), [41, number]);
         }
+    }
+
+    /// Kotlin reads them by their place.
+    #[test]
+    fn should_hand_back_an_older_send_and_accept_with_why_the_address_is_missing() {
+        use super::{accepted_contact_longs, older_contact_send_longs};
+        use platform_wallet_ffi::{
+            MissingShieldedAddressFFI, CONTACT_REQUEST_OUTCOME_ALREADY_SENT,
+            CONTACT_REQUEST_OUTCOME_SENT, MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED,
+            MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT,
+        };
+        let carried = MissingShieldedAddressFFI::default();
+        let not_proved = MissingShieldedAddressFFI {
+            reason: MISSING_SHIELDED_ADDRESS_IDENTITY_NOT_PROVED,
+            is_expected: false,
+        };
+        let not_yet = MissingShieldedAddressFFI {
+            reason: MISSING_SHIELDED_ADDRESS_NETWORK_DOES_NOT_CARRY_IT,
+            is_expected: true,
+        };
+        for (outcome, missing, longs) in [
+            (CONTACT_REQUEST_OUTCOME_SENT, carried, [41, 0, 0, 0]),
+            (CONTACT_REQUEST_OUTCOME_SENT, not_proved, [41, 0, 4, 0]),
+            (CONTACT_REQUEST_OUTCOME_SENT, not_yet, [41, 0, 1, 1]),
+            (CONTACT_REQUEST_OUTCOME_ALREADY_SENT, carried, [41, 1, 0, 0]),
+        ] {
+            assert_eq!(older_contact_send_longs(41, outcome, missing), longs);
+        }
+        assert_eq!(accepted_contact_longs(43, carried), [43, 0, 0]);
+        assert_eq!(accepted_contact_longs(43, not_proved), [43, 4, 0]);
+        assert_eq!(accepted_contact_longs(43, not_yet), [43, 1, 1]);
     }
 
     #[test]

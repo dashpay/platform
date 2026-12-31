@@ -1,5 +1,8 @@
 use super::identity_create_key_admission_tests::deprecated_address;
 use super::*;
+use crate::wallet::shielded::activity_recorder::{build_pending_entry, LiveEntryParams};
+use crate::wallet::shielded::tip_payment_tests::output_with_memo;
+use crate::wallet::shielded::{ShieldedActivityKind, ShieldedDirection};
 use crate::{
     test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
 };
@@ -449,6 +452,53 @@ async fn should_reserve_the_planned_notes_when_nothing_moved() {
         (plan.nullifiers.clone(), plan.total_input, plan.fee)
     );
     assert_eq!(unspent(&store).await, 1);
+    reservation.cancel().await;
+}
+
+/// A host tells which History row its payment became by the plan's nullifiers, so the row
+/// recorded for the planned notes lists the same set.
+#[tokio::test]
+async fn should_record_the_planned_nullifiers_on_the_spends_history_row() {
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
+    let store = store_with(&(0..6).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
+    let amount = 4 * NOTE + 1;
+    let plan = plan(&store, amount).await;
+    let (selected, _, fee, reservation) = reserve_unspent_notes(
+        &sdk(),
+        &store,
+        ID,
+        amount,
+        ShieldedSpendKind::Transfer,
+        Some(&plan.digest),
+        PlatformVersion::latest(),
+    )
+    .await
+    .unwrap();
+
+    let actions = [output_with_memo(
+        keys.default_address,
+        Some(keys.viewing_keys().outgoing_viewing_key.clone()),
+        amount,
+        [0; 36],
+    )];
+    let row = build_pending_entry(
+        &keys.viewing_keys(),
+        LiveEntryParams {
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount,
+            fee: Some(fee),
+            counterparty: None,
+            memo: None,
+            actions: &actions,
+            spent_notes: &selected,
+        },
+    )
+    .expect("the wallet sees the output");
+
+    let mut spent = row.spent_nullifiers;
+    spent.sort_unstable();
+    assert_eq!(spent, plan.nullifiers);
     reservation.cancel().await;
 }
 
@@ -1057,56 +1107,53 @@ impl VersionMovesDuringAnchorFetch {
         let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         let (sdk, store) = (&self.sdk, &self.store);
         match kind {
-            ShieldedSpendKind::Transfer => {
-                transfer_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &keys.default_address,
-                    NOTE,
-                    [0; 36],
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
-            ShieldedSpendKind::Unshield => {
-                unshield_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &PlatformAddress::P2pkh([9; 20]),
-                    NOTE,
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
-            ShieldedSpendKind::Withdrawal { core_fee_per_byte } => {
-                withdraw_with_plan(
-                    sdk,
-                    store,
-                    &self.anchor_cache,
-                    None,
-                    WALLET_ID,
-                    &keys,
-                    0,
-                    &dashcore::Address::dummy(Network::Testnet, 1),
-                    NOTE,
-                    core_fee_per_byte,
-                    prover,
-                    expected_plan,
-                )
-                .await
-            }
+            ShieldedSpendKind::Transfer => transfer_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &keys.default_address,
+                NOTE,
+                [0; 36],
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
+            ShieldedSpendKind::Unshield => unshield_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &PlatformAddress::P2pkh([9; 20]),
+                NOTE,
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
+            ShieldedSpendKind::Withdrawal { core_fee_per_byte } => withdraw_with_plan(
+                sdk,
+                store,
+                &self.anchor_cache,
+                None,
+                WALLET_ID,
+                &keys,
+                0,
+                &dashcore::Address::dummy(Network::Testnet, 1),
+                NOTE,
+                core_fee_per_byte,
+                prover,
+                expected_plan,
+            )
+            .await
+            .map(drop),
             ShieldedSpendKind::IdentityTopUp => identity_top_up_from_pool_with_plan(
                 sdk,
                 store,
@@ -1718,6 +1765,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             plan,
         )
         .await
+        .map(drop)
     }
     let withdrawal = ShieldedSpendKind::Withdrawal {
         core_fee_per_byte: 1,
@@ -1843,7 +1891,7 @@ async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_
         PlatformVersion::latest().protocol_version,
     )
     .await;
-    let error = private_document_create_from_pool_with_metadata(
+    let error = private_document_create_from_pool_waited(
         &case.sdk,
         &case.store,
         None,

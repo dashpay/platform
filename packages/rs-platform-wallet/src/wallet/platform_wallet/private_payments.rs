@@ -49,7 +49,8 @@ impl PlatformWallet {
     /// Send the DashPay private contact request (protocol version 15) that was `asked` for
     /// ([`Self::ask_for_private_contact_request`]), paying for it from `account`'s shielded notes:
     /// nothing on chain names either identity. A first request to a contact who already has one from
-    /// the sender is answered with it, and nothing is paid.
+    /// the sender is answered with it, and nothing is paid. The evidence is
+    /// [`DashPayView::send_private_contact_request`](crate::wallet::identity::network::DashPayView::send_private_contact_request)'s.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, P>(
         &self,
@@ -57,12 +58,13 @@ impl PlatformWallet {
         seed: &[u8],
         account: u32,
         asked: AskedContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<ContactRequestOutcome>
+    ) -> WalletResult<Written<ContactRequestOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -80,6 +82,7 @@ impl PlatformWallet {
                 &sender,
                 &recipient,
                 asked_for,
+                shielded_address_choice,
                 account_label,
                 auto_accept_proof,
                 signer,
@@ -111,10 +114,11 @@ impl PlatformWallet {
         seed: &[u8],
         account: u32,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<AcceptedContactRequest>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -123,18 +127,24 @@ impl PlatformWallet {
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.identity()
             .dashpay()
-            .accept_private_contact_request(request, signer, crypto, |entry, started| {
-                self.pay_private_contact_request(
-                    coordinator,
-                    keyset,
-                    account,
-                    &request.recipient_id,
-                    &request.sender_id,
-                    entry,
-                    started,
-                    prover,
-                )
-            })
+            .accept_private_contact_request(
+                request,
+                shielded_address_choice,
+                signer,
+                crypto,
+                |entry, started| {
+                    self.pay_private_contact_request(
+                        coordinator,
+                        keyset,
+                        account,
+                        &request.recipient_id,
+                        &request.sender_id,
+                        entry,
+                        started,
+                        prover,
+                    )
+                },
+            )
             .await
     }
 
@@ -144,10 +154,11 @@ impl PlatformWallet {
     pub async fn accept_contact_request_replying_in_kind<S, C, P, Seed, R, RFut>(
         &self,
         request: &ContactRequest,
+        shielded_address_choice: ShieldedAddressChoice,
         signer: &S,
         crypto: &C,
         payment: R,
-    ) -> WalletResult<EstablishedContact>
+    ) -> WalletResult<Written<AcceptedContactRequest>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -160,6 +171,7 @@ impl PlatformWallet {
             .dashpay()
             .accept_contact_request_replying_in_kind(
                 request,
+                shielded_address_choice,
                 signer,
                 crypto,
                 |entry, started| async move {
@@ -306,6 +318,10 @@ impl PlatformWallet {
     /// manager or store. The gate is not reentrant: a queued removal can deadlock a second read. Do
     /// not wait for configuration or `shield_guard` here; a bind can be queued behind unbounded
     /// funding. Removal waits while paying.
+    ///
+    /// Returns what the wait for the payment established ([`WaitResult`]): its metadata is the
+    /// proof's, whose height the send reads the request back to, and the whole of it is the
+    /// send's evidence.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn pay_private_contact_request<P>(
         &self,
@@ -317,7 +333,7 @@ impl PlatformWallet {
         entry: BinaryData,
         started: PaymentStarted,
         prover: P,
-    ) -> WalletResult<ResponseMetadata>
+    ) -> WalletResult<WaitResult>
     where
         P: OrchardProver,
     {
@@ -362,7 +378,7 @@ impl PlatformWallet {
             recipient: *recipient_identity_id,
             account_reference: started.account_reference(),
         };
-        private_document_create_from_pool_with_metadata(
+        private_document_create_from_pool_waited(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
@@ -400,6 +416,9 @@ impl PlatformWallet {
     /// The entry is sealed first, with nothing held, so `crypto` (the host's key resolution) does
     /// not hold back a removal. The call takes the wallet generation's lifecycle gate itself, so a
     /// caller must not hold it.
+    ///
+    /// The entry comes with what the wait for its one state transition established
+    /// ([`WriteStep::PrivateDocumentCreate`]). A create that succeeds always paid and waited.
     pub async fn create_private_document_entry<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -408,7 +427,7 @@ impl PlatformWallet {
         new: &NewPrivateDocumentEntry,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<PrivateDocumentEntryCreated>
+    ) -> WalletResult<Written<PrivateDocumentEntryCreated>>
     where
         C: ContactCryptoProvider + Sync,
         P: OrchardProver,
@@ -424,7 +443,7 @@ impl PlatformWallet {
             .await?;
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        private_document_create_from_pool_with_metadata(
+        let wait = private_document_create_from_pool_waited(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
@@ -442,9 +461,12 @@ impl PlatformWallet {
             &prover,
         )
         .await?;
-        Ok(PrivateDocumentEntryCreated {
-            commitment: sealed.commitment,
-            sender_key_id: sealed.sender_key_id,
+        Ok(Written {
+            value: PrivateDocumentEntryCreated {
+                commitment: sealed.commitment,
+                sender_key_id: sealed.sender_key_id,
+            },
+            evidence: WriteEvidence::waited(WriteStep::PrivateDocumentCreate, wait),
         })
     }
 
@@ -565,6 +587,10 @@ impl PlatformWallet {
     /// not hold back a removal. The lifecycle gate is taken for step 5
     /// only, and released before the buckets are read again. A caller must
     /// not hold it.
+    ///
+    /// The outcome comes with what the wait for the payment established
+    /// ([`WriteStep::KeyExchange`]). A send that succeeds always paid and waited; the read of the
+    /// buckets after it, which the outcome tells of, adds nothing to the evidence.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_key_exchange<C, P>(
         &self,
@@ -575,7 +601,7 @@ impl PlatformWallet {
         recipient_id: &Identifier,
         crypto: &C,
         prover: P,
-    ) -> WalletResult<KeyExchangeSendOutcome>
+    ) -> WalletResult<Written<KeyExchangeSendOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver,
@@ -594,7 +620,7 @@ impl PlatformWallet {
                 // returns: the liveness check is made again under the gate.
                 let _admission = self.admit_shielded_payment(coordinator).await?;
                 let keyset = self.derive_spend_keyset(seed, account).await?;
-                private_document_create_from_pool_with_metadata(
+                private_document_create_from_pool_waited(
                     &self.core().sdk,
                     coordinator.store(),
                     Some(self.persister()),
@@ -608,7 +634,6 @@ impl PlatformWallet {
                     &prover,
                 )
                 .await
-                .map(|settled| settled.height)
             },
         )
         .await
@@ -618,8 +643,9 @@ impl PlatformWallet {
     /// given: `exchanges` serves the key exchange buckets and the keys kept
     /// exchanges name, `identities` the writer, the recipient's key and the
     /// proved bucket counts, and `pay` appends the sealed `entry` to `bucket`
-    /// of the `keyExchange` type and gives the height of the block its result
-    /// was proved at (steps 1 to 4, then `pay`, then step 6). The send passes
+    /// of the `keyExchange` type and gives what the wait for that payment
+    /// established ([`WaitResult`]), whose metadata holds the height of the
+    /// block its result was proved at (steps 1 to 4, then `pay`, then step 6). The send passes
     /// the SDK for both sources and the shielded private document create for
     /// `pay`; a test passes canned ones.
     ///
@@ -627,8 +653,9 @@ impl PlatformWallet {
     /// turn, only after every refusal of steps 1 to 4 has passed. Its error is
     /// returned as it is, with the class the payment gave it, and the buckets
     /// are not read again: an unconfirmed payment is found by a later sync.
-    /// The height it gives is kept, for this wallet and its clones, as the
-    /// block every later send's reading of the buckets must have reached.
+    /// That height is kept, for this wallet and its clones, as the block every
+    /// later send's reading of the buckets must have reached. The wait itself
+    /// is returned with the outcome, under [`WriteStep::KeyExchange`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn send_key_exchange_through<C, Pay, Paid>(
         &self,
@@ -640,11 +667,11 @@ impl PlatformWallet {
         exchanges: &dyn KeyExchangeSource,
         identities: &dyn KeyExchangeWriteSource,
         pay: Pay,
-    ) -> WalletResult<KeyExchangeSendOutcome>
+    ) -> WalletResult<Written<KeyExchangeSendOutcome>>
     where
         C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         Pay: FnOnce(u8, Vec<u8>) -> Paid,
-        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+        Paid: Future<Output = Result<WaitResult, PlatformWalletError>>,
     {
         let KeyExchangePair {
             turn: _turn,
@@ -682,14 +709,18 @@ impl PlatformWallet {
                 |_| Ok(()),
             )
             .await?;
-        let settled_at_height = pay(sent.bucket, entry).await?;
+        let paid = pay(sent.bucket, entry).await?;
         // With nothing awaited since the payment returned: a send dropped
         // while it reads the buckets back has still left the floor.
-        self.note_key_exchange_settled(settled_at_height);
-        Ok(self
+        self.note_key_exchange_settled(paid.metadata.height);
+        let outcome = self
             .identity()
             .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
-            .await)
+            .await;
+        Ok(Written {
+            value: outcome,
+            evidence: WriteEvidence::waited(WriteStep::KeyExchange, paid),
+        })
     }
 
     /// Keeps the block a payment that may have appended an exchange, or a

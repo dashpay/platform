@@ -30,9 +30,10 @@ use crate::wallet::{
     },
     shielded::{
         shielded_identity_account_index, AccountViewingKeys, NetworkShieldedCoordinator,
-        SubwalletId,
+        SubwalletId, SHIELDED_IDENTITY_ACCOUNT_BASE,
     },
 };
+use crate::MissingShieldedAddress;
 use dash_sdk::platform::identity_keys::{master_key_hash_of_type, MasterKeyHash};
 
 const IDENTITY_INDEX: u32 = 2;
@@ -131,7 +132,7 @@ impl BoundFixture {
         &self,
         id: &Identifier,
         crypto: &C,
-    ) -> WalletResult<Option<[u8; 43]>> {
+    ) -> WalletResult<Result<[u8; 43], MissingShieldedAddress>> {
         self.wallet
             .identity()
             .contact_shielded_address(id, &Identifier::from(BOB), ACCOUNT_REFERENCE, crypto)
@@ -283,7 +284,7 @@ async fn address_for<C: ContactCryptoProvider + Sync>(
     to: [u8; 32],
     account_reference: u32,
     crypto: &C,
-) -> Option<[u8; 43]> {
+) -> Result<[u8; 43], MissingShieldedAddress> {
     wallet
         .identity()
         .contact_shielded_address(owner, &Identifier::from(to), account_reference, crypto)
@@ -337,6 +338,14 @@ enum ViewingKeys {
     AfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
     /// Not at all, and the wallet was bound again in the same wait.
     MissingAfterABindOf(PlatformWallet, Arc<NetworkShieldedCoordinator>, [u8; 64]),
+    /// Once the identity was added back at `slot` with the key of `key_slot`, in the same wait.
+    AfterReplacing {
+        wallet: PlatformWallet,
+        id: Identifier,
+        seed: [u8; 64],
+        slot: u32,
+        key_slot: u32,
+    },
     /// Once the wallet was removed, in the same wait.
     AfterTheRemovalOf(PlatformWallet, Arc<NetworkShieldedCoordinator>),
 }
@@ -453,6 +462,25 @@ impl ContactCryptoProvider for SlotProvider {
                 wallet.bind_shielded(seed, &[0], coordinator).await.unwrap();
                 return Err(seed_missing());
             }
+            ViewingKeys::AfterReplacing {
+                wallet,
+                id,
+                seed,
+                slot,
+                key_slot,
+            } => {
+                let (manager, wallet_id) = (wallet.wallet_manager(), wallet.wallet_id());
+                add_back(
+                    manager,
+                    &wallet_id,
+                    wallet.persister(),
+                    *id,
+                    seed,
+                    *slot,
+                    *key_slot,
+                )
+                .await;
+            }
             ViewingKeys::AfterTheRemovalOf(wallet, coordinator) => {
                 let teardown = wallet.generation().teardown_guard().await;
                 wallet.mark_shielded_detached();
@@ -558,7 +586,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
-        Some(to_bob)
+        Ok(to_bob)
     );
     let to_carol = address_for(&wallet, &id, CAROL, ACCOUNT_REFERENCE, &crypto)
         .await
@@ -577,7 +605,7 @@ async fn should_send_no_address_when_the_provider_is_of_another_seed() {
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &other).await,
-        None
+        Err(MissingShieldedAddress::IdentityNotProved)
     );
 }
 
@@ -587,7 +615,7 @@ async fn should_send_no_address_from_a_wallet_never_bound() {
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
-        None
+        Err(MissingShieldedAddress::ShieldedNotSetUp)
     );
 }
 
@@ -608,7 +636,7 @@ async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
     let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
     assert_eq!(
         bound.send_address(&new, &crypto).await.unwrap(),
-        Some(bound.expected_address(&new, slot))
+        Ok(bound.expected_address(&new, slot))
     );
     assert_eq!(bound.watched_accounts().await, all);
     assert_eq!(
@@ -618,15 +646,15 @@ async fn should_give_the_address_of_an_identity_registered_after_the_bind() {
     assert_eq!(bound.stored_accounts(), all);
 
     // Bound from then on, so the provider is asked once
-    assert!(bound.send_address(&new, &crypto).await.unwrap().is_some());
+    assert!(bound.send_address(&new, &crypto).await.unwrap().is_ok());
     assert!(bound
         .send_address(&bound.id, &crypto)
         .await
         .unwrap()
-        .is_some());
+        .is_ok());
     assert_eq!(
         bound.send_address(&another, &crypto).await.unwrap(),
-        Some(bound.expected_address(&another, other_slot))
+        Ok(bound.expected_address(&another, other_slot))
     );
     assert_eq!(crypto.asked(), [vec![0, accounts[1], accounts[2]]]);
 }
@@ -684,7 +712,7 @@ async fn should_give_the_address_of_an_identity_found_after_the_bind() {
     for (id, slot) in found.iter().zip(slots) {
         assert_eq!(
             bound.send_address(id, &crypto).await.unwrap(),
-            Some(bound.expected_address(id, slot)),
+            Ok(bound.expected_address(id, slot)),
             "slot {slot}"
         );
     }
@@ -715,7 +743,10 @@ async fn should_bind_nothing_for_an_identity_whose_slot_the_seed_does_not_prove(
     let (watched, stored) = (bound.watched_accounts().await, bound.stored_accounts());
 
     let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
-    assert_eq!(bound.send_address(&new, &crypto).await.unwrap(), None);
+    assert_eq!(
+        bound.send_address(&new, &crypto).await.unwrap(),
+        Err(MissingShieldedAddress::IdentityNotProved)
+    );
     assert!(crypto.asked().is_empty());
     assert_eq!(bound.watched_accounts().await, watched);
     assert_eq!(bound.stored_accounts(), stored);
@@ -729,7 +760,7 @@ async fn should_bind_nothing_where_no_address_can_be_given() {
     let crypto = SlotProvider::new(&seed, OnDerive::Answer);
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
-        None
+        Err(MissingShieldedAddress::ShieldedNotSetUp)
     );
     assert!(crypto.asked().is_empty());
     assert!(!wallet.is_shielded_bound().await);
@@ -740,7 +771,10 @@ async fn should_bind_nothing_where_no_address_can_be_given() {
     // Not even a provider that cannot read the seed holds such a request back
     for on_derive in [OnDerive::Answer, OnDerive::SeedMissing, OnDerive::Fail] {
         let crypto = SlotProvider::new(&bound.seed, on_derive);
-        assert_eq!(bound.send_address(&new, &crypto).await.unwrap(), None);
+        assert_eq!(
+            bound.send_address(&new, &crypto).await.unwrap(),
+            Err(MissingShieldedAddress::NetworkDoesNotCarryIt)
+        );
         assert!(crypto.asked().is_empty());
     }
 }
@@ -785,7 +819,7 @@ async fn should_refuse_a_request_whose_account_could_not_be_bound() {
         .unwrap();
     assert_eq!(
         bound.send_address(&new, &unsupported).await.unwrap(),
-        Some(bound.expected_address(&new, slot))
+        Ok(bound.expected_address(&new, slot))
     );
 }
 
@@ -829,7 +863,7 @@ async fn should_finish_a_bind_whose_restore_failed_before_it_gives_the_address()
     );
     assert_eq!(
         bound.send_address(&new, &crypto).await.unwrap(),
-        Some(bound.expected_address(&new, slot))
+        Ok(bound.expected_address(&new, slot))
     );
     assert!(bound.coordinator.is_hydrated(wallet_id).await);
     assert_eq!(crypto.asked().len(), 1);
@@ -922,7 +956,10 @@ async fn should_refuse_a_request_after_a_first_bind_that_failed() {
         .prepare_shielded_identity_address(&seed, &id, &coordinator)
         .await;
     assert_matches!(prepared, Err(PlatformWalletError::ShieldedNotBound));
-    assert_matches!(send().await, Ok(None));
+    assert_matches!(
+        send().await,
+        Ok(Err(MissingShieldedAddress::ShieldedNotSetUp))
+    );
 
     *persistence.refuse_stores.lock().unwrap() = Some(PersistenceErrorKind::Transient);
     let release = persistence.gate_next_load();
@@ -943,7 +980,7 @@ async fn should_refuse_a_request_after_a_first_bind_that_failed() {
         .bind_shielded(&seed, &[0], &coordinator)
         .await
         .unwrap();
-    assert_matches!(send().await, Ok(Some(_)));
+    assert_matches!(send().await, Ok(Ok(_)));
 }
 
 /// The coordinator decides whether an account is watched, and it can change between the address and
@@ -993,7 +1030,7 @@ async fn should_give_no_address_the_coordinator_does_not_watch() {
     let unsupported = SlotProvider::giving(&bound.seed, ViewingKeys::Unsupported);
     assert_eq!(
         bound.send_address(&bound.id, &unsupported).await.unwrap(),
-        Some(given.address)
+        Ok(given.address)
     );
     assert!(unsupported.asked().is_empty());
 
@@ -1026,7 +1063,7 @@ async fn should_count_the_bind_of_a_request_as_running() {
     bound.persistence.gated_load_entered().await;
     assert!(bound.wallet.is_shielded_bind_running());
     release.send(()).unwrap();
-    assert!(sending.await.unwrap().unwrap().is_some());
+    assert!(sending.await.unwrap().unwrap().is_ok());
     assert!(!bound.wallet.is_shielded_bind_running());
 }
 
@@ -1050,7 +1087,7 @@ async fn should_wait_for_a_first_bind_that_is_running() {
 
     release.send(()).unwrap();
     binder.await.unwrap().unwrap();
-    assert!(address.await.is_some());
+    assert!(address.await.is_ok());
 }
 
 /// So does one sent while that bind has not even its first lock, which a payment or a removal can
@@ -1071,7 +1108,7 @@ async fn should_wait_for_a_first_bind_that_waits_for_its_locks() {
     drop(funding);
     let (bind, address) = tokio::join!(bind, address);
     bind.unwrap();
-    assert!(address.is_some());
+    assert!(address.is_ok());
 }
 
 /// And one sent between the two steps of that bind, as a host makes it: from the stored keys, which
@@ -1097,7 +1134,7 @@ async fn should_wait_for_a_first_bind_between_its_two_steps() {
         .unwrap();
     drop(running);
     assert!(!wallet.is_shielded_bind_running());
-    assert!(address.await.is_some());
+    assert!(address.await.is_ok());
 }
 
 /// An identity that replaced its MASTER key holds two of them, and either proves its slot. A
@@ -1124,7 +1161,7 @@ async fn should_take_the_proof_of_one_master_key_when_another_is_not_answered_fo
         crypto.unanswered_master_key = Some(unanswered);
         assert_eq!(
             bound.send_address(&bound.id, &crypto).await.unwrap(),
-            Some(bound.expected_address(&bound.id, slot)),
+            Ok(bound.expected_address(&bound.id, slot)),
             "{unanswered}"
         );
     }
@@ -1160,7 +1197,7 @@ async fn should_hold_no_bind_lock_while_the_provider_derives_the_viewing_keys() 
         )
         .await
         .expect("no lock is held");
-        assert_eq!(address.unwrap(), Some(bound.expected_address(&new, slot)));
+        assert_eq!(address.unwrap(), Ok(bound.expected_address(&new, slot)));
     }
 
     let bound = bound_fixture(15).await;
@@ -1188,7 +1225,7 @@ async fn should_send_no_address_where_contact_requests_cannot_carry_one() {
 
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
-        None
+        Err(MissingShieldedAddress::NetworkDoesNotCarryIt)
     );
 }
 
@@ -1205,7 +1242,7 @@ async fn should_send_no_address_for_an_identity_the_wallet_does_not_hold() {
             &own_provider(&seed)
         )
         .await,
-        None
+        Err(MissingShieldedAddress::IdentityNotProved)
     );
 }
 
@@ -1214,9 +1251,15 @@ async fn should_send_no_address_for_an_identity_added_back_without_the_proved_ke
     let (wallet, seed, id, _kept) = fixture(15, true).await;
     let crypto = own_provider(&seed);
     let address = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await;
-    assert!(address.is_some());
+    assert!(address.is_ok());
 
-    for (key_slot, expected) in [(IDENTITY_INDEX + 3, None), (IDENTITY_INDEX, address)] {
+    for (key_slot, expected) in [
+        (
+            IDENTITY_INDEX + 3,
+            Err(MissingShieldedAddress::IdentityNotProved),
+        ),
+        (IDENTITY_INDEX, address),
+    ] {
         add_back(
             wallet.wallet_manager(),
             &wallet.wallet_id(),
@@ -1238,11 +1281,19 @@ async fn should_send_no_address_for_an_identity_added_back_without_the_proved_ke
 async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_derived() {
     let (wallet, seed, id, _kept) = fixture(15, true).await;
     let address = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await;
-    assert!(address.is_some());
+    assert!(address.is_ok());
 
     for (slot, key_slot, expected) in [
-        (IDENTITY_INDEX, IDENTITY_INDEX + 3, None),
-        (IDENTITY_INDEX + 1, IDENTITY_INDEX + 1, None),
+        (
+            IDENTITY_INDEX,
+            IDENTITY_INDEX + 3,
+            Err(MissingShieldedAddress::IdentityNotProved),
+        ),
+        (
+            IDENTITY_INDEX + 1,
+            IDENTITY_INDEX + 1,
+            Err(MissingShieldedAddress::IdentityChanged),
+        ),
         (IDENTITY_INDEX, IDENTITY_INDEX, address),
     ] {
         let replacing = SlotProvider::new(
@@ -1275,6 +1326,49 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
     }
 }
 
+/// The slot was proved, and the wait for its account's key lets the identity be replaced. The proof is
+/// of the one before, so no address is given, and the reason is what is so of the one held now.
+#[tokio::test]
+async fn should_send_no_address_for_an_identity_replaced_while_its_account_is_bound() {
+    let (new, slot) = (Identifier::from([0x67; 32]), IDENTITY_INDEX + 1);
+    for (moved_to, key_slot, reason) in [
+        (slot, slot + 5, MissingShieldedAddress::IdentityNotProved),
+        (slot + 5, slot + 5, MissingShieldedAddress::IdentityChanged),
+    ] {
+        let bound = bound_fixture(15).await;
+        bound.register(new, slot, slot).await;
+        let replacing = SlotProvider::giving(
+            &bound.seed,
+            ViewingKeys::AfterReplacing {
+                wallet: bound.wallet.clone(),
+                id: new,
+                seed: bound.seed,
+                slot: moved_to,
+                key_slot,
+            },
+        );
+        assert_eq!(
+            bound.send_address(&new, &replacing).await.unwrap(),
+            Err(reason)
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_send_no_address_for_an_identity_past_the_shielded_accounts() {
+    let bound = bound_fixture(15).await;
+    let far = Identifier::from([0x67; 32]);
+    bound
+        .register(far, SHIELDED_IDENTITY_ACCOUNT_BASE, IDENTITY_INDEX)
+        .await;
+    let crypto = SlotProvider::new(&bound.seed, OnDerive::Answer);
+    assert_eq!(
+        bound.send_address(&far, &crypto).await.unwrap(),
+        Err(MissingShieldedAddress::NoShieldedAccount)
+    );
+    assert!(crypto.asked().is_empty());
+}
+
 #[tokio::test]
 async fn should_refuse_a_request_when_the_provider_cannot_read_the_seed() {
     let (wallet, seed, id, _kept) = fixture(15, true).await;
@@ -1292,13 +1386,13 @@ async fn should_refuse_a_request_when_the_provider_cannot_read_the_seed() {
     assert!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &answering)
             .await
-            .is_some()
+            .is_ok()
     );
 }
 
 #[tokio::test]
 async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
-    let (wallet, seed, id, _kept) = fixture(15, false).await;
+    let (wallet, seed, _, _kept) = fixture(15, false).await;
     let crypto = own_provider(&seed);
     let master = ExtendedPrivKey::new_master(Network::Testnet, &seed).unwrap();
     let key_types = [
@@ -1329,7 +1423,7 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
         assert_eq!(
             wallet
                 .identity()
-                .seed_master_key_hashes(&id, slot, &key_types, &crypto)
+                .seed_master_key_hashes(slot, &key_types, &crypto)
                 .await
                 .0,
             expected,
@@ -1341,7 +1435,7 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
         assert_eq!(
             wallet
                 .identity()
-                .seed_master_key_hashes(&id, slot, &key_types, &xpub_only)
+                .seed_master_key_hashes(slot, &key_types, &xpub_only)
                 .await
                 .0,
             vec![expected[0]],
@@ -1375,7 +1469,7 @@ async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_ma
             .to_raw_address_bytes();
         assert_eq!(
             address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
-            Some(expected),
+            Ok(expected),
             "{key_type}"
         );
         assert_eq!(
@@ -1387,7 +1481,7 @@ async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_ma
                 &SlotProvider::new(&seed, OnDerive::Answer)
             )
             .await,
-            None,
+            Err(MissingShieldedAddress::IdentityNotProved),
             "{key_type}"
         );
         assert_eq!(
@@ -1399,7 +1493,7 @@ async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_ma
                 &SeedCryptoProvider::from_seed([0x42; 64], Network::Testnet)
             )
             .await,
-            None,
+            Err(MissingShieldedAddress::IdentityNotProved),
             "{key_type}"
         );
 
@@ -1415,7 +1509,7 @@ async fn should_give_a_contact_the_address_of_an_identity_with_a_post_quantum_ma
             add_back_with_keys(&wallet, id, IDENTITY_INDEX, public_keys).await;
             assert_eq!(
                 address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed)).await,
-                None,
+                Err(MissingShieldedAddress::IdentityNotProved),
                 "{key_type}"
             );
         }
@@ -1437,10 +1531,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
     assert_ne!(other_address, before);
 
     // One that is gone meanwhile is bound again
-    for (with, expected) in [
-        (Some(other_keys), Some(other_address)),
-        (None, Some(before)),
-    ] {
+    for (with, expected) in [(Some(other_keys), Ok(other_address)), (None, Ok(before))] {
         let replacing = SlotProvider::new(
             &seed,
             OnDerive::ReplaceKeys {

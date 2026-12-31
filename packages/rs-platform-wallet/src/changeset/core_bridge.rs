@@ -31,6 +31,7 @@ use crate::changeset::commit_queue::{CommitQueue, WalletCommits};
 use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
+use crate::changeset::wallet_accounting::lacks_an_owned_input;
 use crate::wallet::asset_lock::sync::reconstruction;
 use crate::wallet::core::account_balance::own_account_balances;
 use crate::wallet::core::balance_handler::event_balance;
@@ -466,6 +467,8 @@ async fn project_event_into_batch(
         _ => None,
     };
     let mut core = build_core_changeset(wallet_manager, event).await;
+    core.records_lacking_inputs =
+        records_lacking_inputs(wallet_manager, &wallet_id, &core.records).await;
     let asset_locks = reconstruct_asset_locks_for_event(wallet_manager, event).await;
     let payments = sent_payment_verdicts(wallet_manager, event).await;
     let entry = batch.entry(wallet_id).or_default();
@@ -1409,13 +1412,14 @@ async fn instant_lock_changeset(
 }
 
 /// The coins of every tracked asset lock among `txids`, or linked to one of them: a lock whose
-/// change it spends, or that spends its change.
+/// change it spends, or that spends one of its coins.
 ///
 /// The load replays an unsettled lock from its row, in memory only, so no `TransactionDetected`
 /// told the store of its coins. They go with the first write about a transaction of the chain. All
 /// of them, because the next load replays a lock only while the store has every input unspent: with
 /// the parent stored alone, the change its child spends is gone and the child's other inputs are
-/// offered again.
+/// offered again. The parent can be any transaction: the block of a coin that a replayed lock took
+/// stores the coin as spent.
 pub(crate) fn linked_lock_coins(
     info: &PlatformWalletInfo,
     txids: impl IntoIterator<Item = Txid>,
@@ -1455,13 +1459,13 @@ pub(crate) fn linked_lock_coins(
         }
         if locks.contains_key(&txid) {
             coins.merge(asset_lock_coins(info, &txid));
-            next.extend(locks.iter().filter_map(|(child, lock)| {
-                lock.input
-                    .iter()
-                    .any(|input| input.previous_output.txid == txid)
-                    .then_some(*child)
-            }));
         }
+        next.extend(locks.iter().filter_map(|(child, lock)| {
+            lock.input
+                .iter()
+                .any(|input| input.previous_output.txid == txid)
+                .then_some(*child)
+        }));
         next.extend(parents(&txid));
     }
     coins
@@ -2069,6 +2073,26 @@ fn collect_usage_deltas_from_accounts(
     }
 
     (marked_used, highest_used)
+}
+
+/// See [`CoreChangeSet::records_lacking_inputs`].
+async fn records_lacking_inputs(
+    wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: &WalletId,
+    records: &[TransactionRecord],
+) -> BTreeSet<Txid> {
+    if records.is_empty() {
+        return BTreeSet::new();
+    }
+    let guard = wallet_manager.read().await;
+    let Some(info) = guard.get_wallet_info(wallet_id) else {
+        return BTreeSet::new();
+    };
+    records
+        .iter()
+        .filter(|record| lacks_an_owned_input(&info.core_wallet, record))
+        .map(|record| record.txid)
+        .collect()
 }
 
 async fn wallet_slices_and_verdicts_for_txid(

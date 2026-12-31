@@ -48,6 +48,8 @@
 @class GetContractFeeShareHoldersResponse;
 @class GetContractFeeShareHoldingRequest;
 @class GetContractFeeShareHoldingResponse;
+@class GetContractFeeShareOffersRequest;
+@class GetContractFeeShareOffersResponse;
 @class GetContractGroupInfoRequest;
 @class GetContractGroupInfoResponse;
 @class GetContractGroupMembersRequest;
@@ -345,6 +347,14 @@ NS_ASSUME_NONNULL_BEGIN
  * version 16 and later)
  */
 - (GRPCUnaryProtoCall *)getContractFeeShareHoldersWithMessage:(GetContractFeeShareHoldersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getContractFeeShareOffersWithMessage:(GetContractFeeShareOffersRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)
 
@@ -881,6 +891,25 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetContractFeeShareHoldersWithRequest:(GetContractFeeShareHoldersRequest *)request handler:(void(^)(GetContractFeeShareHoldersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark getContractFeeShareOffers(GetContractFeeShareOffersRequest) returns (GetContractFeeShareOffersResponse)
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * One page of the open offers of a contract's fee shares for sale, in seller
+ * id order (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetContractFeeShareOffersWithRequest:(GetContractFeeShareOffersRequest *)request handler:(void(^)(GetContractFeeShareOffersResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
 #pragma mark getDocumentHistory(GetDocumentHistoryRequest) returns (GetDocumentHistoryResponse)

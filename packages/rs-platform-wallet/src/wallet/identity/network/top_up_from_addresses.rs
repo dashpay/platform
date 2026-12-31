@@ -14,7 +14,7 @@ use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_
 use dash_sdk::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::Fetch;
+use dash_sdk::platform::types::identity_with_keys::fetch_large_identity;
 
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
@@ -35,12 +35,14 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use crate::broadcast_outcome::{BroadcastDelivery, TrackedBroadcast};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::outbox::admission::Admission;
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::{Gate, IntentKey, OperationId};
 use crate::outbox::{FurtherAttemptError, Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::platform_addresses::ArchiveReserve;
 use crate::wallet::PlatformWallet;
+use crate::write_evidence::{split_wait, WaitResult};
 use crate::BlockTime;
 use tokio::sync::RwLockReadGuard;
 
@@ -334,9 +336,11 @@ impl IdentityWallet {
     /// # Arguments
     ///
     /// Sum `inputs` in credits per address. `address_signer` signs those inputs for the top-up of
-    /// `identity_id`; `scope` selects eligible identities.
+    /// `identity_id`; `scope` selects eligible identities. `admission` is the one given for that
+    /// top-up, and recording it uses it up.
     pub(crate) async fn sign_top_up_from_addresses<S, I>(
         &self,
+        admission: Admission,
         identity_id: &Identifier,
         inputs: I,
         address_signer: &S,
@@ -359,8 +363,10 @@ impl IdentityWallet {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
         }
-        let identity = Identity::fetch(&self.core.sdk, *identity_id)
+        // As `fetch_identity_to_pay` reads it: the identity may be someone else's
+        let identity = fetch_large_identity(&self.core.sdk, *identity_id, None)
             .await
+            .map(|(identity, _)| identity)
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
                 identity_id: *identity_id,
                 source,
@@ -372,7 +378,7 @@ impl IdentityWallet {
                 }
             })?;
 
-        self.sign_top_up(identity, inputs, address_signer, settings)
+        self.sign_top_up(admission, identity, inputs, address_signer, settings)
             .await
     }
 
@@ -409,6 +415,7 @@ impl IdentityWallet {
 
     async fn sign_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
+        admission: Admission,
         identity: Identity,
         inputs: BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
@@ -435,7 +442,7 @@ impl IdentityWallet {
                 .map(|(address, (nonce, _))| (*address, *nonce))
                 .collect(),
         };
-        let reservation = self.reserve_top_up(&intent).await?;
+        let reservation = self.reserve_top_up(admission, &intent).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -479,7 +486,11 @@ impl IdentityWallet {
         })
     }
 
-    async fn reserve_top_up(&self, intent: &AddressTopUp) -> WalletResult<Reservation> {
+    async fn reserve_top_up(
+        &self,
+        admission: Admission,
+        intent: &AddressTopUp,
+    ) -> WalletResult<Reservation> {
         // The first reservation covers both signer prompts. The lifecycle gate
         // covers only the liveness check and store changes so removal cannot
         // purge the records and leave a new hold against a re-created wallet.
@@ -492,10 +503,9 @@ impl IdentityWallet {
                     .await
                     .map_err(|_| self.removed())?;
             }
-            self.core.outbox.reserve(
-                self.core.wallet_id,
+            self.core.outbox.reserve_admitted(
+                admission,
                 OperationKind::IdentityTopUpFromAddresses(intent.clone()),
-                top_up_intent_key(&intent.identity_id),
                 intent
                     .submitted
                     .keys()
@@ -515,7 +525,7 @@ impl IdentityWallet {
     /// removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
     /// caller must not hold it. An uncertain outcome leaves the record open,
     /// holding the identity's top-up and the input addresses until the outcome is found
-    /// ([`PlatformWallet::settle_earlier_operations`]).
+    /// ([`PlatformWallet::settle_operations_before`]).
     ///
     /// A node that refuses the top-up by Platform's rules as it arrives is not waited on when
     /// its refusal is the reason the send ended ([`TrackedBroadcast::refusal`]): the refusal is
@@ -582,26 +592,27 @@ impl IdentityWallet {
             balance_before,
             submitted,
         } = intent;
-        let (address_infos, new_balance, metadata) =
+        let (address_infos, new_balance, wait) =
             settle_top_up(&submitted, balance_before, broadcast, || async {
-                let wait = self
-                    .core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await?;
-                proved_top_up(identity_id, &submitted, wait.outcome.result())
-                    .map(|(infos, balance)| (infos, balance, wait.metadata))
+                let (result, wait) = split_wait(
+                    self.core
+                        .sdk
+                        .wait_for_raw_outcome_in_version(
+                            &raw,
+                            StateTransitionProofGuarantee::AffectedState,
+                            settings,
+                            version,
+                        )
+                        .await?,
+                );
+                proved_top_up(identity_id, &submitted, &result)
+                    .map(|(infos, balance)| (infos, balance, wait))
             })
             .await?;
         Ok(ConfirmedTopUp {
             address_infos,
             new_balance,
-            metadata,
+            wait,
             operation,
         })
     }
@@ -663,8 +674,9 @@ pub(crate) struct ConfirmedTopUp {
     pub(crate) address_infos: AddressInfos,
     /// The identity's proved balance.
     pub(crate) new_balance: Credits,
-    /// The metadata of the proof.
-    pub(crate) metadata: ResponseMetadata,
+    /// What the wait that returned this result established beside it: the metadata of the
+    /// proof among it.
+    pub(crate) wait: WaitResult,
     /// The top-up's pending operation, closed once this result is in the wallet's state.
     pub(crate) operation: OperationId,
 }
@@ -753,15 +765,18 @@ fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
 ///
 /// A refusal that is not the reason (an earlier dispatch may have been delivered, and the
 /// refusal can be its effect) goes to `wait` like any other uncertain delivery.
-async fn settle_top_up<W, Fut>(
+///
+/// `M` is what the wait returns beside the proved addresses and balance, handed back as it is:
+/// the evidence of the wait.
+async fn settle_top_up<W, Fut, M>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
     broadcast: TrackedBroadcast,
     wait: W,
-) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
+) -> WalletResult<(AddressInfos, Credits, M)>
 where
     W: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
+    Fut: Future<Output = Result<(AddressInfos, Credits, M), dash_sdk::Error>>,
 {
     let TrackedBroadcast { delivery, refusal } = broadcast;
     match delivery {
@@ -850,11 +865,11 @@ pub(crate) fn funding_inputs(
     Ok(inputs)
 }
 
-pub(crate) fn bind_to_submitted_nonces(
+pub(crate) fn bind_to_submitted_nonces<M>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
-    confirmed: (AddressInfos, Credits, ResponseMetadata),
-) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
+    confirmed: (AddressInfos, Credits, M),
+) -> WalletResult<(AddressInfos, Credits, M)> {
     if confirmed.1 <= balance_before {
         return Err(unconfirmed(format!(
             "the identity top-up proof shows the identity balance at {}, not above the {} it \

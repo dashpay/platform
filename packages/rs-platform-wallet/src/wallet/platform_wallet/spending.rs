@@ -8,6 +8,7 @@ use crate::wallet::shielded::{
     store::TipStage,
     SubwalletId,
 };
+use crate::write_evidence::Written;
 use crate::WalletResult;
 use dashcore::address::NetworkUnchecked;
 
@@ -48,7 +49,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.shielded_transfer_to_with_plan(
             coordinator,
             seed,
@@ -60,7 +61,7 @@ impl PlatformWallet {
             None,
         )
         .await
-        .map(drop)
+        .map(|sent| sent.map(drop))
     }
 
     /// Quote a transfer for the user to confirm, and keep it for
@@ -103,7 +104,7 @@ impl PlatformWallet {
         id: &str,
         seed: impl FnOnce() -> Result<K, E>,
         prover: P,
-    ) -> Result<SentShieldedTransfer, ShieldedProposalRefusal>
+    ) -> Result<Written<SentShieldedTransfer>, ShieldedProposalRefusal>
     where
         P: dpp::shielded::builder::OrchardProver,
         K: AsRef<[u8]>,
@@ -124,12 +125,12 @@ impl PlatformWallet {
             )
             .await;
         match sent {
-            Ok(activity_id) => Ok(SentShieldedTransfer {
+            Ok(sent) => Ok(sent.map(|activity_id| SentShieldedTransfer {
                 activity_id,
                 recipient: transfer.recipient,
                 amount: transfer.amount,
                 fee: transfer.fee,
-            }),
+            })),
             Err(error) => Err(proposals.failed(id, transfer, &error)),
         }
     }
@@ -252,7 +253,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<[u8; 32]> {
+    ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -296,7 +297,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> WalletResult<[u8; 32]> {
+    ) -> WalletResult<Written<[u8; 32]>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         self.check_spend_keyset(keyset, account).await?;
         self.shielded_transfer_once_claimed(
@@ -332,7 +333,7 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
         tip: Option<&TipStage>,
-    ) -> WalletResult<[u8; 32]>
+    ) -> WalletResult<Written<[u8; 32]>>
     where
         P: OrchardProver,
         C: FnOnce() -> CFut,
@@ -387,7 +388,7 @@ impl PlatformWallet {
         to_platform_addr_bech32m: &str,
         amount: u64,
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.shielded_unshield_to_with_plan(
             coordinator,
             seed,
@@ -412,7 +413,7 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.unshield_admitted(
@@ -439,7 +440,7 @@ impl PlatformWallet {
         to_platform_addr_bech32m: &str,
         amount: u64,
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         self.check_spend_keyset(keyset, account).await?;
         self.unshield_admitted(
@@ -466,7 +467,7 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)
             .map_err(PlatformWalletError::before_dispatch)?;
         let to = dpp::address_funds::PlatformAddress::from_bech32m_string(to_platform_addr_bech32m)
@@ -512,7 +513,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         amount: u64,
         prover: P,
-    ) -> WalletResult<Option<Credits>> {
+    ) -> WalletResult<Written<Option<Credits>>> {
         self.shielded_identity_top_up_from_pool_with_plan(
             coordinator,
             seed,
@@ -540,7 +541,7 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<Option<Credits>> {
+    ) -> WalletResult<Written<Option<Credits>>> {
         // A zero amount must not queue behind a long-running shielded operation.
         ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
 
@@ -574,7 +575,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         amount: u64,
         prover: P,
-    ) -> WalletResult<Option<Credits>> {
+    ) -> WalletResult<Written<Option<Credits>>> {
         // A zero amount must not queue behind a long-running shielded operation.
         ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
         {
@@ -611,8 +612,8 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<Option<Credits>> {
-        let (mut proven_balance, metadata) =
+    ) -> WalletResult<Written<Option<Credits>>> {
+        let (topped_up, metadata) =
             super::super::shielded::operations::identity_top_up_from_pool_with_metadata(
                 &self.core().sdk,
                 coordinator.store(),
@@ -628,6 +629,10 @@ impl PlatformWallet {
                 expected_plan,
             )
             .await?;
+        let Written {
+            value: mut proven_balance,
+            evidence,
+        } = topped_up;
 
         if let Some(balance) = proven_balance {
             let mut state = self.ledger().write().await;
@@ -644,7 +649,10 @@ impl PlatformWallet {
             }
         }
 
-        Ok(proven_balance)
+        Ok(Written {
+            value: proven_balance,
+            evidence,
+        })
     }
 
     /// Buy `token_count` tokens of the token at `token_contract_position` of `data_contract_id` at
@@ -669,7 +677,7 @@ impl PlatformWallet {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: P,
-    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
+    ) -> WalletResult<Written<ShieldedTokenPurchaseOutcome>> {
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         token_purchase_from_pool_dispatched(
@@ -704,7 +712,7 @@ impl PlatformWallet {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome> {
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
         let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
@@ -755,7 +763,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome>
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -820,7 +828,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome>
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -901,7 +909,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome>
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -959,7 +967,7 @@ impl PlatformWallet {
         recipient_id: &Identifier,
         amount: TokenAmount,
         prover: P,
-    ) -> WalletResult<ShieldedTokenSpendOutcome> {
+    ) -> WalletResult<Written<ShieldedTokenSpendOutcome>> {
         let _lifecycle = self.admit_current_generation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
@@ -1005,7 +1013,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> WalletResult<TokenAmount>
+    ) -> WalletResult<Written<TokenAmount>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -1059,7 +1067,7 @@ impl PlatformWallet {
         total_agreed_price: Credits,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -1114,7 +1122,7 @@ impl PlatformWallet {
         public_note: Option<String>,
         signer: &S,
         prover: P,
-    ) -> WalletResult<()>
+    ) -> WalletResult<Written<()>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -1211,7 +1219,7 @@ impl PlatformWallet {
         amount: u64,
         core_fee_per_byte: u32,
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         self.shielded_withdraw_to_with_plan(
             coordinator,
             seed,
@@ -1238,7 +1246,7 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.withdraw_admitted(
@@ -1268,7 +1276,7 @@ impl PlatformWallet {
         amount: u64,
         core_fee_per_byte: u32,
         prover: P,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         self.check_spend_keyset(keyset, account).await?;
         self.withdraw_admitted(
@@ -1297,7 +1305,7 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> WalletResult<()> {
+    ) -> WalletResult<Written<()>> {
         let parsed = self
             .withdrawal_address(to_core_address)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -1336,6 +1344,15 @@ impl PlatformWallet {
     ///
     /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
     /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
+    ///
+    /// # The evidence
+    ///
+    /// The id comes with what the create's wait established
+    /// ([`WriteStep::IdentityCreateFromShieldedPool`](crate::WriteStep::IdentityCreateFromShieldedPool)).
+    /// When that wait returned no result and proved reads then found an identity at the id the
+    /// create derives holding every submitted key, the step carries
+    /// [`AbsentWait::ProvedByLaterRead`](crate::AbsentWait::ProvedByLaterRead) and no wait.
+    /// Those reads show that such an identity exists, not which transition created it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(
         &self,
@@ -1351,7 +1368,7 @@ impl PlatformWallet {
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
         prover: P,
-    ) -> WalletResult<dpp::prelude::Identifier>
+    ) -> WalletResult<Written<dpp::prelude::Identifier>>
     where
         P: dpp::shielded::builder::OrchardProver,
         IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
@@ -1396,7 +1413,7 @@ impl PlatformWallet {
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
         prover: P,
-    ) -> WalletResult<Identifier>
+    ) -> WalletResult<Written<Identifier>>
     where
         P: OrchardProver,
         IS: Signer<IdentityPublicKey> + Send + Sync,
@@ -1437,13 +1454,16 @@ impl PlatformWallet {
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
         prover: P,
-    ) -> WalletResult<dpp::prelude::Identifier>
+    ) -> WalletResult<Written<dpp::prelude::Identifier>>
     where
         P: dpp::shielded::builder::OrchardProver,
         IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
     {
         let _admission = self.admit_shielded_spend(coordinator).await?;
-        let (identity_id, identity) = {
+        let Written {
+            value: (identity_id, identity),
+            evidence,
+        } = {
             let derived;
             let keyset = match authority {
                 SpendAuthority::Seed(seed) => {
@@ -1507,6 +1527,9 @@ impl PlatformWallet {
             }
         }
 
-        Ok(identity_id)
+        Ok(Written {
+            value: identity_id,
+            evidence,
+        })
     }
 }

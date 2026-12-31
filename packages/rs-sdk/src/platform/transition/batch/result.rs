@@ -54,8 +54,9 @@ impl From<drive_proof_verifier::VerifiedTransactionReceipt> for VerifiedTransact
     }
 }
 
-/// The node's reported consensus error and item index are hints, even when
-/// the signed receipt proves the transaction was included with a nonzero code.
+/// Local preflight reports the zero-based wire index carried by the DPP error,
+/// if any. For remote refusals the error and index are unauthenticated node
+/// hints, even when a receipt proves inclusion with a nonzero code.
 pub struct BatchRefusal {
     pub error: ConsensusError,
     pub item_index: Option<u32>,
@@ -94,6 +95,13 @@ impl BatchRefusal {
         self.receipt
             .is_some_and(|receipt| receipt.proved_included_paid())
     }
+}
+
+/// Required and available credits for a balance shortfall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsufficientBalanceAmounts {
+    pub required: Credits,
+    pub found: Credits,
 }
 
 #[derive(thiserror::Error)]
@@ -163,6 +171,27 @@ impl From<ProtocolError> for BatchError {
 }
 
 impl BatchError {
+    /// Required and available credits for a balance shortfall, including one
+    /// reported with an item index or receipt. Node-supplied amounts are hints.
+    pub fn insufficient_balance_amounts(&self) -> Option<InsufficientBalanceAmounts> {
+        match self {
+            Self::InsufficientBalance { required, found } => Some(InsufficientBalanceAmounts {
+                required: *required,
+                found: *found,
+            }),
+            Self::Refused(detail) => match &detail.error {
+                ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
+                    Some(InsufficientBalanceAmounts {
+                        required: e.required_balance,
+                        found: e.balance,
+                    })
+                }
+                _ => None,
+            },
+            Self::MissingDetail { .. } | Self::Sdk(_) => None,
+        }
+    }
+
     /// The refusal of a batch with `error`, and the receipt and the state around its block that
     /// prove it when the SDK has them.
     pub(super) fn refusal(
@@ -171,8 +200,11 @@ impl BatchError {
         receipt: Option<VerifiedTransactionReceipt>,
         state_around_block: Option<Box<RefusalStateAroundBlock>>,
     ) -> Self {
-        if let (None, ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) =
-            (receipt, &error)
+        if let (
+            None,
+            None,
+            ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)),
+        ) = (receipt, item_index, &error)
         {
             return Self::InsufficientBalance {
                 required: e.required_balance,

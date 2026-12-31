@@ -15,10 +15,13 @@ use dpp::version::v15::PROTOCOL_VERSION_15;
 
 use crate::broadcast_outcome::test_sdks::refusal_status;
 use crate::outbox::now;
-use crate::outbox::record::{Attempt, DispatchState, NewOperation, OperationId, PendingOperation};
-use crate::outbox::resolve::OutcomeSource;
+use crate::outbox::record::{
+    Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, PendingOperation,
+};
+use crate::outbox::resolve::{OutcomeSource, ATTRIBUTION_RECHECK_GAP};
 use crate::outbox::store::InsertOutcome;
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::WalletResult;
 
 /// Proved reads that answer what the test tells them to, for whatever transition they are
 /// asked about.
@@ -26,9 +29,18 @@ pub(crate) struct ScriptedReads {
     receipt: Option<VerifiedTransactionReceipt>,
     /// The transition the receipt must be asked for, when the test named it.
     attempt: Option<[u8; 32]>,
-    outcome: Result<TransitionOutcome, &'static str>,
+    outcome: Result<TransitionOutcome, NoOutcome>,
     /// Whether the network serves the lookup by hash.
     lookup_served: bool,
+}
+
+/// Why a scripted read of what a transition consumes tells no outcome.
+#[derive(Clone, Copy)]
+enum NoOutcome {
+    /// The read failed.
+    Failed(&'static str),
+    /// The SDK has no such read for the transition.
+    NotJudged,
 }
 
 impl ScriptedReads {
@@ -43,12 +55,23 @@ impl ScriptedReads {
         }
     }
 
+    /// A node that holds no receipt of the transition, whose outcome only the handler of its kind
+    /// can read: an asset lock funds it, say.
+    pub(crate) fn left_to_the_handler() -> Self {
+        Self {
+            receipt: None,
+            attempt: None,
+            outcome: Err(NoOutcome::NotJudged),
+            lookup_served: true,
+        }
+    }
+
     /// No node answers any read.
     pub(crate) fn unreachable() -> Self {
         Self {
             receipt: None,
             attempt: None,
-            outcome: Err("no available addresses to use"),
+            outcome: Err(NoOutcome::Failed("no available addresses to use")),
             lookup_served: true,
         }
     }
@@ -62,7 +85,9 @@ impl ScriptedReads {
                 gas_used: 0,
             }),
             attempt: None,
-            outcome: Err("what the transition consumes is not asked once a block decided"),
+            outcome: Err(NoOutcome::Failed(
+                "what the transition consumes is not asked once a block decided",
+            )),
             lookup_served: true,
         }
     }
@@ -99,8 +124,12 @@ impl OutcomeSource for ScriptedReads {
     }
 
     async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
-        self.outcome
-            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+        self.outcome.map_err(|none| match none {
+            NoOutcome::Failed(error) => dash_sdk::Error::Generic(error.to_string()),
+            NoOutcome::NotJudged => dash_sdk::Error::InvalidRequest(
+                "no generic read judges this transition".to_string(),
+            ),
+        })
     }
 }
 
@@ -203,11 +232,36 @@ impl PlatformWallet {
         open.remove(0)
     }
 
+    /// What a new request `intent` that spends from `gates` is told of the wallet's earlier
+    /// operations, the proved reads answering as `reads`. Nothing is recorded for it.
+    pub(crate) async fn settle_before_a_request(
+        &self,
+        reads: &ScriptedReads,
+        intent: IntentKey,
+        gates: &[Gate],
+    ) -> WalletResult<()> {
+        let admission = self
+            .outbox()
+            .admit(self.wallet_id(), intent)
+            .await
+            .expect("admitted");
+        self.settle_operations_before(reads, &admission, gates)
+            .await
+    }
+
     /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the
     /// original: the same kind, intent key, gates and bytes under a new id.
     pub(crate) fn recorded_ago(&self, sent: PendingOperation, age: u64) -> OperationId {
+        self.outbox()
+            .store()
+            .purge_wallet(sent.wallet_id)
+            .expect("purged");
+        self.recorded_beside(sent, age)
+    }
+
+    /// [`Self::recorded_ago`], keeping the wallet's other operations.
+    pub(crate) fn recorded_beside(&self, sent: PendingOperation, age: u64) -> OperationId {
         let store = self.outbox().store();
-        store.purge_wallet(sent.wallet_id).expect("purged");
         let inserted = store
             .insert(NewOperation {
                 wallet_id: sent.wallet_id,
@@ -233,6 +287,13 @@ impl PlatformWallet {
         }
         store.claim_dispatch(id, now()).expect("claimed");
         id
+    }
+
+    /// Leave the operation `id` as if [`ATTRIBUTION_RECHECK_GAP`] had passed since a look first
+    /// found its inputs consumed with nothing to show by what.
+    pub(crate) fn pass_the_recheck_gap(&self, id: OperationId) {
+        self.outbox()
+            .found_consumed_ago(id, ATTRIBUTION_RECHECK_GAP.as_secs());
     }
 
     /// The operation `id` as the store holds it now, open or closed.

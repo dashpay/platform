@@ -94,10 +94,10 @@ pub(crate) fn is_open_registration(lock: &TrackedAssetLock) -> bool {
     lock.funding_type == AssetLockFundingType::IdentityRegistration && !lock.status.is_consumed()
 }
 
-/// Refuse to resume `lock`, whose slot is not known, at `identity_index` when another identity or
-/// another open registration lock of the wallet has that slot. A lock whose identity the wallet
-/// holds passes: its resume returns that identity and registers nothing. Nothing was sent, as for a
-/// lock asked to register at a slot that is not its own.
+/// Refuse to register from `lock`, which has no slot of its own, at `identity_index` when another
+/// identity or another open registration lock of the wallet has that slot. A lock whose identity
+/// the wallet holds passes: its resume returns that identity and registers nothing. Nothing was
+/// sent, as for a lock asked to register at a slot that is not its own.
 pub(crate) fn refuse_a_used_slot(
     info: &PlatformWalletInfo,
     wallet_id: &WalletId,

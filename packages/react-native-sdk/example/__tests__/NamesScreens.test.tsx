@@ -15,6 +15,7 @@ import {
   inputValue,
   isShown,
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -211,6 +212,56 @@ test('should make the raw registration call with what is typed, on the DPNS tran
   await press('registerDpnsName-button');
 
   expect(nativeCalls()).toStrictEqual({ registerDpnsName: [['m', 'w', 'i', 'alice', '5']] });
+});
+
+test('should make the raw registration with its evidence, each step as native gave it, in send order', async () => {
+  const waited = (step: string, height: string) => ({
+    step,
+    wait: {
+      kind: 'waited',
+      evidence: {
+        guarantee: { type: 'affectedState' },
+        executionProved: true,
+        ownerBalance: '897000',
+        metadata: {
+          height, coreChainLockedHeight: 7, epoch: 3, timeMs: '1800000000046', protocolVersion: 16, chainId: 'dash-test-1',
+        },
+        receipt: { blockHeight: height, code: 0, gasUsed: '2100' },
+        stateBeforeBlock: { type: 'notInResponse' },
+      },
+    },
+  });
+  const written = {
+    value: 'alice.dash',
+    evidence: {
+      kind: 'available',
+      steps: [
+        waited('dpns_expiring_preorder_delete', '44'),
+        { step: 'dpns_preorder', wait: { kind: 'absent', reason: { type: 'earlierResultAdopted' } } },
+        waited('dpns_domain', '46'),
+      ],
+    },
+  };
+  nativeModule.registerDpnsNameWithWaitResult.mockResolvedValue(written);
+  await open('dpns-transitions');
+  await type('registerDpnsName-name-input', 'alice');
+
+  await press('registerDpnsNameWithWaitResult-button');
+
+  // The same arguments as the plain call, from the fields it shares with it.
+  expect(nativeCalls()).toStrictEqual({ registerDpnsNameWithWaitResult: [['m', 'w', 'i', 'alice', null]] });
+  expect(output('registerDpnsNameWithWaitResult')).toStrictEqual({ call: 1, ok: true, value: written });
+});
+
+test('should refuse a give-up with its evidence by the same rule, with no call, when the network allows no method', async () => {
+  nativeModule.dpnsNameGiveUpChoices.mockResolvedValueOnce({ documentId: DOC, canDelete: false, canTombstone: false });
+  await open('dpns-name', { name: 'alice' });
+  await press('dpnsNameGiveUpChoices-button');
+
+  await press('giveUpDpnsNameWithWaitResult-button');
+
+  expect(text('giveUpDpnsNameWithWaitResult-status')).toBe('error');
+  expect(nativeCalls().giveUpDpnsNameWithWaitResult).toBeUndefined();
 });
 
 test('should open a stored name to give it up, and clear the main name it was', async () => {

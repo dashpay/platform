@@ -61,6 +61,7 @@ use dpp::state_transition::batch_transition::batched_transition::document_transi
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+use dpp::state_transition::batch_transition::batched_transition::ShareTransition;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
@@ -330,25 +331,39 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
         options: Default::default(),
     };
     let builder = || BatchBuilder::new(OWNER, u64::MAX);
-    for (builder, code) in [
-        (builder().with_item(pool(1)).with_item(pool(2)), 10430),
+    for (builder, code, index) in [
+        (
+            builder().with_item(pool(1)).with_item(pool(2)),
+            10430,
+            Some(1),
+        ),
         (
             builder()
-                .with_item(mint(0, None))
-                .with_item(mint(0, Some(OTHER))),
+                .with_item(mint(0, Some(OTHER)))
+                .with_item(mint(0, None)),
             10432,
+            Some(1),
         ),
         (
             builder()
                 .with_item(mint(2, Some(OWNER)))
                 .with_item(mint(1, Some(OTHER))),
             10429,
+            Some(1),
         ),
         (
             builder()
                 .with_item(doc(DocumentAction::Erase))
                 .with_item(mint(0, Some(OTHER))),
             10431,
+            Some(0),
+        ),
+        (
+            builder()
+                .with_item(doc(DocumentAction::Delete))
+                .with_item(doc(DocumentAction::Delete)),
+            10401,
+            None,
         ),
     ] {
         let error = builder
@@ -357,7 +372,7 @@ async fn should_refuse_wire_errors_before_proving_or_signing() {
             .err()
             .unwrap();
         assert!(
-            matches!(&error, BatchError::Refused(e) if e.error.code() == code),
+            matches!(&error, BatchError::Refused(e) if e.error.code() == code && e.item_index == index),
             "{error:?}"
         );
     }
@@ -659,6 +674,7 @@ fn response<T>(inner: T) -> ExecutionResponse<T> {
 }
 
 struct Admission {
+    item_index: Option<u32>,
     expected: RawStateTransition,
     balance: AtomicUsize,
     calls: AtomicUsize,
@@ -679,10 +695,10 @@ impl SplitBatchTransport for Admission {
             IdentityInsufficientBalanceError::new(OWNER, balance, 100).into()
         };
         let mut status = Status::invalid_argument("admission refused");
-        if balance == 0 {
+        if let Some(index) = self.item_index {
             status
                 .metadata_mut()
-                .insert("dash-batch-item-index", "1".parse().unwrap());
+                .insert("dash-batch-item-index", index.to_string().parse().unwrap());
         }
         status.metadata_mut().insert_bin(
             "dash-serialized-consensus-error-bin",
@@ -697,6 +713,88 @@ impl SplitBatchTransport for Admission {
     }
 }
 
+/// A batch carrying a fee share item is given to no relay, in the split form or the legacy
+/// one, before a verified answer shows the network runs protocol version 16: the split form
+/// goes to the relay without the legacy send's own check, so the check comes before either.
+/// A refusal there sent nothing: the relay is not called, and the same attempt is sent once
+/// the network serves it.
+#[tokio::test]
+async fn should_give_no_relay_a_split_batch_with_a_fee_share_item_before_the_network_serves_it() {
+    let mut sdk = sdk(0).await.with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let version = version();
+    // The contract of the item is resolved before a nonce is reserved: the network holds it.
+    let mut contract = load_system_data_contract(SystemDataContract::Dashpay, &version).unwrap();
+    contract.set_id(CONTRACT);
+    sdk.mock()
+        .expect_fetch(CONTRACT, Some(contract))
+        .await
+        .unwrap();
+    let (key, signer) = signer();
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(BatchItem::Share(ShareTransition::new_transfer(
+            CONTRACT, 0, OTHER, 10,
+        )))
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    assert_eq!(
+        intent.attempts()[0].raw().form(),
+        StateTransitionForm::Split
+    );
+    let relay = Admission {
+        item_index: None,
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(100),
+    };
+
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            BatchError::Sdk(error) if matches!(
+                **error,
+                Error::ProtocolVersionNotActive { required: 16, network: 15, .. }
+            )
+        ),
+        "{error:?}"
+    );
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 0, "nothing was sent");
+    assert_eq!(intent.attempts().len(), 1);
+
+    // The network reaches protocol version 16: the same signed attempt goes out.
+    sdk.mock_verified_protocol_version(16).unwrap();
+    intent.submit(&signer, None, Some(&relay)).await.unwrap();
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A batch without a fee share item names no protocol version, and is sent as before.
+#[tokio::test]
+async fn should_send_a_split_batch_without_a_fee_share_item_whatever_the_network_runs() {
+    let sdk = sdk(0).await.with_protocol_gate_enforced();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let relay = Admission {
+        item_index: None,
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(100),
+    };
+    intent.submit(&signer, None, Some(&relay)).await.unwrap();
+    assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn should_report_the_check_tx_item_index() {
     let sdk = sdk(0).await;
@@ -708,6 +806,7 @@ async fn should_report_the_check_tx_item_index() {
         .await
         .unwrap();
     let relay = Admission {
+        item_index: Some(0),
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(0),
@@ -717,8 +816,67 @@ async fn should_report_the_check_tx_item_index() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, BatchError::Refused(e) if e.item_index == Some(1) && e.receipt.is_none())
+        matches!(error, BatchError::Refused(e) if e.item_index == Some(0) && e.receipt.is_none())
     );
+}
+
+#[tokio::test]
+async fn should_forward_indexed_admission_shortfall() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .build(&sdk, &key, &signer, None)
+        .await
+        .unwrap();
+    let relay = Admission {
+        item_index: Some(1),
+        expected: intent.attempts()[0].raw().clone(),
+        calls: AtomicUsize::new(0),
+        balance: AtomicUsize::new(60),
+    };
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
+    let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 60, 100).into();
+    assert!(
+        matches!(&error, BatchError::Refused(e)
+        if e.item_index == Some(1) && e.receipt.is_none() && e.error == cause),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn should_keep_paid_balance_shortfall_with_receipt() {
+    let cause: ConsensusError = IdentityInsufficientBalanceError::new(OWNER, 60, 100).into();
+    let receipt = VerifiedTransactionReceipt {
+        block_height: 42,
+        code: cause.code(),
+        gas_used: 9,
+    };
+    let error = BatchError::refusal(
+        cause.clone(),
+        None,
+        Some(receipt),
+        Some(Box::new(batch_refusal_pair())),
+    );
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
+            found: 60
+        })
+    );
+    assert!(matches!(error, BatchError::Refused(e)
+        if e.receipt == Some(receipt) && e.error == cause
+            && e.state_around_block.as_deref() == Some(&batch_refusal_pair())));
 }
 
 #[tokio::test]
@@ -732,17 +890,23 @@ async fn should_resend_the_same_attempt_after_topping_up() {
         .await
         .unwrap();
     let relay = Admission {
+        item_index: None,
         expected: intent.attempts()[0].raw().clone(),
         calls: AtomicUsize::new(0),
         balance: AtomicUsize::new(1),
     };
-    assert!(matches!(
-        intent.submit(&signer, None, Some(&relay)).await,
-        Err(BatchError::InsufficientBalance {
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.insufficient_balance_amounts(),
+        Some(InsufficientBalanceAmounts {
+            required: 100,
             found: 1,
-            required: 100
         })
-    ));
+    );
+    assert!(matches!(error, BatchError::InsufficientBalance { .. }));
     intent.reconcile_nonces().await.unwrap();
     relay.balance.store(100, Ordering::SeqCst);
     intent.submit(&signer, None, Some(&relay)).await.unwrap();
@@ -1649,7 +1813,7 @@ async fn should_check_empty_input_and_the_active_count_limit_before_nonce_reads(
         two(u64::MAX)
             .build_at(&sdk, &key, &signer, None, &version)
             .await,
-        Err(BatchError::Refused(_))
+        Err(BatchError::Refused(e)) if e.error.code() == 10412 && e.item_index.is_none()
     ));
 }
 
@@ -2257,8 +2421,30 @@ fn witness_refusal(possibly_accepted: bool) -> ExecutionError<DapiClientError> {
     refused(status, possibly_accepted)
 }
 
+/// A relay of the caller's own, whose node refuses every pair with this status.
+struct StatusRelay(Status);
+
+#[async_trait]
+impl SplitBatchTransport for StatusRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(self.0.clone()),
+        )))
+    }
+}
+
 #[tokio::test]
 async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
+    refresh_stopped_keys_after_an_indexed_split_refusal(false).await;
+}
+
+/// The SDK reads the switches for a custom relay too: the relay cannot do it itself.
+#[tokio::test]
+async fn should_refresh_stopped_keys_after_a_custom_relay_refusal() {
+    refresh_stopped_keys_after_an_indexed_split_refusal(true).await;
+}
+
+async fn refresh_stopped_keys_after_an_indexed_split_refusal(custom_relay: bool) {
     let mut sdk = sdk(0).await;
     let switch = EmergencySwitch::KeyTypeEcdsaSecp256k1;
     let time = 1_800_000_000_000;
@@ -2303,10 +2489,16 @@ async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
     sdk.mock_dapi()
         .lock()
         .await
-        .expect(&request, &Err(refused(status, false)))
+        .expect(&request, &Err(refused(status.clone(), false)))
         .unwrap();
     assert!(sdk.stopped_key_types().is_empty());
-    let error = intent.submit(&signer, None, None).await.unwrap_err();
+    let relay = StatusRelay(status);
+    let relay = custom_relay.then_some(&relay as &dyn SplitBatchTransport);
+    let error = intent.submit(&signer, None, relay).await.unwrap_err();
+    assert_eq!(
+        sdk.mock_dapi().lock().await.request_count(&request),
+        usize::from(!custom_relay)
+    );
     assert!(
         matches!(error, BatchError::Refused(ref refusal) if refusal.item_index == Some(1)),
         "{error:?}"

@@ -541,24 +541,30 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `sendShieldedTip` and its `...WithWaitResult` sibling.
+    private static func tipInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, source: ShieldedTipSource, username: String,
+        recipient: ShieldedTipRecipient, contact: Data?, amount: UInt64, memo: String?
+    ) {
+        let given = try DashSdkArguments.object(args, "args")
+        let recipient = try given.object("expectedRecipient")
+        return (
+            manager: try DashSdkArguments.string(managerId, "managerId"),
+            wallet: try given.id("walletId"),
+            source: try DashSdkMarshal.tipSource(try given.object("source")),
+            username: try given.string("username"),
+            recipient: ShieldedTipRecipient(
+                identityId: try recipient.id("identityId"), address: try recipient.shieldedAddress("address")),
+            contact: try given.optionalId("contactIdentityId"),
+            amount: try given.uint64("amount"),
+            memo: try given.optionalString("memo"))
+    }
+
     @objc(sendShieldedTip:args:resolve:reject:)
     public func sendShieldedTip(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            let recipient = try given.object("expectedRecipient")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                wallet: try given.id("walletId"),
-                source: try DashSdkMarshal.tipSource(try given.object("source")),
-                username: try given.string("username"),
-                recipient: ShieldedTipRecipient(
-                    identityId: try recipient.id("identityId"), address: try recipient.shieldedAddress("address")),
-                contact: try given.optionalId("contactIdentityId"),
-                amount: try given.uint64("amount"),
-                memo: try given.optionalString("memo"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.tipInput(managerId, args) }) else { return }
         run(resolve, reject) { registry in
             try await registry.entry(input.manager).manager.sendShieldedTip(
                 walletId: input.wallet,
@@ -573,20 +579,47 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(sendShieldedTipWithWaitResult:args:resolve:reject:)
+    public func sendShieldedTipWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.tipInput(managerId, args) }) else { return }
+        run(resolve, reject) { registry in
+            let evidence = try await registry.entry(input.manager).manager.sendShieldedTipWithWaitResult(
+                walletId: input.wallet,
+                source: input.source,
+                username: input.username,
+                expectedRecipient: input.recipient,
+                contactIdentityId: input.contact,
+                amount: input.amount,
+                memo: input.memo,
+                resolver: MnemonicResolver())
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `shieldedTransfer` and its `...WithWaitResult` sibling.
+    private static func shieldedTransferInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, account: UInt32, recipient: Data, amount: UInt64, memo: String?
+    ) {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: try DashSdkArguments.string(managerId, "managerId"),
+            wallet: try given.id("walletId"),
+            account: try given.number("account"),
+            recipient: try given.shieldedAddress("recipient"),
+            amount: try given.uint64("amount"),
+            memo: try given.optionalString("memo"))
+    }
+
     @objc(shieldedTransfer:args:resolve:reject:)
     public func shieldedTransfer(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                wallet: try given.id("walletId"),
-                account: try given.number("account"),
-                recipient: try given.shieldedAddress("recipient"),
-                amount: try given.uint64("amount"),
-                memo: try given.optionalString("memo"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.shieldedTransferInput(managerId, args) }) else {
+            return
+        }
         run(resolve, reject) { registry in
             try await registry.entry(input.manager).manager.shieldedTransfer(
                 walletId: input.wallet,
@@ -596,6 +629,26 @@ public final class DashSdkImpl: NSObject, Sendable {
                 amount: input.amount,
                 memo: input.memo)
             return nil
+        }
+    }
+
+    /// Resolves with the evidence alone: the plain form returns nothing.
+    @objc(shieldedTransferWithWaitResult:args:resolve:reject:)
+    public func shieldedTransferWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.shieldedTransferInput(managerId, args) }) else {
+            return
+        }
+        run(resolve, reject) { registry in
+            let evidence = try await registry.entry(input.manager).manager.shieldedTransferWithWaitResult(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                recipientRaw43: input.recipient,
+                amount: input.amount,
+                memo: input.memo)
+            return DashSdkBatchMarshal.walletWriteEvidence(evidence)
         }
     }
 
@@ -624,28 +677,60 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
+    /// The arguments of `shieldFromIdentity` and its `...WithWaitResult` sibling.
+    private static func shieldFromIdentityInput(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String, wallet: Data, shieldedAccount: UInt32, identity: Data, amount: UInt64
+    ) {
+        let given = try DashSdkArguments.object(args, "args")
+        return (
+            manager: try DashSdkArguments.string(managerId, "managerId"),
+            wallet: try given.id("walletId"),
+            shieldedAccount: try given.number("shieldedAccount"),
+            identity: try given.id("identityId"),
+            amount: try given.uint64("amount"))
+    }
+
     @objc(shieldFromIdentity:args:resolve:reject:)
     public func shieldFromIdentity(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkArguments.object(args, "args")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                wallet: try given.id("walletId"),
-                shieldedAccount: try given.number("shieldedAccount"),
-                identity: try given.id("identityId"),
-                amount: try given.uint64("amount"))
-        }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try Self.shieldFromIdentityInput(managerId, args) }) else {
+            return
+        }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
+            // Rust holds an unretained pointer to the signer for the whole call.
+            let identitySigner = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(identitySigner) {} }
             let balance = try await entry.manager.shieldedShieldFromIdentity(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
                 identityId: input.identity,
                 amount: input.amount,
-                identitySigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+                identitySigner: identitySigner)
             return DashSdkMarshal.decimal(balance)
+        }
+    }
+
+    @objc(shieldFromIdentityWithWaitResult:args:resolve:reject:)
+    public func shieldFromIdentityWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, { try Self.shieldFromIdentityInput(managerId, args) }) else {
+            return
+        }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            let identitySigner = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
+            defer { withExtendedLifetime(identitySigner) {} }
+            let written = try await entry.manager.shieldedShieldFromIdentityWithWaitResult(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                identityId: input.identity,
+                amount: input.amount,
+                identitySigner: identitySigner)
+            return DashSdkBatchMarshal.walletWriteResult(
+                value: DashSdkMarshal.decimal(written.value), evidence: written.evidence)
         }
     }
 
@@ -710,7 +795,9 @@ public final class DashSdkImpl: NSObject, Sendable {
                 recipient: try given.id("recipientId"),
                 intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
-                proof: try given.optionalBytes("autoAcceptProof"))
+                proof: try given.optionalBytes("autoAcceptProof"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    given.optionalString("shieldedAddress"), "args.shieldedAddress"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
@@ -719,10 +806,11 @@ public final class DashSdkImpl: NSObject, Sendable {
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
                 intent: input.intent,
+                shieldedAddress: input.choice,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
+            return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
 
@@ -741,7 +829,9 @@ public final class DashSdkImpl: NSObject, Sendable {
                 recipient: try given.id("recipientId"),
                 intent: try DashSdkDashPayMarshal.contactRequestIntent(given.string("intent"), "args.intent"),
                 label: try given.optionalString("accountLabel"),
-                proof: try given.optionalBytes("autoAcceptProof"))
+                proof: try given.optionalBytes("autoAcceptProof"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    given.optionalString("shieldedAddress"), "args.shieldedAddress"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
@@ -752,10 +842,11 @@ public final class DashSdkImpl: NSObject, Sendable {
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
                 intent: input.intent,
+                shieldedAddress: input.choice,
                 accountLabel: input.label,
                 autoAcceptProof: input.proof,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return DashSdkDashPayMarshal.contactRequestOutcome(outcome)
+            return DashSdkDashPayMarshal.contactRequestResult(outcome)
         }
     }
 
@@ -813,9 +904,10 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
-    @objc(acceptContactRequest:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
+    @objc(acceptContactRequest:walletId:ourIdentityId:senderIdentityId:account:shieldedAddress:resolve:reject:)
     public func acceptContactRequest(
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        shieldedAddress: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
@@ -824,7 +916,9 @@ public final class DashSdkImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
                 sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
-                account: try DashSdkArguments.number(account, "account"))
+                account: try DashSdkArguments.number(account, "account"),
+                choice: try DashSdkDashPayMarshal.shieldedAddressChoice(
+                    DashSdkArguments.optionalString(shieldedAddress, "shieldedAddress"), "shieldedAddress"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
@@ -835,13 +929,14 @@ public final class DashSdkImpl: NSObject, Sendable {
                 throw DashSdkBridgeError(
                     "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
             }
-            _ = try await entry.manager.acceptContactRequestReplyingInKind(
+            let accepted = try await entry.manager.acceptContactRequestReplyingInKind(
                 walletId: input.wallet,
                 resolver: MnemonicResolver(),
                 account: input.account,
                 request: request,
+                shieldedAddress: input.choice,
                 signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
-            return nil
+            return DashSdkDashPayMarshal.acceptedContactRequest(accepted)
         }
     }
 

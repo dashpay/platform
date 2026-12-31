@@ -47,6 +47,12 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::chain_fork::{
+    tramp_persist_chain_truncation, tramp_persist_wallet_changeset_instant_locks,
+    FOLLOW_CHAIN_FORK_DESCRIPTOR, LOAD_CHAIN_FORK_ROWS_DESCRIPTOR,
+    WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+};
+use crate::dashpay_payments::{tramp_persist_dashpay_payments, PERSIST_DASHPAY_PAYMENT_DESCRIPTOR};
 use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
@@ -188,12 +194,9 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
         // pre-restore contact payments) rather than misreporting.
         on_list_wallet_core_txids_fn: None,
         on_list_wallet_core_txids_free_fn: None,
-        // Android derives contact attribution from transaction history on
-        // reads and doesn't consume `PaymentEntry` rows, so there is
-        // nothing to land these in. `None` keeps the Rust-side payment
-        // recording in-memory-only on Android — same behaviour as before
-        // the slot existed.
-        on_persist_dashpay_payments_fn: None,
+        // Taken out again for a bridge that inherits the no-op (see
+        // `restrict_payment_writer`).
+        on_persist_dashpay_payments_fn: Some(tramp_persist_dashpay_payments),
         release_fn: Some(release_persistence_ctx),
     }
 }
@@ -280,6 +283,12 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// masternodes a person tracked would be gone after a restart while the
 /// host was told they are kept. Unwired, tracking stays session-scoped and
 /// the capability says so.
+///
+/// The chain-fork slot is wired only when the bridge OVERRIDES
+/// `onLoadChainForkRows` and `onFollowChainFork`: the slot alone tells Rust
+/// that the store follows forks, and an inherited no-op would leave the
+/// replaced blocks in it. The slot of the InstantSend locks needs its own
+/// override too, as an inherited no-op would acknowledge a lock it forgets.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     let loads_asset_lock_platform_address_recipients = bridge_overrides(
         env,
@@ -410,6 +419,23 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onLoadTrackedMasternodes",
             LOAD_TRACKED_MASTERNODES_DESCRIPTOR,
         ),
+        chain_forks: bridge_overrides(
+            env,
+            bridge,
+            "onLoadChainForkRows",
+            LOAD_CHAIN_FORK_ROWS_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onFollowChainFork",
+            FOLLOW_CHAIN_FORK_DESCRIPTOR,
+        ),
+        instant_locks: bridge_overrides(
+            env,
+            bridge,
+            "onWalletChangesetInstantLocks",
+            WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+        ),
     })
 }
 
@@ -453,6 +479,25 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
     }
     if !pools {
         vtable.on_persist_account_address_pools_fn = None;
+    }
+}
+
+/// Leave the payments slot of `vtable` unwired when the concrete `bridge`
+/// inherits `NativePersistenceBridge`'s no-op for it. `FFIPersister` derives
+/// `DASHPAY_PAYMENTS` from the slot, and an inherited no-op would acknowledge
+/// a verdict on a sent payment it never stored.
+pub(crate) fn restrict_payment_writer(
+    env: &mut JNIEnv,
+    bridge: &JObject,
+    vtable: &mut PersistenceCallbacks,
+) {
+    if !bridge_overrides(
+        env,
+        bridge,
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ) {
+        vtable.on_persist_dashpay_payments_fn = None;
     }
 }
 
@@ -500,6 +545,10 @@ struct BridgeOverrides {
     /// `onPersistTrackedMasternodes` and `onLoadTrackedMasternodes`: an
     /// inherited no-op store would acknowledge a tracked set it never kept.
     tracked_masternodes: bool,
+    /// `onLoadChainForkRows` and `onFollowChainFork`.
+    chain_forks: bool,
+    /// `onWalletChangesetInstantLocks`.
+    instant_locks: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -599,6 +648,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
             tramp_load_core_history_for_accounting_free,
         ),
         on_persist_core_history_accounted_fn: Some(tramp_persist_core_history_accounted),
+        on_persist_chain_truncation_fn: overrides
+            .chain_forks
+            .then_some(tramp_persist_chain_truncation),
+        on_persist_wallet_changeset_instant_locks_fn: overrides
+            .instant_locks
+            .then_some(tramp_persist_wallet_changeset_instant_locks),
         ..Default::default()
     }
 }
@@ -752,7 +807,7 @@ const ERR_JNI: i32 = 1;
 /// # Safety
 /// `context` must be a live `KotlinPersistenceCtx` pointer produced by
 /// [`KotlinPersistenceCtx::new`] and installed via [`build_vtable`].
-unsafe fn with_bridge<F>(context: *mut c_void, f: F) -> i32
+pub(crate) unsafe fn with_bridge<F>(context: *mut c_void, f: F) -> i32
 where
     F: FnOnce(&mut JNIEnv, &JObject) -> Result<i32, jni::errors::Error>,
 {
@@ -807,7 +862,10 @@ where
 }
 
 /// Copy a 32-byte id pointer into a JVM `byte[]`.
-fn id32<'l>(env: &JNIEnv<'l>, ptr: *const u8) -> Result<JByteArray<'l>, jni::errors::Error> {
+pub(crate) fn id32<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const u8,
+) -> Result<JByteArray<'l>, jni::errors::Error> {
     bytes(env, ptr, 32)
 }
 
@@ -827,7 +885,10 @@ fn bytes<'l>(
 }
 
 /// Copy a NUL-terminated C string into a JVM `String`; null → "".
-fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::errors::Error> {
+pub(crate) fn cstr<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JString<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return env.new_string("");
     }
@@ -837,7 +898,10 @@ fn cstr<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JString<'l>, jni::er
 }
 
 /// Copy a NUL-terminated C string into an optional JVM `String`; null → JVM null.
-fn cstr_opt<'l>(env: &JNIEnv<'l>, ptr: *const c_char) -> Result<JObject<'l>, jni::errors::Error> {
+pub(crate) fn cstr_opt<'l>(
+    env: &JNIEnv<'l>,
+    ptr: *const c_char,
+) -> Result<JObject<'l>, jni::errors::Error> {
     if ptr.is_null() {
         return Ok(JObject::null());
     }
@@ -6374,7 +6438,10 @@ pub(crate) unsafe fn slice_or_empty<'a, T>(ptr: *const T, count: usize) -> &'a [
 /// # Safety
 /// A non-null `ptr` must be readable for `count` elements for the callback
 /// window.
-unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], jni::errors::Error> {
+pub(crate) unsafe fn slice_or_fail<'a, T>(
+    ptr: *const T,
+    count: usize,
+) -> Result<&'a [T], jni::errors::Error> {
     if ptr.is_null() && count > 0 {
         return Err(jni::errors::Error::NullPtr("a non-empty callback slice"));
     }
@@ -6392,12 +6459,12 @@ unsafe fn slice_or_fail<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T], j
 /// that has no way to tell. Unreachable for any real chain height, so it
 /// is refused rather than reinterpreted: the round fails closed
 /// (`with_bridge` maps the error to `ERR_JNI`).
-fn jint_height(height: u32) -> Result<i32, jni::errors::Error> {
+pub(crate) fn jint_height(height: u32) -> Result<i32, jni::errors::Error> {
     i32::try_from(height)
         .map_err(|_| jni::errors::Error::JniCall(jni::errors::JniError::InvalidArguments))
 }
 
-fn pack_outpoint_key(outpoint: &OutPointFFI) -> [u8; 36] {
+pub(crate) fn pack_outpoint_key(outpoint: &OutPointFFI) -> [u8; 36] {
     let mut key = [0u8; 36];
     key[..32].copy_from_slice(&outpoint.txid);
     key[32..].copy_from_slice(&outpoint.vout.to_le_bytes());
@@ -6601,7 +6668,7 @@ fn read_bytes_field_fixed_or_empty<const N: usize>(
 /// Read an `IntArray` field into an owned `Vec<u32>` (bit-pattern cast —
 /// inverse of the persist-side [`int_array`] projection); null / empty →
 /// empty vec.
-fn read_u32_array_field(
+pub(crate) fn read_u32_array_field(
     env: &mut JNIEnv,
     holder: &JObject,
     field: &str,
@@ -6692,7 +6759,7 @@ fn read_id32_array_field(
 /// vec. Load trampolines stage variable-length fields through this and
 /// mint the raw buffer via [`vec_into_raw`] (which maps empty back to
 /// `(null, 0)`) only after the whole load succeeded.
-fn read_bytes_field_vec(
+pub(crate) fn read_bytes_field_vec(
     env: &mut JNIEnv,
     holder: &JObject,
     field: &str,
@@ -6721,6 +6788,16 @@ fn read_bytes_field_vec(
 /// [`nativeVerifyPersistenceBridgeDescriptors`] resolves the whole table up
 /// front instead; keep this table in sync with the `call_method` sites.
 const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
+    (
+        "onPersistDashpayPayment",
+        PERSIST_DASHPAY_PAYMENT_DESCRIPTOR,
+    ),
+    ("onLoadChainForkRows", LOAD_CHAIN_FORK_ROWS_DESCRIPTOR),
+    ("onFollowChainFork", FOLLOW_CHAIN_FORK_DESCRIPTOR),
+    (
+        "onWalletChangesetInstantLocks",
+        WALLET_CHANGESET_INSTANT_LOCKS_DESCRIPTOR,
+    ),
     ("persistenceCapabilitiesVersion", "()I"),
     ("persistenceCapabilitiesBits", "()J"),
     ("onChangesetBegin", "([B)I"),
@@ -7326,6 +7403,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -7345,9 +7423,31 @@ mod tests {
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
             tracked_masternodes: false,
+            ..Default::default()
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
+    }
+
+    #[test]
+    fn should_wire_the_fork_and_lock_slots_only_for_a_bridge_that_overrides_them() {
+        for (chain_forks, instant_locks) in [(false, false), (true, false), (false, true)] {
+            let extension = extension_for(BridgeOverrides {
+                chain_forks,
+                instant_locks,
+                ..Default::default()
+            });
+            assert_eq!(
+                extension.on_persist_chain_truncation_fn.is_some(),
+                chain_forks
+            );
+            assert_eq!(
+                extension
+                    .on_persist_wallet_changeset_instant_locks_fn
+                    .is_some(),
+                instant_locks
+            );
+        }
     }
 
     /// The scan-state trio is wired only for a bridge that implements both
@@ -7369,6 +7469,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -7440,6 +7541,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -7493,6 +7595,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension
@@ -7555,6 +7658,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(
                 extension
@@ -7748,6 +7852,7 @@ mod tests {
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: wired,
                 tracked_masternodes: false,
+                ..Default::default()
             });
             assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
             assert_eq!(
@@ -8145,6 +8250,7 @@ mod tests {
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
             tracked_masternodes: false,
+            ..Default::default()
         });
         assert!(extension.on_persist_transaction_accounting_fn.is_some());
         assert!(extension.on_load_core_history_for_accounting_fn.is_some());

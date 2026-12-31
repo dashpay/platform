@@ -13,6 +13,9 @@
  * code `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. A tagged
  * union of `addresses.ts` is one object here with a `kind` string and every
  * variant's fields optional.
+ * A `...WithWaitResult` method resolves with a `WalletWriteResult` or a
+ * `WalletWriteEvidenceResult` of `tokens.ts`, a union codegen cannot
+ * declare, so its result is an `UnsafeObject`.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -164,6 +167,14 @@ export type NativePostQuantumAddressRecord = {
 export type NativePostQuantumBalance = {
   proven: string;
   unprovenAddresses: string;
+};
+
+/** Plain shape of `PostQuantumDiscovery`, without `isComplete`, which JavaScript reads from `end`. */
+export type NativePostQuantumDiscovery = {
+  end: string;
+  derived: string;
+  passes: number;
+  showsEveryCredit: boolean;
 };
 
 /** Plain shape of `PlatformAddressInfo`. */
@@ -326,6 +337,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<Array<NativePlatformAddressUpdatedBalance>>;
+  fundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   resumeFundPlatformAddressesFromAssetLock(
     managerId: string,
     walletId: string,
@@ -336,6 +352,11 @@ export interface Spec extends TurboModule {
     walletId: string,
     args: CodegenTypes.UnsafeObject,
   ): Promise<Array<NativePlatformAddressUpdatedBalance>>;
+  resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
   walletAssetLocks(managerId: string, walletId: string): Promise<Array<NativeAssetLockRow>>;
 
   // Post-quantum (P2PQKH) addresses
@@ -365,6 +386,18 @@ export interface Spec extends TurboModule {
     walletId: string,
     addresses: Array<CodegenTypes.UnsafeObject>,
   ): Promise<Array<NativePostQuantumAddressRecord>>;
+  // `searchId` is made in JavaScript, and native registers it as it takes the
+  // call, before the search starts, so `stopPostQuantumDiscovery` cannot come
+  // too early. That call is the stop object's plumbing
+  // (`internal/post-quantum-discovery.ts`), not an exported function: an id
+  // that names no running search is ignored.
+  discoverPostQuantumAddresses(
+    managerId: string,
+    walletId: string,
+    options: CodegenTypes.UnsafeObject,
+    searchId: string,
+  ): Promise<NativePostQuantumDiscovery>;
+  stopPostQuantumDiscovery(searchId: string): void;
 
   // Address queries
   platformAddressStorageBytes(bech32m: string): Promise<string>;

@@ -245,6 +245,25 @@ impl ContractBounds {
         }
     }
 
+    /// What authorizing a fee share transition of the contract `contract_id` with a key carrying
+    /// these bounds needs: the rule [`Self::check_batched_transition`] applies to a fee share
+    /// transition, for a client that picks a key before it builds one. A fee share transition
+    /// is contract-wide, as a token operation is: a key bound to the whole contract covers it
+    /// and a document-type bound never does. A contract group has documents and tokens as
+    /// members and no fee shares, so a group bound covers none, and no state is asked.
+    #[cfg(feature = "state-transitions")]
+    pub fn check_fee_share_operation(
+        &self,
+        contract_id: Identifier,
+    ) -> BatchedTransitionBoundsCheck {
+        match self {
+            SingleContract { id } if *id == contract_id => BatchedTransitionBoundsCheck::Allowed,
+            SingleContract { .. } | SingleContractDocumentType { .. } | ContractGroup { .. } => {
+                BatchedTransitionBoundsCheck::Denied
+            }
+        }
+    }
+
     /// What authorizing `transition` with a key carrying these bounds needs. Consensus uses this
     /// to authorize a batch signed by a contract-bound AUTHENTICATION key. Token operations are
     /// contract-wide, so a document-type bound never covers them. A contract group bound is
@@ -285,17 +304,13 @@ impl ContractBounds {
                 token.data_contract_id(),
                 token.base().token_contract_position(),
             ),
-            // A fee share transition is contract-wide, as a token operation is: a key bound to
-            // the whole contract covers it and a document-type bound never does. A contract
-            // group has documents and tokens as members and no fee shares, so a group bound
-            // covers none.
-            (SingleContract { id }, BatchedTransitionRef::Share(share)) => {
-                allowed_if(share.data_contract_id() == *id)
+            // A fee share transition is judged by the one rule clients also ask before
+            // building one. The rule is the one this arm had written out: only its place
+            // changed, and a batch carrying a fee share item is decoded from protocol version
+            // 16 only.
+            (_, BatchedTransitionRef::Share(share)) => {
+                self.check_fee_share_operation(share.data_contract_id())
             }
-            (
-                SingleContractDocumentType { .. } | ContractGroup { .. },
-                BatchedTransitionRef::Share(_),
-            ) => Denied,
         }
     }
 }

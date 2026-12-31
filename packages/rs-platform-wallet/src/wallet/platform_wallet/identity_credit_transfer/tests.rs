@@ -12,7 +12,7 @@ use super::*;
 use crate::error::PaymentDelivery;
 use crate::outbox::kind::OperationKind;
 use crate::outbox::now;
-use crate::outbox::policy::ResumePolicy;
+use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
     CannotLandReason, DispatchState, OperationId, OperationState, OperationSummary,
 };
@@ -24,6 +24,8 @@ use crate::wallet::identity::network::{
     signed_credit_transfer, signed_withdrawal, WaitedResult, UNADMITTED_SETTLE_TIME,
 };
 use crate::wallet::platform_wallet::identity_credit_spend::fixture::*;
+use crate::write_evidence::test_waits::{full_wait, waited_at};
+use crate::write_evidence::{AbsentWait, WriteEvidence, WriteStep};
 
 /// The nonce the first transition of [`Fixture`] signs.
 const FIRST_NONCE: u64 = NONCE_ON_PLATFORM + 1;
@@ -36,11 +38,10 @@ fn waited_for_transfer(fixture: &Fixture, protocol_version: u32) -> WaitedResult
             proved_identity(fixture.identity_id, Some(BALANCE_AFTER)),
             proved_identity(RECIPIENT, Some(AMOUNT)),
         ),
-        metadata: ResponseMetadata {
+        wait: waited_at(ResponseMetadata {
             protocol_version,
             ..Default::default()
-        },
-        receipt: None,
+        }),
     }
 }
 
@@ -248,6 +249,91 @@ async fn should_succeed_when_a_proved_block_holds_the_transfer() {
     assert!(fixture.wallet.open_operations().is_empty());
 }
 
+/// A transfer proved executed hands back what its result wait established, whole: the proof
+/// guarantee, the owner's balance, the metadata, the receipt and the state before its block.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_return_the_evidence_of_an_executed_transfers_wait() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+    let latest = PlatformVersion::latest().protocol_version;
+
+    // The receipt names the block the proved reads name, which the mock's balance read is at.
+    let waited = || {
+        let mut wait = full_wait(());
+        wait.receipt = Some(VerifiedTransactionReceipt {
+            block_height: 0,
+            code: 0,
+            gas_used: 123,
+        });
+        wait
+    };
+
+    let transferred = fixture
+        .transfer_with(
+            &ScriptedReads::in_block(0, 0),
+            Ok(WaitedResult {
+                wait: waited(),
+                ..waited_for_transfer(&fixture, latest)
+            }),
+        )
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::waited(WriteStep::IdentityCreditTransfer, waited())
+    );
+    assert!(transferred
+        .evidence
+        .wait_of(WriteStep::IdentityCreditTransfer)
+        .is_some_and(|wait| wait.verified_state_before_block().is_some()));
+    // What the write stores is what it stored before.
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The result wait returned nothing verified, and a proved block shows the transfer executed:
+/// the call succeeds, and says that it holds no wait. It makes none up.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_an_executed_transfer_has_no_wait_when_its_wait_failed() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let transferred = fixture
+        .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditTransfer,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
+}
+
+/// A node that refuses the transfer as it arrives is not waited on. When a proved block shows
+/// that it executed all the same, the call succeeds and says that it holds no wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_say_an_executed_transfer_has_no_wait_when_its_node_refused_it() {
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+
+    let transferred = fixture
+        .transfer_refused(&ScriptedReads::in_block(0, 0))
+        .await
+        .expect("the transfer executed");
+
+    assert_eq!(
+        transferred.evidence,
+        WriteEvidence::absent(
+            WriteStep::IdentityCreditTransfer,
+            AbsentWait::ProvedByLaterRead
+        )
+    );
+}
+
 /// The result wait can bring the verified block result itself. It is all the proof there is to
 /// have: the transfer succeeds though no node answers another read of it.
 #[tokio::test(flavor = "multi_thread")]
@@ -256,18 +342,14 @@ async fn should_succeed_on_the_receipt_of_the_result_wait_when_no_node_answers_a
     fixture.expect_balance_on_platform().await;
     let latest = PlatformVersion::latest().protocol_version;
 
+    let mut waited = waited_for_transfer(&fixture, latest);
+    waited.wait.receipt = Some(VerifiedTransactionReceipt {
+        block_height: 0,
+        code: 0,
+        gas_used: 0,
+    });
     fixture
-        .transfer_with(
-            &ScriptedReads::unreachable(),
-            Ok(WaitedResult {
-                receipt: Some(VerifiedTransactionReceipt {
-                    block_height: 0,
-                    code: 0,
-                    gas_used: 0,
-                }),
-                ..waited_for_transfer(&fixture, latest)
-            }),
-        )
+        .transfer_with(&ScriptedReads::unreachable(), Ok(waited))
         .await
         .expect("the transfer executed");
 
@@ -327,16 +409,18 @@ async fn should_report_an_earlier_transfer_that_executed_instead_of_transferring
 
 /// The nonce is used, no block is found by the transfer's hash, and no record tells what used
 /// it. The transfer may be what did: the record stays open, and past the window it closes as
-/// one whose outcome is not known, which is not the same as not executed.
+/// one whose outcome is not known, which is not the same as not executed. The user is told to
+/// check the balance, so the one after the nonce was used is stored first.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used_its_nonce() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
     fixture.transfer().await.unwrap_err();
     let sent = fixture.wallet.pending_operation();
-    let reads = ScriptedReads::answering(consumed_by(9));
 
     assert_matches!(
-        fixture.resolve(&sent, &reads).await,
+        fixture
+            .resolve(&sent, &ScriptedReads::answering(consumed_by(9)))
+            .await,
         Resolution::NotYetAttributed {
             consumed_by_height: 9
         }
@@ -346,11 +430,75 @@ async fn should_not_call_a_transfer_executed_or_not_when_nothing_tells_what_used
     let id = fixture
         .wallet
         .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.wallet.pass_the_recheck_gap(id);
+    let old = fixture.wallet.stored_operation(id);
+    fixture.expect_balance_on_platform().await;
+    assert_ne!(fixture.balance().await, BALANCE_AFTER);
+    // The mock proves at height 0: a balance from before the nonce was used is not stored, and
+    // the record stays open.
+    assert_matches!(
+        fixture
+            .resolve(&old, &ScriptedReads::answering(consumed_by(9)))
+            .await,
+        Resolution::NotApplied {
+            outcome: OperationState::Unattributed { .. },
+            ..
+        }
+    );
+    assert_ne!(fixture.balance().await, BALANCE_AFTER);
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
+
+    let id = fixture
+        .wallet
+        .recorded_ago(old, ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.wallet.pass_the_recheck_gap(id);
     let old = fixture.wallet.stored_operation(id);
     assert_matches!(
-        fixture.resolve(&old, &reads).await,
+        fixture
+            .resolve(&old, &ScriptedReads::answering(consumed_by(0)))
+            .await,
         Resolution::Closed(OperationState::Unattributed { .. })
     );
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
+}
+
+/// The bytes of a transfer recorded a day ago are sent again and execute only now, and the node
+/// asked for their hash is behind the block. The user asking again must not pay twice: the
+/// request is refused with nothing signed, also when it is made again at once, and the record
+/// stays open. A later look finds the block, and the transfer is reported as executed.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_pay_twice_when_an_old_transfer_executes_and_the_node_asked_is_behind() {
+    let mut fixture = Fixture::new().await;
+    fixture.transfer().await.unwrap_err();
+    let earlier = fixture.wallet.recorded_ago(
+        fixture.wallet.pending_operation(),
+        ATTRIBUTION_WINDOW.as_secs() + 1,
+    );
+    fixture.expect_balance_on_platform().await;
+    let behind = ScriptedReads::answering(consumed_by(0));
+
+    for _ in 0..2 {
+        assert_matches!(
+            fixture
+                .transfer_with(&behind, Err(timed_out()))
+                .await
+                .unwrap_err(),
+            PlatformWalletError::PendingOperationInProgress { operation } if operation == earlier.to_string()
+        );
+    }
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(fixture.wallet.pending_operation().id, earlier);
+
+    fixture.wallet.pass_the_recheck_gap(earlier);
+    assert_matches!(
+        fixture
+            .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
+            .await
+            .unwrap_err(),
+        PlatformWalletError::EarlierOperationExecuted { operation, .. } if operation == earlier.to_string()
+    );
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(fixture.balance().await, BALANCE_AFTER);
 }
 
 /// Asking for a transfer again can be what ends the wait for an earlier one that nothing tells
@@ -365,8 +513,11 @@ async fn should_stop_a_repeated_transfer_once_when_the_earlier_one_closes_unattr
         ATTRIBUTION_WINDOW.as_secs() + 1,
     );
 
+    fixture.wallet.pass_the_recheck_gap(earlier);
+    fixture.expect_balance_on_platform().await;
+
     let error = fixture
-        .transfer_with(&ScriptedReads::answering(consumed_by(9)), Err(timed_out()))
+        .transfer_with(&ScriptedReads::answering(consumed_by(0)), Err(timed_out()))
         .await
         .unwrap_err();
 
@@ -378,7 +529,6 @@ async fn should_stop_a_repeated_transfer_once_when_the_earlier_one_closes_unattr
     assert_eq!(fixture.signer.asked().len(), 1);
     assert!(fixture.wallet.open_operations().is_empty());
 
-    fixture.expect_balance_on_platform().await;
     fixture
         .transfer_with(&ScriptedReads::in_block(0, 0), Err(timed_out()))
         .await
@@ -432,6 +582,61 @@ async fn should_close_a_refused_transfer_whose_nonce_the_wallets_withdrawal_used
     }
 }
 
+/// The same after a restart, more than a day after the transfer was refused: the resume loop
+/// looks at the oldest record first, so it judges the transfer before the withdrawal is known to
+/// have used the nonce. That look does not close the transfer, and the next one, after the
+/// withdrawal is settled, finds that it did not execute.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_end_an_old_refused_transfer_as_not_executed_when_judged_before_the_withdrawal() {
+    let mut fixture = Fixture::new().await;
+    fixture
+        .transfer_refused(&ScriptedReads::answering(still_possible()))
+        .await
+        .unwrap_err();
+    let refused = fixture.wallet.pending_operation();
+    fixture.withdraw().await.unwrap_err();
+    let withdrawal = fixture
+        .wallet
+        .open_operations()
+        .into_iter()
+        .find(|open| open.id != refused.id)
+        .expect("the withdrawal");
+    assert_eq!(signed_withdrawal(&withdrawal).unwrap().nonce(), FIRST_NONCE);
+    let refused = fixture
+        .wallet
+        .recorded_ago(refused, ATTRIBUTION_WINDOW.as_secs() + 1);
+    let withdrawal = fixture.wallet.recorded_beside(withdrawal, 60);
+    fixture.expect_withdrawal_document(Some(AMOUNT)).await;
+    fixture.expect_balance_on_platform().await;
+    let reads = ScriptedReads::answering(consumed_by(0));
+    let look = async || {
+        fixture
+            .wallet
+            .settle_due_operations_from(
+                &reads,
+                &ResumePolicy::DEFAULT,
+                &ResumeSchedule::looking_at_once(),
+                now(),
+            )
+            .await
+            .expect("listed")
+    };
+
+    assert_eq!(look().await, [refused]);
+    assert_matches!(
+        fixture.wallet.stored_operation(withdrawal).state,
+        OperationState::Landed { .. }
+    );
+    assert_eq!(look().await, []);
+
+    assert_eq!(
+        fixture.wallet.stored_operation(refused).state,
+        OperationState::CannotLand {
+            reason: CannotLandReason::EffectAbsent
+        }
+    );
+}
+
 /// An operation on another nonce says nothing of the transfer's.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_not_take_an_operation_on_another_nonce_for_what_used_the_transfers() {
@@ -483,8 +688,9 @@ async fn should_not_take_the_result_wait_for_a_proof_where_the_lookup_by_hash_is
 /// sender's next one, and past the window it closes as one whose outcome is not known.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_end_an_answered_transfer_as_not_known_below_protocol_version_15() {
-    let fixture = Fixture::new().await;
-    let reads = ScriptedReads::answering(consumed_by(9)).without_lookup_by_hash();
+    let mut fixture = Fixture::new().await;
+    fixture.expect_balance_on_platform().await;
+    let reads = ScriptedReads::answering(consumed_by(0)).without_lookup_by_hash();
     let waited = || Ok(waited_for_transfer(&fixture, PROTOCOL_VERSION_15 - 1));
 
     let error = fixture.transfer_with(&reads, waited()).await.unwrap_err();
@@ -501,6 +707,7 @@ async fn should_end_an_answered_transfer_as_not_known_below_protocol_version_15(
     let id = fixture
         .wallet
         .recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs() + 1);
+    fixture.wallet.pass_the_recheck_gap(id);
     let old = fixture.wallet.stored_operation(id);
     assert_matches!(
         fixture.resolve(&old, &reads).await,

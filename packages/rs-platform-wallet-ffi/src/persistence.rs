@@ -29,7 +29,6 @@ use crate::types::{FFINetwork, Network};
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
-use platform_wallet::changeset::record_accounting;
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, ChainTruncation, ClientStartState,
     ClientWalletStartState, ContactChangeSet, ListedCoreTxid, PersistenceCapabilities,
@@ -4066,9 +4065,7 @@ impl PlatformWalletPersistence for FFIPersister {
             // the transaction rows these belong to.
             if let Some(cb) = self.persist_transaction_accounting_callback {
                 let rows: Vec<TransactionAccountingFFI> = core_cs
-                    .records
-                    .iter()
-                    .filter_map(record_accounting)
+                    .accounting()
                     .map(|row| TransactionAccountingFFI::from(&row))
                     .collect();
                 if !rows.is_empty() {
@@ -13346,7 +13343,8 @@ mod tests {
     /// row per record that carries details. A detail-less record (an asset
     /// lock's funding record rebuilt at load and re-emitted when a chain
     /// lock promotes it) crosses as NO row, so the host keeps what it stored
-    /// instead of overwriting it with the placeholder 0. A host without the
+    /// instead of overwriting it with the placeholder 0. So does a record that
+    /// lacks an input of the wallet, whose amount is wrong. A host without the
     /// slot still succeeds.
     #[test]
     fn store_delivers_transaction_accounting_after_the_changeset_skipping_detailless_records() {
@@ -13423,9 +13421,17 @@ mod tests {
             Vec::new(),
             0,
         );
+        let mut lacking_input = received.clone();
+        lacking_input.transaction = spend_of(&[outside(5)], vec![pay(5_000, &foreign_address(2))]);
+        lacking_input.txid = lacking_input.transaction.txid();
         let round = || PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
-                records: vec![received.clone(), restored_lock.clone()],
+                records: vec![
+                    received.clone(),
+                    restored_lock.clone(),
+                    lacking_input.clone(),
+                ],
+                records_lacking_inputs: [lacking_input.txid].into(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -16811,6 +16817,8 @@ mod tests {
 
     #[test]
     fn should_keep_stored_accounting_when_a_restored_lock_gains_finality() {
+        use platform_wallet::changeset::record_accounting;
+
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let (mut ctx, lock, change) =
             reloaded_after_unlocked_asset_lock(&rt, ChangeTo::FundingAccount);

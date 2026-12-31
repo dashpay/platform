@@ -4,8 +4,8 @@
 //! The typed kinds are those of the SDK's `BatchError`: `insufficient_balance`, `refused`,
 //! `missing_detail` and `execution_not_proved`, each with a fixed `tag`. Any other failure
 //! (a network failure, an unverifiable answer) has no typed form and is reported by its
-//! `DashSDKError` alone. A refusal's consensus error and item index are the node's word: a
-//! receipt proves only that the refusal was included and paid, with its code.
+//! `DashSDKError` alone. Local preflight supplies its own error and index. For a remote
+//! refusal, the node supplies both. A receipt proves only inclusion, payment and the code.
 //!
 //! A `refused` or `missing_detail` error carries `state_around_block` beside its receipt: the
 //! verified state of the batch's keys around the receipt's block, the object
@@ -53,7 +53,7 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
         }),
         BatchError::Refused(refusal) => {
             let code = refusal.error.code();
-            json!({
+            let mut value = json!({
                 "type": "refused",
                 "tag": REFUSED_TAG,
                 "consensus_code": code,
@@ -67,7 +67,12 @@ pub fn batch_error_to_json(error: &BatchError) -> Option<Value> {
                     .as_deref()
                     .map(refusal_state_around_block_to_json),
                 "proved_included_paid": refusal.proved_included_paid(),
-            })
+            });
+            if let Some(amounts) = error.insufficient_balance_amounts() {
+                value["required"] = amounts.required.into();
+                value["found"] = amounts.found.into();
+            }
+            value
         }
         BatchError::MissingDetail {
             code,

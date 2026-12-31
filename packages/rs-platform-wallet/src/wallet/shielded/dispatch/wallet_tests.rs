@@ -279,24 +279,24 @@ async fn spend(
     let (identity_id, contract) = (&Identifier::from(IDENTITY), &Identifier::from(CONTRACT));
     let (seed, signer) = (&BIND_SEED, &FixedSigner);
     match spend {
-        Spend::Transfer => {
-            wallet
-                .shielded_transfer_to(
-                    coordinator,
-                    seed,
-                    ACCOUNT,
-                    &raw_recipient,
-                    100_000_000,
-                    [0; 36],
-                    prover,
-                )
-                .await
-        }
+        Spend::Transfer => wallet
+            .shielded_transfer_to(
+                coordinator,
+                seed,
+                ACCOUNT,
+                &raw_recipient,
+                100_000_000,
+                [0; 36],
+                prover,
+            )
+            .await
+            .map(drop),
         Spend::Unshield => {
             let to = PlatformAddress::P2pqkh([0x11; 32]).to_bech32m_string(wallet.network());
             wallet
                 .shielded_unshield_to(coordinator, seed, ACCOUNT, &to, 100_000_000, prover)
                 .await
+                .map(drop)
         }
         Spend::PoolPaidTokenTransfer => wallet
             .shielded_token_transfer(

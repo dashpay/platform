@@ -1444,8 +1444,8 @@ impl IdentityWallet {
     /// this wallet's ([`Self::refuse_a_seed_of_another_wallet`]).
     ///
     /// Returns the ids of the keys that take a derivation breadcrumb only once checked against
-    /// the seed (the ones [`Self::seed_verified_key_ids_from`] would return after Platform
-    /// accepted), so the accepted registration need not read the seed again.
+    /// the seed (the ones [`Self::seed_verified_key_ids_from`] returns for a new lock), so the seed
+    /// is read once.
     pub(crate) async fn refuse_keys_not_derived_at_slot<'a>(
         &self,
         seed: &[u8; 64],

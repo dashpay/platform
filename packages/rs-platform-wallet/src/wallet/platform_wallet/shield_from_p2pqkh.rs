@@ -14,6 +14,7 @@ use super::{PlatformWallet, ShieldInputKinds, ShieldedShieldPreflight};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::WithP2pqkhSigner;
 use crate::wallet::shielded::NetworkShieldedCoordinator;
+use crate::write_evidence::Written;
 
 impl PlatformWallet {
     /// [`Self::shielded_shield_preflight`] with the `P2pqkh` addresses the wallet holds in
@@ -82,7 +83,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -115,7 +116,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -154,7 +155,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -190,7 +191,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -232,7 +233,7 @@ impl PlatformWallet {
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> Result<Written<()>, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,

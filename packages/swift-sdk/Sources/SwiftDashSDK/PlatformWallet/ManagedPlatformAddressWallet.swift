@@ -17,7 +17,8 @@ import DashSDKFFI
 /// Cancelling the calling task does not end the admission early. The
 /// asset-lock fundings, fresh or resumed, are not admitted (see
 /// `fundFromAssetLock`), nor are the synchronous reads, which read memory
-/// and write nothing. A wallet whose manager was released, or that no
+/// and write nothing. Each `...WithWaitResult` form is admitted, or not, as
+/// its plain form is. A wallet whose manager was released, or that no
 /// manager made, runs every call unadmitted.
 ///
 /// `@unchecked Sendable`: the underlying Rust handle is guarded by
@@ -431,12 +432,60 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// The signer must be able to sign for the auto-selected inputs — i.e.
     /// the `KeychainSigner` resolves their derivation paths via SwiftData + the
     /// wallet mnemonic (the `0xFF` branch in `KeychainSigner.swift`).
+    ///
+    /// The transfer is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`). While its
+    /// outcome is not known, a second transfer from the same account, and any
+    /// spend from an address it takes from, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier transfer from
+    /// this account turned out to have executed; calling again transfers
+    /// again. After an error whose `payment` class is `.maybeSent`, a node's
+    /// own refusal included, do not transfer again until the operation is
+    /// resolved or the user gives up on it.
+    ///
+    /// Returns the addresses that changed. It is empty when the transfer was
+    /// proved to have executed by other means than its result, which alone
+    /// brings the balances. The wallet's rows then hold them already, or get
+    /// them later: the pending operation stays open until they do.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
         outputs: [TransferOutput],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await transfer(
+            accountIndex: accountIndex, outputs: outputs, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transfer(accountIndex:outputs:signer:)`` with the evidence of its
+    /// wait (``WalletWriteEvidence``) beside the updated balances. Refuses,
+    /// fails and succeeds exactly as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
+    public func transferWithWaitResult(
+        accountIndex: UInt32,
+        outputs: [TransferOutput],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await transfer(
+            accountIndex: accountIndex, outputs: outputs, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transfer<Evidence>(
+        accountIndex: UInt32,
+        outputs: [TransferOutput],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard !outputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("outputs is empty")
         }
@@ -496,9 +545,11 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let signerHandle = signer.handle
         let outRows = ffiOutputs
 
-        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") {
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            // `withExtendedLifetime(signer)` pins the resolver-backed signer for
+            // `withExtendedLifetime((self, signer))` pins the wallet, whose
+            // `deinit` destroys `handle`, and the resolver-backed signer for
             // the entire FFI call. `KeychainSigner` registers its vtable ctx via
             // `Unmanaged.passUnretained(self)`, so a bare `_ = signer` can be
             // elided by the -O optimizer and drop the signer mid-call, causing a
@@ -509,29 +560,31 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
             // (`[DeductFromInput(0)]`), so inputs are `nil, 0` (auto-select) and
             // the fee strategy is `nil, 0` (FFI defaults it to
             // `[DeductFromInput(0)]`); mirrors the `withdraw` wrapper.
-            let result = withExtendedLifetime(signer) {
-                outRows.withUnsafeBufferPointer { outBp -> PlatformWalletFFIResult in
-                    platform_address_wallet_transfer(
-                        handle,
-                        accountIndex,
-                        INPUT_SELECTION_TYPE_AUTO,
-                        nil,
-                        0,
-                        nil,
-                        0,
-                        outBp.baseAddress,
-                        UInt(outBp.count),
-                        nil,
-                        0,
-                        signerHandle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    outRows.withUnsafeBufferPointer { outBp -> PlatformWalletFFIResult in
+                        platform_address_wallet_transfer_with_wait_result(
+                            handle,
+                            accountIndex,
+                            INPUT_SELECTION_TYPE_AUTO,
+                            nil,
+                            0,
+                            nil,
+                            0,
+                            outBp.baseAddress,
+                            UInt(outBp.count),
+                            nil,
+                            0,
+                            signerHandle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 
@@ -552,44 +605,82 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// credited. Inputs are chosen and signed as for the fixed-size overload.
     /// Those are P2PKH addresses only;
     /// `transferWithP2pqkh(accountIndex:inputs:destinations:signer:storage:)`
-    /// spends from the wallet's P2PQKH ones too.
+    /// spends from the wallet's P2PQKH ones too. It is a pending operation of
+    /// the wallet as that overload is, with the same errors and the same
+    /// return.
     @discardableResult
     public func transfer(
         accountIndex: UInt32,
         destinations: [PlatformAddressDestinationCredit],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await transfer(
+            accountIndex: accountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``transfer(accountIndex:destinations:signer:)`` with the evidence of
+    /// its wait (``WalletWriteEvidence``) beside the updated balances.
+    /// Refuses, fails and succeeds exactly as the plain call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundsTransfer``, holds what the
+    /// wait established, or ``WalletWriteAbsentWait/provedByLaterRead`` when
+    /// the wait returned no verified result (it failed, or the node refused
+    /// the transition on arrival) and proved reads then showed that the
+    /// transfer executed.
+    public func transferWithWaitResult(
+        accountIndex: UInt32,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await transfer(
+            accountIndex: accountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func transfer<Evidence>(
+        accountIndex: UInt32,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let rows = destinations
 
-        return try await runAdmittedDetached("platformAddressTransfer") { () -> [UpdatedBalance] in
+        return try await runAdmittedDetached("platformAddressTransfer") {
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
             // `withExtendedLifetime((self, signer))` pins the wallet, whose handle the call
             // uses, and the resolver-backed signer for the entire FFI call.
-            let result = withExtendedLifetime((self, signer)) {
-                PlatformAddressDestinationMarshalling.withCreditRows(rows) { outBp in
-                    platform_address_wallet_transfer_typed(
-                        handle,
-                        accountIndex,
-                        INPUT_SELECTION_TYPE_AUTO,
-                        nil,
-                        0,
-                        nil,
-                        0,
-                        outBp.baseAddress,
-                        UInt(outBp.count),
-                        nil,
-                        0,
-                        signerHandle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    PlatformAddressDestinationMarshalling.withCreditRows(rows) { outBp in
+                        platform_address_wallet_transfer_typed_with_wait_result(
+                            handle,
+                            accountIndex,
+                            INPUT_SELECTION_TYPE_AUTO,
+                            nil,
+                            0,
+                            nil,
+                            0,
+                            outBp.baseAddress,
+                            UInt(outBp.count),
+                            nil,
+                            0,
+                            signerHandle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 
@@ -919,9 +1010,25 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// SwiftData + the wallet mnemonic (the `0xFF` branch in
     /// `KeychainSigner.swift`). Pass `KeychainSigner(modelContainer:network:)`.
     ///
+    /// The withdrawal is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`), closed once
+    /// Platform is proved to have executed it; Core pays it out later. While
+    /// its outcome is not known, a second withdrawal from the same account,
+    /// and any spend from an address it takes from, throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier withdrawal from
+    /// this account turned out to have executed; calling again withdraws
+    /// again. After an error whose `payment` class is `.maybeSent`, a node's
+    /// own refusal included, do not withdraw again until the operation is
+    /// resolved or the user gives up on it.
+    ///
     /// Returns the per-address `UpdatedBalance`s the Rust changeset
     /// reports (drained inputs read `0`; the fee-source input retains the
-    /// reserved-fee remainder until the chain books the fee).
+    /// reserved-fee remainder until the chain books the fee). It is empty
+    /// when the withdrawal was proved to have executed by other means than
+    /// its result, which alone brings the balances. The wallet's rows then
+    /// hold them already, or get them later: the pending operation stays open
+    /// until they do.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -929,6 +1036,42 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
+    public func withdrawWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, coreFeePerByte: coreFeePerByte,
+            signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdraw<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
@@ -937,40 +1080,43 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let feePerByte = coreFeePerByte
 
         return try await runAdmittedDetached("platformAddressWithdraw") {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             // The AUTO path owns its own fee strategy (largest-balance
             // input as the fee source) and ignores the caller's, so we
             // pass an empty strategy (`nil, 0`); see this wrapper's doc
             // comment.
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            // `withExtendedLifetime(signer)` pins the resolver-backed
-            // signer for the entire FFI call. Mirrors the
+            // `withExtendedLifetime((self, signer))` pins the wallet, whose
+            // `deinit` destroys `handle`, and the resolver-backed signer for
+            // the entire FFI call. Mirrors the
             // `fundFromAssetLock` wrapper: a bare `_ = signer` can be
             // elided by the -O optimizer and drop the signer mid-call,
             // causing a use-after-free in the vtable callback.
-            let result = withExtendedLifetime(signer) {
-                address.withCString { addrCStr in
-                    platform_address_wallet_withdraw_to_address(
-                        handle,
-                        accountIndex,
-                        INPUT_SELECTION_TYPE_AUTO,
-                        nil,
-                        0,
-                        nil,
-                        0,
-                        addrCStr,
-                        feePerByte,
-                        nil,
-                        0,
-                        signerHandle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    address.withCString { addrCStr in
+                        platform_address_wallet_withdraw_to_address_with_wait_result(
+                            handle,
+                            accountIndex,
+                            INPUT_SELECTION_TYPE_AUTO,
+                            nil,
+                            0,
+                            nil,
+                            0,
+                            addrCStr,
+                            feePerByte,
+                            nil,
+                            0,
+                            signerHandle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 
@@ -986,8 +1132,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `preflightWithdrawal(accountIndex:amountCredits:coreFeePerByte:)`,
     /// using the same `coreFeePerByte`, to show the fee and the range first.
     ///
-    /// `coreAddress`, `coreFeePerByte`, `signer` and the returned balances
-    /// are as in `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)`.
+    /// `coreAddress`, `coreFeePerByte`, `signer`, the refusals for an earlier
+    /// operation and the returned balances are as in
+    /// `withdraw(accountIndex:coreAddress:coreFeePerByte:signer:)`.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -996,33 +1143,73 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdraw(accountIndex:coreAddress:amountCredits:coreFeePerByte:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
+    public func withdrawWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, amountCredits: amountCredits,
+            coreFeePerByte: coreFeePerByte, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdraw<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        amountCredits: UInt64,
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let trimmed = try Self.coreAddressArgument(coreAddress)
 
         let handle = self.handle
         let signerHandle = signer.handle
 
         return try await runAdmittedDetached("platformAddressWithdraw") {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            // `withExtendedLifetime` keeps the signer alive across the FFI
-            // call; see the full-balance overload.
-            let result = withExtendedLifetime(signer) {
-                trimmed.withCString { addrCStr in
-                    platform_address_wallet_withdraw_amount_to_address(
-                        handle,
-                        accountIndex,
-                        amountCredits,
-                        addrCStr,
-                        coreFeePerByte,
-                        signerHandle,
-                        &changeset
-                    )
+            // `withExtendedLifetime` keeps the wallet and the signer alive
+            // across the FFI call; see the full-balance overload.
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    trimmed.withCString { addrCStr in
+                        platform_address_wallet_withdraw_amount_to_address_with_wait_result(
+                            handle,
+                            accountIndex,
+                            amountCredits,
+                            addrCStr,
+                            coreFeePerByte,
+                            signerHandle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 
@@ -1061,8 +1248,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// signing, so a stale caller-side balance fails with a typed error
     /// rather than a wrong-amount withdrawal.
     ///
-    /// Same `coreAddress` parsing/network rules and signer requirements as
-    /// the AUTO overload.
+    /// Same `coreAddress` parsing/network rules, signer requirements and
+    /// refusals for an earlier operation as the AUTO overload.
     @discardableResult
     public func withdraw(
         accountIndex: UInt32,
@@ -1071,6 +1258,44 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         coreFeePerByte: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, inputs: inputs,
+            coreFeePerByte: coreFeePerByte, signer: signer, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``withdraw(accountIndex:coreAddress:inputs:coreFeePerByte:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does.
+    ///
+    /// Its one step, ``WalletWriteStep/addressCreditWithdrawal``, holds what
+    /// the wait established, or ``WalletWriteAbsentWait/provedByLaterRead``
+    /// when the wait returned no verified result (it failed, or the node
+    /// refused the transition on arrival) and proved reads then showed that
+    /// the withdrawal executed.
+    public func withdrawWithWaitResult(
+        accountIndex: UInt32,
+        coreAddress: String,
+        inputs: [WithdrawalInput],
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await withdraw(
+            accountIndex: accountIndex, coreAddress: coreAddress, inputs: inputs,
+            coreFeePerByte: coreFeePerByte, signer: signer, waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func withdraw<Evidence>(
+        accountIndex: UInt32,
+        coreAddress: String,
+        inputs: [WithdrawalInput],
+        coreFeePerByte: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let trimmed = try Self.coreAddressArgument(coreAddress)
         guard !inputs.isEmpty else {
             throw PlatformWalletError.invalidParameter("inputs is empty")
@@ -1100,7 +1325,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let inputRows = inputs
 
         return try await runAdmittedDetached("platformAddressWithdraw") {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             let ffiInputs = inputRows.map { input -> ExplicitInputFFI in
                 ExplicitInputFFI(
                     address: PlatformAddressFFI(
@@ -1114,31 +1339,33 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
             // Fee strategy nil/0 → the Rust default `DeductFromInput(0)`:
             // the first input is the fee source. Callers order inputs so
             // index 0 carries the fee headroom.
-            let result = withExtendedLifetime(signer) {
-                address.withCString { addrCStr in
-                    ffiInputs.withUnsafeBufferPointer { inputBp in
-                        platform_address_wallet_withdraw_to_address(
-                            handle,
-                            accountIndex,
-                            INPUT_SELECTION_TYPE_EXPLICIT,
-                            inputBp.baseAddress,
-                            UInt(inputBp.count),
-                            nil,
-                            0,
-                            addrCStr,
-                            feePerByte,
-                            nil,
-                            0,
-                            signerHandle,
-                            &changeset
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer)) {
+                    address.withCString { addrCStr in
+                        ffiInputs.withUnsafeBufferPointer { inputBp in
+                            platform_address_wallet_withdraw_to_address_with_wait_result(
+                                handle,
+                                accountIndex,
+                                INPUT_SELECTION_TYPE_EXPLICIT,
+                                inputBp.baseAddress,
+                                UInt(inputBp.count),
+                                nil,
+                                0,
+                                addrCStr,
+                                feePerByte,
+                                nil,
+                                0,
+                                signerHandle,
+                                &changeset,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }
     }
 
@@ -1241,6 +1468,52 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         onAssetLockBuilt: AssetLockBuiltHandler? = nil,
         maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
+        try await fundFromAssetLock(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func fundFromAssetLockWithWaitResult(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await fundFromAssetLock(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func fundFromAssetLock<Evidence>(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        maxFeeDuffs: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         try Self.fundFromAssetLockPreflight(recipients: recipients)
         let handle = self.handle
         let signerHandle = signer.handle
@@ -1254,38 +1527,40 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             let ffiAddresses = Self.marshalRecipients(recipientRows)
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                    ffiAddresses.withUnsafeBufferPointer { addrBp in
-                        platform_address_wallet_fund_from_asset_lock_signer(
-                            handle,
-                            amountDuffs,
-                            // UInt64.max sets no fee ceiling.
-                            maxFeeDuffs ?? .max,
-                            fundingAccountIndex,
-                            platformAccountIndex,
-                            addrBp.baseAddress,
-                            UInt(addrBp.count),
-                            // Fee strategy is derived Rust-side from the
-                            // recipient map; these parameters are ignored.
-                            nil,
-                            0,
-                            signerHandle,
-                            coreSigner.handle,
-                            &changeset,
-                            builtFn,
-                            builtContext
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                        ffiAddresses.withUnsafeBufferPointer { addrBp in
+                            platform_address_wallet_fund_from_asset_lock_signer_with_wait_result(
+                                handle,
+                                amountDuffs,
+                                // UInt64.max sets no fee ceiling.
+                                maxFeeDuffs ?? .max,
+                                fundingAccountIndex,
+                                platformAccountIndex,
+                                addrBp.baseAddress,
+                                UInt(addrBp.count),
+                                // Fee strategy is derived Rust-side from the
+                                // recipient map; these parameters are ignored.
+                                nil,
+                                0,
+                                signerHandle,
+                                coreSigner.handle,
+                                &changeset,
+                                builtFn,
+                                builtContext,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1323,6 +1598,47 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         recipients: [FundFromAssetLockRecipient],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await resumeFundFromAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeFundFromAssetLock(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func resumeFundFromAssetLockWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await resumeFundFromAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeFundFromAssetLock<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1335,35 +1651,37 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             let ffiAddresses = Self.marshalRecipients(recipientRows)
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                ffiAddresses.withUnsafeBufferPointer { addrBp in
-                    platform_address_wallet_resume_fund_from_asset_lock_signer(
-                        handle,
-                        &outPoint,
-                        platformAccountIndex,
-                        addrBp.baseAddress,
-                        UInt(addrBp.count),
-                        // Fee strategy is derived Rust-side from the
-                        // recipient map; these parameters are ignored.
-                        nil,
-                        0,
-                        signerHandle,
-                        coreSigner.handle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    ffiAddresses.withUnsafeBufferPointer { addrBp in
+                        platform_address_wallet_resume_fund_from_asset_lock_signer_with_wait_result(
+                            handle,
+                            &outPoint,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            // Fee strategy is derived Rust-side from the
+                            // recipient map; these parameters are ignored.
+                            nil,
+                            0,
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1441,6 +1759,52 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         onAssetLockBuilt: AssetLockBuiltHandler? = nil,
         maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
+        try await fundFromAssetLockExternal(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func fundFromAssetLockExternalWithWaitResult(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await fundFromAssetLockExternal(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func fundFromAssetLockExternal<Evidence>(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        maxFeeDuffs: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         try Self.fundFromAssetLockExternalPreflight(recipients: recipients)
         let handle = self.handle
         let signerHandle = signer.handle
@@ -1451,38 +1815,40 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             let ffiAddresses = Self.marshalRecipients(recipientRows)
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                    ffiAddresses.withUnsafeBufferPointer { addrBp in
-                        platform_address_wallet_fund_from_asset_lock_external_signer(
-                            handle,
-                            amountDuffs,
-                            // UInt64.max sets no fee ceiling.
-                            maxFeeDuffs ?? .max,
-                            fundingAccountIndex,
-                            platformAccountIndex,
-                            addrBp.baseAddress,
-                            UInt(addrBp.count),
-                            // Fee strategy is derived Rust-side from the
-                            // recipient map; these parameters are ignored.
-                            nil,
-                            0,
-                            signerHandle,
-                            coreSigner.handle,
-                            &changeset,
-                            builtFn,
-                            builtContext
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                        ffiAddresses.withUnsafeBufferPointer { addrBp in
+                            platform_address_wallet_fund_from_asset_lock_external_signer_with_wait_result(
+                                handle,
+                                amountDuffs,
+                                // UInt64.max sets no fee ceiling.
+                                maxFeeDuffs ?? .max,
+                                fundingAccountIndex,
+                                platformAccountIndex,
+                                addrBp.baseAddress,
+                                UInt(addrBp.count),
+                                // Fee strategy is derived Rust-side from the
+                                // recipient map; these parameters are ignored.
+                                nil,
+                                0,
+                                signerHandle,
+                                coreSigner.handle,
+                                &changeset,
+                                builtFn,
+                                builtContext,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1516,6 +1882,47 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         recipients: [FundFromAssetLockRecipient],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await resumeFundFromAssetLockExternal(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func resumeFundFromAssetLockExternalWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await resumeFundFromAssetLockExternal(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, recipients: recipients, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeFundFromAssetLockExternal<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        recipients: [FundFromAssetLockRecipient],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1528,35 +1935,37 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             let ffiAddresses = Self.marshalRecipients(recipientRows)
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                ffiAddresses.withUnsafeBufferPointer { addrBp in
-                    platform_address_wallet_resume_fund_from_asset_lock_external_signer(
-                        handle,
-                        &outPoint,
-                        platformAccountIndex,
-                        addrBp.baseAddress,
-                        UInt(addrBp.count),
-                        // Fee strategy is derived Rust-side from the
-                        // recipient map; these parameters are ignored.
-                        nil,
-                        0,
-                        signerHandle,
-                        coreSigner.handle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    ffiAddresses.withUnsafeBufferPointer { addrBp in
+                        platform_address_wallet_resume_fund_from_asset_lock_external_signer_with_wait_result(
+                            handle,
+                            &outPoint,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            // Fee strategy is derived Rust-side from the
+                            // recipient map; these parameters are ignored.
+                            nil,
+                            0,
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1594,6 +2003,52 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         onAssetLockBuilt: AssetLockBuiltHandler? = nil,
         maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
+        try await fundFromAssetLock(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func fundFromAssetLockWithWaitResult(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await fundFromAssetLock(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func fundFromAssetLock<Evidence>(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        maxFeeDuffs: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let rows = destinations
@@ -1602,33 +2057,35 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
-                        platform_address_wallet_fund_from_asset_lock_signer_typed(
-                            handle,
-                            amountDuffs,
-                            // UInt64.max sets no fee ceiling.
-                            maxFeeDuffs ?? .max,
-                            fundingAccountIndex,
-                            platformAccountIndex,
-                            addrBp.baseAddress,
-                            UInt(addrBp.count),
-                            signerHandle,
-                            coreSigner.handle,
-                            &changeset,
-                            builtFn,
-                            builtContext
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                        PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                            platform_address_wallet_fund_from_asset_lock_signer_typed_with_wait_result(
+                                handle,
+                                amountDuffs,
+                                // UInt64.max sets no fee ceiling.
+                                maxFeeDuffs ?? .max,
+                                fundingAccountIndex,
+                                platformAccountIndex,
+                                addrBp.baseAddress,
+                                UInt(addrBp.count),
+                                signerHandle,
+                                coreSigner.handle,
+                                &changeset,
+                                builtFn,
+                                builtContext,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1652,6 +2109,47 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         destinations: [PlatformAddressDestinationFunding],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await resumeFundFromAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeFundFromAssetLock(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func resumeFundFromAssetLockWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await resumeFundFromAssetLock(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeFundFromAssetLock<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1663,30 +2161,32 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
-                    platform_address_wallet_resume_fund_from_asset_lock_signer_typed(
-                        handle,
-                        &outPoint,
-                        platformAccountIndex,
-                        addrBp.baseAddress,
-                        UInt(addrBp.count),
-                        signerHandle,
-                        coreSigner.handle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                        platform_address_wallet_resume_fund_from_asset_lock_signer_typed_with_wait_result(
+                            handle,
+                            &outPoint,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1714,39 +2214,87 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         onAssetLockBuilt: AssetLockBuiltHandler? = nil,
         maxFeeDuffs: UInt64? = nil
     ) async throws -> [UpdatedBalance] {
+        try await fundFromAssetLockExternal(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs, waitEvidence: .discard
+        ).value
+    }
+
+    /// ``fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func fundFromAssetLockExternalWithWaitResult(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await fundFromAssetLockExternal(
+            amountDuffs: amountDuffs, fundingAccountIndex: fundingAccountIndex,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            onAssetLockBuilt: onAssetLockBuilt, maxFeeDuffs: maxFeeDuffs,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func fundFromAssetLockExternal<Evidence>(
+        amountDuffs: UInt64,
+        fundingAccountIndex: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        onAssetLockBuilt: AssetLockBuiltHandler?,
+        maxFeeDuffs: UInt64?,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         let handle = self.handle
         let signerHandle = signer.handle
         let rows = destinations
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
-                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
-                        platform_address_wallet_fund_from_asset_lock_external_signer_typed(
-                            handle,
-                            amountDuffs,
-                            // UInt64.max sets no fee ceiling.
-                            maxFeeDuffs ?? .max,
-                            fundingAccountIndex,
-                            platformAccountIndex,
-                            addrBp.baseAddress,
-                            UInt(addrBp.count),
-                            signerHandle,
-                            coreSigner.handle,
-                            &changeset,
-                            builtFn,
-                            builtContext
-                        )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    withAssetLockBuiltCallback(onAssetLockBuilt) { builtFn, builtContext in
+                        PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                            platform_address_wallet_fund_from_asset_lock_external_signer_typed_with_wait_result(
+                                handle,
+                                amountDuffs,
+                                // UInt64.max sets no fee ceiling.
+                                maxFeeDuffs ?? .max,
+                                fundingAccountIndex,
+                                platformAccountIndex,
+                                addrBp.baseAddress,
+                                UInt(addrBp.count),
+                                signerHandle,
+                                coreSigner.handle,
+                                &changeset,
+                                builtFn,
+                                builtContext,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1772,6 +2320,47 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         destinations: [PlatformAddressDestinationFunding],
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await resumeFundFromAssetLockExternal(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func resumeFundFromAssetLockExternalWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await resumeFundFromAssetLockExternal(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            platformAccountIndex: platformAccountIndex, destinations: destinations, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeFundFromAssetLockExternal<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        platformAccountIndex: UInt32,
+        destinations: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1783,30 +2372,32 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
-                    platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed(
-                        handle,
-                        &outPoint,
-                        platformAccountIndex,
-                        addrBp.baseAddress,
-                        UInt(addrBp.count),
-                        signerHandle,
-                        coreSigner.handle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    PlatformAddressDestinationMarshalling.withFundingRows(rows) { addrBp in
+                        platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed_with_wait_result(
+                            handle,
+                            &outPoint,
+                            platformAccountIndex,
+                            addrBp.baseAddress,
+                            UInt(addrBp.count),
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1853,6 +2444,41 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         outPointVout: UInt32,
         signer: KeychainSigner
     ) async throws -> [UpdatedBalance] {
+        try await resumeFundFromAssetLockToRecordedRecipients(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, signer: signer,
+            waitEvidence: .discard
+        ).value
+    }
+
+    /// ``resumeFundFromAssetLockToRecordedRecipients(outPointTxid:outPointVout:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``) beside the
+    /// updated balances. Refuses, fails and succeeds exactly as the plain
+    /// call does, and like it is not admitted as a native operation of the
+    /// manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, always
+    /// holds what the wait established: a funding succeeds only once its
+    /// wait returned, so this write gives no absent reason. When the
+    /// transition was submitted again with a ChainLock proof, it holds the
+    /// wait of that submission.
+    public func resumeFundFromAssetLockToRecordedRecipientsWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        signer: KeychainSigner
+    ) async throws -> WalletWriteResult<[UpdatedBalance]> {
+        let (value, evidence) = try await resumeFundFromAssetLockToRecordedRecipients(
+            outPointTxid: outPointTxid, outPointVout: outPointVout, signer: signer,
+            waitEvidence: .keepWalletWrite
+        )
+        return WalletWriteResult(value: value, evidence: evidence)
+    }
+
+    private func resumeFundFromAssetLockToRecordedRecipients<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> (value: [UpdatedBalance], evidence: Evidence) {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1865,25 +2491,27 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let coreSigner = MnemonicResolver()
 
         return try await Task.detached(priority: .userInitiated) {
-            () -> [UpdatedBalance] in
+            () -> (value: [UpdatedBalance], evidence: Evidence) in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer(
-                    handle,
-                    &outPoint,
-                    signerHandle,
-                    coreSigner.handle,
-                    &changeset
-                )
-            }
-            try result.check()
-
-            defer { platform_address_wallet_free_changeset(&changeset) }
-            return Self.decodeChangeset(&changeset)
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer_with_wait_result(
+                        handle,
+                        &outPoint,
+                        signerHandle,
+                        coreSigner.handle,
+                        &changeset,
+                        waitResultOut
+                    )
+                }
+            }, value: {
+                defer { platform_address_wallet_free_changeset(&changeset) }
+                return Self.decodeChangeset(&changeset)
+            })
         }.value
     }
 
@@ -1977,6 +2605,45 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         confirmedRecipients: [PlatformAddressDestinationFunding],
         signer: KeychainSigner
     ) async throws {
+        try await refundUnpayableExternalFunding(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            confirmedRecipients: confirmedRecipients, signer: signer, waitEvidence: .discard
+        )
+    }
+
+    /// ``refundUnpayableExternalFunding(outPointTxid:outPointVout:confirmedRecipients:signer:)``
+    /// with the evidence of its wait (``WalletWriteEvidence``), or why the
+    /// call handed out none (``WalletWriteEvidenceError``): returning at all
+    /// means the refund succeeded. Refuses, fails and succeeds exactly as
+    /// the plain call does, and like it is not admitted as a native
+    /// operation of the manager (#6003).
+    ///
+    /// Its one step, ``WalletWriteStep/addressFundingFromAssetLock``, holds
+    /// what the refund's wait established, the wait of a submission again
+    /// with a ChainLock proof included. A call made again after an earlier
+    /// one of this session sent the refund and proved it executed, but could
+    /// not store its record, only stores that record: it sends nothing and
+    /// waits for nothing, so its evidence has no steps. Empty evidence means
+    /// this call holds no result of a wait, never that nothing was sent.
+    public func refundUnpayableExternalFundingWithWaitResult(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        confirmedRecipients: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws -> Result<WalletWriteEvidence, WalletWriteEvidenceError> {
+        try await refundUnpayableExternalFunding(
+            outPointTxid: outPointTxid, outPointVout: outPointVout,
+            confirmedRecipients: confirmedRecipients, signer: signer, waitEvidence: .keepWalletWrite
+        )
+    }
+
+    private func refundUnpayableExternalFunding<Evidence>(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        confirmedRecipients: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard outPointTxid.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
@@ -1988,27 +2655,30 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         // detached Task; see `fundFromAssetLock`.
         let coreSigner = MnemonicResolver()
 
-        try await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) { () -> Evidence in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
                 vout: outPointVout
             )
             var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
-            let result = withExtendedLifetime((self, signer, coreSigner)) {
-                PlatformAddressDestinationMarshalling.withFundingRows(confirmedRecipients) { rows in
-                    platform_address_wallet_refund_unpayable_external_funding_signer(
-                        handle,
-                        &outPoint,
-                        rows.baseAddress,
-                        UInt(rows.count),
-                        signerHandle,
-                        coreSigner.handle,
-                        &changeset
-                    )
+            return try waitEvidence.walletCall({ waitResultOut in
+                withExtendedLifetime((self, signer, coreSigner)) {
+                    PlatformAddressDestinationMarshalling.withFundingRows(confirmedRecipients) { rows in
+                        platform_address_wallet_refund_unpayable_external_funding_signer_with_wait_result(
+                            handle,
+                            &outPoint,
+                            rows.baseAddress,
+                            UInt(rows.count),
+                            signerHandle,
+                            coreSigner.handle,
+                            &changeset,
+                            waitResultOut
+                        )
+                    }
                 }
-            }
-            try result.check()
-            platform_address_wallet_free_changeset(&changeset)
+            }, value: {
+                platform_address_wallet_free_changeset(&changeset)
+            }).evidence
         }.value
     }
 

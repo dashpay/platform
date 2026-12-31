@@ -357,7 +357,7 @@ struct CreateWalletView: View {
                     // scoped `walletId` Rust returned, which is the
                     // Keychain key its mnemonic / metadata / `isImported`
                     // writes hang off of.
-                    var createdWallets: [(network: Network, walletId: Data)] = []
+                    var createdWallets: [(network: Network, walletId: Data, manager: PlatformWalletManager)] = []
                     // Real (non-"already exists") failures, surfaced to
                     // the user so a partial create isn't reported as
                     // success.
@@ -390,7 +390,7 @@ struct CreateWalletView: View {
                                 name: walletLabel,
                                 birthHeight: showImportOption ? importBirth : nil
                             )
-                            createdWallets.append((net, managed.walletId))
+                            createdWallets.append((net, managed.walletId, mgr))
                         } catch {
                             // A typed `walletAlreadyExists` throw means the
                             // wallet is already on this network — benign. We
@@ -497,6 +497,13 @@ struct CreateWalletView: View {
                             SDKLogger.error(
                                 "Failed to persist wallet metadata to keychain for \(created.network.displayName): \(error.localizedDescription)"
                             )
+                        }
+
+                        // An imported phrase may have used more post-quantum
+                        // addresses than the new wallet derived. Here, because
+                        // the search reads the mnemonic stored above.
+                        if showImportOption {
+                            created.manager.p2pqkhDiscoveryCoordinator.startSearch(walletId: walletId)
                         }
                     }
 

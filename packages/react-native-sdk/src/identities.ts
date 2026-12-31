@@ -27,6 +27,7 @@
  */
 import NativeDashSdkIdentities from './NativeDashSdkIdentities';
 import { call } from './internal/call';
+import type { WalletWriteEvidenceResult, WalletWriteResult } from './tokens';
 import type {
   Credits,
   Hex,
@@ -675,6 +676,32 @@ export function registerIdentityWithFunding(
 }
 
 /**
+ * {@link registerIdentityWithFunding}, returning the new identity's id with
+ * the evidence of the write's waits (one step, `identity_create`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.registerIdentityWithFundingWithWaitResult`.
+ * Android: `identityRegistration.registerWithWalletFundingWithWaitResult`.
+ */
+export function registerIdentityWithFundingWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RegisterIdentityWithFundingArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkIdentities.registerIdentityWithFundingWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
+}
+
+/**
  * Registers a new identity funded by the wallet's Platform-address balances,
  * Rust choosing the input addresses of `accountIndex` among its P2PKH and
  * post-quantum ones, and returns its id. The wallet has post-quantum addresses
@@ -699,6 +726,32 @@ export function registerIdentityFromAddresses(
       walletId,
       args,
     ));
+}
+
+/**
+ * {@link registerIdentityFromAddresses}, returning the new identity's id with
+ * the evidence of the write's waits (one step, `identity_create_from_addresses`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.registerIdentityFromAccountAddressesWithWaitResult`.
+ * Android: `identityRegistration.registerFromAccountAddressesWithWaitResult`.
+ */
+export function registerIdentityFromAddressesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RegisterIdentityFromAddressesArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkIdentities.registerIdentityFromAddressesWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
 }
 
 /**
@@ -765,6 +818,36 @@ export function resumeIdentityWithAssetLock(
       walletId,
       args,
     ));
+}
+
+/**
+ * {@link resumeIdentityWithAssetLock}, returning the new identity's id with
+ * the evidence of the write's waits (one step, `identity_create`). When an
+ * earlier attempt with the lock had registered the identity, the step is
+ * `absent` with `earlierResultAdopted`: this call took that identity in and
+ * sent nothing.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLockWithWaitResult`.
+ * Android: `identityRegistration.resumeWithExistingAssetLockWithWaitResult`,
+ * after the same lookup of the lock.
+ */
+export function resumeIdentityWithAssetLockWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ResumeIdentityWithAssetLockArgs,
+): Promise<WalletWriteResult<IdentityId>> {
+  return call(
+    () => NativeDashSdkIdentities.resumeIdentityWithAssetLockWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<IdentityId>>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -920,6 +1003,34 @@ export function topUpIdentityFromAddresses(
 }
 
 /**
+ * {@link topUpIdentityFromAddresses}, returning the new balance with the
+ * evidence of the write's waits (one step, `identity_top_up_from_addresses`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityFromAddressesWithWaitResult`.
+ * Android: `identityCredits.topUpIdentityFromAddressesWithWaitResult`.
+ */
+export function topUpIdentityFromAddressesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  inputs: AddressCredits[],
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkIdentities.topUpIdentityFromAddressesWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        inputs,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * Tops the identity up by exactly `amountCredits` from the Platform addresses
  * of `accountIndex`, and returns its new balance. The identity may be anyone's:
  * Rust fetches it from Platform and never adds it to the wallet. Rust chooses
@@ -950,6 +1061,34 @@ export function topUpIdentityFromAccountAddresses(
 }
 
 /**
+ * {@link topUpIdentityFromAccountAddresses}, returning the new balance with
+ * the evidence of the write's waits (one step, `identity_top_up_from_addresses`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityFromAccountAddressesWithWaitResult`.
+ * Android: `identityCredits.topUpIdentityFromAccountAddressesWithWaitResult`.
+ */
+export function topUpIdentityFromAccountAddressesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: TopUpIdentityFromAccountAddressesArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkIdentities.topUpIdentityFromAccountAddressesWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * Tops the identity up from a new Core asset lock built from the wallet's
  * balance and returns its new balance.
  *
@@ -969,6 +1108,34 @@ export function topUpIdentityFromCore(
       identityId,
       args,
     ));
+}
+
+/**
+ * {@link topUpIdentityFromCore}, returning the new balance with the evidence
+ * of the write's waits (one step, `identity_top_up`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityWithFundingWithWaitResult`.
+ * Android: `identityCredits.topUpFromCoreWithWaitResult`.
+ */
+export function topUpIdentityFromCoreWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: TopUpIdentityFromCoreArgs,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkIdentities.topUpIdentityFromCoreWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        args,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
 }
 
 /**
@@ -995,6 +1162,37 @@ export function resumeTopUpWithAssetLock(
 }
 
 /**
+ * {@link resumeTopUpWithAssetLock}, returning the new balance with the
+ * evidence of the write's waits (one step, `identity_top_up`, `waited`). A
+ * top-up is never taken over from an earlier attempt: a lock that was already
+ * used is refused (`AssetLockAlreadyConsumed`), as by the plain form.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.resumeTopUpWithAssetLockWithWaitResult`.
+ * Android: `identityCredits.resumeTopUpWithExistingAssetLockWithWaitResult`,
+ * after the same lookup of the lock.
+ */
+export function resumeTopUpWithAssetLockWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  outPoint: OutPoint,
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkIdentities.resumeTopUpWithAssetLockWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        outPoint,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * Completes a top-up from a tracked asset lock into the identity the lock
  * records, and returns that identity and its new balance.
  *
@@ -1013,6 +1211,35 @@ export function resumeTopUpToRecordedRecipient(
       walletId,
       outPoint,
     ));
+}
+
+/**
+ * {@link resumeTopUpToRecordedRecipient}, returning the identity paid and its
+ * new balance with the evidence of the write's waits (one step,
+ * `identity_top_up`, `waited`). As for {@link resumeTopUpWithAssetLockWithWaitResult},
+ * a lock that was already used is refused, never taken over.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.resumeTopUpToRecordedRecipientWithWaitResult`.
+ * Android: `identityCredits.resumeTopUpToRecordedRecipientWithWaitResult`,
+ * after the same lookup of the lock.
+ */
+export function resumeTopUpToRecordedRecipientWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  outPoint: OutPoint,
+): Promise<WalletWriteResult<IdentityTopUpResult>> {
+  return call(
+    () => NativeDashSdkIdentities.resumeTopUpToRecordedRecipientWithWaitResult(
+        managerId,
+        walletId,
+        outPoint,
+      ) as Promise<WalletWriteResult<IdentityTopUpResult>>,
+  );
 }
 
 /**
@@ -1048,6 +1275,35 @@ export function transferCredits(
 }
 
 /**
+ * {@link transferCredits}, resolving with the evidence of the transfer's
+ * waits (one step, `identity_credit_transfer`), or why the call handed out
+ * none. Resolving at all means the transfer succeeded. The step is `absent`
+ * with `provedByLaterRead` when the wait returned no verified result and
+ * proved reads then showed the transfer executed.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.transferCreditsWithWaitResult`. Android:
+ * `identityCredits.transferWithWaitResult`.
+ */
+export function transferCreditsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TransferCreditsArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.transferCreditsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * Transfers credits from one of the wallet's identities to Platform
  * addresses of any type and returns the SDK's result (the identity's
  * remaining balance). Rust decodes each destination and refuses a malformed
@@ -1072,6 +1328,35 @@ export function transferCreditsToAddresses(
 }
 
 /**
+ * {@link transferCreditsToAddresses}, returning the identity's remaining
+ * balance with the evidence of the write's waits (one step,
+ * `identity_credit_transfer_to_addresses`).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.transferCreditsToAddressesWithWaitResult(fromIdentityId:destinations:signer:)`.
+ * Android: `identityCredits.transferToDestinationsWithWaitResult`.
+ */
+export function transferCreditsToAddressesWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  fromIdentityId: IdentityId,
+  destinations: AddressDestinationCredits[],
+): Promise<WalletWriteResult<Credits>> {
+  return call(
+    () => NativeDashSdkIdentities.transferCreditsToAddressesWithWaitResult(
+        managerId,
+        walletId,
+        fromIdentityId,
+        destinations,
+      ) as Promise<WalletWriteResult<Credits>>,
+  );
+}
+
+/**
  * Withdraws credits from one of the wallet's identities to a Core address.
  *
  * iOS: `ManagedPlatformWallet.withdrawCredits(identityId:amount:toAddress:signer:)`.
@@ -1083,6 +1368,35 @@ export function withdrawCredits(
   args: WithdrawCreditsArgs,
 ): Promise<void> {
   return call(() => NativeDashSdkIdentities.withdrawCredits(managerId, walletId, args));
+}
+
+/**
+ * {@link withdrawCredits}, resolving with the evidence of the withdrawal's
+ * waits (one step, `identity_credit_withdrawal`), or why the call handed out
+ * none. Resolving at all means the withdrawal succeeded. The step is
+ * `absent` with `provedByLaterRead` when the wait returned no verified result
+ * and proved reads then showed the withdrawal executed.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.withdrawCreditsWithWaitResult`. Android:
+ * `identityCredits.withdrawWithWaitResult`.
+ */
+export function withdrawCreditsWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: WithdrawCreditsArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.withdrawCreditsWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**
@@ -1278,6 +1592,35 @@ export function updateIdentity(
 }
 
 /**
+ * {@link updateIdentity}, resolving with the evidence of the update's wait
+ * (one step, `identity_update`, always `waited`), or why the call handed out
+ * none. Resolving at all means the update succeeded.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentityWithWaitResult`. Android:
+ * `identityUpdates.updateWithWaitResult`.
+ */
+export function updateIdentityWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: UpdateIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.updateIdentityWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * The key limits update Rust would make: the key's budget raised by
  * `addBudget` and its expiry set to `expiresAt`, and the key that would sign.
  * Show it, then send it unchanged with {@link updateIdentityKeyLimitsAsReviewed}.
@@ -1313,6 +1656,35 @@ export function updateIdentityKeyLimitsAsReviewed(
       walletId,
       preview,
     ));
+}
+
+/**
+ * {@link updateIdentityKeyLimitsAsReviewed}, resolving with the evidence of
+ * the update's wait (one step, `identity_key_limits_update`, always
+ * `waited`), or why the call handed out none. Resolving at all means the
+ * update succeeded. The direct key limits update of the SDKs has no such
+ * form here: the Kotlin SDK has no twin of it yet.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentityKeyLimitsWithWaitResult(asReviewed:signer:)`.
+ * Android: `identityUpdates.updateKeyLimitsAsReviewedWithWaitResult`.
+ */
+export function updateIdentityKeyLimitsAsReviewedWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  preview: KeyLimitsUpdatePreview,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        managerId,
+        walletId,
+        preview,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**

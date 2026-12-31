@@ -23,7 +23,7 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// A store that records which calls it took, and fails the one it is told
 /// to.
-struct ScriptedStore {
+pub(crate) struct ScriptedStore {
     inner: Arc<dyn OutboxStore>,
     calls: Mutex<Vec<&'static str>>,
     failing: Mutex<Option<&'static str>>,
@@ -34,7 +34,7 @@ struct ScriptedStore {
 type StoreHook = Box<dyn Fn(&dyn OutboxStore) + Send + Sync>;
 
 impl ScriptedStore {
-    fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
+    pub(crate) fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
         Arc::new(Self {
             inner,
             calls: Mutex::default(),
@@ -44,7 +44,7 @@ impl ScriptedStore {
     }
 
     /// Fail every later call of `method`, until told otherwise.
-    fn fail(&self, method: &'static str) {
+    pub(crate) fn fail(&self, method: &'static str) {
         *self.failing.lock().expect("failing") = Some(method);
     }
 
@@ -64,7 +64,7 @@ impl ScriptedStore {
     }
 
     /// Fail nothing from here on.
-    fn heal(&self) {
+    pub(crate) fn heal(&self) {
         *self.failing.lock().expect("failing") = None;
     }
 

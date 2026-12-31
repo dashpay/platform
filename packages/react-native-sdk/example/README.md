@@ -47,8 +47,12 @@ of screens. The screens so far, by tab:
   `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
   (`walletAssetLocks`, each resumable lock opening Resume top-up with the two
   `resumeFundPlatformAddresses…` calls), Post-quantum addresses (the
-  seven `postQuantum…` calls; open the manager with
-  `storesPostQuantumAddresses: true`). Run the Sync tab's Platform address
+  seven `postQuantum…` calls and `discoverPostQuantumAddresses`; open the
+  manager with `storesPostQuantumAddresses: true`, and the app searches each
+  wallet by itself once `loadWallets`, `createWallet` or
+  `unlockWalletWithMnemonic` returns, never in the background, and a failed
+  one once more after a Platform address sync pass succeeded for its wallet).
+  Run the Sync tab's Platform address
   sync before reading balances, and start SPV before a top-up.
 - **Settings > Platform queries** (`addresses`): Address info
   (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,
@@ -363,8 +367,8 @@ The suggested values are `configureShielded`'s `dbPath`,
 `<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
 `<files folder>/SPV/<network>`, each following the network of the open
 manager until it is edited. For a devnet `<network>` is `devnet-<name>`. The rescan buttons of `rescanSpvFilters` fill
-its `fromHeight` with a height counted back from the SPV progress shown, as
-SwiftExampleApp does. The files folder is the iOS Documents
+its `fromHeight` with a height counted back from the SPV progress shown; the
+two that count back are off while no height is known. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
 launch as the root component's `filesDirectory` prop (the `SceneDelegate` in
 `ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).

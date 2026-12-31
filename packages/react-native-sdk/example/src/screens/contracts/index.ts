@@ -28,6 +28,7 @@ import {
   DocumentDetailScreen,
   DocumentsScreen,
 } from './DocumentScreens';
+import { FeeSharesScreen } from './FeeShareScreens';
 import { ModerationActionsScreen, ModerationScreen } from './ModerationScreens';
 import {
   ContractQueriesScreen,
@@ -124,6 +125,13 @@ export const screens: readonly ScreenEntry[] = [
     key: 'contracts-moderation-actions',
     title: 'Moderation actions',
     Component: ModerationActionsScreen,
+  },
+  {
+    tab: 'settings',
+    section: SECTION,
+    key: 'contracts-fee-shares',
+    title: 'Fee shares',
+    Component: FeeSharesScreen,
   },
   {
     tab: 'settings',

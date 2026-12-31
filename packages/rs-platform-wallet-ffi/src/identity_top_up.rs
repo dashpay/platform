@@ -30,7 +30,8 @@
 //! reconciled, synchronously inside the composite library call; callers can
 //! re-read the balance via `ManagedIdentity` once this returns.
 
-use std::os::raw::c_void;
+use std::os::raw::{c_char, c_void};
+use std::ptr;
 use std::slice;
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +48,9 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_registration::IdentityFundingInputFFI;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::wait_result::{guarded_write, keep, WritePanic};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
+use rs_sdk_ffi::wait_result::{with_wait_result, WaitEvidence};
 
 mod account_addresses;
 pub use account_addresses::*;
@@ -63,26 +66,6 @@ const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and
      and may still execute: do NOT submit it again. If it was sent, the wallet holds a \
      record of it and looks for its outcome itself; until then a second top-up of this \
      identity is refused.";
-
-/// [`catch_panic_to_code`] for the address top-up exports. A panic can strike
-/// in the identity lookup, the signing, after the broadcast or in the
-/// reconciliation, so it is reported as
-/// [`PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed`],
-/// the code of a top-up whose execution is not proved, never as a definitive
-/// unsent failure.
-fn catch_address_top_up_panic(
-    operation: &str,
-    body: impl FnOnce() -> PlatformWalletFFIResult,
-) -> PlatformWalletFFIResult {
-    catch_panic_to_code(
-        operation,
-        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
-        // The panic may come after the broadcast: maybe sent, never retried.
-        Some(panicked_payment_class()),
-        ADDRESS_TOP_UP_PANIC_GUIDANCE,
-        body,
-    )
-}
 
 /// Top up an identity's credit balance from one or more Platform
 /// addresses, whoever owns the identity, using an external `SignerHandle`
@@ -165,9 +148,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_sig
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
+    guarded_write(
         "platform_wallet_top_up_identity_from_addresses_with_signer",
-        || {
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             address_top_up(
                 wallet_handle,
                 identity_id,
@@ -176,6 +161,45 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_sig
                 signer_address_handle,
                 out_new_balance,
                 AddressTopUpRoute::AnyIdentity,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_top_up_identity_from_addresses_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_top_up_identity_from_addresses_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_top_up_identity_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::AnyIdentity,
+                evidence,
             )
         },
     )
@@ -224,17 +248,61 @@ pub unsafe extern "C" fn platform_wallet_top_up_from_addresses_with_signer(
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic("platform_wallet_top_up_from_addresses_with_signer", || {
-        address_top_up(
-            wallet_handle,
-            identity_id,
-            inputs,
-            inputs_count,
-            signer_address_handle,
-            out_new_balance,
-            AddressTopUpRoute::ManagedOnly,
-        )
-    })
+    guarded_write(
+        "platform_wallet_top_up_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::ManagedOnly,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_top_up_from_addresses_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_top_up_from_addresses_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_top_up_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::ManagedOnly,
+                evidence,
+            )
+        },
+    )
 }
 
 /// Top up an identity this wallet does **not** manage (someone else's)
@@ -262,9 +330,11 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    catch_address_top_up_panic(
+    guarded_write(
         "platform_wallet_top_up_external_identity_from_addresses_with_signer",
-        || {
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        ptr::null_mut(),
+        |evidence| unsafe {
             address_top_up(
                 wallet_handle,
                 identity_id,
@@ -273,6 +343,45 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses
                 signer_address_handle,
                 out_new_balance,
                 AddressTopUpRoute::AnyIdentity,
+                evidence,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_top_up_external_identity_from_addresses_with_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_top_up_external_identity_from_addresses_with_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    guarded_write(
+        "platform_wallet_top_up_external_identity_from_addresses_with_signer",
+        WritePanic::maybe_sent(ADDRESS_TOP_UP_PANIC_GUIDANCE),
+        wait_result_json_out,
+        |evidence| unsafe {
+            address_top_up(
+                wallet_handle,
+                identity_id,
+                inputs,
+                inputs_count,
+                signer_address_handle,
+                out_new_balance,
+                AddressTopUpRoute::AnyIdentity,
+                evidence,
             )
         },
     )
@@ -294,6 +403,7 @@ enum AddressTopUpRoute {
 /// # Safety
 /// The safety contract of
 /// [`platform_wallet_top_up_identity_from_addresses_with_signer`].
+#[allow(clippy::too_many_arguments)]
 unsafe fn address_top_up(
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
@@ -302,6 +412,7 @@ unsafe fn address_top_up(
     signer_address_handle: *mut SignerHandle,
     out_new_balance: *mut u64,
     route: AddressTopUpRoute,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(signer_address_handle);
@@ -343,7 +454,7 @@ unsafe fn address_top_up(
             }
         }
     });
-    let new_balance = unwrap_result_or_return!(result);
+    let new_balance = keep(evidence, unwrap_result_or_return!(result));
     *out_new_balance = new_balance;
     PlatformWalletFFIResult::ok()
 }
@@ -452,7 +563,44 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
             account_index,
             core_signer_handle,
             out_new_balance,
+            &mut WaitEvidence::discard(),
         )
+    })
+}
+
+/// [`platform_wallet_top_up_identity_with_funding_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    amount_duffs: u64,
+    account_index: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        // A panic must not unwind across this `extern "C"` frame: it can strike after the
+        // asset lock reached the wire, so it becomes the ambiguous funding result.
+        catch_funding_panic("funded identity top-up", || {
+            platform_wallet_top_up_identity_with_funding_signer_inner(
+                wallet_handle,
+                identity_id,
+                amount_duffs,
+                account_index,
+                core_signer_handle,
+                out_new_balance,
+                evidence,
+            )
+        })
     })
 }
 
@@ -470,6 +618,7 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
@@ -522,7 +671,7 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let new_balance = unwrap_result_or_return!(result);
+    let new_balance = keep(evidence, unwrap_result_or_return!(result));
     *out_new_balance = new_balance;
     PlatformWalletFFIResult::ok()
 }
@@ -581,9 +730,10 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///   Resume this one with
 ///   [`crate::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`],
 ///   which pays the identity its row records.
-/// - `ErrorTransactionBroadcastRejected` (26) means Core definitively
-///   rejected the lock and it was removed, with its inputs released: a new
-///   call is safe.
+/// - `ErrorTransactionBroadcastRejected` (26) means the lock did not go
+///   through (it never left the device, or lost an input to another
+///   transaction) and was removed, with its inputs released: a new call is
+///   safe.
 /// - `ErrorTransactionBroadcastUnconfirmed` (20) means the lock may be on the
 ///   network, or its row may come back after a restart while its inputs stay
 ///   reserved: do not retry; resume this outpoint (after the next launch if
@@ -632,6 +782,82 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     on_asset_lock_built: AssetLockBuiltFn,
     on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
+    top_up_external_identity_with_funding_signer(
+        wallet_handle,
+        identity_id,
+        amount_duffs,
+        max_fee_duffs,
+        account_index,
+        core_signer_handle,
+        out_new_balance,
+        out_asset_lock_outpoint,
+        on_asset_lock_built,
+        on_asset_lock_built_context,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// [`platform_wallet_top_up_external_identity_with_funding_signer`]
+/// that also hands out the evidence of the write's waits ([`crate::wait_result`]): on success
+/// it writes it to `wait_result_json_out`, to be freed with `platform_wallet_string_free`. On
+/// failure `wait_result_json_out` is left null, and a null `wait_result_json_out` gives the
+/// plain form's behaviour.
+///
+/// # Safety
+/// - As for the plain form.
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_signer_with_wait_result(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    out_asset_lock_outpoint: *mut OutPointFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    wait_result_json_out: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        top_up_external_identity_with_funding_signer(
+            wallet_handle,
+            identity_id,
+            amount_duffs,
+            max_fee_duffs,
+            account_index,
+            core_signer_handle,
+            out_new_balance,
+            out_asset_lock_outpoint,
+            on_asset_lock_built,
+            on_asset_lock_built_context,
+            evidence,
+        )
+    })
+}
+
+/// Body of
+/// [`platform_wallet_top_up_external_identity_with_funding_signer`]
+/// and of its `_with_wait_result` form, which hands out the evidence kept in `evidence`.
+///
+/// # Safety
+/// The contract of the exports that call it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn top_up_external_identity_with_funding_signer(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    amount_duffs: u64,
+    max_fee_duffs: u64,
+    account_index: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+    out_asset_lock_outpoint: *mut OutPointFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
     check_ptr!(out_asset_lock_outpoint);
     let host_on_built =
         AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
@@ -662,6 +888,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
                 out_new_balance,
                 built,
                 host_on_built,
+                evidence,
             )
         })
     })
@@ -728,6 +955,7 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
     out_new_balance: *mut u64,
     built: BuiltOutPoint,
     host_on_built: Option<AssetLockBuiltCallback>,
+    evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
@@ -780,6 +1008,8 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
             )
             .await
     });
+    // The evidence of a top-up that succeeded; a failure keeps none.
+    let result = result.map(|topped_up| keep(evidence, topped_up));
     finish_external_top_up(result, &built, out_new_balance)
 }
 

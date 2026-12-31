@@ -57,7 +57,8 @@ impl IdentityCreateStateTransitionTransformIntoActionV1 for IdentityCreateTransi
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
-        let required_balance = self.calculate_min_required_fee(platform_version)?;
+        let required_balance =
+            self.calculate_min_required_fee_with_user_fee_increase(platform_version)?;
 
         let (mut signable_bytes_hasher, fee_length) = message.into_hasher_and_fee_length();
         // Validate asset lock proof state

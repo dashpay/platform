@@ -7,8 +7,8 @@
 //!
 //! On a contract that declares fee shares the owner pot belongs to the holders of the shares,
 //! so there the contract owner pays the owner part in full, as the signer and as the gas
-//! sponsor. No protocol version admits such a contract yet: those tests run under the test
-//! version that selects fee shares.
+//! sponsor. A contract may declare fee shares from protocol version 16: those tests run under
+//! the latest protocol version.
 
 use super::gas_sponsorship::gas_sponsorship_tests::{
     balance_of, credits_in_trees_of, process_alone, process_batch_pair, signed_pair, total_fee,
@@ -41,7 +41,6 @@ mod action_fee_tests {
     use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
     use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
     use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
-    use platform_version::version::mocks::v10_test::TEST_PLATFORM_V10;
     use crate::platform_types::platform::PlatformRef;
     use dpp::state_transition::batch_transition::batched_transition::share_transition::ShareTransition;
     use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
@@ -373,9 +372,9 @@ mod action_fee_tests {
         assert_eq!(pots(&setup, &tx), (0, MODERATORS_PART));
     }
 
-    /// The platform version that selects fee shares. No network runs it.
+    /// The latest protocol version, which selects fee shares.
     fn fee_shares_version() -> &'static PlatformVersion {
-        &TEST_PLATFORM_V10
+        PlatformVersion::latest()
     }
 
     /// Who holds the other share of the game with fee shares: an identity that is not the
@@ -498,15 +497,7 @@ mod action_fee_tests {
     /// the balances are each written by both items, and no credits are made or lost.
     #[tokio::test]
     async fn should_let_a_transfer_see_the_action_fee_another_item_of_its_batch_paid() {
-        let mut multi_item_version = TEST_PLATFORM_V10;
-        multi_item_version
-            .system_limits
-            .max_transitions_in_documents_batch = 4;
-        multi_item_version
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_batch = Some(0);
+        let multi_item_version = fee_shares_version();
 
         for transfer_first in [false, true] {
             let setup = game_at_the_fee_shares_version(
@@ -559,7 +550,7 @@ mod action_fee_tests {
             };
             let admission = setup
                 .platform
-                .check_tx(&raw, FirstTimeCheck, &platform_ref, &multi_item_version)
+                .check_tx(&raw, FirstTimeCheck, &platform_ref, multi_item_version)
                 .expect("expected to check the transaction");
             assert!(
                 admission.errors.is_empty(),
@@ -597,7 +588,7 @@ mod action_fee_tests {
                     &state,
                     &BlockInfo::default(),
                     &tx,
-                    &multi_item_version,
+                    multi_item_version,
                     false,
                     None,
                 )
@@ -669,15 +660,7 @@ mod action_fee_tests {
     #[tokio::test]
     async fn should_pay_a_seller_that_also_sponsors_the_gas_of_another_item_of_the_batch() {
         const PRICE: Credits = 7_000_000;
-        let mut multi_item_version = TEST_PLATFORM_V10;
-        multi_item_version
-            .system_limits
-            .max_transitions_in_documents_batch = 4;
-        multi_item_version
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_batch = Some(0);
+        let multi_item_version = fee_shares_version();
 
         for purchase_first in [false, true] {
             let setup = game_at_the_fee_shares_version(
@@ -745,7 +728,7 @@ mod action_fee_tests {
             };
             let admission = setup
                 .platform
-                .check_tx(&raw, FirstTimeCheck, &platform_ref, &multi_item_version)
+                .check_tx(&raw, FirstTimeCheck, &platform_ref, multi_item_version)
                 .expect("expected to check the transaction");
             assert!(
                 admission.errors.is_empty(),
@@ -763,7 +746,7 @@ mod action_fee_tests {
                     &state,
                     &BlockInfo::default(),
                     &tx,
-                    &multi_item_version,
+                    multi_item_version,
                     false,
                     None,
                 )

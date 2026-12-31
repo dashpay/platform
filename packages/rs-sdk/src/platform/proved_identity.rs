@@ -3,7 +3,8 @@
 //! after the block that appended it, never an older snapshot.
 
 use crate::error::StaleNodeError;
-use crate::platform::{Fetch, Identifier};
+use crate::platform::types::identity_with_keys::fetch_large_identity;
+use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::identity::Identity;
 use futures::{StreamExt, TryStreamExt};
@@ -49,12 +50,15 @@ pub(crate) fn stale_identity(expected_height: u64, received_height: u64) -> Erro
 /// The identity `identity_id` as the network proves it, with the height of the block its proof
 /// is of: one fetch, with `settings` over the SDK's, which a node may serve from the block before
 /// the latest, within the SDK's height tolerance.
+///
+/// The identity is that of anyone who wrote an entry, and one read that fails holds up every
+/// other entry of its page, so it is read as [`fetch_large_identity`] does.
 pub(crate) async fn fetch_proved_identity(
     sdk: &Sdk,
     identity_id: Identifier,
     settings: Option<RequestSettings>,
 ) -> Result<ProvedIdentity, Error> {
-    let (identity, metadata) = Identity::fetch_with_metadata(sdk, identity_id, settings).await?;
+    let (identity, metadata) = fetch_large_identity(sdk, identity_id, settings).await?;
     Ok(ProvedIdentity {
         identity,
         proved_at_height: metadata.height,

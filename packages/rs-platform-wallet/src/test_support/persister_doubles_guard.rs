@@ -131,11 +131,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "backends that attest the private contact scan state and reload it",
     ),
     (
-        "src/wallet/identity/network/registration/tests.rs",
-        1,
-        "refuses only identity rows",
-    ),
-    (
         "src/wallet/identity/state/manager/lifecycle/tests.rs",
         1,
         "fails a set number of stores after a set number of successes",

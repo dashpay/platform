@@ -1,6 +1,9 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.WalletWriteResult
 import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.waitResultSlot
+import org.dashfoundation.dashsdk.batch.walletWriteResult
 import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
@@ -254,6 +257,24 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
  * it), picks the signing key, broadcasts and waits for Platform to confirm. Nothing is
  * decided or checked here.
  *
+ * Each write has a `...WithWaitResult` twin, as Swift's `ManagedPlatformWallet` has: the same
+ * call, refusing, failing and succeeding exactly as the plain form does, that also hands back
+ * the evidence of its wait beside the value ([WalletWriteResult]). The plain form asks for none
+ * and reads none. A proposal and a choice are documents, so the one step is
+ * [WriteStep.DocumentCreate][org.dashfoundation.dashsdk.batch.WriteStep.DocumentCreate] for a
+ * create and a choice and
+ * [WriteStep.DocumentReplace][org.dashfoundation.dashsdk.batch.WriteStep.DocumentReplace] for an
+ * edit, and it always holds what the wait established: these writes give no absent reason.
+ *
+ * - A returned result means the write succeeded. A thrown error is the plain form's, and does
+ *   not by itself mean that nothing was sent: read its payment class
+ *   ([DashSdkError.delivery], [isRetryable][DashSdkError.isRetryable]) and resolve the wallet's
+ *   pending operation ([pendingOperations][org.dashfoundation.dashsdk.wallet.pendingOperations])
+ *   before running the write again. A panic in the native call is such an error, classed as
+ *   possibly sent.
+ * - An evidence with no steps means this call holds no result of a wait. It never means that
+ *   nothing was sent: the write's value, not its evidence, decides whether to try again.
+ *
  * Cancellation: native code cannot see a coroutine's cancellation, so a write can complete
  * after its caller was cancelled. The coroutine that made the call then still receives
  * what Platform confirmed (see [opReturningCompletedResult]) instead of an exception, so it
@@ -262,7 +283,11 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
  * coroutine never gets the result: awaiting its `Deferred` throws a
  * `CancellationException`, and joining its `Job` only returns.
  */
-class MultipleChoiceProposalTransactions internal constructor(private val gate: TeardownGate?) {
+class MultipleChoiceProposalTransactions internal constructor(
+    private val gate: TeardownGate?,
+    /** The JNI calls of the three writes; tests replace it. */
+    private val native: MultipleChoiceProposalWritesNative = MultipleChoiceProposalWritesNative.Jni,
+) {
 
     /**
      * Create and broadcast a multiple choice proposal of [ownerId] asking what [params]
@@ -280,9 +305,38 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
         params: MultipleChoiceProposalParams,
         signerHandle: Long,
     ): CreatedMultipleChoiceProposal = gate.opReturningCompletedResult {
+        sendCreate(walletHandle, ownerId, params, signerHandle, null)
+    }
+
+    /**
+     * [create] with the evidence of its wait beside the proposal. Its one step is
+     * [WriteStep.DocumentCreate][org.dashfoundation.dashsdk.batch.WriteStep.DocumentCreate].
+     * Port of Swift's `ManagedPlatformWallet.createMultipleChoiceProposalWithWaitResult`. See
+     * [MultipleChoiceProposalTransactions] for what a returned result, a thrown error and an
+     * evidence with no steps mean.
+     */
+    suspend fun createWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        params: MultipleChoiceProposalParams,
+        signerHandle: Long,
+    ): WalletWriteResult<CreatedMultipleChoiceProposal> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val created = sendCreate(walletHandle, ownerId, params, signerHandle, out)
+        walletWriteResult(out) { created }
+    }
+
+    /** The body [create] and its twin share. */
+    private fun sendCreate(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        params: MultipleChoiceProposalParams,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): CreatedMultipleChoiceProposal {
         val proposalId = ByteArray(ID_SIZE)
         val documentJson = mapNativeErrors {
-            MultipleChoiceProposalsNative.create(
+            native.create(
                 walletHandle,
                 ownerId,
                 params.title,
@@ -293,11 +347,12 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 params.open,
                 signerHandle,
                 proposalId,
+                waitResultOut,
             )
         }
         // The proposal is already filed and paid for: a result Kotlin cannot
         // build carries Rust's handback class.
-        readingPaidOutput("the created proposal") {
+        return readingPaidOutput("the created proposal") {
             CreatedMultipleChoiceProposal(id = proposalId.toBase58String(), documentJson = documentJson)
         }
     }
@@ -324,10 +379,39 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
         edit: MultipleChoiceProposalEdit,
         signerHandle: Long,
     ): String = gate.opReturningCompletedResult {
+        sendEdit(walletHandle, ownerId, proposalId, edit, signerHandle, null)
+    }
+
+    /**
+     * [edit] with the evidence of its wait beside the document. Its one step is
+     * [WriteStep.DocumentReplace][org.dashfoundation.dashsdk.batch.WriteStep.DocumentReplace].
+     * Port of Swift's `ManagedPlatformWallet.editMultipleChoiceProposalWithWaitResult`.
+     */
+    suspend fun editWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        proposalId: ByteArray,
+        edit: MultipleChoiceProposalEdit,
+        signerHandle: Long,
+    ): WalletWriteResult<String> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val documentJson = sendEdit(walletHandle, ownerId, proposalId, edit, signerHandle, out)
+        walletWriteResult(out) { documentJson }
+    }
+
+    /** The body [edit] and its twin share. */
+    private fun sendEdit(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        proposalId: ByteArray,
+        edit: MultipleChoiceProposalEdit,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): String {
         val descriptionDocument = edit.descriptionDocument.toNative()
         val url = edit.url.toNative()
-        mapNativeErrors {
-            MultipleChoiceProposalsNative.edit(
+        return mapNativeErrors {
+            native.edit(
                 walletHandle,
                 ownerId,
                 proposalId,
@@ -339,6 +423,7 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 url.value,
                 url.remove,
                 signerHandle,
+                waitResultOut,
             )
         }
     }
@@ -363,9 +448,39 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
         params: ProposalChoiceParams,
         signerHandle: Long,
     ): EnteredProposalChoice = gate.opReturningCompletedResult {
+        sendEnterChoice(walletHandle, ownerId, proposalId, params, signerHandle, null)
+    }
+
+    /**
+     * [enterChoice] with the evidence of its wait beside the choice. Its one step is
+     * [WriteStep.DocumentCreate][org.dashfoundation.dashsdk.batch.WriteStep.DocumentCreate]: a
+     * choice is a new document. Port of Swift's
+     * `ManagedPlatformWallet.enterMultipleChoiceProposalChoiceWithWaitResult`.
+     */
+    suspend fun enterChoiceWithWaitResult(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        proposalId: ByteArray,
+        params: ProposalChoiceParams,
+        signerHandle: Long,
+    ): WalletWriteResult<EnteredProposalChoice> = gate.opReturningCompletedResult {
+        val out = waitResultSlot()
+        val entered = sendEnterChoice(walletHandle, ownerId, proposalId, params, signerHandle, out)
+        walletWriteResult(out) { entered }
+    }
+
+    /** The body [enterChoice] and its twin share. */
+    private fun sendEnterChoice(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        proposalId: ByteArray,
+        params: ProposalChoiceParams,
+        signerHandle: Long,
+        waitResultOut: Array<String?>?,
+    ): EnteredProposalChoice {
         val choiceId = ByteArray(ID_SIZE)
         val documentJson = mapNativeErrors {
-            MultipleChoiceProposalsNative.enterChoice(
+            native.enterChoice(
                 walletHandle,
                 ownerId,
                 proposalId,
@@ -373,11 +488,12 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 params.description,
                 signerHandle,
                 choiceId,
+                waitResultOut,
             )
         }
         // The choice is already entered and its fund paid: a result Kotlin
         // cannot build carries Rust's handback class.
-        readingPaidOutput("the entered choice") {
+        return readingPaidOutput("the entered choice") {
             EnteredProposalChoice(id = choiceId.toBase58String(), documentJson = documentJson)
         }
     }
@@ -385,6 +501,62 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
     private companion object {
         /** The length of the id a create writes back. */
         const val ID_SIZE = 32
+    }
+}
+
+/**
+ * The JNI calls behind [MultipleChoiceProposalTransactions], one seam so unit tests can stand in
+ * for the native library, which JVM tests never load. Production uses [Jni]. Each takes
+ * `waitResultOut`, null for no evidence or a one-element array that receives the text
+ * (`rs-unified-sdk-jni/src/wait_result.rs`).
+ */
+@Suppress("LongParameterList")
+internal interface MultipleChoiceProposalWritesNative {
+    fun create(
+        walletHandle: Long, ownerId: ByteArray, title: String, descriptionDocumentId: ByteArray?,
+        descriptionDocumentContractId: ByteArray?, descriptionDocumentType: String?, url: String?, open: Boolean,
+        signerHandle: Long, outProposalId: ByteArray, waitResultOut: Array<String?>?,
+    ): String
+
+    fun edit(
+        walletHandle: Long, ownerId: ByteArray, proposalId: ByteArray, title: String?,
+        descriptionDocumentId: ByteArray?, descriptionDocumentContractId: ByteArray?,
+        descriptionDocumentType: String?, removeDescriptionDocument: Boolean, url: String?, removeUrl: Boolean,
+        signerHandle: Long, waitResultOut: Array<String?>?,
+    ): String
+
+    fun enterChoice(
+        walletHandle: Long, ownerId: ByteArray, proposalId: ByteArray, title: String, description: String?,
+        signerHandle: Long, outChoiceId: ByteArray, waitResultOut: Array<String?>?,
+    ): String
+
+    /** [MultipleChoiceProposalsNative]'s exports. */
+    object Jni : MultipleChoiceProposalWritesNative {
+        override fun create(
+            walletHandle: Long, ownerId: ByteArray, title: String, descriptionDocumentId: ByteArray?,
+            descriptionDocumentContractId: ByteArray?, descriptionDocumentType: String?, url: String?,
+            open: Boolean, signerHandle: Long, outProposalId: ByteArray, waitResultOut: Array<String?>?,
+        ): String = MultipleChoiceProposalsNative.create(
+            walletHandle, ownerId, title, descriptionDocumentId, descriptionDocumentContractId,
+            descriptionDocumentType, url, open, signerHandle, outProposalId, waitResultOut,
+        )
+
+        override fun edit(
+            walletHandle: Long, ownerId: ByteArray, proposalId: ByteArray, title: String?,
+            descriptionDocumentId: ByteArray?, descriptionDocumentContractId: ByteArray?,
+            descriptionDocumentType: String?, removeDescriptionDocument: Boolean, url: String?,
+            removeUrl: Boolean, signerHandle: Long, waitResultOut: Array<String?>?,
+        ): String = MultipleChoiceProposalsNative.edit(
+            walletHandle, ownerId, proposalId, title, descriptionDocumentId, descriptionDocumentContractId,
+            descriptionDocumentType, removeDescriptionDocument, url, removeUrl, signerHandle, waitResultOut,
+        )
+
+        override fun enterChoice(
+            walletHandle: Long, ownerId: ByteArray, proposalId: ByteArray, title: String, description: String?,
+            signerHandle: Long, outChoiceId: ByteArray, waitResultOut: Array<String?>?,
+        ): String = MultipleChoiceProposalsNative.enterChoice(
+            walletHandle, ownerId, proposalId, title, description, signerHandle, outChoiceId, waitResultOut,
+        )
     }
 }
 

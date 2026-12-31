@@ -31,7 +31,7 @@ class IdentityTransferToDestinationsTest {
     fun `typed transfer marshals every list to its bridge, an empty one included`() = runTest {
         val blobs = mutableListOf<ByteArray>()
         val credits = IdentityCredits(
-            destinationTransferNative = DestinationTransferNativeCall { wallet, from, blob, signer ->
+            destinationTransferNative = DestinationTransferNativeCall { wallet, from, blob, signer, _ ->
                 assertEquals(42L, wallet)
                 assertEquals(5L, signer)
                 assertEquals(32, from.size)
@@ -63,7 +63,7 @@ class IdentityTransferToDestinationsTest {
             val received = CompletableDeferred<Long>()
             val credits = IdentityCredits(
                 gate = gate,
-                destinationTransferNative = DestinationTransferNativeCall { _, _, _, _ ->
+                destinationTransferNative = DestinationTransferNativeCall { _, _, _, _, _ ->
                     entered.countDown()
                     // The blocking JNI call does not observe cancellation; it
                     // completes only after the caller has been cancelled.

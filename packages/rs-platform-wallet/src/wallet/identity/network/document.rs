@@ -36,11 +36,13 @@ use dash_sdk::platform::documents::transitions::{
     DocumentSetPriceTransitionBuilder, DocumentTransferResult, DocumentTransferTransitionBuilder,
 };
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
-use dash_sdk::platform::transition::put_document::PutDocument;
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
+use dash_sdk::platform::transition::put_document::PutDocumentWithWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{ContextProvider, DocumentQuery, Fetch};
 
 use crate::error::PlatformWalletError;
+use crate::write_evidence::{split_typed_wait, WriteEvidence, WriteStep, Written};
 
 use super::*;
 
@@ -52,6 +54,16 @@ pub(super) enum DocumentPut {
     Create,
     /// A replace of a stored document.
     Change,
+}
+
+impl DocumentPut {
+    /// The step the put's transition is in the evidence of its write.
+    fn step(self) -> WriteStep {
+        match self {
+            Self::Create => WriteStep::DocumentCreate,
+            Self::Change => WriteStep::DocumentReplace,
+        }
+    }
 }
 
 pub(super) fn document_signing_key<'a>(
@@ -127,10 +139,11 @@ impl IdentityWallet {
     ///      if the owner identity isn't loaded or carries no qualifying
     ///      key.
     ///   4. Broadcasts via
-    ///      `Document::put_to_platform_and_wait_for_response_with_owner_balance_and_metadata`
+    ///      `Document::put_to_platform_and_wait_for_response_with_wait_result`
     ///      on the platform-wallet 8 MB-stack worker, keeps the owner's
     ///      balance the proof carries (from protocol version 14) and
-    ///      returns the confirmed `Document` from Platform.
+    ///      returns the confirmed `Document` from Platform with what the
+    ///      wait for the create established ([`WriteStep::DocumentCreate`]).
     ///
     /// `properties_json` is a JSON object keyed by property name. Byte- array fields are supplied
     /// as hex (or base64) strings and identifier fields as base58 (or hex) strings; the
@@ -149,7 +162,7 @@ impl IdentityWallet {
         properties_json: &str,
         contest_fund: Option<Credits>,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -258,7 +271,7 @@ impl IdentityWallet {
         signer: &S,
         settings: Option<PutSettings>,
         put_error: impl Fn(dash_sdk::Error) -> PlatformWalletError,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -290,6 +303,7 @@ impl IdentityWallet {
                         document,
                         document_type.clone(),
                         entropy,
+                        put,
                         signing_key,
                         signer,
                         settings,
@@ -301,20 +315,22 @@ impl IdentityWallet {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn put_document_keeping_owner_balance<S>(
         &self,
         document: &Document,
         document_type: DocumentType,
         entropy: Option<[u8; 32]>,
+        put: DocumentPut,
         signing_key: IdentityPublicKey,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Document, dash_sdk::Error>
+    ) -> Result<Written<Document>, dash_sdk::Error>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let (confirmed, owner_balance, metadata) = document
-            .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
+        let waited = document
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 &self.core.sdk,
                 document_type,
                 entropy,
@@ -324,9 +340,26 @@ impl IdentityWallet {
                 settings,
             )
             .await?;
-        self.persist_proven_owner_balance(&document.owner_id(), owner_balance, metadata)
+        Ok(self
+            .settle_document_put(&document.owner_id(), put, waited)
+            .await)
+    }
+
+    /// Keeps the owner's balance the wait of a document put proved, and hands back the
+    /// confirmed document with what that wait established.
+    pub(super) async fn settle_document_put(
+        &self,
+        owner_id: &Identifier,
+        put: DocumentPut,
+        waited: TypedWaitResult<Document>,
+    ) -> Written<Document> {
+        let (confirmed, wait) = split_typed_wait(waited);
+        self.persist_proven_owner_balance(owner_id, wait.owner_balance, wait.metadata.clone())
             .await;
-        Ok(confirmed)
+        Written {
+            value: confirmed,
+            evidence: WriteEvidence::waited(put.step(), wait),
+        }
     }
 
     pub(super) async fn fetch_contract_arc_for_document_op(
@@ -481,7 +514,8 @@ impl IdentityWallet {
     /// the action: the write is signed as it, with its own key and contract nonce, and
     /// Platform judges the rules. On such a type the returned document is the state the
     /// write was proved to leave, not proof that this submission executed: another
-    /// identity's write may leave the same document.
+    /// identity's write may leave the same document. What the wait for the replace
+    /// established comes back beside it ([`WriteStep::DocumentReplace`]).
     pub async fn replace_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -490,7 +524,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         properties_json: &str,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -533,7 +567,7 @@ impl IdentityWallet {
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document_type, document) = (&data_contract, &document_type, &document);
-        let DocumentReplaceResult::Document(confirmed) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || {
                     self.select_document_signing_key(
@@ -555,7 +589,11 @@ impl IdentityWallet {
                     .with_state_transition_creation_options(write_options);
                     self.core
                         .sdk
-                        .document_replace(builder, &signing_key, &SignerRef(signer))
+                        .document_replace_with_wait_result(
+                            builder,
+                            &signing_key,
+                            &SignerRef(signer),
+                        )
                         .await
                         .map_err(PlatformWalletError::signed_write_failure(
                             "Failed to replace document",
@@ -563,7 +601,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(confirmed)
+        Ok(replaced(waited))
     }
 
     /// Delete an existing document on `contract_id`'s
@@ -573,7 +611,8 @@ impl IdentityWallet {
     /// the key's contract bounds admit and `signer` can sign with (see
     /// [`Self::select_document_signing_key`]) and broadcasts via `Sdk::document_delete` on the
     /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
-    /// confirmation.
+    /// confirmation, with what the wait for the delete established
+    /// ([`WriteStep::DocumentDelete`]).
     pub async fn delete_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -581,7 +620,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<Identifier>
+    ) -> WalletResult<Written<Identifier>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -592,7 +631,7 @@ impl IdentityWallet {
 
         let signer = &SigningAttempts::new(signer);
         let data_contract = &data_contract;
-        let DocumentDeleteResult::Deleted(deleted_id) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || async move {
                     self.select_document_signing_key(
@@ -615,7 +654,7 @@ impl IdentityWallet {
                     );
                     self.core
                         .sdk
-                        .document_delete(builder, &signing_key, &SignerRef(signer))
+                        .document_delete_with_wait_result(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(PlatformWalletError::signed_write_failure(
                             "Failed to delete document",
@@ -623,7 +662,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(deleted_id)
+        Ok(deleted(waited))
     }
 
     /// Delete a document by its values and broadcast.
@@ -632,7 +671,8 @@ impl IdentityWallet {
     /// the key's contract bounds admit and `signer` can sign with (see
     /// [`Self::select_document_signing_key`]) and broadcasts via `Sdk::document_delete` on the
     /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
-    /// confirmation.
+    /// confirmation, with what the wait for the delete established
+    /// ([`WriteStep::DocumentDelete`]).
     pub async fn delete_document_by_values_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -641,7 +681,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         properties_json: &str,
         signer: &S,
-    ) -> WalletResult<Identifier>
+    ) -> WalletResult<Written<Identifier>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -671,7 +711,7 @@ impl IdentityWallet {
         let signer = &SigningAttempts::new(signer);
         let (data_contract, delete_by_values, checked) =
             (&data_contract, &delete_by_values, &checked);
-        let DocumentDeleteResult::Deleted(deleted_id) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || async move {
                     self.select_document_signing_key(
@@ -693,7 +733,7 @@ impl IdentityWallet {
                     };
                     self.core
                         .sdk
-                        .document_delete(builder, &signing_key, &SignerRef(signer))
+                        .document_delete_with_wait_result(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(PlatformWalletError::signed_write_failure(
                             "Failed to delete document",
@@ -701,7 +741,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(deleted_id)
+        Ok(deleted(waited))
     }
 
     /// Erase a chunk of the retained revisions of an already deleted
@@ -721,7 +761,9 @@ impl IdentityWallet {
     /// `Identifier` once Platform has proved it absent from ordinary reads. That absence predates
     /// the erase, so the return is an observation of the affected state, not evidence that this
     /// erase removed any revision; progress is read from the document's history, whose lifecycle
-    /// block carries the state and the exact number of revisions still retained.
+    /// block carries the state and the exact number of revisions still retained. What the wait
+    /// for the erase established comes back beside the id ([`WriteStep::DocumentErase`]): from
+    /// protocol version 16 its receipt is what shows that this erase executed.
     pub async fn erase_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -730,7 +772,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         signing_key_id: u32,
         signer: &S,
-    ) -> WalletResult<Identifier>
+    ) -> WalletResult<Written<Identifier>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -755,15 +797,15 @@ impl IdentityWallet {
             *document_id,
             *owner_identity_id,
         );
-        let DocumentEraseResult::AbsentAsOfProof(absent_id) = self
+        let waited = self
             .core
             .sdk
-            .document_erase(builder, &signing_key, &SignerRef(signer))
+            .document_erase_with_wait_result(builder, &signing_key, &SignerRef(signer))
             .await
             .map_err(PlatformWalletError::signed_write_failure(
                 "Failed to erase document",
             ))?;
-        Ok(absent_id)
+        Ok(erased(waited))
     }
 
     /// Transfer an existing document on `contract_id`'s
@@ -778,7 +820,8 @@ impl IdentityWallet {
     /// the action: the write is signed as it, with its own key and contract nonce, and
     /// Platform judges the rules. On such a type the returned document is the state the
     /// write was proved to leave, not proof that this submission executed: another
-    /// identity's write may leave the same document.
+    /// identity's write may leave the same document. What the wait for the transfer
+    /// established comes back beside it ([`WriteStep::DocumentTransfer`]).
     pub async fn transfer_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -787,7 +830,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         recipient_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -815,7 +858,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         recipient_id: &Identifier,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -842,7 +885,7 @@ impl IdentityWallet {
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
-        let DocumentTransferResult::Document(confirmed) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || async move {
                     self.select_document_signing_key(
@@ -866,7 +909,11 @@ impl IdentityWallet {
                     .with_state_transition_creation_options(write_options);
                     self.core
                         .sdk
-                        .document_transfer(builder, &signing_key, &SignerRef(signer))
+                        .document_transfer_with_wait_result(
+                            builder,
+                            &signing_key,
+                            &SignerRef(signer),
+                        )
                         .await
                         .map_err(|e| {
                             crate::error::promote_document_trade_error_or(
@@ -879,7 +926,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(confirmed)
+        Ok(transferred(waited))
     }
 
     /// Set (update) the trade price of an existing document on
@@ -897,7 +944,8 @@ impl IdentityWallet {
     /// the action: the write is signed as it, with its own key and contract nonce, and
     /// Platform judges the rules. On such a type the returned document is the state the
     /// write was proved to leave, not proof that this submission executed: another
-    /// identity's write may leave the same document.
+    /// identity's write may leave the same document. What the wait for the price update
+    /// established comes back beside it ([`WriteStep::DocumentSetPrice`]).
     pub async fn set_document_price_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -906,7 +954,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -934,7 +982,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -961,7 +1009,7 @@ impl IdentityWallet {
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
-        let DocumentSetPriceResult::Document(confirmed) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || async move {
                     self.select_document_signing_key(
@@ -985,7 +1033,11 @@ impl IdentityWallet {
                     .with_state_transition_creation_options(write_options);
                     self.core
                         .sdk
-                        .document_set_price(builder, &signing_key, &SignerRef(signer))
+                        .document_set_price_with_wait_result(
+                            builder,
+                            &signing_key,
+                            &SignerRef(signer),
+                        )
                         .await
                         .map_err(|e| {
                             crate::error::promote_document_trade_error_or(
@@ -998,7 +1050,7 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok(confirmed)
+        Ok(priced(waited))
     }
 
     /// Purchase an existing for-sale document on `contract_id`'s
@@ -1011,7 +1063,8 @@ impl IdentityWallet {
     /// current document, bumps the revision, broadcasts via `Sdk::document_purchase` on the
     /// platform-wallet 8 MB worker stack, and returns the confirmed `Document` (now owned by the
     /// purchaser). Consensus rejects a purchase where the buyer is the current owner — the caller's
-    /// UI gates against that.
+    /// UI gates against that. What the wait for the purchase established comes back beside the
+    /// document ([`WriteStep::DocumentPurchase`]).
     pub async fn purchase_document_with_signer<S>(
         &self,
         purchaser_identity_id: &Identifier,
@@ -1020,7 +1073,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> WalletResult<Document>
+    ) -> WalletResult<Written<Document>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1038,10 +1091,11 @@ impl IdentityWallet {
             signer,
         )
         .await
-        .map(|(document, _seller)| document)
+        .map(|purchased| purchased.map(|(document, _seller)| document))
     }
 
-    /// Returns the confirmed document and who owned the revision that was bought.
+    /// Returns the confirmed document and who owned the revision that was bought, with what
+    /// the wait for the purchase established.
     pub(super) async fn purchase_document_in_contract<S>(
         &self,
         data_contract: Arc<DataContract>,
@@ -1050,7 +1104,7 @@ impl IdentityWallet {
         purchaser_identity_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> WalletResult<(Document, Identifier)>
+    ) -> WalletResult<Written<(Document, Identifier)>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1072,7 +1126,7 @@ impl IdentityWallet {
         let seller_id = document.owner_id();
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
-        let DocumentPurchaseResult::Document(confirmed) = signer
+        let waited = signer
             .sign_with_a_usable_key(
                 || async move {
                     self.select_document_signing_key(
@@ -1096,7 +1150,11 @@ impl IdentityWallet {
                     );
                     self.core
                         .sdk
-                        .document_purchase(builder, &signing_key, &SignerRef(signer))
+                        .document_purchase_with_wait_result(
+                            builder,
+                            &signing_key,
+                            &SignerRef(signer),
+                        )
                         .await
                         .map_err(|e| {
                             crate::error::promote_document_trade_error_or(
@@ -1109,8 +1167,44 @@ impl IdentityWallet {
                 },
             )
             .await?;
-        Ok((confirmed, seller_id))
+        Ok(purchased(waited).map(|confirmed| (confirmed, seller_id)))
     }
+}
+
+/// The confirmed document of a replace, with what its wait established.
+fn replaced(waited: TypedWaitResult<DocumentReplaceResult>) -> Written<Document> {
+    Written::waited(WriteStep::DocumentReplace, waited)
+        .map(|DocumentReplaceResult::Document(confirmed)| confirmed)
+}
+
+/// The id of the document a delete left absent, with what its wait established.
+fn deleted(waited: TypedWaitResult<DocumentDeleteResult>) -> Written<Identifier> {
+    Written::waited(WriteStep::DocumentDelete, waited)
+        .map(|DocumentDeleteResult::Deleted(deleted_id)| deleted_id)
+}
+
+/// The id of the document an erase's proof shows absent, with what its wait established.
+fn erased(waited: TypedWaitResult<DocumentEraseResult>) -> Written<Identifier> {
+    Written::waited(WriteStep::DocumentErase, waited)
+        .map(|DocumentEraseResult::AbsentAsOfProof(absent_id)| absent_id)
+}
+
+/// The confirmed document of a transfer, with what its wait established.
+fn transferred(waited: TypedWaitResult<DocumentTransferResult>) -> Written<Document> {
+    Written::waited(WriteStep::DocumentTransfer, waited)
+        .map(|DocumentTransferResult::Document(confirmed)| confirmed)
+}
+
+/// The confirmed document of a price update, with what its wait established.
+fn priced(waited: TypedWaitResult<DocumentSetPriceResult>) -> Written<Document> {
+    Written::waited(WriteStep::DocumentSetPrice, waited)
+        .map(|DocumentSetPriceResult::Document(confirmed)| confirmed)
+}
+
+/// The confirmed document of a purchase, with what its wait established.
+fn purchased(waited: TypedWaitResult<DocumentPurchaseResult>) -> Written<Document> {
+    Written::waited(WriteStep::DocumentPurchase, waited)
+        .map(|DocumentPurchaseResult::Document(confirmed)| confirmed)
 }
 
 pub(super) fn document_properties_from_json(

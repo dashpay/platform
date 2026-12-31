@@ -15,6 +15,11 @@ package org.dashfoundation.dashsdk.ffi
  * `packages/rs-sdk-ffi/src/contract_moderation/mod.rs`: list 0 banlist, 1 suspensions,
  * 2 warnings; status 0 active, 1 closed. A `limit` of [NO_LIMIT] passes no bound (the page
  * cap of the network queried); any other value must fit a `u32` and is passed as it is.
+ *
+ * The wallet writes take the evidence of their waits as `CreditsNative` does
+ * (`rs-unified-sdk-jni/src/wait_result.rs`): each takes `waitResultOut`, null
+ * for none or a one-element array that receives the text on success. No text
+ * means none was asked for or none was written.
  */
 internal object ContractModerationNative {
 
@@ -91,8 +96,9 @@ internal object ContractModerationNative {
     //
     // Mirrors `rs-unified-sdk-jni/src/contract_moderation_wallet.rs`, one export per C
     // function of `platform-wallet-ffi` (`platform_wallet_contract_fee_claim*`,
-    // `platform_wallet_contract_moderation_offer`, `platform_wallet_contract_user_moderate`,
-    // `platform_wallet_contract_document_*`, `platform_wallet_contract_team_action_approve`),
+    // `platform_wallet_contract_moderation_offer`, and the `_with_wait_result` forms of
+    // `platform_wallet_contract_user_moderate`, `platform_wallet_contract_document_*` and
+    // `platform_wallet_contract_team_action_approve`),
     // whose tests check these parameter lists: change both sides together. The public API is
     // the `ManagedPlatformWallet` extension functions of
     // `org.dashfoundation.dashsdk.wallet` (`contractFeeClaimEligibility`, `claimContractFees`,
@@ -104,22 +110,26 @@ internal object ContractModerationNative {
     /** `platform_wallet_contract_fee_claim_eligibility`. */
     external fun feeClaimEligibility(walletHandle: Long, contractId: ByteArray): String
 
-    /** `platform_wallet_contract_fee_claim`; [pot] is the FFI byte (0 owner, 1 moderators). */
+    /**
+     * `platform_wallet_contract_fee_claim_with_wait_result`; [pot] is the FFI byte (0 owner,
+     * 1 moderators).
+     */
     external fun feeClaim(
         walletHandle: Long,
         claimantIdentityId: ByteArray,
         contractId: ByteArray,
         pot: Int,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
     /** `platform_wallet_contract_moderation_offer`. */
     external fun moderationOffer(walletHandle: Long, contractId: ByteArray): String
 
     /**
-     * `platform_wallet_contract_user_moderate`; [action] is the FFI byte (0 ban to 5 clear
-     * warnings). [suspendUntilMs] (the two's-complement `Long` of a `u64`) is passed only when
-     * [hasSuspendUntil]; [reasonDocumentId] is null for none.
+     * `platform_wallet_contract_user_moderate_with_wait_result`; [action] is the FFI byte (0 ban
+     * to 5 clear warnings). [suspendUntilMs] (the two's-complement `Long` of a `u64`) is passed
+     * only when [hasSuspendUntil]; [reasonDocumentId] is null for none.
      */
     @Suppress("LongParameterList")
     external fun userModerate(
@@ -133,9 +143,10 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_document_delete`. */
+    /** `platform_wallet_contract_document_delete_with_wait_result`. */
     @Suppress("LongParameterList")
     external fun documentDelete(
         walletHandle: Long,
@@ -146,9 +157,10 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_document_restore`. */
+    /** `platform_wallet_contract_document_restore_with_wait_result`. */
     @Suppress("LongParameterList")
     external fun documentRestore(
         walletHandle: Long,
@@ -157,9 +169,10 @@ internal object ContractModerationNative {
         documentTypeName: String,
         documentBytes: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_document_change_fields`. */
+    /** `platform_wallet_contract_document_change_fields_with_wait_result`. */
     @Suppress("LongParameterList")
     external fun documentChangeFields(
         walletHandle: Long,
@@ -171,9 +184,10 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_document_propose_settled_deletion`. */
+    /** `platform_wallet_contract_document_propose_settled_deletion_with_wait_result`. */
     @Suppress("LongParameterList")
     external fun documentProposeSettledDeletion(
         walletHandle: Long,
@@ -184,14 +198,16 @@ internal object ContractModerationNative {
         reasonText: String,
         reasonDocumentId: ByteArray?,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 
-    /** `platform_wallet_contract_team_action_approve`. */
+    /** `platform_wallet_contract_team_action_approve_with_wait_result`. */
     external fun teamActionApprove(
         walletHandle: Long,
         moderatorIdentityId: ByteArray,
         contractId: ByteArray,
         actionId: ByteArray,
         signerHandle: Long,
+        waitResultOut: Array<String?>?,
     ): String
 }

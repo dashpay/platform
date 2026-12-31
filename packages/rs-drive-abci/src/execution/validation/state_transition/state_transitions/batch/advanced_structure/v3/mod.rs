@@ -21,6 +21,7 @@ use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
 use itertools::Itertools;
+use std::collections::BTreeSet;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -29,6 +30,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::state_transitions::batch::advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
+use crate::execution::validation::state_transition::state_transitions::batch::pattern_matching::charge_pattern_matching;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStructureValidationV3
 {
@@ -57,6 +59,15 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
     /// pool, and an optional cost the transition leaves out ask nothing more than the document
     /// does. A refusal is paid and bumps the signer's nonce. Everything judged travels on the
     /// action, so check_tx gives the same answer.
+    ///
+    /// Before v2 checks any document, the batch is charged for matching the texts of its
+    /// documents against the patterns of their document types ([`charge_pattern_matching`]),
+    /// and refused, with none of them matched, when that takes the transition past
+    /// `max_state_transition_pattern_match_fee`
+    /// (`DocumentPatternMatchFeeLimitExceededError`, 10436). The charge is known from the
+    /// documents and their types, so a batch that is then refused for anything else has
+    /// paid it, as one whose documents hold. The refusal pays for the group memberships the
+    /// transformer read, as any refusal here does.
     fn validate_advanced_structure_from_state_v3(
         &self,
         block_info: &BlockInfo,
@@ -72,6 +83,7 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
         // refuse the batch. v1 bills those of the contracts the members act on, as it judges
         // each member. For any other key nothing was read.
         // The payments are ordered by contract, so an issuer's are next to each other.
+        let mut billed = BTreeSet::new();
         for issuer in payments.iter().map(|(issuer, _)| *issuer).dedup() {
             let Some(resolved) = action.contract_group_memberships(&issuer) else {
                 continue;
@@ -83,10 +95,25 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
                 BatchedTransitionRef::Share(_) => false,
             });
             if !billed_by_v1 {
+                billed.insert(issuer);
                 execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
                     resolved.fee.clone(),
                 ));
             }
+        }
+
+        if let Some(error) = charge_pattern_matching(action, execution_context, platform_version)? {
+            // v1, which would bill the memberships of the contracts the members act on as it
+            // judges each member, does not run: the reads are done, so they are billed here
+            let BatchTransitionAction::V0(resolved_action) = action;
+            for (contract_id, resolved) in &resolved_action.contract_group_memberships {
+                if !billed.contains(contract_id) {
+                    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                        resolved.fee.clone(),
+                    ));
+                }
+            }
+            return refuse_with_nonce_bump(self, error);
         }
 
         let result = self.validate_advanced_structure_from_state_v2(

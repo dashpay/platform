@@ -299,6 +299,19 @@ pub enum PlatformWalletError {
     )]
     TransactionBroadcastUnconfirmed(String),
 
+    /// Another transaction won an input of this one, or of one it builds on, so this one can never
+    /// confirm and nothing was paid. The wallet's own proof: it saw the winner InstantSend-locked.
+    /// A winner that is only in a block is none, because the block can be replaced. The inputs the
+    /// winner did not spend are free again.
+    #[error(
+        "Transaction {txid} did not go through: transaction {by} already spent a coin it depends on, \
+         so it can never confirm"
+    )]
+    TransactionSuperseded {
+        txid: dashcore::Txid,
+        by: dashcore::Txid,
+    },
+
     /// The finalized payment is too old to broadcast safely. Rebuild it. Age starts at input
     /// reservation, before signing, and is measured in `last_processed_height` blocks.
     ///
@@ -1416,7 +1429,9 @@ pub enum PlatformWalletError {
     /// request is the same operation or spends from a resource the earlier one holds (a Platform
     /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
     /// looked for the earlier operation's outcome, and sent its bytes again if it may still
-    /// execute, before refusing: the request goes through once the earlier one has settled.
+    /// execute, before refusing: the request goes through once the earlier one has settled. One
+    /// this build cannot read never settles, and the request goes through once the user gives up
+    /// on it.
     #[error(
         "an earlier operation ({operation}) is still in progress and its outcome is not known \
          yet; nothing was sent for this request. Try again once it has settled"
@@ -1458,8 +1473,9 @@ pub enum PlatformWalletError {
 
     /// A pending operation could not be abandoned: the wallet holds no such open operation,
     /// the operation is not one that can be given up on (it is being signed now, or its
-    /// outcome is already known), or the caller did not acknowledge that the operation may
-    /// have executed or may still execute. Nothing was changed.
+    /// outcome is already known), the caller did not acknowledge that the operation may
+    /// have executed or may still execute, or the wallet could not write what giving up
+    /// leaves in its state. The operation is as it was.
     #[error("pending operation {operation} was not abandoned: {reason}")]
     PendingOperationNotAbandoned {
         /// The id of the operation.
@@ -1481,6 +1497,10 @@ pub enum PlatformWalletError {
     /// execute, so a spend's notes are released, its saved record retired, and the caller may
     /// retry. Once a dispatch may have reached a node the outcome is
     /// [`Self::ShieldedSpendUnconfirmed`] (or [`Self::ShieldedBroadcastUnconfirmed`]) instead.
+    ///
+    /// A shield from an identity that was sent and is proved not to have executed reads the same.
+    /// One a block holds with an error paid its fee, so it comes in
+    /// [`Self::PaymentAlreadyDispatched`].
     #[error("Shielded broadcast failed: {0}")]
     ShieldedBroadcastFailed(String),
 
@@ -1658,9 +1678,10 @@ pub enum PlatformWalletError {
     /// would invite re-selecting notes whose nullifiers may already be consumed. Their recovery
     /// record is saved before the broadcast, so a restart restores the reservations from it, and
     /// both are kept until a scan sees the notes spent or the spend is proved never to execute. A
-    /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
-    /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
-    /// carries the underlying SDK error for diagnostics.
+    /// shield from an identity spends no notes: it is a pending operation of the wallet, whose
+    /// record is closed once proved reads show its outcome. A shield from Platform addresses
+    /// spends no notes and keeps no record: its activity row stays pending until the scan sees
+    /// its note. `reason` carries the underlying SDK error for diagnostics.
     ///
     /// `refusal` is set when the only node the transition was sent to refused it: the reason to
     /// show the user, read through [`Self::consensus_error`]. It is that node's word and not a

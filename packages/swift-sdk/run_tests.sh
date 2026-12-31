@@ -146,7 +146,9 @@ SIM_SELECTION="$(xcrun simctl list devices available --json \
 read -r SIM_UDID SIM_DEVICE_TYPE SIM_RUNTIME <<< "$SIM_SELECTION"
 echo "Simulator tests use a new simulator like $SIM_UDID ($SIM_DEVICE_TYPE, $SIM_RUNTIME)"
 
-bash build_ios.sh --target tests --profile dev
+# The simulator tests below build the app with the same warnings as errors, so
+# do not build it here as well.
+SKIP_EXAMPLE_APP_BUILD=1 bash build_ios.sh --target tests --profile dev
 
 swift test
 
@@ -169,5 +171,10 @@ swift test
     -scheme SwiftExampleApp \
     -skip-testing:SwiftExampleAppUITests \
     -parallel-testing-enabled NO \
-    -destination "platform=iOS Simulator,id=$TEST_SIM_UDID"
+    -destination "platform=iOS Simulator,id=$TEST_SIM_UDID" \
+    -sdk iphonesimulator \
+    EXCLUDED_ARCHS=x86_64 \
+    OTHER_SWIFT_FLAGS=-warnings-as-errors \
+    SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+    SWIFT_SUPPRESS_WARNINGS=NO
 )

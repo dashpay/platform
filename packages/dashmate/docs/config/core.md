@@ -331,6 +331,22 @@ Available LLMQ types:
  - llmq_100_67
  - llmq_25_67
 
+## InstantSend quorum of local networks
+
+SPV wallets sync the masternode list with Core's `getqrinfo` message. Core answers it only when it signs InstantSend with a rotating quorum, as mainnet and testnet do. The rotating quorum of a local network, `llmq_test_dip0024`, needs four masternodes, so `dashmate setup local` chooses by the number of nodes:
+
+| Setting | 3 nodes | 4 or more nodes |
+| --- | --- | --- |
+| `core.local.llmq.instantSend` | `llmq_test_instantsend` | `llmq_test_dip0024` |
+| `platform.drive.abci.instantLock.quorum` | type 104, `rotation: false` | type 103, `rotation: true` |
+| SPV wallets | never finish their sync | sync, and accept InstantSend locks |
+
+The two settings belong together and to the chain. Do not change them on an existing network: set it up again with another `--node-count` instead.
+
+A rotating quorum takes its members from four DKG cycles, so with four or more nodes setup registers the masternodes earlier (before Core height 856). All four members are needed to form a new one. While a masternode is stopped, the last quorums stay in use and three members are enough to sign.
+
+The seed node comes after the masternodes, so its ports move with the node count. With the default ports its Core P2P port is `20001 + 100 * <node count>` and its RPC port `20002 + 100 * <node count>`: 20301 and 20302 for three nodes, 20401 and 20402 for four.
+
 ## Single-node local networks
 
 Setup probes the configured Core image. With both `-llmqtestv17params` and
@@ -345,8 +361,8 @@ trustless SPV. Clients that discover masternodes through a seed need rotation.
 | `core.local.llmq.params.test`, `testInstantSend`, `testPlatform` | 3:1 | 1:1 |
 | `core.local.llmq.params.testV17`, `testDip0024` | 3:1, 4:1 | null, null |
 
-Parameters use size:threshold. Null omits the override. Multi-node defaults
-omit every override and keep `llmq_test_instantsend`. Dashmate records the
+Parameters use size:threshold. Null omits the override. Networks with several
+nodes omit all of these overrides. Dashmate records the
 profile, Core version and image ID in `core.local.chain`. Leave these and the
 quorum settings unchanged on an existing chain. Keep the operator key stable.
 Changing it while old quorums sign can stop legacy Core or interrupt signing
