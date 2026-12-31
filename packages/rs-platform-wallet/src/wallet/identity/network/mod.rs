@@ -257,6 +257,8 @@ pub(crate) use contact_requests::drop_replaced_accounts_of_broken_channels;
 pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::{adopted_public_request_evidence, SentRequestsRead};
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,

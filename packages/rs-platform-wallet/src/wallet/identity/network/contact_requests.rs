@@ -448,16 +448,22 @@ impl From<ContactRequestOutcome> for ReplyOutcome {
 pub(super) fn adopted_from_platform(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
-        evidence: WriteEvidence::absent(
-            WriteStep::DashPayContactRequest,
-            AbsentWait::EarlierResultAdopted,
-        ),
+        evidence: adopted_public_request_evidence(),
     }
+}
+
+/// The evidence of a public request that a proved read of this call returned from Platform and
+/// the call took over: its step, with the reason it holds no wait.
+pub(crate) fn adopted_public_request_evidence() -> WriteEvidence {
+    WriteEvidence::absent(
+        WriteStep::DashPayContactRequest,
+        AbsentWait::EarlierResultAdopted,
+    )
 }
 
 /// A public send that came to `request`, which the wallet tracked as sent already and no read of
 /// this call returned. The evidence has no step: this call sent nothing and holds no result of a
-/// wait. It does not say that nothing was sent, as the request is on Platform.
+/// wait. It does not say that nothing was sent, nor that any call waited for the request.
 pub(super) fn tracked_as_sent(request: ContactRequest) -> Written<ContactRequestOutcome> {
     Written {
         value: ContactRequestOutcome::AlreadySent(request),
@@ -601,18 +607,37 @@ pub(super) struct SettledPublicRequest {
 /// (`DashPayView::read_sent_public_requests`): those of every document the read returned,
 /// whether or not the wallet tracked them before.
 #[derive(Debug, Default)]
-pub(super) struct SentRequestsRead(Vec<ContactRequest>);
+pub(crate) struct SentRequestsRead(Vec<ContactRequest>);
 
 impl SentRequestsRead {
-    /// Whether the read found `request` on Platform: a document of its sender, to its
-    /// recipient, with its account reference.
-    pub(super) fn found(&self, request: &ContactRequest) -> bool {
-        self.0.iter().any(|read| {
-            read.sender_id == request.sender_id
-                && read.recipient_id == request.recipient_id
-                && read.account_reference == request.account_reference
-        })
+    /// Whether the read found `request` on Platform: one of the requests it returned is this
+    /// request ([`is_the_request_read`]).
+    pub(crate) fn found(&self, request: &ContactRequest) -> bool {
+        self.0.iter().any(|read| is_the_request_read(read, request))
     }
+
+    /// The same read with `request`, which another proved read of this call returned.
+    pub(super) fn and(mut self, request: Option<ContactRequest>) -> Self {
+        self.0.extend(request);
+        self
+    }
+
+    /// Adds what `other`, a later proved read of this call, returned.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}
+
+/// Whether `returned`, the request a send answers with, is `read`, a request a proved read of the
+/// same call returned: the same sender, recipient and account reference, and the same kind, public
+/// or private. A public and a private request to one contact can share all but the kind, and a
+/// read of the public documents does not vouch for the private one. Only such a request is
+/// reported as adopted from Platform ([`AbsentWait::EarlierResultAdopted`]).
+pub(super) fn is_the_request_read(read: &ContactRequest, returned: &ContactRequest) -> bool {
+    read.sender_id == returned.sender_id
+        && read.recipient_id == returned.recipient_id
+        && read.account_reference == returned.account_reference
+        && read.came_privately() == returned.came_privately()
 }
 
 /// What a public send that was about to claim its pair comes to
@@ -722,9 +747,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///   read's height. It does not show which state transition created it;
     /// - [`ContactRequestOutcome::AlreadySent`] for a request the wallet tracked as sent
     ///   already, which none of this call's reads returned, has no step
-    ///   ([`WriteEvidence::none`]). That says that this call holds no result of a wait, not
-    ///   that nothing was ever sent: the request is on Platform, and the wait for it was
-    ///   another call's.
+    ///   ([`WriteEvidence::none`]). That says that this call holds no result of a wait, and no
+    ///   more: not that nothing was ever sent, and not that any call waited for the request. A
+    ///   request can come to be tracked from a proved read alone, as one another device sent
+    ///   does.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_contact_request_with_external_signer<S, C>(
         &self,
@@ -993,15 +1019,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     "contact request already on Platform; adopting it instead of sending another"
                 );
                 return self
-                    .record_sent_contact_request(
+                    .adopt_request_found_on_platform(
                         sender_identity_id,
                         recipient_identity_id,
                         request,
                         account_index,
                         contact_xpub_ext,
                     )
-                    .await
-                    .map(adopted_from_platform);
+                    .await;
             }
             Ok((None, _)) => {}
             Err(error) => tracing::warn!(
@@ -1262,6 +1287,37 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 missing_shielded_address,
             },
             evidence: WriteEvidence::waited(WriteStep::DashPayContactRequest, wait),
+        })
+    }
+
+    /// Records `found`, the request a read of this call returned from Platform, as sent, and
+    /// answers the send with the request the wallet tracks after that.
+    ///
+    /// That is `found` itself unless a newer request to the contact was tracked meanwhile, as a
+    /// sync running beside the send does: the newer one is kept and returned
+    /// ([`Self::record_sent_contact_request`]). The evidence says that a request was adopted
+    /// from Platform only where the request returned is the one the read found. A newer one
+    /// was not read by this call, so it is answered as tracked, with no step.
+    pub(super) async fn adopt_request_found_on_platform(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        found: ContactRequest,
+        account_index: u32,
+        contact_xpub: ExtendedPubKey,
+    ) -> WalletResult<Written<ContactRequestOutcome>> {
+        let tracked = self
+            .record_sent_contact_request(
+                sender,
+                recipient,
+                found.clone(),
+                account_index,
+                contact_xpub,
+            )
+            .await?;
+        Ok(match is_the_request_read(&found, &tracked) {
+            true => adopted_from_platform(tracked),
+            false => tracked_as_sent(tracked),
         })
     }
 
@@ -4047,8 +4103,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// [`Self::send_contact_request_with_external_signer`] gives it: what the wait for the reply
     /// established, or [`AbsentWait::EarlierResultAdopted`] for a reply this call found on
     /// Platform. An accept that sent no reply, because the wallet tracked one already, has no
-    /// step ([`WriteEvidence::none`]): this call holds no result of a wait, and the reply is on
-    /// Platform from before.
+    /// step ([`WriteEvidence::none`]): this call holds no result of a wait. That does not say
+    /// that no reply was sent, nor that any call waited for it.
     pub async fn accept_contact_request_with_external_signer<S, C>(
         &self,
         request: &ContactRequest,

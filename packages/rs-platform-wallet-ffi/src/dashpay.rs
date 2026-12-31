@@ -609,10 +609,11 @@ pub unsafe extern "C" fn platform_wallet_send_contact_request_with_signer(
 /// The request is one state transition, `dashpay_contact_request`. With
 /// `CONTACT_REQUEST_OUTCOME_SENT` the evidence is what the wait for it established. With
 /// `CONTACT_REQUEST_OUTCOME_ALREADY_SENT` this call sent nothing: the step carries
-/// `earlier_result_adopted` where this call found the request on Platform with a proved read,
-/// and the evidence is `{"steps": []}` where the wallet tracked the request as sent already.
-/// Empty steps say that this call holds no result of a wait, never that nothing was sent: the
-/// request is on Platform.
+/// `earlier_result_adopted` where a proved read of this call returned the very request the call
+/// hands out (the same sender, recipient, account reference and kind), and the evidence is
+/// `{"steps": []}` where the wallet only tracked that request as sent already.
+/// Empty steps say that this call holds no result of a wait, and no more: never that nothing
+/// was sent, and not that any call waited for the request.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -1083,7 +1084,7 @@ pub unsafe extern "C" fn platform_wallet_accept_contact_request_with_signer(
 /// evidence is what the wait for it established, or `earlier_result_adopted` on that step where
 /// this call found the reply on Platform with a proved read. An accept that sent no reply,
 /// because the wallet tracked one already, hands out `{"steps": []}`: this call holds no result
-/// of a wait, and the reply is on Platform from before.
+/// of a wait. That does not say that no reply was sent, nor that any call waited for it.
 ///
 /// # Safety
 /// - As for the plain form.

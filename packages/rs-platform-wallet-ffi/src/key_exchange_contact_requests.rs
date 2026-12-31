@@ -1348,8 +1348,9 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_v2(
 ///
 /// An accept sends one state transition at most, its reply,
 /// `dashpay_key_exchange_contact_request`: the evidence is what the wait for its payment
-/// established, or `{"steps": []}` where a request the wallet had sent was adopted as the reply
-/// and nothing was paid.
+/// established. Where a request sent before was adopted as the reply and nothing was paid, it
+/// is `dashpay_contact_request` with `earlier_result_adopted` for a public request that a proved
+/// read of this call returned, and `{"steps": []}` for one the wallet only tracked.
 ///
 /// # Safety
 /// - As for the plain form.

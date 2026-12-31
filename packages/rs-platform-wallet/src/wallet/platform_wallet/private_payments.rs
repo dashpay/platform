@@ -318,6 +318,10 @@ impl PlatformWallet {
     /// manager or store. The gate is not reentrant: a queued removal can deadlock a second read. Do
     /// not wait for configuration or `shield_guard` here; a bind can be queued behind unbounded
     /// funding. Removal waits while paying.
+    ///
+    /// Returns what the wait for the payment established ([`WaitResult`]): its metadata is the
+    /// proof's, whose height the send reads the request back to, and the whole of it is the
+    /// send's evidence.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn pay_private_contact_request<P>(
         &self,
@@ -639,8 +643,9 @@ impl PlatformWallet {
     /// given: `exchanges` serves the key exchange buckets and the keys kept
     /// exchanges name, `identities` the writer, the recipient's key and the
     /// proved bucket counts, and `pay` appends the sealed `entry` to `bucket`
-    /// of the `keyExchange` type and gives the height of the block its result
-    /// was proved at (steps 1 to 4, then `pay`, then step 6). The send passes
+    /// of the `keyExchange` type and gives what the wait for that payment
+    /// established ([`WaitResult`]), whose metadata holds the height of the
+    /// block its result was proved at (steps 1 to 4, then `pay`, then step 6). The send passes
     /// the SDK for both sources and the shielded private document create for
     /// `pay`; a test passes canned ones.
     ///
@@ -648,8 +653,9 @@ impl PlatformWallet {
     /// turn, only after every refusal of steps 1 to 4 has passed. Its error is
     /// returned as it is, with the class the payment gave it, and the buckets
     /// are not read again: an unconfirmed payment is found by a later sync.
-    /// The height it gives is kept, for this wallet and its clones, as the
-    /// block every later send's reading of the buckets must have reached.
+    /// That height is kept, for this wallet and its clones, as the block every
+    /// later send's reading of the buckets must have reached. The wait itself
+    /// is returned with the outcome, under [`WriteStep::KeyExchange`].
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn send_key_exchange_through<C, Pay, Paid>(
         &self,

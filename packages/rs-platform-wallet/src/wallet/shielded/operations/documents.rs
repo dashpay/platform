@@ -518,7 +518,7 @@ impl Drop for JournaledPairHold<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn settle_private_document_payment<S: ShieldedStore, T>(
+pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
@@ -528,8 +528,8 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore, T>(
     selected_notes: &[ShieldedNote],
     journaled: Option<&[[u8; 32]]>,
     payment_started: &PaymentStarted,
-    result: Result<T, SpendFailure>,
-) -> WalletResult<T> {
+    result: Result<WaitResult, SpendFailure>,
+) -> WalletResult<WaitResult> {
     match result {
         Ok(settled) => {
             reservation.hand_over();

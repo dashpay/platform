@@ -655,10 +655,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// waits for ([`WriteStep::DashPayPrivateContactRequest`]):
     /// - [`ContactRequestOutcome::Sent`] comes with what `pay`'s wait established. The request
     ///   was read back after it, and that read adds nothing to the evidence;
-    /// - [`ContactRequestOutcome::AlreadySent`] for a public request that this call's read of
-    ///   the sender's public requests returned names that request's step,
+    /// - [`ContactRequestOutcome::AlreadySent`] for a public request that a proved read of this
+    ///   call returned (the settle of a request held as unconfirmed, or the read of the
+    ///   sender's public requests) names that request's step,
     ///   [`WriteStep::DashPayContactRequest`], with [`AbsentWait::EarlierResultAdopted`], as a
-    ///   public send does. Nothing was paid;
+    ///   public send does. Nothing was paid. Only the very request the read returned is named
+    ///   so: the same sender, recipient, account reference and kind;
     /// - [`ContactRequestOutcome::AlreadySent`] has no step otherwise
     ///   ([`WriteEvidence::none`]): the wallet tracked the request as sent, and nothing was
     ///   paid. That says that this call holds no result of a wait, not that nothing was ever
@@ -776,6 +778,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             false,
         ))
         .await;
+        // The request the settle's proved read returned and recorded, kept for the evidence: a
+        // reply that this call answers with it was found on Platform by this call.
+        let settled_now = settled.recorded.clone();
         let is_news = settled.delivered
             && settled
                 .recorded
@@ -785,12 +790,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 *recipient_identity_id,
             ));
         }
-        // What this call's own read of the sender's public requests finds on Platform: a
-        // public request it answers with is then adopted from there.
-        let mut swept = SentRequestsRead::default();
+        // What this call's own proved reads find on Platform, the settle above and the read of
+        // the sender's public requests: a public request it answers with is then adopted from
+        // there.
+        let mut swept = SentRequestsRead::default().and(settled_now);
         if asked_for.reads_sent_public_requests() {
             match Box::pin(self.read_sent_public_requests(sender_identity_id)).await {
-                Ok(found) => swept = found,
+                Ok(found) => swept.extend(found),
                 Err(error) => {
                     return Err(self
                         .private_store_read_failure(
@@ -1011,13 +1017,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// adopted: the private ones, and the public ones, which a wallet restored from its seed has
     /// not read before its first sync. Refused while the outcome of one to `recipient` is not known,
     /// and while either cannot be read.
+    ///
+    /// Returns the public requests its proved reads returned from Platform, the settle of one
+    /// held as unconfirmed and the read of the sender's own: a reply the accept then adopts is
+    /// reported as adopted from Platform only when it is one of them.
     #[cfg(feature = "shielded")]
     pub(crate) async fn reconcile_older_requests<C>(
         &self,
         sender: &Identifier,
         recipient: &Identifier,
         crypto: &C,
-    ) -> WalletResult<()>
+    ) -> WalletResult<SentRequestsRead>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -1025,15 +1035,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.release_discharged_private_requests()
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
+        let settled =
+            Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
+        let mut found = SentRequestsRead::default().and(settled.recorded);
         let read = match read {
-            Ok(_) => self.read_sent_public_requests(sender).await.map(|_| ()),
+            Ok(_) => self.read_sent_public_requests(sender).await,
             Err(error) => Err(error),
         };
-        if let Err(error) = read {
-            return Err(self
-                .private_store_read_failure(sender, recipient, error)
-                .await);
+        match read {
+            Ok(swept) => found.extend(swept),
+            Err(error) => {
+                return Err(self
+                    .private_store_read_failure(sender, recipient, error)
+                    .await)
+            }
         }
         let info = self
             .core
@@ -1047,7 +1062,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?
             .dashpay();
         if dashpay.outgoing_request(recipient).is_some() {
-            return Ok(());
+            return Ok(found);
         }
         if dashpay.public_contact_request_unconfirmed(recipient) {
             return Err(
@@ -1061,7 +1076,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 *recipient,
             ));
         }
-        Ok(())
+        Ok(found)
     }
 
     /// `error`, which ended the store read a request from `sender` to `recipient` starts with, as

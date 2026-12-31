@@ -86,6 +86,25 @@ impl Drop for RunningContactRequest {
     }
 }
 
+/// The accept `accepted` came to, with the evidence of a reply adopted from Platform where it
+/// sent none and `read`, the proved reads of public requests this call made before it, returned
+/// the very reply the contact now has. A reply the wallet only tracked keeps its evidence
+/// without a step, and a reply this call paid for keeps its payment's wait.
+fn adopted_if_read(
+    accepted: Written<EstablishedContact>,
+    read: &SentRequestsRead,
+) -> Written<EstablishedContact> {
+    let adopted =
+        accepted.evidence.steps().is_empty() && read.found(&accepted.value.outgoing_request);
+    match adopted {
+        true => Written {
+            value: accepted.value,
+            evidence: adopted_public_request_evidence(),
+        },
+        false => accepted,
+    }
+}
+
 /// A send that came to `sent`, a request the wallet had sent before. The evidence has no step: this
 /// call paid for nothing and holds no result of a wait. It does not say that nothing was ever sent.
 fn already_sent(sent: ContactRequest) -> Written<KeyExchangeRequestOutcome> {
@@ -291,7 +310,10 @@ impl PlatformWallet {
     ///
     /// The evidence is the reply's, as [`Self::send_private_contact_request_v2`] gives it: what the
     /// wait for its payment established, or no step where a request the wallet had sent was
-    /// adopted as the reply.
+    /// adopted as the reply. Where that request is a public one that this call's own proved
+    /// reads of the sender's requests returned, its step says so
+    /// ([`WriteStep::DashPayContactRequest`] with
+    /// [`AbsentWait::EarlierResultAdopted`](crate::AbsentWait::EarlierResultAdopted)).
     pub async fn accept_contact_request_v2<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -306,11 +328,12 @@ impl PlatformWallet {
         P: OrchardProver + Send + Sync,
     {
         let reply = self.start_contact_reply(request)?;
-        self.identity()
+        let read = self
+            .identity()
             .dashpay()
             .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
             .await?;
-        Box::pin(self.accept_sending(request, reply, crypto, |reply| {
+        let accepted = Box::pin(self.accept_sending(request, reply, crypto, |reply| {
             Box::pin(self.pay_for_contact_request(
                 coordinator,
                 seed,
@@ -320,7 +343,8 @@ impl PlatformWallet {
                 prover,
             ))
         }))
-        .await
+        .await?;
+        Ok(adopted_if_read(accepted, &read))
     }
 
     /// Accepts `request` with `reply`, which `send` sends. The call runs until this returns: what an
@@ -530,7 +554,8 @@ impl PlatformWallet {
 
     /// The send, with where it reads from and how it pays given. `pay` appends the entries of the
     /// targets it is handed, all or none, marks the payment started before anything it does may
-    /// reach the network, and gives the height of the block its result was proved at. It is called
+    /// reach the network, and gives what the wait for that payment established ([`WaitResult`]),
+    /// whose metadata holds the height of the block its result was proved at. It is called
     /// once, after everything that refuses a send has passed, with nothing held but the wallet's
     /// key exchange turn and the claim on the recipient.
     #[allow(clippy::too_many_arguments)]

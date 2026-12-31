@@ -69,13 +69,17 @@
 //! accept whose reply it tracked already (`platform_wallet_accept_contact_request_with_signer`)
 //! and a contact info save that stored the edit and published nothing
 //! (`platform_wallet_set_dashpay_contact_info_with_signer`) hand out `{"steps": []}` too. For
-//! the first two that never means that nothing was sent: the request is on Platform, and the
-//! wait for it was another call's. A contact request this call itself found on Platform with a
-//! proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`.
+//! the first two the empty steps say that this call holds no result of a wait, and no more:
+//! never that nothing was sent, and not that any call waited for the request, which the wallet
+//! may track from a proved read alone. A contact request this call itself found on Platform
+//! with a proved read names its step, `dashpay_contact_request`, with `earlier_result_adopted`,
+//! and only where the request it returns is the one that read found.
 //!
-//! A DashPay write paid from the shielded pool that paid for nothing, because the wallet tracked
-//! its request or its reply as sent (a private contact request, a request through a key
-//! exchange, and the accepts of either), hands out `{"steps": []}` as well.
+//! A DashPay write paid from the shielded pool that paid for nothing, because its request or
+//! its reply was sent before (a private contact request, a request through a key exchange, and
+//! the accepts of either), is told the same way. Where a proved read of this call returned the
+//! very request it hands out, a public one, the step is `dashpay_contact_request` with
+//! `earlier_result_adopted`; where the wallet only tracked it, the evidence is `{"steps": []}`.
 //!
 //! Nothing is read from the network to fill the evidence in: it is what the wait returned.
 //!

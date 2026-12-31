@@ -102,7 +102,7 @@ pub(crate) const ACCEPT_IN_KIND_OPERATION: &str = "contact request accept";
 /// may be private, whose notes may be spent when the panic strikes: the report of a spend whose
 /// outcome is not known, as the export's own guard gave it. A build without it can only reply
 /// publicly, and reports as the public accept does.
-fn in_kind_accept_panic() -> WritePanic {
+pub(crate) fn in_kind_accept_panic() -> WritePanic {
     #[cfg(feature = "shielded")]
     {
         spend_panic()
@@ -594,9 +594,12 @@ pub unsafe extern "C" fn platform_wallet_manager_send_private_contact_request(
 /// The request is one state transition, the private document create that appends it, paid from
 /// the shielded pool, `dashpay_private_contact_request`. With `CONTACT_REQUEST_OUTCOME_SENT` the
 /// evidence is what the wait for that payment established. With
-/// `CONTACT_REQUEST_OUTCOME_ALREADY_SENT` the wallet tracked the request as sent and nothing was
-/// paid: the evidence is `{"steps": []}`, which says that this call holds no result of a wait,
-/// never that nothing was sent.
+/// `CONTACT_REQUEST_OUTCOME_ALREADY_SENT` nothing was paid, and the evidence is one of two.
+/// Where a proved read of this call returned the very request the call hands out, a public one
+/// (the same sender, recipient, account reference and kind), its step, `dashpay_contact_request`,
+/// carries `earlier_result_adopted`. Where the wallet only tracked the request as sent, the
+/// evidence is `{"steps": []}`, which says that this call holds no result of a wait, and no
+/// more: never that nothing was sent, and not that any call waited for the request.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -835,8 +838,11 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_private_contact_request(
 /// plain form's behaviour.
 ///
 /// An accept sends one state transition at most, its private reply,
-/// `dashpay_private_contact_request`: the evidence is what the wait for its payment established,
-/// or `{"steps": []}` where the wallet tracked a reply already and nothing was paid.
+/// `dashpay_private_contact_request`: the evidence is what the wait for its payment
+/// established. Where nothing was paid because a reply was sent before, it is that of an
+/// already-sent result of [`platform_wallet_manager_send_private_contact_request_with_wait_result`]:
+/// `dashpay_contact_request` with `earlier_result_adopted` for a public reply a proved read of
+/// this call returned, and `{"steps": []}` for one the wallet only tracked.
 ///
 /// # Safety
 /// - As for the plain form.
@@ -1038,7 +1044,9 @@ pub unsafe extern "C" fn platform_wallet_manager_accept_contact_request_replying
 /// was: `dashpay_private_contact_request` for a private one, with what the wait for its payment
 /// established, and `dashpay_contact_request` for a public one, as
 /// `platform_wallet_accept_contact_request_with_signer_with_wait_result` gives it. An accept
-/// that sent no reply, because the wallet tracked one already, hands out `{"steps": []}`.
+/// that sent no reply, because the wallet tracked one before the call, hands out
+/// `{"steps": []}`. A reply that a proved read of this call returned from Platform is named
+/// with `earlier_result_adopted` instead.
 ///
 /// # Safety
 /// - As for the plain form.

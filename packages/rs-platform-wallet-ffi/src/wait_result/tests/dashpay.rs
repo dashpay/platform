@@ -445,6 +445,43 @@ fn should_report_a_panicked_profile_write_as_it_was_reported_before_the_helper()
     }
 }
 
+/// An accept that replies in kind can only reply publicly in a build without shielded support,
+/// and a panic in it is then reported as the public accept's: the code of a write that may have
+/// been broadcast, maybe sent, not retried, with the default guidance and no evidence.
+#[cfg(not(feature = "shielded"))]
+#[test]
+fn should_report_a_panicked_accept_in_kind_as_the_public_accept_without_shielded_support() {
+    use crate::private_contact_request::{in_kind_accept_panic, ACCEPT_IN_KIND_OPERATION};
+
+    let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
+    let mut guarded = unsafe {
+        guarded_write(
+            ACCEPT_IN_KIND_OPERATION,
+            in_kind_accept_panic(),
+            &mut out,
+            |_| panic!("the store was poisoned"),
+        )
+    };
+
+    assert!(out.is_null());
+    assert_eq!(
+        guarded.code,
+        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+    );
+    assert_eq!(
+        guarded.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
+    );
+    assert!(!guarded.retryable);
+    assert_eq!(
+        message(&guarded),
+        format!(
+            "{ACCEPT_IN_KIND_OPERATION} panicked: the store was poisoned. {WRITE_PANIC_GUIDANCE}"
+        )
+    );
+    unsafe { platform_wallet_ffi_result_free(&mut guarded) };
+}
+
 /// A claim spends the voucher of the link, which is no lock of this wallet: after a panic the
 /// host is told to read the invitation's claim status, not to resume a lock.
 #[test]

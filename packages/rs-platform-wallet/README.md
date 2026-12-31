@@ -140,10 +140,13 @@ The contracts are on the types they bind. These rules span more than one type:
   profile, the claim of an invitation, and those paid from the shielded pool:
   a private contact request, a request through a key exchange, their accepts,
   a key exchange and a private document entry) return it; the other shielded
-  writes (the token pool, the shield from an asset lock) follow. A public contact request that was sent before has a step that says
-  it was taken over where this call found it on Platform, and no step where
-  the wallet tracked it already: no step never means that nothing was sent. A
-  batch hands out the evidence of its one wait in its own form
+  writes (the token pool, the shield from an asset lock) follow. A contact
+  request that was sent before has a step that says it was taken over
+  (`earlier_result_adopted`) where a proved read of this call returned the
+  very request the call hands back, and no step where the wallet only tracked
+  it already. No step says that this call holds no result of a wait, and no
+  more: never that nothing was sent, and not that any call waited for the
+  request. A batch hands out the evidence of its one wait in its own form
   (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the

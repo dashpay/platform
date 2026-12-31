@@ -326,17 +326,23 @@ fn should_hand_out_the_evidence_of_a_key_exchange_and_of_a_private_document_entr
 /// known, with the same message, class and retry answer, and no evidence.
 #[test]
 fn should_report_a_panicked_shielded_paid_write_as_its_own_guard_did() {
-    for operation in [
-        SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
-        ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION,
-        SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION,
-        ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION,
-        KEY_EXCHANGE_OPERATION,
-        CREATE_OPERATION,
+    // The accept in kind takes its report from a function of its own, which is the spend's
+    // where the build has shielded support, as here.
+    for (operation, report) in [
+        (
+            SEND_PRIVATE_CONTACT_REQUEST_OPERATION,
+            spend_panic as fn() -> WritePanic,
+        ),
+        (ACCEPT_PRIVATE_CONTACT_REQUEST_OPERATION, spend_panic),
+        (ACCEPT_IN_KIND_OPERATION, in_kind_accept_panic),
+        (SEND_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION, spend_panic),
+        (ACCEPT_KEY_EXCHANGE_CONTACT_REQUEST_OPERATION, spend_panic),
+        (KEY_EXCHANGE_OPERATION, spend_panic),
+        (CREATE_OPERATION, spend_panic),
     ] {
         let mut out: *mut c_char = ptr::NonNull::dangling().as_ptr();
         let mut guarded = unsafe {
-            guarded_write(operation, spend_panic(), &mut out, |_| {
+            guarded_write(operation, report(), &mut out, |_| {
                 panic!("the proof panicked")
             })
         };

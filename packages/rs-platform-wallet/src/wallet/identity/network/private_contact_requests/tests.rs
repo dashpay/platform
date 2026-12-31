@@ -4157,24 +4157,30 @@ async fn should_answer_a_first_request_with_the_public_one_another_device_sent()
             .unwrap();
         let view = wallet.test_dashpay();
         let first = ContactRequestIntent::First;
-        // Read by the first call, and tracked for the second
-        for _ in 0..2 {
+        // Read by the first call, which says that it adopted it from Platform, and tracked for
+        // the second, which holds no step
+        for evidence in [adopted_request_evidence(), WriteEvidence::none()] {
             let answer = if privately {
-                view.send_private_asking(
-                    &alice,
-                    &bob,
+                view.send_private_contact_request(
+                    &alice.id(),
+                    &bob.id(),
                     first,
+                    ShieldedAddressChoice::Give,
+                    None,
+                    AutoAcceptProofSource::None,
                     &alice_signer,
                     &alice_crypto,
                     keep_entry(&paid),
                 )
                 .await
             } else {
-                view.send_public_asking(&alice, &bob, first, &alice_signer, &alice_crypto)
+                view.send_public_with_evidence(&alice, &bob, first, &alice_signer, &alice_crypto)
                     .await
-            };
-            assert_matches!(&answer, Ok(ContactRequestOutcome::AlreadySent(sent))
+            }
+            .unwrap();
+            assert_matches!(&answer.value, ContactRequestOutcome::AlreadySent(sent)
                 if sent.account_reference == reference, "privately: {privately}");
+            assert_eq!(answer.evidence, evidence, "privately: {privately}");
         }
     }
     assert_eq!(signed.load(Ordering::SeqCst), 0, "nothing is signed");
@@ -15333,6 +15339,145 @@ async fn should_say_a_request_its_own_read_of_the_senders_requests_found_was_ado
         .unwrap();
     assert_matches!(&tracked.value, ContactRequestOutcome::AlreadySent(sent)
         if sent.account_reference == reference);
+    assert_eq!(tracked.evidence, WriteEvidence::none());
+}
+
+/// A send's look for its request finds one on Platform, and a sync beside it tracks a newer
+/// request to the contact before the send records what it found. The send answers with the newer
+/// one, which the wallet keeps, and its evidence has no step: this call read the older request,
+/// not the one it returns. Where nothing came in between, the request found is returned as
+/// adopted.
+#[tokio::test]
+async fn should_not_call_a_newer_request_adopted_when_the_send_read_an_older_one() {
+    use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
+
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let xpub = alice_crypto
+        .receiving_xpub(&"m/9'/1'/15'/0'".parse::<DerivationPath>().unwrap())
+        .await
+        .unwrap();
+    let found = public_request(&alice, &bob, 7);
+    let newer = public_request(&alice, &bob, 7 + (1 << ACCOUNT_REFERENCE_VERSION_SHIFT));
+
+    let manager = manager_on(Arc::new(NoPersistence)).await;
+    let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+    // The sync's record, made after the send's read returned and before the send records
+    track_sent(&wallet, newer.clone()).await;
+    let superseded = wallet
+        .test_dashpay()
+        .adopt_request_found_on_platform(&alice.id(), &bob.id(), found.clone(), 0, xpub)
+        .await
+        .unwrap();
+    assert_eq!(
+        superseded,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(newer),
+            evidence: WriteEvidence::none(),
+        }
+    );
+
+    let manager = manager_on(Arc::new(NoPersistence)).await;
+    let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+    let adopted = wallet
+        .test_dashpay()
+        .adopt_request_found_on_platform(&alice.id(), &bob.id(), found.clone(), 0, xpub)
+        .await
+        .unwrap();
+    assert_eq!(
+        adopted,
+        Written {
+            value: ContactRequestOutcome::AlreadySent(found),
+            evidence: adopted_request_evidence(),
+        }
+    );
+}
+
+/// A read vouches for the request it returned and for no other: one to another contact, with
+/// another account reference or of the other kind is not the request read, though a public and a
+/// private request to one contact can share everything else.
+#[test]
+fn should_take_only_the_request_a_read_returned_for_the_one_it_found() {
+    use crate::wallet::identity::network::contact_requests::{
+        is_the_request_read, SentRequestsRead,
+    };
+
+    let (alice, bob) = participants();
+    let read = public_request(&alice, &bob, 7);
+    let mut refreshed = read.clone();
+    refreshed.encrypted_account_label = Some(vec![1; 48]);
+    let mut private = read.clone();
+    private.core_height_created_at = 0;
+    assert!(private.came_privately() && !read.came_privately());
+
+    assert!(is_the_request_read(&read, &read));
+    assert!(is_the_request_read(&read, &refreshed));
+    assert!(!is_the_request_read(&read, &private), "the other kind");
+    assert!(!is_the_request_read(
+        &read,
+        &public_request(&alice, &bob, 8)
+    ));
+    assert!(!is_the_request_read(
+        &read,
+        &public_request(&bob, &alice, 7)
+    ));
+
+    // A read of the public documents that returned the public request does not make a private
+    // request with its reference one this call found
+    let swept = SentRequestsRead::default().and(Some(read.clone()));
+    assert!(swept.found(&read));
+    assert!(!swept.found(&private));
+    assert!(!SentRequestsRead::default().found(&read));
+}
+
+/// A private reply asked for while a public reply to the contact had no proved outcome: the
+/// settle the send starts with finds the public reply on Platform and records it, and the send
+/// answers with it. That read is this call's, so the reply is reported as adopted from Platform,
+/// as a public send reports the same settle. A reply the wallet tracked before the call, with
+/// nothing to settle, has no step.
+#[tokio::test]
+async fn should_say_a_public_reply_its_settle_found_was_adopted_when_replying_privately() {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let from_bob = public_request(&bob, &alice, 3);
+
+    let (_manager, settling, _, reference) =
+        unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
+    expect_sent_request(
+        &settling,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let settled = settling
+        .test_dashpay()
+        .send_private_reply(
+            &from_bob,
+            ShieldedAddressChoice::Give,
+            &alice_signer,
+            &alice_crypto,
+            no_payment,
+        )
+        .await
+        .unwrap();
+    assert_eq!(settled.value, ReplyOutcome::AlreadyReplied);
+    assert_eq!(settled.evidence, adopted_request_evidence());
+
+    let (_manager, tracking) = alice_with(&alice, &bob).await;
+    track_sent(&tracking, public_request(&alice, &bob, 7)).await;
+    let tracked = tracking
+        .test_dashpay()
+        .send_private_reply(
+            &from_bob,
+            ShieldedAddressChoice::Give,
+            &alice_signer,
+            &alice_crypto,
+            no_payment,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tracked.value, ReplyOutcome::AlreadyReplied);
     assert_eq!(tracked.evidence, WriteEvidence::none());
 }
 

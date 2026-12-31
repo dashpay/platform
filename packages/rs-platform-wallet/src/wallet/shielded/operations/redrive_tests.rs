@@ -1231,7 +1231,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             &selected,
             Some(&[commitment]),
             &started,
-            Err::<WaitResult, _>(failure(outcome)),
+            Err(failure(outcome)),
         )
         .await;
         assert!(settled.is_err(), "{outcome}: {settled:?}");
