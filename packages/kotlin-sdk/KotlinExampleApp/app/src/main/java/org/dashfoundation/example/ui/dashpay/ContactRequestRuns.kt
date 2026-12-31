@@ -386,19 +386,20 @@ internal const val REQUEST_MISSING_MESSAGE =
 /**
  * What is left of how this request ended once the wallet answered [latest], asked since:
  * itself where nothing of it changes, null for nothing. Where the text said that a request may
- * be on its way and the wallet says that none is, it is what became of this one.
+ * be on its way and the wallet says that none is, it is what became of this one. [latest] is null
+ * where all the wallet said is that none is, so not whether this one arrived.
  * ← Swift `UnsettledAttempt.ending(by:)`.
  */
-internal fun ContactRequestCoordinator.Ended.settledBy(latest: LatestContactRequests): ContactRequestCoordinator.Ended? {
+internal fun ContactRequestCoordinator.Ended.settledBy(latest: LatestContactRequests?): ContactRequestCoordinator.Ended? {
     if (end == ContactRequestEnd.Interrupted) {
         // The wallet keeps no such request over a restart, so that nothing is unsettled says
         // nothing of it. Once the wallet has a request to the contact, that is said instead.
-        val isKnown = !request.isAnother && latest.sent != LatestContactRequest.NONE
+        val isKnown = latest != null && !request.isAnother && latest.sent != LatestContactRequest.NONE
         return takeUnless { isKnown }
     }
-    if (!isUnsettled || !latest.isSettled) return this
+    if (!isUnsettled || latest?.isSettled == false) return this
     // An older request from before says nothing of one through a key exchange.
-    val hasArrived = !request.isAnother && if (request.way == Way.KEY_EXCHANGE) {
+    val hasArrived = latest != null && !request.isAnother && if (request.way == Way.KEY_EXCHANGE) {
         latest.isSentThroughKeyExchange
     } else {
         latest.sent != LatestContactRequest.NONE
@@ -408,7 +409,7 @@ internal fun ContactRequestCoordinator.Ended.settledBy(latest: LatestContactRequ
         end = when {
             mayHaveBeenSent && hasArrived -> ContactRequestEnd.Settled("${request.subject} was sent.", isSent = true)
             mayHaveBeenSent && request.kind == Kind.ROTATION -> ContactRequestEnd.Settled(ROTATION_SETTLED_MESSAGE)
-            mayHaveBeenSent && request.isAnother -> ContactRequestEnd.Settled(NOTHING_ON_ITS_WAY_MESSAGE)
+            mayHaveBeenSent && (request.isAnother || latest == null) -> ContactRequestEnd.Settled(NOTHING_ON_ITS_WAY_MESSAGE)
             mayHaveBeenSent -> ContactRequestEnd.Settled(
                 "${request.subject} did not arrive, and nothing is on its way any more. You can send it again.",
             )
@@ -456,7 +457,11 @@ internal fun ContactRequestCoordinator.State.answer(
     text: (ContactRequestCoordinator.Ended) -> String? = { it.answerText },
 ): AttemptAnswer? {
     // A screen can have the wallet's answer a moment before the texts were settled by it.
-    val ended = if (standing is ContactStanding.Settled) last?.settledBy(standing.latest) else last
+    val ended = when (standing) {
+        is ContactStanding.Settled -> last?.settledBy(standing.latest)
+        ContactStanding.NothingPublicOnItsWay -> last?.settledBy(latest = null)
+        else -> last
+    }
     val failure = syncFailures[key]
     val alone = failure?.let { AttemptAnswer(it, isError = true, offersSync = true) }
     val said = ended?.let(text) ?: return alone
@@ -464,7 +469,9 @@ internal fun ContactRequestCoordinator.State.answer(
     return when {
         ended.isUnsettled -> when (standing) {
             // The wallet settled it above where it could.
-            ContactStanding.NotAsked, ContactStanding.Unknown, is ContactStanding.Settled ->
+            ContactStanding.NotAsked, ContactStanding.Unknown, is ContactStanding.Settled,
+            ContactStanding.NothingPublicOnItsWay,
+            ->
                 AttemptAnswer(withFailure(said), isError = true, offersSync = true, isUnsettled = true)
             is ContactStanding.Restoring, is ContactStanding.Unsettled -> alone
             ContactStanding.NotReadYet -> AttemptAnswer(

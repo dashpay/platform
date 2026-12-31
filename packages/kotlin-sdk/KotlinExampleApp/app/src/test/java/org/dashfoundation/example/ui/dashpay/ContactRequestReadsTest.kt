@@ -228,6 +228,24 @@ class ContactRequestReadsTest {
         assertNotNull("no wallet", result(wallet = null).settleFailure(key, isPublic = false))
     }
 
+    /** There is no shielded sync, so none is missed, and the public read is the one that counts. */
+    @Test
+    fun `should settle a public request without shielded support`() = runTest {
+        val key = Key.of(shown)
+        val none = ShieldedSettlingPass.where(hasShielded = false, { error("no such call") }, { error("no such call") })
+        suspend fun failure(): String? = result(syncDashPay = { wallet.calls += "DashPay" }, settle = none?.let { it::run })
+            .settleFailure(key, waitsForPublicRead(hasShielded = false) { error("not needed") })
+
+        assertNull("no sync failed", failure())
+        assertEquals(listOf("DashPay", "loaded", "older", "exchanges", "public"), wallet.calls)
+        wallet.publicRequests = listOf(failed("no node answered"))
+        assertEquals("Contact requests could not be read. no node answered", failure())
+
+        for (unsettled in UnsettledContactRequest.entries) {
+            assertEquals(unsettled == UnsettledContactRequest.PUBLIC, waitsForPublicRead(hasShielded = true) { unsettled })
+        }
+    }
+
     /** A list must not be called empty after it, and it says so until a later read succeeds. */
     @Test
     fun `should say after any read that failed that the list may be incomplete`() = runTest {

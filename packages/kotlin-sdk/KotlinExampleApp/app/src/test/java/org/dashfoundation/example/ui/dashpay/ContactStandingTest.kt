@@ -64,7 +64,7 @@ class ContactStandingTest {
         answer: LatestContactRequests?,
         unsettled: UnsettledContactRequest = UnsettledContactRequest.NOT_NAMED,
         restoring: String? = null,
-    ) = ContactStanding.of(answer, restoring, unsettled)
+    ) = ContactStanding.of(answer, unsettled).orRestoring(restoring)
 
     private fun page(state: State, standing: ContactStanding) = KeyExchangeRotationState.of(key, state, standing)
 
@@ -108,12 +108,18 @@ class ContactStandingTest {
 
         val calls = ContactRequestAnswers.Calls(
             payments = { payments },
-            latest = {
-                asked += it
-                meanwhile()
-                answer
+            ask = {
+                askWallet(
+                    hasShielded = true,
+                    latest = {
+                        asked += it
+                        meanwhile()
+                        answer
+                    },
+                    unsettled = { unsettled },
+                    isPublicUnconfirmed = { error("not asked where there is a whole answer") },
+                )
             },
-            unsettled = { unsettled },
         )
     }
 
@@ -259,6 +265,89 @@ class ContactStandingTest {
                 sent == LatestContactRequest.KEY_EXCHANGE,
                 answers.showsRotation(key, hasSentRequest = true),
             )
+        }
+    }
+
+    // endregion
+    // region A build without shielded support
+
+    /** `build_android.sh --no-shielded`: the wallet sends public requests alone, and says of those. */
+    private suspend fun askWithoutShielded(isPublicUnconfirmed: suspend () -> Boolean) = askWallet(
+        hasShielded = false,
+        latest = { error("that build has no such call") },
+        unsettled = { error("nor is it needed") },
+        isPublicUnconfirmed,
+    )
+
+    @Test
+    fun `should offer a request and a reply without shielded support while no public one awaits its outcome`() =
+        runTest {
+            val coordinator = coordinator()
+            val answers = ContactRequestAnswers()
+            var read: suspend () -> Boolean = { false }
+            var payments = PrivatePaymentsStanding(readiness(restored = true))
+            val calls = ContactRequestAnswers.Calls({ payments }, { askWithoutShielded { read() } })
+            suspend fun ask(): ContactStanding {
+                answers.ask(listOf(key), coordinator, calls)
+                assertFalse("the section stays away", answers.showsRotation(key, hasSentRequest = true))
+                assertNull("nothing is made up of what was sent", answers.lastKnown(key))
+                return answers.standing(key, coordinator.state.value)
+            }
+
+            val free = ask()
+            assertTrue(free.offersSubmission && row(State(), free).offersAnswer)
+            assertFalse(free.offersRotation || free.hasOurRequest)
+            assertEquals("no word that is not known", AddContactNotes(), form(State(), free))
+            assertNull(row(State(), free).message)
+
+            read = { true }
+            val waiting = ask()
+            assertEquals(ContactStanding.Unsettled(UnsettledContactRequest.PUBLIC), waiting)
+            assertFalse(waiting.offersSubmission)
+            assertEquals(ContactRequestSync.CHECK_PUBLIC, row(State(), waiting).sync)
+
+            read = { throw DashSdkError.PlatformWallet.WalletOperation("x") }
+            assertEquals(ContactStanding.Unknown, ask())
+
+            read = { false }
+            payments = PrivatePaymentsStanding(readiness(restored = false))
+            assertTrue("that comes first there too", ask() is ContactStanding.Restoring)
+        }
+
+    /** What only this wallet cannot say is not taken for its answer: a shielded build stays off. */
+    @Test
+    fun `should not fall back to the public requests where a shielded wallet could not say`() = runTest {
+        val answer = askWallet(
+            hasShielded = true,
+            latest = { null },
+            unsettled = { error("nothing is known to be unsettled") },
+            isPublicUnconfirmed = { error("must not be asked") },
+        )
+        assertEquals(WalletAnswer(ContactStanding.Unknown), answer)
+        assertFalse(answer.standing.offersSubmission)
+    }
+
+    /** It is settled, and the wallet does not say whether it arrived, so neither does the text. */
+    @Test
+    fun `should say without shielded support that nothing is on its way any more`() = runTest {
+        for (request in listOf(first, reply).map { it.copy(way = Way.PUBLIC) }) for (end in unsettledEnds) {
+            val coordinator = coordinator()
+            val answers = ContactRequestAnswers()
+            var isUnconfirmed = true
+            val calls = ContactRequestAnswers.Calls({ it }, { askWithoutShielded { isUnconfirmed } })
+            coordinator.start(key, request) { end }
+            val before = coordinator.state.value
+            answers.ask(listOf(key), coordinator, calls)
+            assertEquals("it may still arrive", before, coordinator.state.value)
+
+            isUnconfirmed = false
+            answers.ask(listOf(key), coordinator, calls)
+            val expected = if (end.mayHaveBeenSent) NOTHING_ON_ITS_WAY_MESSAGE else EARLIER_SETTLED_MESSAGE
+            for (state in listOf(before, coordinator.state.value)) {
+                val row = row(state, ContactStanding.NothingPublicOnItsWay)
+                assertEquals(expected, row.message)
+                assertTrue(row.offersAnswer && !row.isError && row.sync == null)
+            }
         }
     }
 
@@ -707,6 +796,13 @@ class ShieldedSettlingPassTest {
         assertNull(pass.run())
         assertEquals(0, begun)
         assertEquals(0, left)
+    }
+
+    @Test
+    fun `should run no pass without shielded support`() = runTest {
+        assertNull(ShieldedSettlingPass.where(hasShielded = false, { error("no such call") }, { error("no such call") }))
+        assertNull(ShieldedSettlingPass.where(hasShielded = true, { false }, { begun++ })?.run())
+        assertEquals(1, begun)
     }
 
     @Test

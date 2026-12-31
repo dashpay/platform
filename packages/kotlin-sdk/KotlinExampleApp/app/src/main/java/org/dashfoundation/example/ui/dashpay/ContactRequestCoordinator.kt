@@ -230,10 +230,11 @@ internal class ContactRequestCoordinator(private val scope: CoroutineScope) {
     /**
      * The wallet, asked at the moment [askedAt], answered [latest] about [key]. Where that
      * says that nothing is on its way any more, no text may go on saying that something is:
-     * what became of the attempt takes its place, on every screen ([settledBy]).
+     * what became of the attempt takes its place, on every screen ([settledBy]). [latest] is
+     * null where all the wallet said is that ([ContactStanding.NothingPublicOnItsWay]).
      * ← Swift `ContactRequestActivity.settle`.
      */
-    fun settle(key: Key, latest: LatestContactRequests, askedAt: Int) = _state.update { current ->
+    fun settle(key: Key, latest: LatestContactRequests?, askedAt: Int) = _state.update { current ->
         val ended = current.ended[key] ?: return@update current
         if (current.hasAttempt(key, after = askedAt)) return@update current
         val settled = ended.settledBy(latest)

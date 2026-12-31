@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.services.ShieldedService
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.KeyExchangeRotation
@@ -79,11 +80,18 @@ internal sealed interface ContactStanding {
     data class Settled(val latest: LatestContactRequests) : ContactStanding
 
     /**
+     * No public request is on its way, in a build that sends no other kind ([askWallet]).
+     * Whether there is a request between the two, and of which kind, the wallet did not say.
+     */
+    data object NothingPublicOnItsWay : ContactStanding
+
+    /**
      * Whether a first request, or a reply, may be offered. Also where the wallet has not
      * read everything yet: each of them reads the requests first and is refused where
      * something is left that matters, and the older kinds do not need every read.
      */
-    val offersSubmission: Boolean get() = this is Settled || this == NotReadYet
+    val offersSubmission: Boolean 
+        get() = this is Settled || this == NotReadYet || this == NothingPublicOnItsWay
 
     /** Whether another request may follow the latest one. */
     val offersRotation: Boolean get() = this is Settled && latest.rotation == KeyExchangeRotation.POSSIBLE
@@ -100,7 +108,7 @@ internal sealed interface ContactStanding {
     /** What the contact waits for, null where nothing stands in the way of a request. */
     val wait: ContactRequestWait?
         get() = when (this) {
-            NotAsked, is Settled, NotReadYet -> null
+            NotAsked, is Settled, NotReadYet, NothingPublicOnItsWay -> null
             Unknown -> ContactRequestWait(UNKNOWN_MESSAGE, ContactRequestSync.SYNC_PRIVATE, isForARequest = false)
             is Restoring -> ContactRequestWait(text, control = null, isForARequest = false)
             is Unsettled -> when (request) {
@@ -121,19 +129,16 @@ internal sealed interface ContactStanding {
             }
         }
 
+    /**
+     * This, or that the wallet's private payments are not restored ([restoring]: what to say
+     * meanwhile). That comes first: it can be newer than the answer, which then does not know
+     * of payments that may still arrive.
+     */
+    fun orRestoring(restoring: String?): ContactStanding = restoring?.let(::Restoring) ?: this
+
     companion object {
-        /**
-         * [latest]: the wallet's answer, null when it could not say. [restoring]: what to
-         * say while its private payments are not restored. That comes first: it can be newer
-         * than the answer, which then does not know of payments that may still arrive.
-         * [unsettled] only words the text.
-         */
-        fun of(
-            latest: LatestContactRequests?,
-            restoring: String?,
-            unsettled: UnsettledContactRequest,
-        ): ContactStanding = when {
-            restoring != null -> Restoring(restoring)
+        /** [latest]: the wallet's answer, null when it could not say. [unsettled] only words the text. */
+        fun of(latest: LatestContactRequests?, unsettled: UnsettledContactRequest): ContactStanding = when {
             latest == null -> Unknown
             latest.isSettled -> Settled(latest)
             latest.rotation == KeyExchangeRotation.NOT_READ_YET -> NotReadYet
@@ -223,18 +228,11 @@ internal class ContactRequestAnswers {
     class Calls(
         /** Reads how far the private payments are restored, after what was read last. */
         val payments: suspend (PrivatePaymentsStanding) -> PrivatePaymentsStanding,
-        /** Null when the wallet could not say. */
-        val latest: suspend (Key) -> LatestContactRequests?,
-        /** Asked only about a contact with something unsettled. */
-        val unsettled: suspend (Key) -> UnsettledContactRequest,
+        val ask: suspend (Key) -> WalletAnswer,
     )
 
     /** [moment]: the [ContactRequestCoordinator.State.moment] when it was asked. */
-    private data class Answer(
-        val latest: LatestContactRequests?,
-        val unsettled: UnsettledContactRequest,
-        val moment: Int,
-    )
+    private data class Answer(val answer: WalletAnswer, val moment: Int)
 
     private var answers by mutableStateOf(emptyMap<Key, Answer>())
 
@@ -256,16 +254,16 @@ internal class ContactRequestAnswers {
     fun standing(key: Key, requests: ContactRequestCoordinator.State): ContactStanding {
         val answer = answers[key]?.takeUnless { requests.hasAttempt(key, after = it.moment) }
             ?: return ContactStanding.NotAsked
-        return ContactStanding.of(answer.latest, payments.restoringText, answer.unsettled)
+        return answer.answer.standing.orRestoring(payments.restoringText)
     }
 
     /**
      * Whether a contact's page has a section for a rotation: this identity's latest request
      * went through a key exchange, or the wallet could not say yet how the one it sent
-     * went. The section then says that.
+     * went. The section then says that. Never in a build that sends public requests alone.
      */
-    fun showsRotation(key: Key, hasSentRequest: Boolean): Boolean =
-        lastKnown[key]?.isSentThroughKeyExchange ?: (hasSentRequest && key in answers)
+    fun showsRotation(key: Key, hasSentRequest: Boolean): Boolean = lastKnown[key]?.isSentThroughKeyExchange
+        ?: (hasSentRequest && answers[key]?.answer?.isOfPublicOnesAlone == false)
 
     /**
      * How the latest requests of [key] went, also where a later question failed or an
@@ -294,18 +292,77 @@ internal class ContactRequestAnswers {
 
     private suspend fun ask(key: Key, coordinator: ContactRequestCoordinator, calls: Calls) {
         val moment = coordinator.state.value.moment
-        val latest = calls.latest(key)
-        val unsettled = if (latest?.rotation == KeyExchangeRotation.EARLIER_UNSETTLED) {
-            calls.unsettled(key)
-        } else {
-            UnsettledContactRequest.NOT_NAMED
-        }
+        val answer = calls.ask(key)
         // Before the control that this answer turns on: no text that a request may be on
         // its way stands beside one.
-        if (latest != null) coordinator.settle(key, latest, askedAt = moment)
-        answers = answers + (key to Answer(latest, unsettled, moment))
-        if (latest != null) lastKnown = lastKnown + (key to latest)
+        if (answer.latest != null || answer.standing == ContactStanding.NothingPublicOnItsWay) {
+            coordinator.settle(key, answer.latest, askedAt = moment)
+        }
+        answers = answers + (key to Answer(answer, moment))
+        answer.latest?.let { lastKnown = lastKnown + (key to it) }
     }
+}
+
+/**
+ * What the wallet answered about a contact. [latest]: how its latest requests went, null where
+ * the wallet did not say. [isOfPublicOnesAlone]: it was asked in a build without shielded support.
+ */
+internal data class WalletAnswer(
+    val standing: ContactStanding,
+    val latest: LatestContactRequests? = null,
+    val isOfPublicOnesAlone: Boolean = false,
+)
+
+/**
+ * Asks the wallet how the requests to a contact stand. The one place that knows of a build
+ * without shielded support (`build_android.sh --no-shielded`): its wallet has no
+ * [latestContactRequests] to ask, and sends only public requests, as both private kinds are paid
+ * from the shielded balance. So whether a public one still awaits its outcome is all that its
+ * wallet has to say, and nothing is concluded from it about a request of another kind.
+ * [unsettled] is asked only about a contact with something unsettled.
+ */
+internal suspend fun askWallet(
+    hasShielded: Boolean,
+    latest: suspend () -> LatestContactRequests?,
+    unsettled: suspend () -> UnsettledContactRequest,
+    isPublicUnconfirmed: suspend () -> Boolean,
+): WalletAnswer {
+    if (hasShielded) {
+        val answer = latest()
+        val isUnsettled = answer?.rotation == KeyExchangeRotation.EARLIER_UNSETTLED
+        val which = if (isUnsettled) unsettled() else UnsettledContactRequest.NOT_NAMED
+        return WalletAnswer(ContactStanding.of(answer, which), answer)
+    }
+    val standing = try {
+        if (isPublicUnconfirmed()) {
+            ContactStanding.Unsettled(UnsettledContactRequest.PUBLIC)
+        } else {
+            ContactStanding.NothingPublicOnItsWay
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ContactStanding.Unknown
+    }
+    return WalletAnswer(standing, isOfPublicOnesAlone = true)
+}
+
+private suspend fun askWallet(
+    manager: PlatformWalletManager?,
+    wallet: ManagedPlatformWallet?,
+    key: Key,
+): WalletAnswer {
+    val identityId = key.identityIdHex.hexToBytes()
+    val contactId = key.contactIdHex.hexToBytes()
+    return askWallet(
+        hasShielded = Sdk.hasShielded(),
+        latest = { latestContactRequests(manager, wallet, identityId, contactId) },
+        unsettled = { unsettledContactRequest(wallet, key) },
+        isPublicUnconfirmed = {
+            checkNotNull(wallet) { "the wallet is not loaded" }
+                .dashpay.publicContactRequestsUnconfirmed(identityId, listOf(contactId)).isNotEmpty()
+        },
+    )
 }
 
 /**
@@ -388,8 +445,7 @@ internal fun rememberContactRequestAnswers(
                     )
                 }
             },
-            latest = { latestContactRequests(manager, currentWalletOf(it), it) },
-            unsettled = { unsettledContactRequest(currentWalletOf(it), it) },
+            ask = { askWallet(manager, currentWalletOf(it), it) },
         )
     }
     // Not in the effect that asks: one that starts anew would lose the answer the wallet
@@ -429,21 +485,12 @@ internal suspend fun contactStandingNow(
     wallet: ManagedPlatformWallet,
     key: Key,
 ): ContactStanding {
-    val latest = latestContactRequests(manager, wallet, key)
+    val answer = askWallet(manager, wallet, key)
     val payments = privateContactReadiness(wallet, key.identityIdHex.hexToBytes())
-    return ContactStanding.of(
-        latest,
+    return answer.standing.orRestoring(
         PrivatePaymentsStanding(payments?.readiness, payments?.restoreFailure).restoringText,
-        unsettledContactRequest(wallet, key),
     )
 }
-
-private suspend fun latestContactRequests(
-    manager: PlatformWalletManager?,
-    wallet: ManagedPlatformWallet?,
-    key: Key,
-): LatestContactRequests? =
-    latestContactRequests(manager, wallet, key.identityIdHex.hexToBytes(), key.contactIdHex.hexToBytes())
 
 /**
  * Which request the wallet waits for. It only words a text: a read that fails here frees

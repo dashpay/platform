@@ -295,6 +295,13 @@ internal class ShieldedSettlingPass(
 
         const val STILL_RUNNING_MESSAGE = "The shielded sync is still running. What this contact waits for can only " +
             "clear once it has ended."
+
+        /**
+         * None in a build without shielded support: there is no such sync, whose call would fail,
+         * and no payment that it settles.
+         */
+        fun where(hasShielded: Boolean, isSyncing: suspend () -> Boolean, sync: suspend () -> Unit) =
+            if (hasShielded) ShieldedSettlingPass(isSyncing, sync) else null
     }
 }
 
@@ -326,7 +333,9 @@ internal suspend fun AppContainer.settleContactRequests(
 ) = applicationScope.launch {
     val startedAt = contactRequestCoordinator.state.value.moment
     val wallet = identity.walletId?.let { manager?.wallet(forWalletId = it) }
-    val isPublic = keys.associateWith { unsettledContactRequest(wallet, it) == UnsettledContactRequest.PUBLIC }
+    val isPublic = keys.associateWith {
+        waitsForPublicRead(shieldedService.isAvailable) { unsettledContactRequest(wallet, it) }
+    }
     val result = readContactRequests(identity, manager, settles = true)
     for ((key, waitsForPublic) in isPublic) {
         val failure = result.settleFailure(ContactRequestReads.Key.of(identity), waitsForPublic)
@@ -334,14 +343,24 @@ internal suspend fun AppContainer.settleContactRequests(
     }
 }.join()
 
+/**
+ * Whether what a contact waits for is settled by the read of the public requests, so that it is
+ * said why that one failed. In a build without shielded support it is whatever the wallet could
+ * say of the contact, as there are only public ones to wait for ([askWallet]).
+ */
+internal suspend fun waitsForPublicRead(
+    hasShielded: Boolean,
+    unsettled: suspend () -> UnsettledContactRequest,
+): Boolean = !hasShielded || unsettled() == UnsettledContactRequest.PUBLIC
+
 private suspend fun AppContainer.readContactRequests(
     identity: IdentityEntity,
     manager: PlatformWalletManager?,
     settles: Boolean,
 ): ContactRequestReads.Result {
     val readAt = contactRequestCoordinator.state.value.moment
-    val pass = if (settles && manager != null && shieldedService.isAvailable) {
-        ShieldedSettlingPass(isSyncing = manager::isShieldedSyncing, sync = manager::syncShieldedNow)
+    val pass = if (settles && manager != null) {
+        ShieldedSettlingPass.where(shieldedService.isAvailable, manager::isShieldedSyncing, manager::syncShieldedNow)
     } else {
         null
     }
