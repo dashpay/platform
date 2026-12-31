@@ -49,6 +49,37 @@ def workspace(root, dependencies):
     })
 
 
+def repository_workspace():
+    """Return the repository's own workspace, read from its manifests without cargo.
+
+    `references` and `crate_of` need only the crates' names and directories, so
+    the crates are given no dependencies.
+    """
+    root = (ROOT / "Cargo.toml").read_text()
+    members = re.findall(r'"(packages/[^"]+)"', root.split("members = [", 1)[1].split("]", 1)[0])
+    packages = []
+    for member in members:
+        manifest = ROOT / member / "Cargo.toml"
+        name = re.search(r'^name = "([^"]+)"', manifest.read_text(), re.MULTILINE).group(1)
+        packages.append({"name": name, "manifest_path": str(manifest), "dependencies": []})
+    return scope.Workspace({"workspace_root": str(ROOT), "packages": packages})
+
+
+def glob_matches(pattern, path):
+    """Whether a paths-filter glob matches a path: `**` crosses directories, `*` does not."""
+    expression, index = "", 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            expression, index = expression + "(?:.*/)?", index + 3
+        elif pattern.startswith("**", index):
+            expression, index = expression + ".*", index + 2
+        elif pattern[index] == "*":
+            expression, index = expression + "[^/]*", index + 1
+        else:
+            expression, index = expression + re.escape(pattern[index]), index + 1
+    return re.fullmatch(expression, path) is not None
+
+
 class RustTestScopeTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -93,6 +124,75 @@ class RustTestScopeTest(unittest.TestCase):
                          {"full": "false", "crates": "|a|b|", "filter": "package(=a) + package(=b)"})
         self.assertEqual(scope.outputs(set())["filter"], "none()")
         self.assertEqual(scope.outputs(None), {"full": "true", "crates": "", "filter": "all()"})
+
+
+class RepositoryScopeTest(unittest.TestCase):
+    """The repository's own crates: which Rust tests a change to another package starts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workspace = repository_workspace()
+        cls.references = cls.workspace.references()
+        # `scope` reads every Rust source again on each call; they do not change here.
+        cls.workspace.references = lambda: cls.references
+
+    def test_should_test_only_the_jni_crate_for_a_change_to_the_kotlin_sdk_sources(self):
+        """rs-unified-sdk-jni holds the SDK's `external fun`s to its exports, and reads its fixtures."""
+        sdk = "packages/kotlin-sdk/sdk/src/"
+        for path in (
+            sdk + "main/kotlin/org/dashfoundation/dashsdk/ffi/TokensNative.kt",
+            sdk + "main/kotlin/org/dashfoundation/dashsdk/wallet/PlatformWalletManager.kt",
+            sdk + "androidTest/kotlin/org/dashfoundation/dashsdk/ffi/VerdictRoundTestHook.kt",
+            sdk + "sharedTest/kotlin/org/dashfoundation/dashsdk/ffi/ChainForkTestHook.kt",
+            sdk + "test/kotlin/org/dashfoundation/dashsdk/NetworkTest.kt",
+            sdk + "test/resources/golden/batch_items.json",
+        ):
+            with self.subTest(path=path):
+                crates, reason = scope.scope(self.workspace, [path])
+                self.assertEqual((crates, reason), ({"rs-unified-sdk-jni"}, None))
+                self.assertEqual(scope.outputs(crates), {
+                    "full": "false", "crates": "|rs-unified-sdk-jni|", "filter": "package(=rs-unified-sdk-jni)",
+                })
+                self.assertFalse(crates & scope.SHIELDED_CRATES)
+        # Nothing in the workspace reads the example app.
+        self.assertEqual(scope.scope(self.workspace, ["packages/kotlin-sdk/KotlinExampleApp/app/build.gradle.kts"]),
+                         (set(), None))
+
+    def test_should_start_the_rust_job_for_every_file_of_another_package_a_crate_reads(self):
+        """A change to such a file alone, a fixture or a Kotlin declaration, must reach the crate that reads it.
+
+        rust-test-scope.py places the file, but only once the Rust job runs, and
+        only the rust-inputs filter of ci-tiers.yml starts it for a file outside
+        every crate.
+        """
+        filters = (ROOT / ".github/package-filters/ci-tiers.yml").read_text()
+        block = filters.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
+        patterns = [pattern for pattern in re.findall(r"^  - (\S+)$", block, re.MULTILINE) if not pattern.startswith("*")]
+        checked = 0
+        for crate, paths in sorted(self.references.items()):
+            for path in sorted(paths):
+                if self.workspace.crate_of(f"{path}/x") is not None:
+                    continue
+                target = ROOT / path
+                if target.is_file():
+                    files = [path]
+                else:
+                    parent = target if target.is_dir() else target.parent
+                    files = [str(found.relative_to(ROOT)) for found in parent.rglob("*")
+                             if found.is_file() and str(found.relative_to(ROOT)).startswith(path)]
+                for file in files:
+                    checked += 1
+                    with self.subTest(crate=crate, file=file):
+                        self.assertTrue(any(glob_matches(pattern, file) for pattern in patterns),
+                                        f"{crate} reads {file}, but no rust-inputs pattern of ci-tiers.yml starts the Rust job for it")
+        self.assertGreater(checked, 0)
+
+    def test_should_match_globs_as_paths_filter_does(self):
+        self.assertTrue(glob_matches("packages/kotlin-sdk/sdk/src/**", "packages/kotlin-sdk/sdk/src/main/a/B.kt"))
+        self.assertTrue(glob_matches(".cargo/**", ".cargo/config.toml"))
+        self.assertTrue(glob_matches("packages/*/Cargo.toml", "packages/rs-dpp/Cargo.toml"))
+        self.assertFalse(glob_matches("packages/*/Cargo.toml", "packages/rs-dpp/fuzz/Cargo.toml"))
+        self.assertFalse(glob_matches("packages/kotlin-sdk/sdk/src/**", "packages/kotlin-sdk/KotlinExampleApp/a.kt"))
 
 
 class ShieldedTest(unittest.TestCase):
