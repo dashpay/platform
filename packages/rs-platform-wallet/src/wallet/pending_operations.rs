@@ -27,6 +27,7 @@ use super::identity::network::{
 use super::platform_wallet::PlatformWallet;
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::PlatformWalletError;
+use crate::outbox::admission::Admission;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
@@ -102,35 +103,71 @@ impl PlatformWallet {
         intent: Option<&IntentKey>,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
+        self.settle_earlier(source, intent, &[], gates).await
+    }
+
+    /// [`Self::settle_earlier_operations_from`] for the request `admission` was given for. The
+    /// operations of it that this call overlapped ([`Admission::earlier`]) are settled with the
+    /// open ones, so that one closed since this call began refuses it as well.
+    pub(crate) async fn settle_operations_before(
+        &self,
+        source: &impl OutcomeSource,
+        admission: &Admission,
+        gates: &[Gate],
+    ) -> Result<(), PlatformWalletError> {
+        self.settle_earlier(
+            source,
+            Some(admission.intent_key()),
+            admission.earlier(),
+            gates,
+        )
+        .await
+    }
+
+    /// `overlapped` are operations of the same request, open or closed.
+    async fn settle_earlier(
+        &self,
+        source: &impl OutcomeSource,
+        intent: Option<&IntentKey>,
+        overlapped: &[OperationId],
+        gates: &[Gate],
+    ) -> Result<(), PlatformWalletError> {
         let open = self
             .outbox()
             .open_operations(self.wallet_id())
             .map_err(store_error)?;
+        // Each with whether it is the same request.
+        let mut earlier: Vec<(OperationId, bool)> =
+            overlapped.iter().map(|id| (*id, true)).collect();
         for record in open {
             let same_request = intent.is_some_and(|intent| *intent == record.intent_key);
-            if !same_request && !record.gates.iter().any(|gate| gates.contains(gate)) {
-                continue;
+            if !overlapped.contains(&record.id)
+                && (same_request || record.gates.iter().any(|gate| gates.contains(gate)))
+            {
+                earlier.push((record.id, same_request));
             }
+        }
+        for (id, same_request) in earlier {
             match self
-                .settle(source, record.id, &ResumePolicy::DEFAULT, now())
+                .settle(source, id, &ResumePolicy::DEFAULT, now())
                 .await?
             {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 // It may have executed, and its record is closed now: the caller is told
                 // once, and the same request made again is a new one.
                 Settled::Closed(OperationState::Unattributed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationUnattributed {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
                 Settled::Closed(_) | Settled::Gone => {}
                 Settled::Open => {
                     return Err(PlatformWalletError::PendingOperationInProgress {
-                        operation: record.id.to_string(),
+                        operation: id.to_string(),
                     });
                 }
             }

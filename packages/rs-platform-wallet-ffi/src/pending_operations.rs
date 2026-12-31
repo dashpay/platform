@@ -46,6 +46,9 @@ pub enum PendingOperationKindFFI {
     /// `PendingOperationFFI::identity_id` to another identity, which the row
     /// does not name.
     IdentityCreditTransfer = 16,
+    /// A transfer from Platform addresses of the wallet to other Platform
+    /// addresses. The row does not carry which ones: `identity_id` is zeros.
+    AddressFundsTransfer = 19,
 }
 
 /// Where a pending operation stands.
@@ -148,6 +151,9 @@ impl From<&PendingOperationInfo> for PendingOperationFFI {
                 0,
                 identity_id.to_buffer(),
             ),
+            PendingOperationKind::AddressFundsTransfer { .. } => {
+                (PendingOperationKindFFI::AddressFundsTransfer, 0, [0; 32])
+            }
             // A registration paid by an asset lock has no value of its own here yet.
             kind @ (PendingOperationKind::IdentityCreateFromAssetLock { .. }
             | PendingOperationKind::Unknown { .. }) => {
@@ -442,6 +448,18 @@ mod tests {
         assert_eq!(row.kind as u16, transfer.stored_tag());
         assert_eq!(row.kind_tag, 0);
         assert_eq!(row.identity_id, [8; 32]);
+    }
+
+    #[test]
+    fn should_name_an_address_transfer_and_no_identity() {
+        let transfer = PendingOperationKind::AddressFundsTransfer { account_index: 3 };
+
+        let row = PendingOperationFFI::from(&info(transfer, PendingOperationStatus::Dispatched));
+
+        // The stored tag and the C value are the same number.
+        assert_eq!(row.kind as u16, transfer.stored_tag());
+        assert_eq!(row.kind_tag, 0);
+        assert_eq!(row.identity_id, [0; 32]);
     }
 
     #[test]
