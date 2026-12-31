@@ -615,11 +615,22 @@ pub(super) struct SentRequestsRead(Vec<ContactRequest>);
 
 impl SentRequestsRead {
     /// Whether the read found `request` on Platform: one of the requests it returned is this
-    /// very request. One that only shares its contact, or its account reference, is another
-    /// request, which this read does not vouch for.
+    /// request ([`is_the_request_read`]).
     pub(super) fn found(&self, request: &ContactRequest) -> bool {
-        self.0.contains(request)
+        self.0.iter().any(|read| is_the_request_read(read, request))
     }
+}
+
+/// Whether `returned`, the request a send answers with, is `read`, a request a proved read of the
+/// same call returned: the same sender, recipient and account reference, and the same kind, public
+/// or private. A public and a private request to one contact can share all but the kind, and a
+/// read of the public documents does not vouch for the private one. Only such a request is
+/// reported as adopted from Platform ([`AbsentWait::EarlierResultAdopted`]).
+pub(super) fn is_the_request_read(read: &ContactRequest, returned: &ContactRequest) -> bool {
+    read.sender_id == returned.sender_id
+        && read.recipient_id == returned.recipient_id
+        && read.account_reference == returned.account_reference
+        && read.came_privately() == returned.came_privately()
 }
 
 /// What a public send that was about to claim its pair comes to
@@ -1297,7 +1308,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 contact_xpub,
             )
             .await?;
-        Ok(match tracked == found {
+        Ok(match is_the_request_read(&found, &tracked) {
             true => adopted_from_platform(tracked),
             false => tracked_as_sent(tracked),
         })

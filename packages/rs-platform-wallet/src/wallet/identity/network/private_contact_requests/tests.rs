@@ -15358,6 +15358,34 @@ async fn should_not_call_a_newer_request_adopted_when_the_send_read_an_older_one
     );
 }
 
+/// A read vouches for the request it returned and for no other: one to another contact, with
+/// another account reference or of the other kind is not the request read, though a public and a
+/// private request to one contact can share everything else.
+#[test]
+fn should_take_only_the_request_a_read_returned_for_the_one_it_found() {
+    use crate::wallet::identity::network::contact_requests::is_the_request_read;
+
+    let (alice, bob) = participants();
+    let read = public_request(&alice, &bob, 7);
+    let mut refreshed = read.clone();
+    refreshed.encrypted_account_label = Some(vec![1; 48]);
+    let mut private = read.clone();
+    private.core_height_created_at = 0;
+    assert!(private.came_privately() && !read.came_privately());
+
+    assert!(is_the_request_read(&read, &read));
+    assert!(is_the_request_read(&read, &refreshed));
+    assert!(!is_the_request_read(&read, &private), "the other kind");
+    assert!(!is_the_request_read(
+        &read,
+        &public_request(&alice, &bob, 8)
+    ));
+    assert!(!is_the_request_read(
+        &read,
+        &public_request(&bob, &alice, 7)
+    ));
+}
+
 /// A send answered from what the wallet tracks as sent holds no result of a wait, and its
 /// evidence has no step. The value still says that the request was sent before.
 #[tokio::test]
