@@ -44,7 +44,7 @@ import { usePalette } from '../../theme';
 import { StartSpv } from '../sync/StartSpv';
 import { drainStore, newOperationId } from './shieldedLogic';
 import { IdText } from '../../components/identified';
-import { platformRefusalNote } from '../../format';
+import { heldPaymentNote, platformRefusalNote } from '../../format';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
@@ -72,7 +72,7 @@ export function fundingFailure(error: unknown): string {
         : `failed: ${refusal}`;
     }
     case 'notSent':
-      return 'failed: nothing was sent.';
+      return heldPaymentNote(error) ?? 'failed: nothing was sent.';
     default:
       return 'failed';
   }

@@ -19,6 +19,7 @@ import type {
   ShieldedIdentityBalance,
 } from '@dashevo/react-native-sdk';
 import { platformRefusalNote } from '../../format';
+import { thenReadHold } from './shieldedTransferHolds';
 
 /** The wallet's ordinary shielded account, which holds its shielded balance. */
 const ORDINARY_ACCOUNT = 0;
@@ -194,37 +195,29 @@ export function belowFeeText(
     : null;
 }
 
-/** A move of one wallet that runs, or that may have been sent. */
-export type MoveState = { amount: string } & (
-  | { kind: 'running' }
-  | { kind: 'held'; message: string; refusal: string | null }
-);
-
 /** The moves of one wallet since the app started. */
 interface WalletMoves {
-  current: MoveState | null;
+  /** What a move that runs sends, in credits, `null` while none does. */
+  running: string | null;
   /**
    * Another number once what was read before is out of date: a move was sent, or may
-   * have been, one on hold was released, or the check before one failed.
+   * have been, or the check before one failed.
    */
   generation: number;
 }
 
-const NO_MOVES: WalletMoves = { current: null, generation: 0 };
+const NO_MOVES: WalletMoves = { running: null, generation: 0 };
 
 let moves: ReadonlyMap<string, WalletMoves> = new Map();
 const listeners = new Set<() => void>();
 
-/** Either letter case names the same wallet, so a hold counts in both. */
+/** Either letter case names the same wallet, so a move that runs counts in both. */
 const keyOf = (walletId: string) => walletId.toLowerCase();
 
 const movesOf = (walletId: string) => moves.get(keyOf(walletId)) ?? NO_MOVES;
 
-function update(walletId: string, change: Partial<WalletMoves>) {
-  moves = new Map(moves).set(keyOf(walletId), {
-    ...movesOf(walletId),
-    ...change,
-  });
+function update(walletId: string, next: WalletMoves) {
+  moves = new Map(moves).set(keyOf(walletId), next);
   listeners.forEach(listener => listener());
 }
 
@@ -236,29 +229,30 @@ function subscribe(listener: () => void) {
 }
 
 /**
- * The moves of the wallet. They outlive the screen: a second move is refused
- * until the user releases one that may have been sent. This app has no storage of
- * its own, so a restart or a reload forgets the hold. The wallet does not forget
- * the payment: `movableCredits` leaves its notes out until a sync settles it.
+ * The moves of the wallet. They outlive the screen, so that a second press starts no
+ * other move while one runs. What became of a move that ended is the wallet's to say
+ * (`useWalletHold`): this app keeps nothing of it.
  */
 export function useMoves(walletId: string): WalletMoves {
   return useSyncExternalStore(subscribe, () => movesOf(walletId));
 }
 
-/** The user checked the move that may have been sent. What was read meanwhile has to be read again. */
-export function releaseMove(walletId: string) {
-  const { current, generation } = movesOf(walletId);
-  if (current?.kind === 'held') {
-    update(walletId, { current: null, generation: generation + 1 });
-  }
+/**
+ * Words beside a move that failed, where the raw error does not say it: one that may
+ * have been sent is held by the wallet, whose hold stands above the button.
+ */
+export function moveFailureNote(error: unknown): string | null {
+  return isDashSdkError(error) && error.delivery === 'maybeSent'
+    ? platformRefusalNote(error) ??
+        'This may have gone through. A shielded sync settles it.'
+    : null;
 }
 
 /**
  * Sends `amount`, the `movableCredits` the user was shown, from the identity's
  * `account` to the wallet's own shielded address: a shielded transfer, so that
  * neither the amount nor the destination becomes public. Nothing is sent when the
- * wallet says another amount by now. One that may have been sent holds the wallet's
- * next move.
+ * wallet says another amount by now. Once it ended, the wallet is asked what holds it.
  */
 export async function movePrivateBalance({
   managerId,
@@ -273,13 +267,13 @@ export async function movePrivateBalance({
   account: number;
   amount: string;
 }): Promise<void> {
-  if (movesOf(walletId).current !== null) {
+  const { running, generation } = movesOf(walletId);
+  if (running !== null) {
     throw new Error(
-      'Another move of this wallet is running or on hold, so nothing was sent.',
+      'Another move of this wallet is running, so nothing was sent.',
     );
   }
-  update(walletId, { current: { kind: 'running', amount } });
-  let after: MoveState | null = null;
+  update(walletId, { running: amount, generation });
   // Unless the wallet says that nothing was sent, the amount has to be read again
   let isOutdated = true;
   try {
@@ -302,30 +296,17 @@ export async function movePrivateBalance({
       );
     }
     try {
-      await shieldedTransfer(managerId, {
-        walletId,
-        account,
-        recipient,
-        amount,
-      });
+      await thenReadHold(managerId, walletId, () =>
+        shieldedTransfer(managerId, { walletId, account, recipient, amount }),
+      );
     } catch (error) {
-      // Only what the wallet says was not sent leaves the way free
-      if (isDashSdkError(error) && error.delivery === 'notSent') {
-        isOutdated = false;
-      } else {
-        after = {
-          kind: 'held',
-          amount,
-          message: error instanceof Error ? error.message : String(error),
-          refusal: isDashSdkError(error) ? platformRefusalNote(error) : null,
-        };
-      }
+      isOutdated = !(isDashSdkError(error) && error.delivery === 'notSent');
       throw error;
     }
   } finally {
     update(walletId, {
-      current: after,
-      generation: movesOf(walletId).generation + (isOutdated ? 1 : 0),
+      running: null,
+      generation: isOutdated ? generation + 1 : generation,
     });
   }
 }

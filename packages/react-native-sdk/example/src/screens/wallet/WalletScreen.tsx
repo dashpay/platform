@@ -337,7 +337,7 @@ export function WalletScreen() {
 
       <Action
         call="deleteWallet"
-        note="Uses managerId and walletId."
+        note="Uses managerId and walletId. It does not cancel a shielded transfer that is not settled: added again from its phrase, the wallet is still held (shieldedTransferHold)."
         run={() =>
           postQuantumSearches.withNoneRunning(managerId, () =>
             deleteWallet(managerId, walletId).then(result => {
