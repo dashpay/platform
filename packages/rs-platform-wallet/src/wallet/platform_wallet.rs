@@ -16,6 +16,7 @@ mod identity_credit_spend;
 mod identity_credit_transfer;
 mod identity_registration;
 pub(crate) mod identity_withdrawal;
+mod latest_contact_requests;
 #[cfg(feature = "shielded")]
 mod private_contact_requests_v2;
 #[cfg(feature = "shielded")]
@@ -186,7 +187,6 @@ use {
     dpp::state_transition::StateTransition,
     dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
-    std::sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Unique identifier for a wallet (32-byte hash).
@@ -665,8 +665,6 @@ pub(crate) struct ShieldedSession {
     /// How many calls to send a contact request through a key exchange run for each pair of sender
     /// and recipient, those waiting for their turn included (`RunningContactRequest`).
     running_contact_requests: RunningContactRequests,
-    /// Later sends must prove bucket counts at least as recent as this session's last settlement.
-    key_exchange_settled_at_height: AtomicU64,
 }
 
 #[cfg(feature = "shielded")]

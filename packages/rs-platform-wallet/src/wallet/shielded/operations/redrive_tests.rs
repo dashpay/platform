@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::write_evidence::test_waits::{metadata, waited_at};
 use crate::{
     broadcast_outcome::test_sdks::{
         sdk_accepting, sdk_refusing, sdk_refusing_connections, sdk_without_addresses,
@@ -937,6 +938,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             &selected,
             Some(&[commitment]),
             &started,
+            false,
             Err(failure(outcome)),
         )
         .await;
@@ -1035,6 +1037,79 @@ fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record(
         (ShieldedActivityKind::PrivateDocumentCreate, contract)
     );
     assert_eq!(PrivateDocumentPurpose::Entry.journaled_payment(), None);
+
+    // One for the exchange alone is shown as before, and its record names the two as well
+    let exchange = PrivateDocumentPurpose::KeyExchange { sender, recipient };
+    assert_eq!(
+        exchange.activity(contract),
+        PrivateDocumentPurpose::Entry.activity(contract)
+    );
+    assert_eq!(exchange.journaled_payment(), None);
+    assert_eq!(
+        exchange.paid_contact_request(),
+        through_key_exchange.paid_contact_request()
+    );
+}
+
+/// The payment keeps the block it settled in, then drops its saved record. Where the store does not
+/// keep the block, the record stays, and still holds the pair.
+#[tokio::test]
+async fn should_keep_the_block_a_payment_settled_in_or_its_record() {
+    let sdk = fixtures::mock_sdk();
+    let wallet_id = [0x68; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    for (for_key_exchange, refuses, kept, saved) in [
+        (true, false, 1_234, 0),
+        (true, true, 0, 1),
+        (false, false, 0, 0),
+    ] {
+        let case = format!("{for_key_exchange} {refuses}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
+        store.write().await.save_note(id, &note).unwrap();
+        let (selected, _, _, reservation) =
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+                .await
+                .unwrap();
+        let nullifiers = selected.iter().map(|note| note.nullifier).collect();
+        let record = fixtures::redrive([0x77; 32], [7; 32], nullifiers, vec![0]);
+        store.write().await.arm_redrive(id, record).unwrap();
+        if refuses {
+            let file = rusqlite::Connection::open(&path).unwrap();
+            file.execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON shielded_store_meta \
+                 WHEN NEW.key LIKE 'key_exchange_settled%' \
+                 BEGIN SELECT RAISE(FAIL, 'injected'); END",
+            )
+            .unwrap();
+        }
+        settle_private_document_payment(
+            &store,
+            None,
+            wallet_id,
+            id,
+            &Some(pending_entry([0x77; 32])),
+            reservation,
+            &selected,
+            None,
+            &PaymentStarted::default(),
+            for_key_exchange,
+            Ok(waited_at(metadata(1_234))),
+        )
+        .await
+        .expect(&case);
+        drop(store);
+        let reopened = fixtures::open_store(&path);
+        let settled = reopened.key_exchange_settled_height(wallet_id).unwrap();
+        assert_eq!(settled, kept, "{case}");
+        assert_eq!(
+            reopened.pending_redrives(id).unwrap().len(),
+            saved,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

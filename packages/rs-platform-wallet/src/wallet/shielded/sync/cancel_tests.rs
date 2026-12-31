@@ -3,7 +3,11 @@
 
 use crate::test_support::prelude::*;
 
+use dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
+use dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME;
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
+use dpp::data_contracts::SystemDataContract;
+use dpp::system_data_contracts::key_exchange_contract;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use futures::{Stream, StreamExt};
 use tokio::sync::RwLock;
@@ -12,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
 use crate::wallet::shielded::{
     balance::ShieldedBalanceSource,
-    file_store::FileBackedShieldedStore,
+    file_store::{tests::private_document_create_bytes_to, FileBackedShieldedStore},
     keys::AccountViewingKeys,
     store::{InMemoryShieldedStore, ShieldedStore, SubwalletId},
 };
@@ -413,6 +417,62 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
     let reopened = fixtures::open_store(&path);
     assert_eq!(floor(&reopened), 1_011);
     let _ = std::fs::remove_file(&path);
+}
+
+/// A scan drops the saved record of a payment whose note it reads spent. Before, it keeps the block of
+/// one for a key exchange or a request under one, of one that does not read, and of a note spent with
+/// no record, as by another device. A payment for anything else moves nothing.
+#[tokio::test]
+async fn should_keep_the_block_of_a_key_exchange_payment_before_its_record_is_dropped() {
+    let entry_of = |contract_id, type_name| {
+        Some(private_document_create_bytes_to(
+            contract_id,
+            type_name,
+            0xC5,
+        ))
+    };
+    let dashpay = SystemDataContract::Dashpay.id();
+    for (case, saved, kept) in [
+        (
+            "a key exchange",
+            entry_of(key_exchange_contract::ID, KEY_EXCHANGE_DOCUMENT_TYPE_NAME),
+            1_004,
+        ),
+        (
+            "a request under one",
+            entry_of(dashpay, PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME),
+            1_004,
+        ),
+        ("does not read", Some(vec![0]), 1_004),
+        ("no record", None, 1_004),
+        (
+            "an older request",
+            entry_of(dashpay, "privateContactRequest"),
+            0,
+        ),
+    ] {
+        let path = temp_tree_path("key_exchange_settled");
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let subwallets = one_subwallet();
+        let sub = subwallets[0].0;
+        {
+            let mut store = store.write().await;
+            let note = fixtures::note([0x11; 32], [0xAA; 32], 1_000, vec![0u8; 115]);
+            store.save_note(sub, &note).unwrap();
+            if let Some(st_bytes) = saved {
+                let record = fixtures::redrive([0xA1; 32], [0xA2; 32], vec![[0xAA; 32]], st_bytes);
+                store.arm_redrive(sub, record).unwrap();
+            }
+        }
+        let batches = [batch(0, 4, 8), batch(4, 4, 8)].map(Ok);
+        let cancel = CancellationToken::new();
+        run(&store, &subwallets, &cancel, futures::stream::iter(batches)).await;
+        let store = store.read().await;
+        assert!(store.pending_redrives(sub).unwrap().is_empty(), "{case}");
+        let settled = store.key_exchange_settled_height(sub.wallet_id).unwrap();
+        assert_eq!(settled, kept, "{case}");
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[tokio::test]

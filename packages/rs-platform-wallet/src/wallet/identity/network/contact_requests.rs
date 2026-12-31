@@ -32,7 +32,10 @@ use dpp::util::hash::ripemd160_sha256;
 pub(crate) use seed_provider::SeedCryptoProvider;
 
 use super::contact_request_intent::OlderRequestAskedFor;
-use super::contact_request_route::refuse_older_request_behind_key_exchange;
+use super::contact_request_route::{
+    may_share_a_key_exchange, refuse_older_request_behind_key_exchange,
+};
+use super::contact_request_standing::{refuse_unsettled_private_request, refuse_unsettled_request};
 use super::contacts::{has_receiving_account, ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
@@ -542,47 +545,14 @@ fn track_sent_contact_request(
         ))
 }
 
-/// Refuses a call for a request to `recipient` while another one to them is being sent or may still
-/// land, of any type. "Already sent" with an older one would say nothing of it. `journaled`: a payment
-/// for one, saved before a restart, is unresolved (`WalletPersister::private_pair_journaled`).
-pub(super) fn refuse_beside_a_request_under_way(
-    managed: &ManagedIdentity,
-    recipient: &Identifier,
-    journaled: bool,
-) -> WalletResult<()> {
-    let dashpay = managed.dashpay();
-    if dashpay.public_contact_request_unconfirmed(recipient)
-        || dashpay.public_contact_request_claimed(recipient)
-    {
-        return Err(
-            PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
-        );
-    }
-    if journaled
-        || dashpay.private_reply_pending(recipient)
-        || dashpay.key_exchange_request_pending(recipient)
-    {
-        return Err(PlatformWalletError::PrivateContactRequestPending(
-            *recipient,
-        ));
-    }
-    Ok(())
-}
-
+/// Refuses a public request to `recipient` while a private one may still land
+/// ([`refuse_unsettled_private_request`]), and once their requests came or went privately.
 fn private_pair_refusal(
     managed: &ManagedIdentity,
     persister: &WalletPersister,
-    sender: &Identifier,
     recipient: &Identifier,
 ) -> WalletResult<()> {
-    if managed.dashpay().private_reply_pending(recipient)
-        || managed.dashpay().key_exchange_request_pending(recipient)
-        || persister.private_pair_journaled(sender, recipient)
-    {
-        return Err(PlatformWalletError::PrivateContactRequestPending(
-            *recipient,
-        ));
-    }
+    refuse_unsettled_private_request(managed, persister, recipient)?;
     if managed.dashpay().private_contact(recipient).is_some() {
         return Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
             *recipient,
@@ -912,8 +882,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .managed_identity_mut(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
         if !matches!(asked_for, OlderRequestAskedFor::Reply) {
-            let journaled = self.persister.private_pair_journaled(sender, recipient);
-            refuse_beside_a_request_under_way(managed, recipient, journaled)?;
+            // "Already sent" with an older one would say nothing of the one under way
+            refuse_unsettled_request(managed, &self.persister, recipient, false)?;
         }
         if let Some(sent) = managed
             .dashpay()
@@ -933,7 +903,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
             );
         }
-        private_pair_refusal(managed, &self.persister, sender, recipient)?;
+        private_pair_refusal(managed, &self.persister, recipient)?;
         let attempt = managed
             .claim_public_contact_request(*recipient)
             .ok_or_else(|| {
@@ -1163,12 +1133,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             {
                 return Ok(tracked_as_sent(sent.clone()));
             }
-            private_pair_refusal(
-                managed,
-                &self.persister,
-                sender_identity_id,
-                recipient_identity_id,
-            )?;
+            private_pair_refusal(managed, &self.persister, recipient_identity_id)?;
         }
         claim.dispatching(
             &state_transition,
@@ -1602,7 +1567,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     .is_some_and(|held| held.attempt == attempt)
                     && !dashpay.private_payments_unrestored()
                     && !dashpay.private_store_read_rewound()
-                    && private_pair_refusal(managed, &self.persister, sender, recipient).is_ok()
+                    && private_pair_refusal(managed, &self.persister, recipient).is_ok()
             })
     }
 
@@ -1702,12 +1667,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or_else(|| PlatformWalletError::IdentityNotFound(*recipient_identity_id))?
         };
         {
+            // Only where it matters, as a scan can hold the shielded store for long
+            let settled_at_height =
+                if may_share_a_key_exchange(&sender_identity, &recipient_identity) {
+                    self.key_exchange_settled_height().await?
+                } else {
+                    0
+                };
             let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(sender_identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
-            refuse_older_request_behind_key_exchange(managed, &recipient_identity)?;
+            refuse_older_request_behind_key_exchange(
+                managed,
+                &recipient_identity,
+                settled_at_height,
+            )?;
         }
 
         let keys = select_own_encryption_key(&sender_identity).and_then(|own| {

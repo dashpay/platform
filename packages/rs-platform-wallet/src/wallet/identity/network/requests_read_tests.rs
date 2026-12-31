@@ -12,7 +12,7 @@ use platform_encryption::ContactRequestV2Keys;
 use super::*;
 use crate::wallet::identity::network::contact_request_route::refuse_older_request_behind_key_exchange;
 use crate::wallet::identity::network::{
-    KeyExchangeRequestVerdict, RequestAskedFor, RequestEvidence,
+    KeyExchangePayments, KeyExchangeRequestVerdict, RequestAskedFor, RequestEvidence,
 };
 use crate::RotationReadiness;
 
@@ -138,15 +138,19 @@ impl Fixture {
             Ok(KeyExchangeRequestVerdict::Pays { .. })
         );
         let latest = wallet
-            .latest_contact_requests(alice, xavier, false, &[], 0)
+            .latest_contact_requests(alice, &[*xavier], &KeyExchangePayments::default())
             .await
-            .expect("an identity of the wallet");
+            .expect("an identity of the wallet")[0];
         let info = wallet.core.ledger().read().await.unwrap();
         let managed = info.identity_manager.managed_identity(alice).unwrap();
         Gates {
             read_to: requests_read_with(managed, xavier).unwrap(),
-            older_goes: refuse_older_request_behind_key_exchange(managed, &self.xavier.identity())
-                .is_ok(),
+            older_goes: refuse_older_request_behind_key_exchange(
+                managed,
+                &self.xavier.identity(),
+                0,
+            )
+            .is_ok(),
             first_pays,
             rotation: latest.rotation,
         }

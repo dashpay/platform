@@ -10446,7 +10446,7 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
         "{readiness:?}"
     );
     let latest = wallet
-        .latest_contact_requests(&coordinator, &alice.id(), &bob.id())
+        .latest_contact_requests(&alice.id(), &bob.id())
         .await
         .unwrap();
     assert_eq!(latest.rotation, crate::RotationReadiness::EarlierUnsettled);
@@ -11334,6 +11334,8 @@ async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
             .add_identity(alice.clone(), 0, new_wallet.wallet_id(), &iw.persister)
             .unwrap();
     }
+    #[cfg(feature = "shielded")]
+    new_wallet.persister().private_payments_restored();
     let new_claim = new_wallet
         .test_dashpay()
         .claim_public_pair(&alice.id(), &bob.id(), &OlderRequestAskedFor::First, false)

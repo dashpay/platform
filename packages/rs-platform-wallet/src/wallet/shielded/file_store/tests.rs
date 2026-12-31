@@ -1429,7 +1429,7 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     )
 }
 
-fn private_document_create_bytes_to(
+pub(in crate::wallet::shielded) fn private_document_create_bytes_to(
     contract_id: Identifier,
     document_type_name: &str,
     commitment: u8,
@@ -1463,6 +1463,28 @@ fn private_document_create_bytes_to(
     .unwrap()
     .serialize_to_bytes()
     .unwrap()
+}
+
+/// The block a payment for a key exchange settled in outlives the store, only rises, and is the
+/// wallet's own. It goes with the wallet.
+#[test]
+fn should_keep_the_block_a_key_exchange_payment_settled_in() {
+    let path = temp_tree_path("key_exchange_settled");
+    let (wallet, other) = ([0x5E; 32], [0x5F; 32]);
+    {
+        let mut store = fixtures::open_store(&path);
+        assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 0);
+        store.note_key_exchange_settled(wallet, 1_234).unwrap();
+        store.note_key_exchange_settled(wallet, 1_000).unwrap();
+        store.note_key_exchange_settled(other, 7).unwrap();
+        store.note_spend_scan_height(9_999).unwrap();
+    }
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 1_234);
+    store.purge_wallet(wallet).unwrap();
+    assert_eq!(store.key_exchange_settled_height(wallet).unwrap(), 0);
+    assert_eq!(store.key_exchange_settled_height(other).unwrap(), 7);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
