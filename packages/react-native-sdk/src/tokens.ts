@@ -2086,7 +2086,9 @@ export interface WaitEvidence {
 /**
  * Why a successful step of a wallet write holds no result of a wait, as Rust
  * gives it (`platform_wallet::AbsentWait`; Swift `WalletWriteAbsentWait`,
- * Kotlin `AbsentWait`).
+ * Kotlin `AbsentWait`). The writes named below are the ones this package has
+ * a `...WithWaitResult` form for. The wallet gives these reasons to more
+ * writes, which the Swift and Kotlin SDKs document.
  *
  * - `earlierResultAdopted`: an earlier call sent the step's transition. This
  *   call found its result with a proved read and took it over: it sent
