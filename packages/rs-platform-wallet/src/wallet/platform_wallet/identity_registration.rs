@@ -40,6 +40,7 @@ use crate::outbox::record::{
     IntentKey, OperationState, OperationSummary, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, WaitProof};
+use crate::outbox::store::OutboxStoreError;
 use crate::outbox::Reservation;
 use crate::wallet::asset_lock::fee_increase::unused_fee_increase;
 use crate::wallet::asset_lock::unfinished::{NewLockPayment, OutpointRead, RegisteredIdentity};
@@ -268,11 +269,17 @@ impl PlatformWallet {
         let registered = async {
             refuse_keys_without_a_master(&keys)
                 .map_err(|error| funding.refused_before_funding(error))?;
+            // Nothing is awaited before this: a registration that ends during a wait made earlier
+            // would be neither open nor overlapped. Held until this one is recorded.
+            let admitted = self
+                .outbox()
+                .try_admit(self.wallet_id(), identity_create_intent_key());
             if !self.core().is_current_generation().await {
                 return Err(self.removed());
             }
-            // Held until the registration is recorded, over every wait before that.
-            let admission = self.admit_registration(&funding, key_seed).await?;
+            let admission = self
+                .admission_or_refusal(admitted, &funding, key_seed)
+                .await?;
             if let Some(registered) = self
                 .settle_earlier_registrations(source, &admission, funding.resumed_lock())
                 .await?
@@ -324,17 +331,15 @@ impl PlatformWallet {
         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()))
     }
 
-    /// Admit a registration paid as `funding` says, or refuse it while another one of this wallet
-    /// has not recorded its own yet, whatever its lock and its slot
+    /// The admission of a registration paid as `funding` says, or its refusal when `admitted` says
+    /// that another one of this wallet has not recorded its own yet, whatever its lock and its slot
     /// ([`Self::register_identity_with_funding`]).
-    async fn admit_registration(
+    async fn admission_or_refusal(
         &self,
+        admitted: Result<Option<Admission>, OutboxStoreError>,
         funding: &AssetLockFunding,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> WalletResult<Admission> {
-        let admitted = self
-            .outbox()
-            .try_admit(self.wallet_id(), identity_create_intent_key());
         if matches!(admitted, Ok(None)) && funding.resumed_lock().is_none() {
             // Names the lock the other call pays with, once it has built one.
             Box::pin(

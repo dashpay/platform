@@ -30,11 +30,11 @@ use tokio::time::timeout;
 
 use super::*;
 use crate::error::PaymentDelivery;
-use crate::outbox::kind::{Attribution, IdentityCreateOrigin, Probe};
+use crate::outbox::kind::{Attribution, DurablyApplied, IdentityCreateOrigin, Probe};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::{
-    CannotLandReason, DispatchState, NewOperation, OperationId, PendingOperation,
+    CannotLandReason, DispatchState, LandedBy, NewOperation, OperationId, PendingOperation,
 };
 use crate::outbox::row::{host_outbox_store, MemoryRows};
 use crate::seed_for_mnemonic;
@@ -759,6 +759,52 @@ async fn should_tell_once_that_a_registration_from_another_lock_executed() {
         fixture.wallet.pending_operation().gates,
         [Gate::AssetLockOutPoint(other_lock)]
     );
+}
+
+/// The caller asked while the earlier registration was open, so the call is told of it, although
+/// that one is closed before the call gets to read the wallet.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_of_a_registration_that_was_open_when_the_call_began() {
+    let mut fixture = Fixture::new().await;
+    let earlier = fixture.sent().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityRegistration, SLOT + 1)
+        .await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let source = ScriptedReads::left_to_the_handler();
+    let mut call = pin!(fixture.wallet.register_identity_with_funding_from(
+        &source,
+        resume(fixture.out_point),
+        SLOT + 1,
+        keys_at(SLOT + 1),
+        &signer,
+        &fixture.core_signer,
+        test_wallet_seed(),
+        None,
+    ));
+
+    let storing_the_outcome = fixture.wallet.core().write_info().await.unwrap();
+    timeout(Duration::from_millis(50), call.as_mut())
+        .await
+        .expect_err("waits for the wallet");
+    let landed = OperationState::Landed {
+        height: EXECUTED_AT,
+        by: LandedBy::Handler,
+    };
+    fixture
+        .wallet
+        .outbox()
+        .close_applied(earlier.id, landed, DurablyApplied::nothing_to_store())
+        .unwrap();
+    drop(storing_the_outcome);
+    let told = call.await.unwrap_err();
+
+    assert_matches!(
+        told.dispatched_source(),
+        PlatformWalletError::EarlierOperationExecuted { .. }
+    );
+    assert_holds(&told, fixture.out_point);
+    assert!(signer.asked().is_empty());
 }
 
 /// A registration recorded while this one waited for its lock's proof: nothing is signed, and the
