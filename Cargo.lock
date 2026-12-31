@@ -19,6 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common 0.2.2",
+ "inout 0.2.6",
+]
+
+[[package]]
 name = "aes"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -38,6 +48,21 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.2",
+ "zeroize",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead 0.6.1",
+ "aes 0.9.4",
+ "cipher 0.5.2",
+ "ctr",
+ "ctutils",
+ "ghash",
  "zeroize",
 ]
 
@@ -462,8 +487,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c400be1b176dade6fb0f3e7c628c47173e9c7092d203703dfcbbcdbe721fd9a"
 dependencies = [
  "cfg-if",
+ "crypto-bigint",
+ "digest 0.11.3",
  "ff 0.14.0",
  "group 0.14.0",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "rand_core 0.10.1",
+ "sha2 0.11.1",
+ "subtle",
  "thiserror 2.0.21",
  "zeroize",
 ]
@@ -1042,7 +1074,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
 dependencies = [
- "aead",
+ "aead 0.5.2",
  "chacha20 0.9.1",
  "cipher 0.4.4",
  "poly1305",
@@ -1124,6 +1156,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
+ "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.6",
 ]
@@ -1500,9 +1533,9 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.11"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
 dependencies = [
  "cpubits",
  "ctutils",
@@ -1532,6 +1565,15 @@ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher 0.5.2",
 ]
 
 [[package]]
@@ -1747,8 +1789,8 @@ dependencies = [
 
 [[package]]
 name = "dash-network"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "dash-params",
  "grovedb-bincode",
@@ -1758,8 +1800,8 @@ dependencies = [
 
 [[package]]
 name = "dash-network-seeds"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "dash-network",
 ]
@@ -1798,6 +1840,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "714ce7cc883a7caf3b19154640b70a93161b269f049383c6f5dca5777d722147"
 dependencies = [
  "aes 0.9.4",
+ "aes-gcm",
  "base58ck",
  "bells",
  "bitcoin_hashes 1.2.0",
@@ -1809,6 +1852,7 @@ dependencies = [
  "ff 0.14.0",
  "group 0.14.0",
  "hex-conservative 1.3.0",
+ "hkdf 0.13.0",
  "rand_core 0.10.1",
  "secp256k1 0.33.1",
  "serde",
@@ -1937,8 +1981,8 @@ dependencies = [
 
 [[package]]
 name = "dash-spv"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "async-trait",
  "bip324",
@@ -1985,8 +2029,8 @@ dependencies = [
 
 [[package]]
 name = "dashcore"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2012,8 +2056,8 @@ dependencies = [
 
 [[package]]
 name = "dashcore-crypto"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "base58ck",
  "bitcoin-crypto",
@@ -2039,13 +2083,13 @@ dependencies = [
 
 [[package]]
 name = "dashcore-private"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 
 [[package]]
 name = "dashcore-rpc"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "dashcore",
  "dashcore-rpc-json",
@@ -2060,8 +2104,8 @@ dependencies = [
 
 [[package]]
 name = "dashcore-rpc-json"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "dashcore",
  "grovedb-bincode",
@@ -2075,8 +2119,8 @@ dependencies = [
 
 [[package]]
 name = "dashcore_hashes"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "bitcoin_hashes 1.2.0",
  "dash-pow",
@@ -3261,6 +3305,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghash"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+dependencies = [
+ "polyval",
+ "zeroize",
+]
+
+[[package]]
 name = "gif"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3272,8 +3326,8 @@ dependencies = [
 
 [[package]]
 name = "git-state"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 
 [[package]]
 name = "glob"
@@ -4562,8 +4616,8 @@ dependencies = [
 
 [[package]]
 name = "key-wallet"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "async-trait",
  "bip39 3.0.0",
@@ -4584,8 +4638,8 @@ dependencies = [
 
 [[package]]
 name = "key-wallet-manager"
-version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?tag=v0.47.0#bb15673bf3a2f4012ffca745f8872b77e6753127"
+version = "0.48.0"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7#7f95a0d48fc9840384ea8ebf4cf43eb2498c4cd7"
 dependencies = [
  "async-trait",
  "dashcore",
@@ -5934,7 +5988,19 @@ checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
 dependencies = [
  "cpufeatures 0.2.17",
  "opaque-debug",
- "universal-hash",
+ "universal-hash 0.5.1",
+]
+
+[[package]]
+name = "polyval"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
+dependencies = [
+ "cpubits",
+ "cpufeatures 0.3.2",
+ "universal-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -8971,6 +9037,16 @@ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
 dependencies = [
  "crypto-common 0.1.7",
  "subtle",
+]
+
+[[package]]
+name = "universal-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
