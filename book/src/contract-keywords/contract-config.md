@@ -226,7 +226,7 @@ The contract's shared roles, which the [`permissions`](permissions.md) of its do
 | | |
 |---|---|
 | **Where** | `config` (config version 3) |
-| **Value** | object: `$formatVersion` (`"0"`), `total` (1 to 1,000,000), an optional `lockedUntil` (milliseconds) and `allocations` (1 to 64, each with `identity`, `shares` and an optional `release` rule) |
+| **Value** | object: `$formatVersion` (`"0"`), `total` (1 to 1,000,000), an optional `lockedUntil` (milliseconds, 1,000,000,000,000 to 9,999,999,999,999) and `allocations` (1 to 64, each with `identity`, `shares` and an optional `release` rule) |
 | **Default** | absent: the contract owner alone claims the owner pot |
 | **Since** | protocol version 16 |
 | **On update** | May be added once, by an update to a contract that declares none. A declaration the contract holds can be neither changed nor removed (40002), so an update resends it unchanged |

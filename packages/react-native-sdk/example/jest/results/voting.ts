@@ -3,6 +3,8 @@
  * call of the package's `voting.ts`, where a screen renders rows from the
  * result. Every call not listed in any `results/*.ts` resolves `null`.
  */
+import { written } from './evidence';
+
 const P = 'Ac4wfhBLDXYfrdXeqBhVz2fW6rTNTKgxNhUwPbkbbxDT';
 const O = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
 const I = 'bb'.repeat(32);
@@ -126,4 +128,10 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     },
   ],
   storedMasternodeVotingAddress: 'ff'.repeat(20),
+  createDecisionProposalWithWaitResult: { value: { id: P, documentJson: '{}' }, evidence: written('document_create') },
+  editDecisionProposalWithWaitResult: { value: '{"$revision":2}', evidence: written('document_replace') },
+  createMultipleChoiceProposalWithWaitResult: { value: { id: P, documentJson: '{}' }, evidence: written('document_create') },
+  editMultipleChoiceProposalWithWaitResult: { value: '{"$revision":2}', evidence: written('document_replace') },
+  enterMultipleChoiceProposalChoiceWithWaitResult: { value: { id: O, documentJson: '{}' }, evidence: written('document_create') },
+  castMasternodeContestedResourceVoteWithWaitResult: { value: 2, evidence: written('masternode_vote') },
 };

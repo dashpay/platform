@@ -127,14 +127,18 @@ The contracts are on the types they bind. These rules span more than one type:
   withdrawal), the identity and key limits updates, the document, token and
   data contract writes, the DPNS, proposal, moderation, fee share and
   masternode writes, the app transition, the Platform address writes
-  (transfer, withdrawal, funding from an asset lock) and the DashPay writes
-  that publish a document or claim an invitation (a public contact request
-  and its accept, contact info, the profile, the claim) return it; the DashPay
-  writes paid from the shielded pool and the shielded writes follow. A public
-  contact request that was sent before has a step that says it was taken over
-  where this call found it on Platform, and no step where the wallet tracked
-  it already: no step never means that nothing was sent. A batch hands out the
-  evidence of its one wait in its own form (`StateTransitionWaitResult`).
+  (transfer, withdrawal, funding from an asset lock), the shielded writes
+  that spend the credit pool's notes or shield into it (shield, transfer and
+  tip, unshield, withdrawal, identity top-up and identity create) and the
+  DashPay writes that publish a document or claim an invitation (a public
+  contact request and its accept, contact info, the profile, the claim) return
+  it; the DashPay writes paid from the shielded pool and the other shielded
+  writes (the token pool, the shield from an asset lock, private documents)
+  follow. A public contact request that was sent before has a step that says
+  it was taken over where this call found it on Platform, and no step where
+  the wallet tracked it already: no step never means that nothing was sent. A
+  batch hands out the evidence of its one wait in its own form
+  (`StateTransitionWaitResult`).
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

@@ -606,7 +606,8 @@ mod tests {
     /// fee or accidentally scale with the action count.
     #[test]
     fn compute_shielded_withdrawal_fee_v0_equals_base_plus_flat_document_cost() {
-        let platform_version = PlatformVersion::latest();
+        // Version 0 of the withdrawal fee is frozen: protocol version 16 selects version 1.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15 exists");
         let storage = &platform_version.fee_version.storage;
         let per_byte_rate =
             storage.storage_disk_usage_credit_per_byte + storage.storage_processing_credit_per_byte;

@@ -1367,7 +1367,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
     assert!(
         !matches!(
             result,
-            Ok(()) | Err(PlatformWalletError::InvalidParameter(_))
+            Ok(_) | Err(PlatformWalletError::InvalidParameter(_))
         ),
         "{result:?}"
     );
@@ -1824,10 +1824,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
         )
         .await;
     assert!(
-        !matches!(
-            result,
-            Ok(()) | Err(PlatformWalletError::ShieldedTipPending)
-        ),
+        !matches!(result, Ok(_) | Err(PlatformWalletError::ShieldedTipPending)),
         "{result:?}"
     );
     assert_eq!(
@@ -1986,6 +1983,7 @@ async fn send_resolved_with(
             plan,
         )
         .await
+        .map(drop)
 }
 
 const BIG_NOTE: u64 = 1_000_000_000_000;
@@ -3081,7 +3079,7 @@ async fn should_confirm_a_sent_tip_and_leave_a_failed_one_to_its_record() {
         .settle_tip_recipient(
             &coordinator,
             &stage,
-            Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+            Err::<(), _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "no answer".to_string(),
                 refusal: None,

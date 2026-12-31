@@ -110,8 +110,9 @@ data class StepEvidence(val step: WriteStep, val wait: StepWait)
  * This SDK knows the steps of the writes it has forms for: those of the identity credit writes,
  * the document writes, the token writes, the data contract writes, the contract fee claim, the
  * app transition, the identity key updates, the DPNS registration, marketplace and give-up, the
- * proposal writes, contract moderation, the masternode vote and withdrawals, and the fee share
- * writes. A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
+ * proposal writes, contract moderation, the masternode vote and withdrawals, the fee share
+ * writes, and the Platform address writes (transfers, withdrawals and fundings from an asset
+ * lock). A step of a write this SDK has no form for yet, or one a later wallet adds, reads as
  * [Other]. [Other] is an ordinary result, not an error: the step's wait or reason is read in
  * full beside it.
  *
@@ -343,6 +344,24 @@ sealed interface WriteStep {
         override val name: String get() = "fee_share_purchase"
     }
 
+    /** The transfer of credits from Platform addresses to Platform addresses. */
+    data object AddressFundsTransfer : WriteStep {
+        override val name: String get() = "address_funds_transfer"
+    }
+
+    /** The withdrawal of credits from Platform addresses to a Core address. */
+    data object AddressCreditWithdrawal : WriteStep {
+        override val name: String get() = "address_credit_withdrawal"
+    }
+
+    /**
+     * The funding of Platform addresses from an asset lock: a funding, its resume, an external
+     * funding and the refund of one, which are the same transition.
+     */
+    data object AddressFundingFromAssetLock : WriteStep {
+        override val name: String get() = "address_funding_from_asset_lock"
+    }
+
     /** A step this SDK version does not know, by the name Rust wrote. */
     data class Other(override val name: String) : WriteStep
 
@@ -391,6 +410,9 @@ sealed interface WriteStep {
             FeeShareOffer,
             FeeShareOfferWithdrawal,
             FeeSharePurchase,
+            AddressFundsTransfer,
+            AddressCreditWithdrawal,
+            AddressFundingFromAssetLock,
         ).associateBy { it.name }
 
         /** The names of the steps this version knows. */

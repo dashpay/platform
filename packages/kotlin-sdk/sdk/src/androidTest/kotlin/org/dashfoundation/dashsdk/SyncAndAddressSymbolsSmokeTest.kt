@@ -160,7 +160,7 @@ class SyncAndAddressSymbolsSmokeTest {
         assertEquals(
             1,
             assertThrows(DashSDKException::class.java) {
-                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L)
+                P2pqkhNative.withdrawWithinFeeLimit(0L, 0, "yAddress", 144, -1L, 1L, 1L, null)
             }.code,
         )
         assertEquals(

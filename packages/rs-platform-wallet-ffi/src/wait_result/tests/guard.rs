@@ -445,10 +445,13 @@ fn guarded_operation(body: &str) -> Option<&str> {
 }
 
 /// What the write exported as `plain` gives the panic guard as its operation, as its source
-/// writes it: the constant that holds the name, for an address write and a DashPay one, and for
-/// any other its own name in quotes.
+/// writes it: the constant that holds the name, for an address write, a shielded one and a
+/// DashPay one, and for any other its own name in quotes.
 fn known_operation(plain: &str) -> String {
     if let Some(constant) = super::dashpay::named_operation(plain) {
+        return constant.to_string();
+    }
+    if let Some(constant) = super::shielded_operations::named_operation(plain) {
         return constant.to_string();
     }
     super::platform_addresses::operation_of(plain)
@@ -533,7 +536,7 @@ fn should_run_both_forms_of_every_write_through_the_panic_guard() {
     );
     assert_eq!(
         through_the_helper.len(),
-        92,
+        114,
         "the pairs on the helper: {through_the_helper:?}"
     );
 }

@@ -2,7 +2,7 @@
  * Forwarding cases of `tokens.ts` (native module `DashSdkTokens`), run by
  * `tests/forwarding.test.ts`.
  */
-import { C, forward, I, M, W } from '../helpers/forwarding';
+import { C, forward, I, M, W, written } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
 import type { BatchIntent } from '../../src/types';
 import type {
@@ -21,39 +21,9 @@ import type {
   TokenSetPriceTiersArgs,
   TokenTransferArgs,
   TokenUpdateConfigArgs,
-  WalletWriteEvidenceResult,
 } from '../../src/tokens';
 
 /** A token id, a group action id and an identity other than `I`. */
-
-/** The evidence of a write's one wait, as both native modules give it, under the write's step. */
-const written = (step: string): WalletWriteEvidenceResult => ({
-  kind: 'available',
-  steps: [
-    {
-      step,
-      wait: {
-        kind: 'waited',
-        evidence: {
-          guarantee: { type: 'affectedState' },
-          executionProved: true,
-          ownerBalance: '5000',
-          metadata: {
-            height: '44',
-            coreChainLockedHeight: 7,
-            epoch: 3,
-            timeMs: '1800000000044',
-            protocolVersion: 16,
-            chainId: 'dash-test-1',
-          },
-          receipt: { blockHeight: '44', code: 0, gasUsed: '2100' },
-          stateBeforeBlock: { type: 'notInResponse' },
-        },
-      },
-    },
-  ],
-});
-
 const T = 'ee'.repeat(32);
 const A = 'ab'.repeat(32);
 const R = 'cd'.repeat(32);

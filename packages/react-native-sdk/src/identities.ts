@@ -1592,6 +1592,35 @@ export function updateIdentity(
 }
 
 /**
+ * {@link updateIdentity}, resolving with the evidence of the update's wait
+ * (one step, `identity_update`, always `waited`), or why the call handed out
+ * none. Resolving at all means the update succeeded.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentityWithWaitResult`. Android:
+ * `identityUpdates.updateWithWaitResult`.
+ */
+export function updateIdentityWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: UpdateIdentityArgs,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.updateIdentityWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        args,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
+}
+
+/**
  * The key limits update Rust would make: the key's budget raised by
  * `addBudget` and its expiry set to `expiresAt`, and the key that would sign.
  * Show it, then send it unchanged with {@link updateIdentityKeyLimitsAsReviewed}.
@@ -1627,6 +1656,35 @@ export function updateIdentityKeyLimitsAsReviewed(
       walletId,
       preview,
     ));
+}
+
+/**
+ * {@link updateIdentityKeyLimitsAsReviewed}, resolving with the evidence of
+ * the update's wait (one step, `identity_key_limits_update`, always
+ * `waited`), or why the call handed out none. Resolving at all means the
+ * update succeeded. The direct key limits update of the SDKs has no such
+ * form here: the Kotlin SDK has no twin of it yet.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see {@link WalletWriteEvidenceResult}), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentityKeyLimitsWithWaitResult(asReviewed:signer:)`.
+ * Android: `identityUpdates.updateKeyLimitsAsReviewedWithWaitResult`.
+ */
+export function updateIdentityKeyLimitsAsReviewedWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  preview: KeyLimitsUpdatePreview,
+): Promise<WalletWriteEvidenceResult> {
+  return call(
+    () => NativeDashSdkIdentities.updateIdentityKeyLimitsAsReviewedWithWaitResult(
+        managerId,
+        walletId,
+        preview,
+      ) as Promise<WalletWriteEvidenceResult>,
+  );
 }
 
 /**

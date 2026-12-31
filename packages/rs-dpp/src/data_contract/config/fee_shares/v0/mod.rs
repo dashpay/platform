@@ -17,7 +17,9 @@ pub struct ContractFeeSharesV0 {
     /// The number of shares the contract's owner fee pot is divided into: 1 to
     /// `SystemLimits::max_contract_fee_shares`. Fixed for good.
     pub total: u32,
-    /// The block time, in milliseconds, before which no share of the contract moves.
+    /// The block time, in milliseconds, before which no share of the contract moves. Like the
+    /// times of a release rule, from `SystemLimits::min_contract_fee_share_time_ms` to
+    /// `SystemLimits::max_contract_fee_share_time_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_until: Option<TimestampMillis>,
     /// Who gets the shares: 1 to `SystemLimits::max_contract_fee_share_allocations`

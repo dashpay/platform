@@ -18,9 +18,13 @@ import {
   contractFeeShareOffer,
   contractFeeShareOffers,
   offerFeeShares,
+  offerFeeSharesWithWaitResult,
   purchaseFeeShares,
+  purchaseFeeSharesWithWaitResult,
   transferFeeShares,
+  transferFeeSharesWithWaitResult,
   withdrawFeeShareOffer,
+  withdrawFeeShareOfferWithWaitResult,
 } from '@dashevo/react-native-sdk';
 import type {
   ContractFeeShareHoldersPage,
@@ -233,12 +237,40 @@ export function FeeSharesScreen({ params }: ScreenProps) {
           })
         }
       />
+
+      <Action
+        call="transferFeeSharesWithWaitResult"
+        pays
+        note="The same transfer, returning the state the proof shows with the evidence of its wait (one step, fee_share_transfer). It is a transfer of its own: press one of the two."
+        run={() =>
+          transferFeeSharesWithWaitResult(managerId, walletId, {
+            senderId: idAsHex(actor),
+            contractId: contractHex(),
+            recipientId: idAsHex(other),
+            shares: requiredNumberArg(shares),
+          })
+        }
+      />
       <Action
         call="offerFeeShares"
         pays
         note="Offers the shares above at the price per share above, in place of the acting identity's offer."
         run={() =>
           offerFeeShares(managerId, walletId, {
+            sellerId: idAsHex(actor),
+            contractId: contractHex(),
+            shares: requiredNumberArg(shares),
+            pricePerShare,
+          })
+        }
+      />
+
+      <Action
+        call="offerFeeSharesWithWaitResult"
+        pays
+        note="The same offer, returning the state the proof shows with the evidence of its wait (one step, fee_share_offer). Press one of the two."
+        run={() =>
+          offerFeeSharesWithWaitResult(managerId, walletId, {
             sellerId: idAsHex(actor),
             contractId: contractHex(),
             shares: requiredNumberArg(shares),
@@ -257,12 +289,39 @@ export function FeeSharesScreen({ params }: ScreenProps) {
           })
         }
       />
+
+      <Action
+        call="withdrawFeeShareOfferWithWaitResult"
+        pays
+        note="The same withdrawal of the offer, returning the state the proof shows with the evidence of its wait (one step, fee_share_offer_withdrawal). Press one of the two."
+        run={() =>
+          withdrawFeeShareOfferWithWaitResult(managerId, walletId, {
+            sellerId: idAsHex(actor),
+            contractId: contractHex(),
+          })
+        }
+      />
       <Action
         call="purchaseFeeShares"
         pays
         note="The acting identity buys the shares above from the other identity's offer for at most the total above, with the fee on top. The total is yours to type: nothing fills it in. A rejection whose delivery is maybeSent may have gone through."
         run={() =>
           purchaseFeeShares(managerId, walletId, {
+            buyerId: idAsHex(actor),
+            contractId: contractHex(),
+            sellerId: idAsHex(other),
+            shares: requiredNumberArg(shares),
+            totalAgreedPrice,
+          })
+        }
+      />
+
+      <Action
+        call="purchaseFeeSharesWithWaitResult"
+        pays
+        note="The same purchase, returning the state the proof shows with the evidence of its wait (one step, fee_share_purchase). It is a purchase of its own: press one of the two."
+        run={() =>
+          purchaseFeeSharesWithWaitResult(managerId, walletId, {
             buyerId: idAsHex(actor),
             contractId: contractHex(),
             sellerId: idAsHex(other),

@@ -58,6 +58,12 @@
 //! executed. The value says which for the first two; the refund returns an empty changeset
 //! either way, and the empty steps are what tells that this call sent nothing.
 //!
+//! An identity create paid from the shielded pool
+//! (`platform_wallet_manager_shielded_identity_create_from_pool`) whose wait returned no
+//! result carries `proved_by_later_read` on its one step when proved reads then found an
+//! identity at the id the create derives, holding every submitted key. The reads show that
+//! such an identity exists; they do not show which transition created it.
+//!
 //! So can a DashPay write. A contact request the wallet tracked as sent already
 //! (`platform_wallet_send_contact_request_with_signer`, with the outcome that says so), an
 //! accept whose reply it tracked already (`platform_wallet_accept_contact_request_with_signer`)
@@ -90,12 +96,15 @@
 //! - a transfer between Platform addresses and a withdrawal from them;
 //! - a funding of Platform addresses from an asset lock, its resumes and its refund
 //!   ([`WritePanic::funding`]);
+//! - a shielded write that spends the credit pool's notes or shields into it: the code of a
+//!   spend whose outcome is not known and the guidance its own guard gave
+//!   (`shielded_send::spend_panic`, `SPEND_PANIC_GUIDANCE`);
 //! - a DashPay profile write, which also keeps the code its own guard gave;
 //! - a claim of an invitation.
 //!
-//! The panic is named for the plain form, or, for a Platform address write and a DashPay
-//! profile write, for the operation it has always reported under. A constant holds the name
-//! for those and for every DashPay write.
+//! The panic is named for the plain form, or, for a Platform address write, a shielded one and
+//! a DashPay profile write, for the operation it has always reported under. A constant holds
+//! the name for those and for every DashPay write.
 //!
 //! Six pairs keep a guard of their own instead, in the files that export them: the writes
 //! paid by an asset lock (a registration, a top-up and their resumes, in
@@ -153,9 +162,9 @@ impl WritePanic {
         }
     }
 
-    /// The report of a write that builds, resumes or consumes an asset lock, as
-    /// [`catch_funding_panic`](crate::error::catch_funding_panic) reports it: the lock may
-    /// have been broadcast, and the guidance names its resume.
+    /// The report of a write that builds, resumes or consumes an asset lock, which
+    /// [`catch_funding_panic`](crate::error::catch_funding_panic) takes from here: the lock
+    /// may have been broadcast, and the guidance names its resume.
     pub(crate) fn funding() -> Self {
         Self::maybe_sent(FUNDING_PANIC_GUIDANCE)
     }

@@ -21,6 +21,7 @@
  */
 import NativeDashSdkNames from './NativeDashSdkNames';
 import { call } from './internal/call';
+import type { WalletWriteResult } from './tokens';
 import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
@@ -382,6 +383,44 @@ export function registerDpnsName(
   );
 }
 
+/**
+ * {@link registerDpnsName}, returning the full name with the evidence of the
+ * registration's waits. A registration sends up to three transitions, and
+ * its evidence lists them in the order they were sent:
+ * `dpns_expiring_preorder_delete`, only when a pending preorder about to
+ * expire was deleted first; `dpns_preorder`; and `dpns_domain`. Find a step
+ * by its name, never by its position.
+ *
+ * The preorder step is `absent` with `earlierResultAdopted` when a pending
+ * preorder an earlier registration left was revealed again: this call sent
+ * no preorder and waited for none. Every other step is `waited`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.registerDpnsNameWithWaitResult`. Android:
+ * `identityRegistration.registerDpnsNameWithWaitResult`.
+ */
+export function registerDpnsNameWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  name: string,
+  maxContestFund?: Credits,
+): Promise<WalletWriteResult<string>> {
+  return call(
+    () => NativeDashSdkNames.registerDpnsNameWithWaitResult(
+        managerId,
+        walletId,
+        identityId,
+        name,
+        maxContestFund ?? null,
+      ) as Promise<WalletWriteResult<string>>,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // An identity's names
 // ---------------------------------------------------------------------------
@@ -466,6 +505,33 @@ export function giveUpDpnsName(
   args: GiveUpDpnsNameArgs,
 ): Promise<DpnsNameGivenUp> {
   return call(() => NativeDashSdkNames.giveUpDpnsName(managerId, walletId, args) as Promise<DpnsNameGivenUp>);
+}
+
+/**
+ * {@link giveUpDpnsName}, returning what was given up with the evidence of
+ * the write's wait: one step, always `waited`, `dpns_name_delete` for
+ * `method: 'delete'` and `dpns_name_tombstone` for `'tombstone'`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.giveUpDpnsNameWithWaitResult`. Android:
+ * `dpnsMarketplace.giveUpNameWithWaitResult`.
+ */
+export function giveUpDpnsNameWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: GiveUpDpnsNameArgs,
+): Promise<WalletWriteResult<DpnsNameGivenUp>> {
+  return call(
+    () => NativeDashSdkNames.giveUpDpnsNameWithWaitResult(
+        managerId,
+        walletId,
+        args,
+      ) as Promise<WalletWriteResult<DpnsNameGivenUp>>,
+  );
 }
 
 /**
@@ -581,6 +647,37 @@ export function setDpnsNamePrice(
 }
 
 /**
+ * {@link setDpnsNamePrice}, returning the name's state with the evidence of
+ * the write's wait: one `waited` step, `document_set_price` (a name is a
+ * document).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.setDpnsNamePriceWithWaitResult`. Android:
+ * `dpnsMarketplace.setPriceWithWaitResult`.
+ */
+export function setDpnsNamePriceWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  name: string,
+  priceCredits: Credits,
+): Promise<WalletWriteResult<DpnsMarketplaceName>> {
+  return call(
+    () => NativeDashSdkNames.setDpnsNamePriceWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        name,
+        priceCredits,
+      ) as Promise<WalletWriteResult<DpnsMarketplaceName>>,
+  );
+}
+
+/**
  * Takes a name of `ownerIdentityId` off sale, keeping it, and returns its
  * state.
  * iOS: `ManagedPlatformWallet.delistDpnsName(ownerIdentityId:name:signer:)`.
@@ -593,6 +690,35 @@ export function delistDpnsName(
   name: string,
 ): Promise<DpnsMarketplaceName> {
   return call(() => NativeDashSdkNames.delistDpnsName(managerId, walletId, ownerIdentityId, name));
+}
+
+/**
+ * {@link delistDpnsName}, returning the name's state with the evidence of
+ * the write's wait: one `waited` step, `document_transfer` (a delist is a
+ * transfer to the owner itself).
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.delistDpnsNameWithWaitResult`. Android:
+ * `dpnsMarketplace.delistWithWaitResult`.
+ */
+export function delistDpnsNameWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  name: string,
+): Promise<WalletWriteResult<DpnsMarketplaceName>> {
+  return call(
+    () => NativeDashSdkNames.delistDpnsNameWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        name,
+      ) as Promise<WalletWriteResult<DpnsMarketplaceName>>,
+  );
 }
 
 /**
@@ -614,6 +740,36 @@ export function transferDpnsName(
 }
 
 /**
+ * {@link transferDpnsName}, returning the name's state with the evidence of
+ * the write's wait: one `waited` step, `document_transfer`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.transferDpnsNameWithWaitResult`. Android:
+ * `dpnsMarketplace.transferWithWaitResult`.
+ */
+export function transferDpnsNameWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  ownerIdentityId: IdentityId,
+  name: string,
+  recipientIdentityId: IdentityId,
+): Promise<WalletWriteResult<DpnsMarketplaceName>> {
+  return call(
+    () => NativeDashSdkNames.transferDpnsNameWithWaitResult(
+        managerId,
+        walletId,
+        ownerIdentityId,
+        name,
+        recipientIdentityId,
+      ) as Promise<WalletWriteResult<DpnsMarketplaceName>>,
+  );
+}
+
+/**
  * Buys a listed name for `purchaserIdentityId` at `expectedPriceCredits` and
  * returns its state. If the seller changed the price, the purchase fails
  * without executing.
@@ -629,6 +785,36 @@ export function purchaseDpnsName(
 ): Promise<DpnsMarketplaceName> {
   return call(
     () => NativeDashSdkNames.purchaseDpnsName(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits),
+  );
+}
+
+/**
+ * {@link purchaseDpnsName}, returning the name's state with the evidence of
+ * the write's wait: one `waited` step, `document_purchase`.
+ *
+ * It signs, sends and fails exactly as the plain form does; only what it
+ * resolves with differs. A broken or missing evidence never rejects a write
+ * that succeeded (see `WalletWriteEvidenceResult`), and a rejection
+ * does not by itself mean that nothing was sent (see {@link WalletWriteResult}).
+ *
+ * iOS: `ManagedPlatformWallet.purchaseDpnsNameWithWaitResult`. Android:
+ * `dpnsMarketplace.purchaseWithWaitResult`.
+ */
+export function purchaseDpnsNameWithWaitResult(
+  managerId: ManagerId,
+  walletId: WalletId,
+  purchaserIdentityId: IdentityId,
+  name: string,
+  expectedPriceCredits: Credits,
+): Promise<WalletWriteResult<DpnsMarketplaceName>> {
+  return call(
+    () => NativeDashSdkNames.purchaseDpnsNameWithWaitResult(
+        managerId,
+        walletId,
+        purchaserIdentityId,
+        name,
+        expectedPriceCredits,
+      ) as Promise<WalletWriteResult<DpnsMarketplaceName>>,
   );
 }
 

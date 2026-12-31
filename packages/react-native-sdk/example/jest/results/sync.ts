@@ -4,6 +4,8 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
+import { written } from './evidence';
+
 const PRO_TX = '12'.repeat(32);
 
 export const RESULTS: Readonly<Record<string, unknown>> = {
@@ -110,4 +112,6 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   },
   verifyMasternodeKey: 'unverifiable',
   trackedMasternodeWithdraw: '1000',
+  masternodeWithdrawWithWaitResult: { value: '1000', evidence: written('identity_credit_withdrawal') },
+  trackedMasternodeWithdrawWithWaitResult: { value: '1000', evidence: written('identity_credit_withdrawal') },
 };

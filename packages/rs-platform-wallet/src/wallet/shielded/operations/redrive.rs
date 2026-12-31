@@ -189,6 +189,8 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
 pub(super) struct ProvedSpend {
     pub(super) proof: StateTransitionProofResult,
     pub(super) metadata: ResponseMetadata,
+    /// What the wait for the spend's transition established, under the spend's step.
+    pub(super) evidence: WriteEvidence,
     pub(super) execution: Option<ExecutionAmounts>,
     /// The [`ShieldedActivityEntry::id`] of the history row this spend was recorded under.
     pub(super) activity_id: [u8; 32],
@@ -225,12 +227,13 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     reservation: &mut NoteReservation<S>,
     state_transition: &StateTransition,
     operation: &'static str,
+    step: WriteStep,
     wait: SpendResultWait,
     tip: Option<&TipStage>,
 ) -> Result<ProvedSpend, SpendFailure> {
     let activity_id =
         recorded_activity_id(pending_entry.as_ref().map(|entry| entry.id), operation)?;
-    let (proof, metadata) = save_spend_then_broadcast(
+    let waited = save_spend_then_broadcast(
         store,
         persister,
         dispatch.map(SpendDispatch::of_credit_spend),
@@ -246,17 +249,20 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         Some(dispatch_check.spend_context()),
         || dispatch_check.ensure_holds(),
         || {
-            broadcast_shielded_spend_classified(sdk, state_transition, operation, wait, || {
+            broadcast_shielded_spend_waited(sdk, state_transition, operation, wait, || {
                 dispatch_check.ensure_holds()
             })
         },
     )
     .await?;
+    let (proof, wait) = split_typed_wait(waited);
+    let metadata = wait.metadata.clone();
     let execution =
         ExecutionAmounts::from_result(state_transition, dispatch_check.tx_len, &metadata);
     Ok(ProvedSpend {
         proof,
         metadata,
+        evidence: WriteEvidence::waited(step, wait),
         execution,
         activity_id,
     })
@@ -1210,13 +1216,15 @@ impl From<PlatformWalletError> for SpendFailure {
 ///
 /// A refusal of the only dispatch ends the call without the result wait and is reported with its
 /// consensus error ([`TrackedBroadcast::refusal`]).
-pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
+///
+/// The result comes with what its wait established ([`TypedWaitResult`]).
+pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_waited(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
     still_dispatchable: impl FnMut() -> WalletResult<()>,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
+) -> Result<TypedWaitResult<StateTransitionProofResult>, SpendFailure> {
     let TrackedBroadcast { delivery, refusal } =
         match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
             .await
@@ -1286,12 +1294,12 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     let waited = match wait {
         SpendResultWait::ExecutionProved => {
             state_transition
-                .wait_for_response_with_metadata::<StateTransitionProofResult>(sdk, None)
+                .wait_for_response_with_wait_result::<StateTransitionProofResult>(sdk, None)
                 .await
         }
         SpendResultWait::AffectedState => {
             state_transition
-                .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(sdk, None)
+                .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(sdk, None)
                 .await
         }
     };
@@ -1300,6 +1308,20 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
             classify_spend_wait_failure(operation, &wait_err, broadcast_answer.as_ref())
         })
         .map_err(SpendFailure::from)
+}
+
+/// [`broadcast_shielded_spend_waited`], for a spend that keeps the proved result and its
+/// metadata and no more of what the wait established.
+pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
+    sdk: &Arc<dash_sdk::Sdk>,
+    state_transition: &StateTransition,
+    operation: &'static str,
+    wait: SpendResultWait,
+    still_dispatchable: impl FnMut() -> WalletResult<()>,
+) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
+    broadcast_shielded_spend_waited(sdk, state_transition, operation, wait, still_dispatchable)
+        .await
+        .map(|waited| (waited.value, waited.metadata))
 }
 
 /// The `reason` of an unconfirmed outcome a node's `refusal` explains, `detail` wording it.
