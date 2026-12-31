@@ -170,7 +170,9 @@ public enum WalletWriteAbsentWait: Sendable, Equatable {
 
 /// The state transition a step of a wallet write is, named for what it does in
 /// the write (Rust's `platform_wallet::WriteStep`, written by its name). Two
-/// transitions of one kind in the same write have different names.
+/// transitions of one kind in the same write usually have different names;
+/// a seed pool run is the exception, with one `shieldFromAssetLock` step
+/// per batch.
 public enum WalletWriteStep: Sendable, Equatable, Hashable {
     /// The identity create paid by an asset lock.
     case identityCreate
