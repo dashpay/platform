@@ -128,6 +128,7 @@ strategy-tests = { path = "../strategy-tests" }
 grovedb-commitment-tree = { workspace = true, features = ["client"] }
 # The one-action benchmark needs the circuit API below the builder's two-action minimum.
 orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", default-features = false, features = ["circuit"] }
+orchard-prover = { path = "../rs-orchard-prover" }
 rayon = "1"
 assert_matches = "1.5.0"
 drive-abci = { path = ".", features = ["testing-config", "mocks", "shielded_test_data"] }
