@@ -45,9 +45,13 @@ export function heldText(transfer: UnresolvedShieldedTransfer): string {
     ...(startedAtMs === null ? [] : [`Started ${msTime(startedAtMs)}.`]),
     ...(fee === null ? [] : [`Fee ${creditsToDash(fee)}.`]),
     // Not a number of sendings, so none is shown
-    ...(rebroadcasts === 0 ? [] : ['A shielded sync has sent it again.']),
+    ...(rebroadcasts === 0
+      ? []
+      : ['A shielded sync has tried to send it again.']),
     'It is being sent, or it may have gone through and the wallet has no proof of that yet. A shielded sync settles it, and it then leaves this list by itself. Until then this wallet sends no other shielded transfer, and no payment into the pool for',
-    recipient === null ? 'anyone but itself.' : 'the same recipient.',
+    recipient === null
+      ? 'anyone but itself.'
+      : 'the same recipient, unless that is this wallet itself.',
   ].join(' ');
 }
 
@@ -109,6 +113,7 @@ export function ShieldedTransferHoldNotice({
 }) {
   const palette = usePalette();
   const [failure, setFailure] = useState<{
+    managerId: string;
     walletId: string;
     text: string;
   } | null>(null);
@@ -117,6 +122,7 @@ export function ShieldedTransferHoldNotice({
     setFailure(null);
     thenReadHold(managerId, walletId, call).catch(error =>
       setFailure({
+        managerId,
         walletId,
         text: error instanceof Error ? error.message : String(error),
       }),
@@ -127,8 +133,8 @@ export function ShieldedTransferHoldNotice({
     <>
       {(hold?.transfers ?? []).map((transfer, index) => (
         <Held
-          // A question that is open is about this transfer alone
-          key={`${walletId} ${transfer.account} ${transfer.activityId}`}
+          // A question that is open is about this transfer, of this manager, alone
+          key={`${managerId} ${walletId} ${transfer.account} ${transfer.activityId}`}
           testID={`${name}.held-${index}`}
           text={heldText(transfer)}
           releaseText={RELEASE_TEXT}
@@ -146,7 +152,7 @@ export function ShieldedTransferHoldNotice({
       ))}
       {hold?.unreadable ? (
         <Held
-          key={`${walletId} unreadable`}
+          key={`${managerId} ${walletId} unreadable`}
           testID={`${name}.unreadable`}
           text={UNREADABLE_TEXT}
           releaseText={RELEASE_UNREADABLE_TEXT}
@@ -172,7 +178,8 @@ export function ShieldedTransferHoldNotice({
           />
         </>
       )}
-      {failure === null || failure.walletId !== walletId ? null : (
+      {failure?.managerId !== managerId ||
+      failure.walletId !== walletId ? null : (
         <IdText
           testID={`${name}.releaseFailed`}
           style={{ color: palette.error }}

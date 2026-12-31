@@ -93,15 +93,17 @@ test('should say what the wallet can read of a transfer, and that it cannot read
   expect(known).toContain(`1 DASH to ${RECIPIENT}`);
   expect(known).toContain('Started 2026-01-01T00:00:00.000Z.');
   expect(known).toContain('Fee 0.0015 DASH.');
-  expect(known).toContain('for the same recipient.');
+  expect(known).toContain(
+    'for the same recipient, unless that is this wallet itself.',
+  );
   // The wallet's number is not one of sendings, so it is not shown
-  expect(known).toContain('A shielded sync has sent it again.');
+  expect(known).toContain('A shielded sync has tried to send it again.');
   expect(heldText({ ...transfer, rebroadcasts: 57 })).toBe(known);
   const unknown = heldText(unread);
   expect(unknown).toContain(
     'an amount the wallet cannot read to a recipient the wallet cannot read',
   );
-  expect(unknown).not.toMatch(/Started|Fee|sent it again|null/);
+  expect(unknown).not.toMatch(/Started|Fee|send it again|null/);
   expect(unknown).toContain('for anyone but itself.');
 });
 
@@ -232,6 +234,25 @@ test('should release a transfer only once the user confirmed, and turn the trans
   expect(isOff('shieldedTransfer-button')).toBe(false);
 });
 
+test.each(['held-0', 'unreadable'])(
+  "should ask again before a release of another manager's hold: %s",
+  async hold => {
+    nativeModule.shieldedTransferHold.mockResolvedValue({
+      ...heldBy(transfer),
+      unreadable: true,
+    });
+    await open('shielded');
+    // Both managers have answered, so that the notice never goes in between
+    await type('session-managerId-input', 'other');
+    await type('session-managerId-input', 'm');
+    await press(`shieldedTransfer.${hold}.release-button`);
+    expect(isShown(`shieldedTransfer.${hold}.release.confirm`)).toBe(true);
+    await type('session-managerId-input', 'other');
+    expect(isShown(`shieldedTransfer.${hold}`)).toBe(true);
+    expect(isShown(`shieldedTransfer.${hold}.release.confirm`)).toBe(false);
+  },
+);
+
 test('should release what the wallet cannot read by its own call', async () => {
   nativeModule.shieldedTransferHold.mockResolvedValue({
     transfers: [],
@@ -261,6 +282,11 @@ test('should keep the hold and say why when the wallet refuses a release', async
     'It was not released: a shielded transfer from this wallet is being sent',
   );
   expect(isOff('shieldedTransfer-button')).toBe(true);
+
+  // It is not said of the hold of another manager
+  await type('session-managerId-input', 'other');
+  expect(isShown('shieldedTransfer.held-0')).toBe(true);
+  expect(isShown('shieldedTransfer.releaseFailed')).toBe(false);
 });
 
 test('should keep the last answer when a read fails, and drop one that ends after a newer one', async () => {
