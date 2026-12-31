@@ -2041,6 +2041,23 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(message, detail)
     }
 
+    /// A payment refused while an earlier shielded transfer of the wallet is
+    /// not settled keeps its own code and typed case, not the unknown error
+    /// and not the unconfirmed spend.
+    func testShouldReportAnUnresolvedShieldedTransferByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TRANSFER_UNRESOLVED
+        )
+        XCTAssertEqual(code, .errorShieldedTransferUnresolved)
+        XCTAssertEqual(code.rawValue, 133)
+        let detail = "An earlier shielded transfer from this wallet is not settled"
+        guard case .shieldedTransferUnresolved(let message, _) =
+            PlatformWalletError(code: code, message: detail) else {
+            return XCTFail("lost typed unresolved shielded transfer error")
+        }
+        XCTAssertEqual(message, detail)
+    }
+
     /// A shielded tip refused because the name belongs to another identity
     /// than the contact it was started from keeps its own code and typed
     /// case, not the unknown error.

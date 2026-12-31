@@ -1568,6 +1568,21 @@ pub enum PlatformWalletError {
     )]
     ShieldedTipPending,
 
+    /// A shielded transfer, or a payment into the pool for the recipient of one, was refused
+    /// before anything was selected, built or sent: an earlier shielded transfer from this wallet
+    /// is still on file with its outcome not known (it may have been sent, and may still execute),
+    /// another one is being sent, or a saved shielded spend of the wallet does not read, so what
+    /// it pays is not known. This call sent nothing. The hold is the wallet's
+    /// (`wallet::shielded::transfer_hold`): it ends when a shielded sync sees the earlier transfer
+    /// executed or proves it can never execute.
+    #[error(
+        "An earlier shielded transfer from this wallet is not settled: it is being sent, or it \
+         may have been sent and its outcome is not known yet. This payment was not sent. Wait \
+         for shielded sync, then check the earlier transfer in the shielded history before \
+         sending again"
+    )]
+    ShieldedTransferUnresolved,
+
     /// A bounded shielded balance read did not finish within its wait: the wallet's state or its
     /// shielded store was held, by a scan for instance. Nothing failed and nothing changed: the
     /// caller keeps the state it last read and reads again later.

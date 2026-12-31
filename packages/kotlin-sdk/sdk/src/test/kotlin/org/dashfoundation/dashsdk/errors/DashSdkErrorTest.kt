@@ -999,6 +999,23 @@ class DashSdkErrorTest {
     }
 
     /**
+     * A payment refused while an earlier shielded transfer of the wallet is
+     * not settled has its own code (133), apart from a spend that may have
+     * left the wallet (18): nothing was sent, and the wallet lifts the hold
+     * when a shielded sync settles the earlier transfer.
+     */
+    @Test
+    fun shouldReportAnUnresolvedShieldedTransferByItsOwnCode() {
+        val detail = "An earlier shielded transfer from this wallet is not settled"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 133, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedTransferUnresolved)
+        assertFalse(mapped is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(detail, mapped.message)
+        assertFalse("a shielded sync lifts it, not a retry", mapped.isRetryable)
+    }
+
+    /**
      * The refusals of a key exchange, and of a contact request through one,
      * each have their own code (120 to 128), so a host tells an empty account
      * from a pending exchange without reading the message. Whether to call

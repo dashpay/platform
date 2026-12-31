@@ -653,6 +653,16 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// of the locks, or acknowledge them all and call again. The message is
     /// JSON (`outPoints`); the typed case decodes it.
     case errorUnfinishedAssetLocks = 132
+    /// A shielded transfer, or a payment into the pool for the recipient of
+    /// one, was refused before anything was selected, built or sent: an
+    /// earlier shielded transfer from this wallet is not settled. It is being
+    /// sent, or it may have been sent and its outcome is not known, or a saved
+    /// shielded spend of the wallet does not read. This call sent nothing.
+    /// The hold is the wallet's: it ends when a shielded sync sees the earlier
+    /// transfer executed or proves that it can never execute. Not
+    /// `errorShieldedSpendUnconfirmed` (18), which the earlier transfer
+    /// returned.
+    case errorShieldedTransferUnresolved = 133
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -898,6 +908,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorPublicContactRequestAlreadyDelivered
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNFINISHED_ASSET_LOCKS:
             self = .errorUnfinishedAssetLocks
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TRANSFER_UNRESOLVED:
+            self = .errorShieldedTransferUnresolved
         default:
             self = .errorUnknown
         }
@@ -1746,6 +1758,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// as unable to execute, so do not send again because the refusal
     /// ended, only once that payment is known to have failed.
     case shieldedTipPending(String, payment: PlatformPaymentClass? = nil)
+    /// A shielded transfer, or a payment into the pool for the recipient of
+    /// one, was refused with nothing sent (code 133): an earlier shielded
+    /// transfer from this wallet is not settled. It is being sent, or it may
+    /// have been sent and its outcome is not known. The wallet holds itself
+    /// from the records it saved before sending, so keep no record of your
+    /// own. The hold ends when a shielded sync sees the earlier transfer
+    /// executed or proves that it can never execute. Unlike
+    /// `shieldedSpendUnconfirmed`, this call sent nothing.
+    case shieldedTransferUnresolved(String, payment: PlatformPaymentClass? = nil)
     /// A shielded tip started from a saved contact was refused because the
     /// username now belongs to another identity than the contact's: the name
     /// moved since the contact was saved. Nothing was sent. The user picks
@@ -2153,6 +2174,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityLookupFailed(_, let payment),
              .balanceHistoryInconsistentHeights(_, let payment),
              .shieldedTipPending(_, let payment),
+             .shieldedTransferUnresolved(_, let payment),
              .shieldedTipRecipientMismatch(_, let payment),
              .shieldedTipNameNotFound(_, let payment),
              .shieldedTipNoShieldedAddress(_, let payment),
@@ -2319,6 +2341,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityLookupFailed: return .errorIdentityLookupFailed
         case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
         case .shieldedTipPending: return .errorShieldedTipPending
+        case .shieldedTransferUnresolved: return .errorShieldedTransferUnresolved
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
         case .shieldedTipNameNotFound: return .errorShieldedTipNameNotFound
         case .shieldedTipNoShieldedAddress: return .errorShieldedTipNoShieldedAddress
@@ -2413,6 +2436,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .identityLookupFailed(let m, _),
              .balanceHistoryInconsistentHeights(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
+             .shieldedTransferUnresolved(let m, _),
              .shieldedTipNameNotFound(let m, _), .shieldedTipNoShieldedAddress(let m, _),
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
@@ -2806,6 +2830,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .balanceHistoryInconsistentHeights(detail, payment: payment)
         case .errorShieldedTipPending:
             self = .shieldedTipPending(detail, payment: payment)
+        case .errorShieldedTransferUnresolved:
+            self = .shieldedTransferUnresolved(detail, payment: payment)
         case .errorShieldedTipRecipientMismatch:
             self = .shieldedTipRecipientMismatch(detail, payment: payment)
         case .errorShieldedTipNameNotFound:

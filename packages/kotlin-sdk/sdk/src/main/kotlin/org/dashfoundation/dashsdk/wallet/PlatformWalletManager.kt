@@ -3140,6 +3140,26 @@ class PlatformWalletManager(
         }
     }
 
+    /**
+     * What holds the shielded transfers of [walletId]: every shielded transfer
+     * from it whose outcome is not known, read from the records Rust saved
+     * before sending them. Rust refuses another shielded transfer while one is
+     * listed, and a payment into the pool for the recipient of one
+     * ([DashSdkError.PlatformWallet.ShieldedTransferUnresolved]). An entry
+     * leaves the list when a shielded sync sees its transfer executed or
+     * proves that it can never execute. Read it again after a shielded sync
+     * and after every send, and keep no record of it.
+     * ← Swift `PlatformWalletManager.shieldedTransferHold`.
+     */
+    suspend fun shieldedTransferHold(walletId: ByteArray): ShieldedTransferHold = teardownGate.op {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes, got ${walletId.size}" }
+        mapNativeErrors {
+            ShieldedTransferHold.fromNative(
+                FundingNative.shieldedTransferHold(managerHandle, walletId),
+            )
+        }
+    }
+
     /** List active and archived durable identity-funded shields for this manager's wallet. */
     suspend fun shieldedIdentityDebitRecoveryRecords(
         walletId: ByteArray,

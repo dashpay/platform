@@ -1287,6 +1287,24 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedTransferUnresolved` (native code 133). A shielded
+         * transfer, or a payment into the pool for the recipient of one, was
+         * refused before anything was selected, built or sent: an earlier
+         * shielded transfer from this wallet is not settled. It is being
+         * sent, or it may have been sent and its outcome is not known, or a
+         * saved shielded spend of the wallet does not read. This call sent
+         * nothing. The hold is the wallet's own, read from the records it
+         * saved before sending, so a host keeps no record of its own. It
+         * ends when a shielded sync sees the earlier transfer executed or
+         * proves that it can never execute. Distinct from
+         * [ShieldedSpendUnconfirmed] (18), which the earlier transfer
+         * returned.
+         * ← Swift `PlatformWalletError.shieldedTransferUnresolved`.
+         */
+        class ShieldedTransferUnresolved(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedTipRecipientMismatch` (native code 86). A shielded
          * tip was started from a saved contact, and the contact's username
          * now belongs to another identity. Nothing was sent. Not retryable:
@@ -2185,6 +2203,7 @@ sealed class DashSdkError(
             129 -> PlatformWallet.ContactInfoNotFullyReadable(message, cause)
             130 -> PlatformWallet.ShieldedBalanceHeld(message, cause)
             131 -> PlatformWallet.PublicContactRequestAlreadyDelivered(message, cause)
+            133 -> PlatformWallet.ShieldedTransferUnresolved(message, cause) // ErrorShieldedTransferUnresolved
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

@@ -86,7 +86,7 @@ use crate::runtime::{block_on_worker, ensure_not_on_runtime, run_blocking_to_end
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
-    SHIELDED_SPEND_PLAN_MAX_NOTES,
+    ShieldedUnresolvedTransferFFI, SHIELDED_SPEND_PLAN_MAX_NOTES,
 };
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
@@ -595,6 +595,12 @@ pub(crate) fn encode_memo_text(
 /// `ErrorInvalidParameter`. The 36-byte `DashMemo` encoding is done
 /// on the Rust side.
 ///
+/// Refused with `ErrorShieldedTransferUnresolved` (133), before the resolver
+/// is asked and with nothing sent, while an earlier shielded transfer from
+/// this wallet is not settled, whoever this one pays. The wallet holds itself:
+/// `platform_wallet_manager_shielded_transfer_hold` lists what holds it, and a
+/// host keeps no record of its own.
+///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
 /// - `mnemonic_resolver_handle` must come from
@@ -870,6 +876,23 @@ unsafe fn shielded_transfer_inner(
         Ok(p) => p,
         Err(result) => return result,
     };
+
+    // A wallet held by an earlier shielded transfer is refused before the
+    // resolver is asked, which may prompt the user for the phrase. The
+    // transfer itself is admitted, or refused, again when it is sent.
+    {
+        let (wallet, coordinator) = (Arc::clone(&wallet), Arc::clone(&coordinator));
+        let held =
+            block_on_worker(
+                async move { wallet.ensure_shielded_transfer_not_held(&coordinator).await },
+            );
+        if let Err(PlatformWalletError::ShieldedTransferUnresolved) = held {
+            return map_spend_result(
+                Err(PlatformWalletError::ShieldedTransferUnresolved),
+                SHIELDED_TRANSFER_OPERATION,
+            );
+        }
+    }
 
     // Resolve the spend authority per-operation: mnemonic → seed in
     // `Zeroizing` buffers, scrubbed when the worker task drops them.
@@ -1654,6 +1677,11 @@ fn spend_result_code(
         // recipient may still execute: its own code, never the unconfirmed
         // one.
         | Err(e @ PlatformWalletError::ShieldedTipPending)
+        // A shielded transfer, or a shield to the recipient of one, refused
+        // before anything was selected, built or sent while an earlier
+        // shielded transfer of the wallet is not settled: its own code, never
+        // the unconfirmed one, which is what the earlier transfer returned.
+        | Err(e @ PlatformWalletError::ShieldedTransferUnresolved)
         | Err(e @ PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { .. })) => {
             e.into()
         }
@@ -2074,7 +2102,7 @@ fn catch_plan_panic(
 /// the lock's broadcast, now `LockHeld` or `MaybeSent`) keeps its typed code
 /// here as it does through the blanket conversion, and every arm keeps the
 /// wrapper's payment class.
-fn map_asset_lock_funding_result(
+pub(crate) fn map_asset_lock_funding_result(
     result: Result<(), PlatformWalletError>,
     operation: &str,
 ) -> PlatformWalletFFIResult {
@@ -2103,6 +2131,9 @@ fn map_asset_lock_funding_result(
         // A lock whose recipient row could not be made durable was removed
         // before anything was sent: code 93, as the CoinJoin drain reports.
         PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => e.into(),
+        // Refused while a shielded transfer of unknown outcome pays the same
+        // recipient: code 133, as the transfer calls report it.
+        PlatformWalletError::ShieldedTransferUnresolved => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -3662,6 +3693,12 @@ unsafe fn shielded_shield_from_identity_body(
 /// (`ErrorSigningKeyUnavailable`), the same key-repair signal the other
 /// identity-signed operations use.
 ///
+/// Refused with `ErrorShieldedTransferUnresolved` (133), with nothing sent,
+/// while a shielded transfer of unknown outcome from this wallet pays
+/// `recipient_raw_43` (`platform_wallet_manager_shielded_transfer_hold`): it
+/// could be the same payment made twice. A recipient that is an address of
+/// the wallet itself is never refused.
+///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
 /// - `identity_id` must point to 32 readable bytes.
@@ -4947,6 +4984,12 @@ fn token_purchase_availability_code(availability: ShieldedTokenPurchaseAvailabil
 /// `KeychainSigner.handle`). The caller retains ownership; this
 /// function does not destroy the handle.
 ///
+/// Refused with `ErrorShieldedTransferUnresolved` (133), with nothing sent,
+/// while a shielded transfer of unknown outcome from this wallet pays
+/// `recipient_raw_43` (`platform_wallet_manager_shielded_transfer_hold`): it
+/// could be the same payment made twice. A recipient that is an address of
+/// the wallet itself is never refused.
+///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
 /// - `recipient_raw_43` must point to 43 readable bytes.
@@ -5610,6 +5653,14 @@ unsafe fn shielded_shield_to_recipient_inner(
 /// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
 /// is refused before anything is tracked or broadcast, with
 /// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
+///
+/// Refused with `ErrorShieldedTransferUnresolved` (133), before any Core
+/// lock is built and with nothing sent, while a shielded transfer of unknown
+/// outcome from this wallet pays `recipient_raw_43`
+/// (`platform_wallet_manager_shielded_transfer_hold`): it could be the same
+/// payment made twice. A recipient that is an address of the wallet itself is
+/// never refused, and neither is the resume of a lock whose own record names
+/// this recipient: it finishes a payment that was started before.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -6480,6 +6531,91 @@ unsafe fn platform_wallet_manager_shielded_seed_pool_notes_inner(
     });
 
     kept_seed_pool_result(evidence, result)
+}
+
+/// What holds the shielded transfers of a wallet: every shielded transfer from
+/// it whose outcome is not known (it is being sent, or it may have been sent
+/// and no proof of its outcome has arrived), read from the records the wallet
+/// saved before sending them. A host shows this and keeps no record of its
+/// own.
+///
+/// While the list is not empty, or `out_unreadable` is true, the wallet
+/// refuses another shielded transfer, whoever it pays, with
+/// `ErrorShieldedTransferUnresolved` (133). It refuses a shield to a recipient
+/// or a fund-from-asset-lock with the same code only when it pays the
+/// `recipient` of a listed transfer, or when a listed transfer has no
+/// recipient, or when `out_unreadable` is true. A payment to an address of the
+/// wallet itself is never refused.
+///
+/// `out_unreadable` is true when a saved shielded spend of the wallet does not
+/// read back, so what it pays is not known.
+///
+/// An entry leaves the list when a shielded sync sees its transfer executed or
+/// proves that it can never execute. Its row in the shielded history, under
+/// the same `activity_id`, then says which. Read the list again after a
+/// shielded sync and after every send.
+///
+/// On success the caller owns `out_transfers` and must free it exactly once
+/// with `platform_wallet_shielded_transfer_hold_free`, passing the returned
+/// count. An empty list and every error set the outputs to null, zero and
+/// false. No keys or signed transaction bytes cross this boundary.
+///
+/// # Safety
+/// `wallet_id_bytes` must address 32 readable bytes. The three output pointers
+/// must be writable and must not alias any input or each other.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_transfer_hold(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    out_transfers: *mut *mut ShieldedUnresolvedTransferFFI,
+    out_count: *mut usize,
+    out_unreadable: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_transfers);
+    check_ptr!(out_count);
+    check_ptr!(out_unreadable);
+    *out_transfers = std::ptr::null_mut();
+    *out_count = 0;
+    *out_unreadable = false;
+    check_ptr!(wallet_id_bytes);
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let result = block_on_worker(async move { wallet.shielded_transfer_hold(&coordinator).await });
+    match result {
+        Ok(hold) => {
+            *out_unreadable = hold.unreadable;
+            let transfers: Box<[ShieldedUnresolvedTransferFFI]> =
+                hold.transfers.into_iter().map(Into::into).collect();
+            if !transfers.is_empty() {
+                *out_count = transfers.len();
+                *out_transfers = Box::into_raw(transfers).cast();
+            }
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
+}
+
+/// Free a list returned by `platform_wallet_manager_shielded_transfer_hold`.
+/// Null is a no-op.
+///
+/// # Safety
+/// `transfers` and `count` must be the original returned pointer and count,
+/// not freed before. No borrowed entry may be used after this call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_shielded_transfer_hold_free(
+    transfers: *mut ShieldedUnresolvedTransferFFI,
+    count: usize,
+) {
+    if !transfers.is_null() {
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            transfers, count,
+        )));
+    }
 }
 
 /// List active and archived durable identity-funded shield recovery records.

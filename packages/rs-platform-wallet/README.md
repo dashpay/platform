@@ -170,6 +170,21 @@ The contracts are on the types they bind. These rules span more than one type:
   more: never that nothing was sent, and not that any call waited for the
   request. A batch hands out the evidence of its one wait in its own form
   (`StateTransitionWaitResult`).
+- **A shielded transfer of unknown outcome holds its wallet.** A shielded
+  transfer saves its recovery record before its first broadcast, and the record
+  stays until a proof settles it: a scan reads the transfer's own action, a scan
+  reads another transaction spending one of its notes, its anchor is proven
+  pruned, or it never left the wallet. While the record is on file the wallet
+  refuses another shielded transfer, whoever it pays, and refuses a payment
+  into the pool (from Platform addresses, an identity or a Core asset lock)
+  that pays the address the open transfer pays. Both fail with
+  `ShieldedTransferUnresolved`, before anything is selected, built or sent. A
+  payment to an address of the wallet itself, and a resume of an asset lock
+  whose own row names the recipient, go through. A saved spend that does not
+  read back holds the wallet as a transfer that pays anyone. The hold is read
+  from the saved records and has no state of its own, so a restart restores it;
+  a host reads it with `PlatformWallet::shielded_transfer_hold` and keeps no
+  copy. Shielded tips keep their own rule, by recipient.
 - **Shut down before releasing callbacks.** Await
   `PlatformWalletManager::shutdown` and check `all_clean()`. Dropping the
   manager requests cancellation and does not wait. After a timeout, call it

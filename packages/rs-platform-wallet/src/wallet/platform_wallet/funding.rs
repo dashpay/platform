@@ -304,6 +304,12 @@ impl PlatformWallet {
 
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
+        // A shield to someone else's address is refused while a shielded transfer of unknown
+        // outcome pays that address: it could be the same payment made twice.
+        if let Some(recipient) = &recipient {
+            self.ensure_no_unresolved_transfer_to(coordinator, &recipient.to_raw_address_bytes())
+                .await?;
+        }
 
         let plan = self
             .shielded_shield_plan_for_account(

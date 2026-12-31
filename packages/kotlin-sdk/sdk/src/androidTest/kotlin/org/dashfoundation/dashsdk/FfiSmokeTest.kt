@@ -1656,12 +1656,14 @@ class FfiSmokeTest {
         // An evidence slot that is not one element is refused before anything is signed.
         assertEquals(1, code { FundingNative.shieldedShieldFromIdentity(1L, id, 0, id, 1L, 1L, arrayOfNulls(2)) })
         assertEquals(1, code { FundingNative.shieldedIdentityDebitRecoveryRecords(1L, shortId) })
+        assertEquals(1, code { FundingNative.shieldedTransferHold(1L, shortId) })
         assertEquals(1, code { FundingNative.abandonShieldedIdentityDebit(1L, id, 0, shortId, true) })
         assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, shortId, 1L, false) })
         assertEquals(1, code { FundingNative.shieldedIdentityTopUpFromPool(1L, id, 0L, 0, id, -1L, false) })
 
         // Valid arguments on an unknown manager reach Rust, which refuses them.
         code { FundingNative.shieldedIdentityDebitRecoveryRecords(Long.MAX_VALUE, id) }
+        code { FundingNative.shieldedTransferHold(Long.MAX_VALUE, id) }
         code { FundingNative.abandonShieldedIdentityDebit(Long.MAX_VALUE, id, 0, id, true) }
     }
 

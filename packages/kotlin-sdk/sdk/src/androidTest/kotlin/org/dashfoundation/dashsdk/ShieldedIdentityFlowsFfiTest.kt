@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.ShieldedTransferHold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -83,6 +84,11 @@ class ShieldedIdentityFlowsFfiTest {
                 }
 
                 assertEquals(emptyList<Any>(), manager.shieldedIdentityDebitRecoveryRecords(id))
+                // The whole object crosses JNI: nothing holds a wallet that sent no transfer.
+                assertEquals(
+                    ShieldedTransferHold(emptyList(), false),
+                    manager.shieldedTransferHold(id),
+                )
 
                 try {
                     manager.abandonShieldedIdentityDebit(id, 0u, activityId, true)

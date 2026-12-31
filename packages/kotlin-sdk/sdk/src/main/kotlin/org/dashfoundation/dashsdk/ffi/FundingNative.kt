@@ -22,6 +22,16 @@ internal object FundingNative {
         walletId: ByteArray,
     ): Array<ShieldedIdentityDebitRecoveryData>
 
+    /**
+     * `platform_wallet_manager_shielded_transfer_hold`: what holds the
+     * wallet's shielded transfers, read from the records Rust saved before
+     * sending them. A read only; the rule is Rust's.
+     */
+    external fun shieldedTransferHold(
+        managerHandle: Long,
+        walletId: ByteArray,
+    ): ShieldedTransferHoldData
+
     external fun abandonShieldedIdentityDebit(
         managerHandle: Long,
         walletId: ByteArray,

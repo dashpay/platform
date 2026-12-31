@@ -643,6 +643,15 @@ impl FileBackedShieldedStore {
             || self.unloaded_note_spends.contains(&None)
     }
 
+    /// Whether a note-spend recovery row of `wallet_id` is held without being armed, because the
+    /// context it was saved with does not read back: its notes stay reserved and no pass sends
+    /// it again, and what it pays is not known here.
+    pub(crate) fn has_quarantined_note_spends(&self, wallet_id: WalletId) -> bool {
+        self.subwallets.iter().any(|(id, subwallet)| {
+            id.wallet_id == wallet_id && !subwallet.quarantined_redrives.is_empty()
+        })
+    }
+
     /// The signal this store raises on every change to what [`Self::local_account_balance`] returns
     /// (see [`SignalledSubwallets`]). The coordinator takes it before it wraps the store in its
     /// lock, so watching it never needs the store lock.
