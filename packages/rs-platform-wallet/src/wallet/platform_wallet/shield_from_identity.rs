@@ -3,8 +3,6 @@
 //! the write of that outcome.
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::platform::Fetch;
-use dash_sdk::query_types::{ShieldedNullifierStatuses, ShieldedNullifiersQuery};
 use dpp::prelude::IdentityNonce;
 use dpp::shielded::builder::OrchardProver;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
@@ -23,10 +21,9 @@ use crate::wallet::identity::network::{
 };
 use crate::wallet::shielded::operations::{
     ensure_credits_cover_signed_shield, identity_credits_covering_shield,
-    refuse_over_an_older_builds_identity_shield, settle_identity_shield_row, IdentityShieldOutput,
-    StagedShieldRow,
+    refuse_over_an_older_builds_identity_shield, ShieldOutput, StagedShieldRow,
 };
-use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedActivityStatus, SubwalletId};
+use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedActivityKind, SubwalletId};
 use crate::write_evidence::Written;
 
 /// A shield from an identity, as a host asks for it.
@@ -42,7 +39,7 @@ struct ShieldRequest<'a> {
 
 /// A shield that is recorded as a pending operation, and neither proved nor signed yet.
 struct UnsignedShield {
-    output: IdentityShieldOutput,
+    output: ShieldOutput,
     identity: Identity,
     nonce: IdentityNonce,
     version: &'static PlatformVersion,
@@ -193,7 +190,7 @@ impl PlatformWallet {
                     version,
                 } = unsigned;
                 output
-                    .build(&identity, nonce, signer, prover, version)
+                    .build_from_identity(&identity, nonce, signer, prover, version)
                     .await
             },
             async |signed| self.identity().send_signed_credit_spend(self, signed).await,
@@ -237,11 +234,13 @@ impl PlatformWallet {
             funding = Some(held);
             let identity = self.identity_to_shield_from(&identity_id).await?;
             balance_before = identity.balance();
-            let output = IdentityShieldOutput::new(
+            let output = ShieldOutput::new(
                 SubwalletId::new(self.wallet_id(), account),
                 self.bound_account_keys(account).await?,
                 recipient.as_ref(),
-                identity_id,
+                ShieldedActivityKind::ShieldFromIdentity {
+                    identity_id: identity_id.to_buffer(),
+                },
                 amount,
                 memo,
             )?;
@@ -325,7 +324,7 @@ impl PlatformWallet {
         } = self
             .spend_identity_credits_with(source, spend, sign, send)
             .await
-            .map_err(unconfirmed_shield)?;
+            .map_err(|error| error.of_shielded_send(SHIELD_FROM_IDENTITY))?;
         let value = self
             .balance_after_shield(&identity_id, balance_before, proved)
             .await;
@@ -345,20 +344,6 @@ impl PlatformWallet {
             .identity(identity_id)
             .map(|managed| managed.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
-    }
-
-    /// The viewing keys of the bound shielded account `account`.
-    async fn bound_account_keys(&self, account: u32) -> WalletResult<AccountViewingKeys> {
-        let keys = self.shielded().keys.read().await;
-        keys.as_ref()
-            .ok_or(PlatformWalletError::ShieldedNotBound)?
-            .get(&account)
-            .cloned()
-            .ok_or_else(|| {
-                PlatformWalletError::ShieldedKeyDerivation(format!(
-                    "shielded account {account} not bound"
-                ))
-            })
     }
 
     /// The balance to report of an identity once its shield is proved to have executed: the
@@ -391,12 +376,10 @@ impl PlatformWallet {
 
     /// Whether `evidence` shows that the shield `record` holds executed.
     ///
-    /// A shield spends dummy notes that are drawn anew for every bundle, so the nullifiers it
-    /// carries name it: Platform records them when it executes, and nothing else records them.
-    /// When the nonce is used and they are absent in a block at or past the one that shows it,
-    /// nothing was shielded, and another transition used the nonce. A block charges for a shield
-    /// that fails only when a nullifier of it is already recorded or its proof does not verify,
-    /// and a node verifies the proof before it admits the transition.
+    /// Its nullifiers tell ([`Self::attribute_by_nullifiers`]): Platform records them at every
+    /// protocol version that has this shield. A block charges for a shield that fails only when a
+    /// nullifier of it is already recorded or its proof does not verify, and a node verifies the
+    /// proof before it admits the transition.
     pub(crate) async fn attribute_shield_from_identity(
         &self,
         shield: &IdentityShield,
@@ -418,53 +401,13 @@ impl PlatformWallet {
                 "the stored bytes of a shield from an identity are not a shield from it");
             return Ok(Attribution::Unknown);
         };
-        let own: Vec<[u8; 32]> = signed
-            .actions()
-            .iter()
-            .map(|action| action.nullifier)
-            .collect();
-        let (statuses, metadata) = ShieldedNullifierStatuses::fetch_with_metadata(
-            self.sdk(),
-            ShieldedNullifiersQuery(own.clone()),
-            None,
-        )
-        .await?;
-        let statuses = statuses.unwrap_or_default().0;
-        let mut recorded = 0;
-        for nullifier in &own {
-            let status = statuses
-                .iter()
-                .find(|status| status.nullifier == *nullifier)
-                .ok_or_else(|| {
-                    dash_sdk::Error::InvalidProvedResponse(format!(
-                        "the proven nullifier statuses leave out nullifier {}",
-                        hex::encode(nullifier)
-                    ))
-                })?;
-            recorded += usize::from(status.is_spent);
-        }
-        Ok(if recorded == own.len() && recorded > 0 {
-            Attribution::Landed {
-                height: metadata.height,
-            }
-        } else if metadata.height < consumed_by_height {
-            // A node behind the block that used the nonce shows the pool from before it, which
-            // tells nothing. Asked again, however old the record is.
-            Attribution::ReadBehind
-        } else if recorded == 0 && !own.is_empty() {
-            Attribution::NotLanded
-        } else {
-            Attribution::Unknown
-        })
+        self.attribute_by_nullifiers(signed.actions(), consumed_by_height)
+            .await
     }
 
     /// Write the outcome of the shield `record` holds to the wallet's state: the identity's
-    /// balance ([`Self::apply_identity_balance_outcome`]), then the activity row.
-    ///
-    /// The row of a shield that executed is left to the shielded scan, which confirms it with the
-    /// height and the position of its note. Any other outcome is one no scan ever tells, so the
-    /// row gets it here. While the wallet is not bound its rows are out of reach, and the record
-    /// stays open until they are not.
+    /// balance ([`Self::apply_identity_balance_outcome`]), then the activity row
+    /// ([`Self::apply_shield_row_outcome`]).
     pub(crate) async fn apply_shield_from_identity_outcome(
         &self,
         shield: &IdentityShield,
@@ -475,56 +418,10 @@ impl PlatformWallet {
         let applied = self
             .apply_identity_balance_outcome(&shield.identity_id, outcome, lifecycle)
             .await?;
-        let status = match outcome {
-            OperationState::FailedPaid { .. } | OperationState::CannotLand { .. } => {
-                ShieldedActivityStatus::Failed
-            }
-            OperationState::Unattributed { .. } | OperationState::Abandoned => {
-                ShieldedActivityStatus::Unknown
-            }
-            OperationState::Landed { .. } => return Ok(applied),
-            // Not outcomes: refused above.
-            OperationState::Recorded
-            | OperationState::Dispatched
-            | OperationState::AttemptFailedPaid { .. } => return Err(ApplyError::NotStored),
-        };
-        let Some(signed) = signed_identity_shield(record) else {
-            // Nothing tells which row it was.
-            return Ok(applied);
-        };
-        let accounts = self.shielded().keys.read().await.clone();
-        let (Some(coordinator), Some(accounts)) = (self.bound_coordinator(), accounts) else {
-            return Err(ApplyError::NotStored);
-        };
-        if settle_identity_shield_row(
-            &coordinator,
-            self.persister(),
-            self.wallet_id(),
-            &accounts,
-            signed.actions(),
-            status,
-        )
-        .await
-        {
-            Ok(applied)
-        } else {
-            Err(ApplyError::NotStored)
-        }
-    }
-}
-
-/// A shield whose outcome is not known, as every shielded send reports it: the host reads it as
-/// possibly sent and does not send it again. Other errors are kept.
-fn unconfirmed_shield(error: PlatformWalletError) -> PlatformWalletError {
-    match error {
-        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(source)) => {
-            PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation: SHIELD_FROM_IDENTITY,
-                reason: source.to_string(),
-                refusal: None,
-            }
-        }
-        error => error,
+        let signed = signed_identity_shield(record);
+        let actions = signed.as_ref().map(|signed| signed.actions());
+        self.apply_shield_row_outcome(actions, outcome, applied)
+            .await
     }
 }
 

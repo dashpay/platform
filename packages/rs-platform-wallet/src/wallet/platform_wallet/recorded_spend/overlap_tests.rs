@@ -137,6 +137,8 @@ async fn should_refuse_an_address_spend_that_another_overtook_before_its_turn() 
                     .withdraw_with(&reads, Ok(fixture.waited_withdrawal(0)))
                     .await
             }
+            #[cfg(feature = "shielded")]
+            AddressSpend::Shield(_) => unreachable!("tested beside the shield"),
         };
         other.expect("executed");
         assert!(fixture.wallet.open_operations().is_empty());

@@ -1498,8 +1498,8 @@ pub enum PlatformWalletError {
     /// retry. Once a dispatch may have reached a node the outcome is
     /// [`Self::ShieldedSpendUnconfirmed`] (or [`Self::ShieldedBroadcastUnconfirmed`]) instead.
     ///
-    /// A shield from an identity that was sent and is proved not to have executed reads the same.
-    /// One a block holds with an error paid its fee, so it comes in
+    /// A shield from an identity or from Platform addresses that was sent and is proved not to have
+    /// executed reads the same. One a block holds with an error paid its fee, so it comes in
     /// [`Self::PaymentAlreadyDispatched`].
     #[error("Shielded broadcast failed: {0}")]
     ShieldedBroadcastFailed(String),
@@ -1678,10 +1678,9 @@ pub enum PlatformWalletError {
     /// would invite re-selecting notes whose nullifiers may already be consumed. Their recovery
     /// record is saved before the broadcast, so a restart restores the reservations from it, and
     /// both are kept until a scan sees the notes spent or the spend is proved never to execute. A
-    /// shield from an identity spends no notes: it is a pending operation of the wallet, whose
-    /// record is closed once proved reads show its outcome. A shield from Platform addresses
-    /// spends no notes and keeps no record: its activity row stays pending until the scan sees
-    /// its note. `reason` carries the underlying SDK error for diagnostics.
+    /// shield from an identity or from Platform addresses spends no notes: it is a pending
+    /// operation of the wallet, whose record is closed once proved reads show its outcome.
+    /// `reason` carries the underlying SDK error for diagnostics.
     ///
     /// `refusal` is set when the only node the transition was sent to refused it: the reason to
     /// show the user, read through [`Self::consensus_error`]. It is that node's word and not a
@@ -2281,6 +2280,37 @@ impl PlatformWalletError {
     #[cfg(feature = "shielded")]
     pub(crate) fn shielded_build(error: impl Display) -> Self {
         Self::ShieldedBuildError(error.to_string())
+    }
+
+    /// The shielded send `operation` that the first node it reached refused. The host reads it as
+    /// possibly sent, and shows the refusal as the reason.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_refused_on_arrival(
+        operation: &'static str,
+        refusal: &dash_sdk::Error,
+    ) -> Self {
+        Self::ShieldedSpendUnconfirmed {
+            operation,
+            reason: format!("the node it was sent to refused it: {refusal}"),
+            refusal: refusal.consensus_error().cloned().map(Box::new),
+        }
+    }
+
+    /// This error of the shielded send `operation`. One whose outcome is not known reads as every
+    /// shielded send reports it ([`Self::ShieldedSpendUnconfirmed`]): possibly sent, and not to be
+    /// sent again. Other errors are kept.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn of_shielded_send(self, operation: &'static str) -> Self {
+        match self {
+            Self::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(source)) => {
+                Self::ShieldedSpendUnconfirmed {
+                    operation,
+                    reason: source.to_string(),
+                    refusal: None,
+                }
+            }
+            error => error,
+        }
     }
 
     /// A persister `load` failed.

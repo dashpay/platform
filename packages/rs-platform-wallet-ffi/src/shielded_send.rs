@@ -44,7 +44,6 @@
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
-use std::sync::Arc;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::fee::Credits;
@@ -63,15 +62,11 @@ use platform_wallet::wallet::shielded::{
     CachedOrchardProver, SeedPoolOutcome, ShieldedTokenPurchaseAvailability,
     ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{
-    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError, Written,
-};
+use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError, Written};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
 };
-
-use zeroize::Zeroizing;
 
 use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
@@ -1585,9 +1580,10 @@ fn spend_result_code(
         // execution result couldn't be confirmed, so the host must NOT
         // re-submit. For the spend-based operations the notes stay reserved
         // wallet-side, with the recovery record saved before the broadcast;
-        // a shield from Platform addresses reserves nothing. Either way a
-        // sync can confirm a transition that landed, never rule it out by its absence; the typed Display
-        // already carries the operation name and guidance.
+        // a shield of public credits is a pending operation of the wallet. A
+        // sync can confirm a transition that landed, never rule it out by its
+        // absence; the typed Display already carries the operation name and
+        // guidance.
         // A broadcast that may have been delivered reads the same: it may
         // still execute, so its notes and recovery record stay, and a host
         // must not pay again.
@@ -1969,8 +1965,8 @@ pub(crate) fn spend_panic() -> WritePanic {
 /// transition was broadcast, so the outcome is genuinely ambiguous. That code's contract is
 /// exactly the conservative one this needs — the host must not auto-retry, a reservation
 /// already taken stays in place. A sync can confirm an operation that landed, but one that does not
-/// see it proves nothing (a shield from Platform addresses keeps no record at all). The result's
-/// payment class is the wallet's [`panicked_payment_class`]; this guard only marshals it.
+/// see it proves nothing. The result's payment class is the wallet's [`panicked_payment_class`];
+/// this guard only marshals it.
 ///
 /// No export calls it any more: every note-spending export, and every DashPay write paid from
 /// the shielded pool, runs through `guarded_write` with [`spend_panic`], which this takes its
@@ -2814,6 +2810,44 @@ unsafe fn shield_preflight(
 /// the cumulative balance covers `amount` and the fee reserve that plan
 /// reports).
 ///
+/// The shield is a pending operation of the wallet
+/// (`platform_wallet_manager_pending_operations`): its signed bytes are kept
+/// before they are first sent, the same bytes are sent again after a restart,
+/// and the host hears through `on_pending_operation_resolved_fn` when its
+/// outcome is proved. A restart forgets it when the manager was created with
+/// no store for its pending operations
+/// (`platform_wallet_manager_pending_operation_store_status` tells). So
+/// besides its own errors it answers:
+///
+/// - `ErrorPendingOperationInProgress` (101): an earlier shield from this
+///   payment account, whoever it paid, or another operation that holds one of
+///   its addresses, was sent and its outcome is not known yet. Nothing was
+///   signed.
+/// - `ErrorEarlierOperationExecuted` (102): an earlier shield from this
+///   payment account turns out to have executed. Nothing was signed; calling
+///   again shields again.
+/// - `ErrorPendingOperationStore` (103): the operation could not be recorded,
+///   so nothing was sent.
+/// - `ErrorUnknown` (99), classed as not sent and not retryable, with a
+///   message that says to check the balance: an earlier shield from this
+///   payment account was closed by this call with nothing to show whether it
+///   executed. Nothing was signed. The refusal is made once; calling again
+///   shields.
+/// - `ErrorShieldedSpendUnconfirmed` (18): the shield was sent, or may have
+///   been, and its outcome is not known. It is recorded and settles by itself:
+///   the host must not shield again on its own, and a second call is refused
+///   with 101 until then. A node's refusal reads the same, with the reason in
+///   `consensus_code`.
+/// - `ErrorShieldedBroadcastFailed` (16): nothing was shielded. Classed as not
+///   sent, it never left the wallet or can no longer execute; classed as maybe
+///   sent, a block holds it with an error and its fee was paid.
+///
+/// The wallet writes the balances of the addresses spent from once the
+/// outcome is proved. For a shield proved not to have executed it writes
+/// nothing: another transition used its nonces, and the next Platform address
+/// sync corrects the balances. The activity row stays pending until the
+/// shielded scan observes the note on-chain.
+///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's
 /// `KeychainSigner.handle`). The caller retains ownership; this
@@ -3058,11 +3092,9 @@ unsafe fn shielded_shield_within_fee_limit_body(
 ///
 /// The codes are those of [`platform_wallet_manager_shielded_shield`], and
 /// with nothing sent also: what the resolver reports (no mnemonic stored, the
-/// keychain refusing), and a seed that is not this wallet's.
-///
-/// The balances of the addresses spent from are not written back: sync the
-/// account, and read the P2PQKH ones again with
-/// `platform_address_wallet_refresh_p2pqkh_addresses`, after the shield.
+/// keychain refusing), and a seed that is not this wallet's. The wallet notes
+/// the shield before the mnemonic is read, so one that another shield of the
+/// account overtakes meanwhile is refused with 102 and pays nothing.
 ///
 /// Both handles stay the caller's: this function destroys neither.
 ///
@@ -3295,35 +3327,92 @@ unsafe fn shielded_shield_within_fee_limit_with_mnemonic_resolver_body(
     )
 }
 
-/// The seed a shield from `payment_account` signs its P2PQKH inputs with:
-/// read through `mnemonic_resolver_handle` only when the wallet says the shield
-/// may spend from such an address, and `None` otherwise. The wallet decides;
-/// this only fetches what it asks for.
+/// What a host asks a shield from Platform addresses for, besides whose funds it takes.
+struct AddressShieldRequest {
+    shielded_account: u32,
+    payment_account: u32,
+    /// The third party the note is for: with none, the wallet's own account.
+    recipient: Option<[u8; 43]>,
+    amount: Credits,
+    memo: [u8; 36],
+    max_fee_credits: Option<Credits>,
+}
+
+/// Send the shield from Platform addresses that every `platform_wallet_manager_shielded_shield*`
+/// export asks for. With a `mnemonic_resolver_handle` it also spends from the P2PQKH addresses
+/// the wallet holds. `operation` is what an error calls it.
 ///
 /// # Safety
-/// `mnemonic_resolver_handle` must come from
-/// `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of the
-/// call.
-unsafe fn shield_p2pqkh_seed(
-    wallet: &Arc<PlatformWallet>,
-    payment_account: u32,
-    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
-    operation: &str,
-) -> Result<Option<Zeroizing<[u8; 64]>>, PlatformWalletFFIResult> {
-    let asked = Arc::clone(wallet);
-    let needed = block_on_worker(async move {
-        asked
-            .platform()
-            .shield_needs_p2pqkh_seed(payment_account)
+/// `signer_address_handle` and `mnemonic_resolver_handle` follow the contract of the exports,
+/// and are not null.
+unsafe fn shield_from_addresses(
+    handle: Handle,
+    wallet_id: &[u8; 32],
+    request: AddressShieldRequest,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    operation: &'static str,
+    evidence: &mut WaitEvidence,
+) -> PlatformWalletFFIResult {
+    let wallet = match resolve_wallet(handle, wallet_id) {
+        Ok(wallet) => wallet,
+        Err(result) => return result,
+    };
+    // The first step on the wallet, before the coordinator, the seed question and the host's
+    // keychain are waited for: another shield that is sent and settled meanwhile counts as an
+    // earlier one.
+    let begun = match wallet.begin_shield_from_account(
+        request.shielded_account,
+        request.payment_account,
+        request.recipient.as_ref(),
+        request.amount,
+        request.memo,
+        request.max_fee_credits,
+    ) {
+        Ok(begun) => begun,
+        Err(error) => return map_spend_result(Err(error), operation),
+    };
+    let coordinator = match resolve_shielded_coordinator(handle) {
+        Ok(coordinator) => coordinator,
+        Err(result) => return result,
+    };
+    let (begun, seed) = match mnemonic_resolver_handle {
+        None => (begun, None),
+        Some(resolver) => {
+            // The keychain is read only when the wallet holds credits the seed signs for.
+            let (needed, begun) =
+                block_on_worker(async move { (begun.needs_p2pqkh_seed().await, begun) });
+            let seed = match needed {
+                Ok(true) => match resolve_seed_from_resolver(resolver, wallet_id) {
+                    Ok(seed) => Some(seed),
+                    Err(result) => return result,
+                },
+                Ok(false) => None,
+                Err(error) => return map_spend_result(Err(error), operation),
+            };
+            (begun, seed)
+        }
+    };
+
+    // Round-trip the signer pointer through `usize` so the worker future captures only plain
+    // `Send + 'static` data and re-materializes the borrow INSIDE the task, never a fabricated
+    // `&'static` borrow of a host-owned vtable across the FFI boundary. The caller's documented
+    // contract is that the handle outlives this call, and `block_on_worker` blocks the calling
+    // frame until the task completes, so the borrow is valid for the task's whole lifetime.
+    let signer_addr = signer_address_handle as usize;
+    // Run the proof on a worker thread (8 MB stack). Halo 2 circuit synthesis recurses past the
+    // ~512 KB iOS dispatch-thread stack and crashes with EXC_BAD_ACCESS at the first
+    // `synthesize(... measure(pass))` call when polled on the calling thread.
+    let result = block_on_worker(async move {
+        // SAFETY: re-materialize the borrow under the caller's documented lifetime contract;
+        // valid for the duration of this synchronously-awaited task.
+        let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+        let prover = CachedOrchardProver::new();
+        begun
+            .send_with_p2pqkh_seed(&coordinator, seed, address_signer, &prover)
             .await
     });
-    match needed {
-        Ok(true) => {
-            resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet.wallet_id()).map(Some)
-        }
-        Ok(false) => Ok(None),
-        Err(error) => Err(map_spend_result(Err(error), operation)),
-    }
+    kept_spend_result(evidence, result, operation)
 }
 
 /// Body of [`platform_wallet_manager_shielded_shield`] and of
@@ -3345,91 +3434,32 @@ unsafe fn shielded_shield_inner(
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
     evidence: &mut WaitEvidence,
 ) -> PlatformWalletFFIResult {
-    {
-        check_ptr!(wallet_id_bytes);
-        check_ptr!(signer_address_handle);
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(signer_address_handle);
 
-        // Blocking on the runtime may panic inside a Tokio context:
-        // refused before anything is built.
-        if let Err(result) = ensure_not_on_runtime(SHIELD_OPERATION) {
-            return result;
-        }
-
-        let mut wallet_id = [0u8; 32];
-        std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
-
-        // Shield writes its live activity entry to the coordinator's shared
-        // in-memory store, so resolve the coordinator alongside the wallet
-        // (same resolver the transfer / unshield / withdraw spends use).
-        let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
-
-        // Round-trip the signer pointer through `usize` so the worker
-        // future captures only plain `Send + 'static` data and
-        // re-materializes the borrow INSIDE the task — never a
-        // fabricated `&'static` borrow of a host-owned vtable across
-        // the FFI boundary. The caller's documented contract is that
-        // the handle outlives this call, and `block_on_worker` blocks
-        // the calling frame until the task completes, so the borrow is
-        // valid for the task's whole lifetime. Avoids the latent UAF /
-        // signing-oracle hazard if `block_on_worker` ever stops being
-        // synchronous (cancellation, timeout, alternate executor).
-        let signer_addr = signer_address_handle as usize;
-
-        // Before the proof is made: a shield that needs no seed, or is
-        // refused, leaves the host's keychain alone.
-        let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-        let seed = match mnemonic_resolver_handle {
-            None => None,
-            Some(resolver) => {
-                match shield_p2pqkh_seed(&wallet, payment_account, resolver, SHIELD_OPERATION) {
-                    Ok(seed) => seed,
-                    Err(result) => return result,
-                }
-            }
-        };
-
-        // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
-        // synthesis recurses past the ~512 KB iOS dispatch-thread stack
-        // and crashes with EXC_BAD_ACCESS at the first
-        // `synthesize(... measure(pass))` call when polled on the
-        // calling thread.
-        let result = block_on_worker(async move {
-            // SAFETY: re-materialize the borrow under the caller's
-            // documented lifetime contract; valid for the duration of
-            // this synchronously-awaited task.
-            let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-            let prover = CachedOrchardProver::new();
-            if signs_for_p2pqkh {
-                return wallet
-                    .shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit(
-                        &coordinator,
-                        shielded_account,
-                        payment_account,
-                        amount,
-                        max_fee_credits,
-                        seed,
-                        address_signer,
-                        &prover,
-                    )
-                    .await;
-            }
-            wallet
-                .shielded_shield_from_account_within_fee_limit(
-                    &coordinator,
-                    shielded_account,
-                    payment_account,
-                    amount,
-                    max_fee_credits,
-                    address_signer,
-                    &prover,
-                )
-                .await
-        });
-        kept_spend_result(evidence, result, SHIELD_OPERATION)
+    // Blocking on the runtime may panic inside a Tokio context: refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime(SHIELD_OPERATION) {
+        return result;
     }
+
+    let mut wallet_id = [0u8; 32];
+    std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
+    shield_from_addresses(
+        handle,
+        &wallet_id,
+        AddressShieldRequest {
+            shielded_account,
+            payment_account,
+            recipient: None,
+            amount,
+            memo: [0; 36], // empty memo
+            max_fee_credits,
+        },
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        SHIELD_OPERATION,
+        evidence,
+    )
 }
 
 /// Shield credits from one of the wallet's Platform identities straight into
@@ -5502,76 +5532,22 @@ unsafe fn shielded_shield_to_recipient_inner(
         Err(result) => return result,
     };
 
-    // Shield writes its live activity entry to the coordinator's shared
-    // in-memory store, so resolve the coordinator alongside the wallet
-    // (same resolver the transfer / unshield / withdraw spends use).
-    let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
-        Ok(p) => p,
-        Err(result) => return result,
-    };
-
-    // Signer pointer round-trip through `usize` — same rationale as
-    // `platform_wallet_manager_shielded_shield`.
-    let signer_addr = signer_address_handle as usize;
-
-    // Before the proof is made: a shield that needs no seed, or is refused,
-    // leaves the host's keychain alone.
-    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let seed = match mnemonic_resolver_handle {
-        None => None,
-        Some(resolver) => match shield_p2pqkh_seed(
-            &wallet,
+    shield_from_addresses(
+        handle,
+        &wallet_id,
+        AddressShieldRequest {
+            shielded_account,
             payment_account,
-            resolver,
-            "shielded shield to recipient",
-        ) {
-            Ok(seed) => seed,
-            Err(result) => return result,
+            recipient: Some(recipient),
+            amount,
+            memo,
+            max_fee_credits,
         },
-    };
-
-    // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
-    // synthesis recurses past the ~512 KB iOS dispatch-thread stack
-    // and crashes with EXC_BAD_ACCESS at the first
-    // `synthesize(... measure(pass))` call when polled on the
-    // calling thread.
-    let result = block_on_worker(async move {
-        // SAFETY: re-materialize the borrow under the caller's
-        // documented lifetime contract; valid for the duration of
-        // this synchronously-awaited task.
-        let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
-        let prover = CachedOrchardProver::new();
-        if signs_for_p2pqkh {
-            return wallet
-                .shielded_shield_from_account_to_recipient_with_p2pqkh_seed_within_fee_limit(
-                    &coordinator,
-                    shielded_account,
-                    payment_account,
-                    &recipient,
-                    amount,
-                    memo,
-                    max_fee_credits,
-                    seed,
-                    address_signer,
-                    &prover,
-                )
-                .await;
-        }
-        wallet
-            .shielded_shield_from_account_to_recipient_within_fee_limit(
-                &coordinator,
-                shielded_account,
-                payment_account,
-                &recipient,
-                amount,
-                memo,
-                max_fee_credits,
-                address_signer,
-                &prover,
-            )
-            .await
-    });
-    kept_spend_result(evidence, result, SHIELD_TO_RECIPIENT_OPERATION)
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        SHIELD_TO_RECIPIENT_OPERATION,
+        evidence,
+    )
 }
 
 /// Fund the shielded pool from a Core L1 asset lock, orchestrated
