@@ -131,7 +131,7 @@ extension UnresolvedShieldedTransfer {
         }
         if let fee { parts.append("Fee \(formatCreditsAsDash(fee)).") }
         if rebroadcasts > 0 {
-            parts.append("A shielded sync has sent it again.")
+            parts.append("A shielded sync has tried to send it again.")
         }
         return parts.joined(separator: " ")
     }
@@ -142,6 +142,7 @@ extension UnresolvedShieldedTransfer {
         "It is being sent, or it may have gone through and the wallet has no proof of that yet. A shielded "
             + "sync settles it, and it then leaves this list by itself. Until then this wallet sends no other "
             + "shielded transfer, and no payment into the pool "
-            + (recipient == nil ? "for anyone but itself." : "for the same recipient.")
+            + (recipient == nil
+                ? "for anyone but itself." : "for the same recipient, unless that is this wallet itself.")
     }
 }

@@ -226,7 +226,8 @@ struct SendTransactionView: View {
 
     /// What holds the wallet's shielded transfers, as the wallet reports it, at the top
     /// of the form whatever its route: a shielded transfer is off meanwhile, and the
-    /// wallet refuses a payment into the pool for the same recipient.
+    /// wallet refuses a payment into the pool for the same recipient, unless that is
+    /// the wallet itself.
     @ViewBuilder
     private var heldShieldedTransferSection: some View {
         if viewModel.showsShieldedTransfer {

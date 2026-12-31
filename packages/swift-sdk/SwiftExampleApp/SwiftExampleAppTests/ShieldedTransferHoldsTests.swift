@@ -96,7 +96,11 @@ final class ShieldedTransferHoldsTests: XCTestCase {
         XCTAssertEqual(transfer.title(network: network), "\(formatCreditsAsDash(200_000_000)) to \(address)")
         XCTAssertTrue(transfer.details.hasPrefix("Started "), transfer.details)
         XCTAssertTrue(transfer.details.hasSuffix("Fee \(formatCreditsAsDash(150_000_000))."), transfer.details)
-        XCTAssertTrue(transfer.refusals.hasSuffix("for the same recipient."), transfer.refusals)
+        // A payment into the pool for an own address is never refused, as after a move of
+        // a private balance, which pays the wallet itself
+        XCTAssertTrue(
+            transfer.refusals.hasSuffix("for the same recipient, unless that is this wallet itself."),
+            transfer.refusals)
 
         // After its wallet was removed and added again, before the paying account is bound
         let bare = UnresolvedShieldedTransfer(
@@ -109,9 +113,10 @@ final class ShieldedTransferHoldsTests: XCTestCase {
             let sentAgain = UnresolvedShieldedTransfer(
                 accountIndex: 0, activityId: Data(repeating: 7, count: 32), recipient: nil, amount: nil,
                 fee: nil, startedAtMs: nil, rebroadcasts: rebroadcasts)
-            XCTAssertEqual(sentAgain.details, "A shielded sync has sent it again.")
+            // The claim is saved before the sending, so it says no more than an attempt
+            XCTAssertEqual(sentAgain.details, "A shielded sync has tried to send it again.")
         }
-        XCTAssertFalse(transfer.details.contains("sent it again"), "none was claimed yet")
+        XCTAssertFalse(transfer.details.contains("send it again"), "none was claimed yet")
         XCTAssertTrue(bare.refusals.hasSuffix("for anyone but itself."), "it counts as paying anyone")
     }
 

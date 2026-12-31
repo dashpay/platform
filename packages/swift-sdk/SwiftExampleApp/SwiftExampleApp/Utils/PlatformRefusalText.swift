@@ -272,8 +272,8 @@ enum PlatformRefusalText {
         case .shieldedTransferUnsettled:
             return "An earlier shielded transfer from this wallet is not settled. Until a shielded sync settles "
                 + "it, or you release it, the wallet sends no other shielded transfer, and no payment into "
-                + "the pool for the recipient of that transfer. Where the wallet cannot read that recipient, "
-                + "it sends none for anyone but itself."
+                + "the pool for the recipient of that transfer, unless that is this wallet itself. Where the "
+                + "wallet cannot read that recipient, it sends none for anyone but itself."
         case .keyExchangeNoShieldedFunds:
             return "This wallet has no shielded funds to pay with. Shield some funds, then try again."
         case .keyExchangeShieldedBalanceNotKnown:
