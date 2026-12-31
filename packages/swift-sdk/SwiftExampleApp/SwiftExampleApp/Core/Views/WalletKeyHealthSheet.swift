@@ -290,8 +290,11 @@ enum WalletKeyHealthChecker {
     ///
     /// - `absent`: no copy at all. In a claimed slot the key is usable from
     ///   the recovery phrase: the row's breadcrumb is what the signer derives
-    ///   with, and what Identity Keys calls "Available". Without the
-    ///   breadcrumb the signer needs a stored copy, so a re-derive is offered.
+    ///   with. This holds for a key type that signs nothing here too (EdDSA,
+    ///   ML-KEM), which Identity Keys does not mark, as that screen names the
+    ///   keys that sign: a stored copy would not make it sign either. Without
+    ///   the breadcrumb the signer needs a stored copy, so a re-derive is
+    ///   offered.
     /// - `unreadable`: not checked; nothing is offered.
     /// - anything else: a copy is stored, but not where this wallet keeps its
     ///   own, such as an old-format entry. A re-derive moves it.

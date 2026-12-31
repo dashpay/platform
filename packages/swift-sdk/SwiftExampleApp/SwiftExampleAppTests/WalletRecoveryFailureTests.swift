@@ -42,4 +42,22 @@ final class WalletRecoveryFailureTests: XCTestCase {
             XCTAssertFalse(message.contains("Settings"), message)
         }
     }
+
+    /// A network switch checks for wallets to recover again: only those not
+    /// waiting for the devnet's address are offered, until it is set.
+    func testShouldOfferOnlyTheOtherWalletsUntilTheDevnetAddressIsSet() {
+        let devnet = Data([1]), testnet = Data([2])
+        var wait = DevnetAddressWait()
+        XCTAssertEqual(wait.offerable([devnet, testnet], devnetQuorumURL: nil), [devnet, testnet])
+
+        wait.add(devnet)
+        for quorumURL in [nil, ""] {
+            XCTAssertEqual(wait.offerable([devnet, testnet], devnetQuorumURL: quorumURL), [testnet])
+            XCTAssertFalse(wait.isEmpty)
+        }
+
+        XCTAssertEqual(
+            wait.offerable([devnet, testnet], devnetQuorumURL: "http://192.0.2.1:8080"), [devnet, testnet])
+        XCTAssertTrue(wait.isEmpty)
+    }
 }

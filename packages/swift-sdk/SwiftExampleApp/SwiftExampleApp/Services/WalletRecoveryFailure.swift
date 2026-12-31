@@ -1,3 +1,4 @@
+import Foundation
 import SwiftDashSDK
 
 /// Why one wallet could not be recovered from its stored recovery phrase, and
@@ -36,5 +37,25 @@ struct WalletRecoveryFailure: Equatable {
         guard failures.contains(where: \.needsDevnetAddress) else { return message }
         return message + "\n\nIn Settings, pick Devnet, enter its Quorum URL and Devnet Name, and pick "
             + "Devnet again. The app then offers to recover again. The recovery phrases stay on this device."
+    }
+}
+
+/// The wallets whose recovery failed for want of their devnet's address, by
+/// wallet id. Other wallets are offered for recovery again meanwhile. Kept in
+/// memory only, so the next launch offers every wallet.
+struct DevnetAddressWait {
+    private var walletIds: Set<Data> = []
+
+    var isEmpty: Bool { walletIds.isEmpty }
+
+    func contains(_ walletId: Data) -> Bool { walletIds.contains(walletId) }
+
+    mutating func add(_ walletId: Data) { walletIds.insert(walletId) }
+
+    /// Which of `orphans` to offer for recovery now. Once a devnet address is
+    /// saved nothing waits any more.
+    mutating func offerable(_ orphans: [Data], devnetQuorumURL: String?) -> [Data] {
+        if !(devnetQuorumURL ?? "").isEmpty { walletIds = [] }
+        return orphans.filter { !walletIds.contains($0) }
     }
 }

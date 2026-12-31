@@ -59,6 +59,8 @@ struct ContentView: View {
     @State private var recoveryInProgress = false
     @State private var recoveryError: String?
     @State private var orphanCheckDone = false
+    /// Wallets not offered again until their devnet's address is set.
+    @State private var devnetAddressWait = DevnetAddressWait()
 
     var body: some View {
         if !isInitialized {
@@ -261,6 +263,11 @@ struct ContentView: View {
         orphanEntries.count <= 1 ? "Delete" : "Delete All"
     }
 
+    /// The devnet address saved in Settings.
+    private static var devnetQuorumURL: String? {
+        UserDefaults.standard.string(forKey: "platformQuorumURL")
+    }
+
     /// Detect keychain mnemonics with no matching `PersistentWallet`
     /// row and prime the recovery flow. Runs once per launch after
     /// the first tab becomes visible. Subsequent `persistentWallets`
@@ -273,12 +280,14 @@ struct ContentView: View {
         let storage = WalletStorage()
         let keychainIds = (try? storage.listWalletIdsWithMnemonic()) ?? []
         let localIds = Set(persistentWallets.map(\.walletId))
-        let orphans = keychainIds.filter { !localIds.contains($0) }
+        let orphans = devnetAddressWait.offerable(
+            keychainIds.filter { !localIds.contains($0) }, devnetQuorumURL: Self.devnetQuorumURL)
 
         guard !orphans.isEmpty else {
             // Nothing to do; mark the check done so we don't re-scan
-            // every time a wallet is added/removed mid-session.
-            orphanCheckDone = true
+            // every time a wallet is added/removed mid-session. A wallet
+            // still waiting for its devnet's address keeps the check open.
+            orphanCheckDone = devnetAddressWait.isEmpty
             return
         }
 
@@ -416,13 +425,15 @@ struct ContentView: View {
         // stay queued — the next `checkForOrphanMnemonic()` (after
         // `persistentWallets` reactivity fires) will re-arm the
         // alert with the trimmed set.
-        orphanEntries.removeAll { recovered.contains($0.walletId) }
+        // A wallet whose devnet has no address leaves the set too: it would
+        // only fail again, and the alert would stand in the way of Settings.
+        // `checkForOrphanMnemonic()` offers it again once the address is set,
+        // or at the next launch.
+        orphanEntries.removeAll {
+            recovered.contains($0.walletId) || devnetAddressWait.contains($0.walletId)
+        }
         orphanCheckDone = false
-        // Without the devnet's address the recovery would only fail again, and
-        // the alert would stand in the way of Settings: it comes back once the
-        // app is on the devnet, or at the next launch.
-        let needsDevnetAddress = perWalletFailures.contains(where: \.needsDevnetAddress)
-        if !orphanEntries.isEmpty && !needsDevnetAddress {
+        if !orphanEntries.isEmpty {
             // Small defer so the sheet dismiss has time to settle
             // before the alert pops back up.
             Task { @MainActor in
@@ -513,10 +524,13 @@ struct ContentView: View {
             let failure = WalletRecoveryFailure(
                 walletName: entry.displayName,
                 network: restoredNetwork,
-                devnetQuorumURL: UserDefaults.standard.string(forKey: "platformQuorumURL"),
+                devnetQuorumURL: Self.devnetQuorumURL,
                 error: error
             )
             SDKLogger.error("Recovery: \(failure.text) (raw: \(error))")
+            if failure.needsDevnetAddress {
+                devnetAddressWait.add(entry.walletId)
+            }
             return failure
         }
 
