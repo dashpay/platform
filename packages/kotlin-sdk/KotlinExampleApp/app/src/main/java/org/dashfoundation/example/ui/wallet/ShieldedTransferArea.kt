@@ -54,8 +54,9 @@ internal fun shieldedTransferOffered(
  * a form that sends none has nothing to say about it.
  *
  * [isRunning] is a transfer this session is sending. The wallet lists it too
- * once its record is saved, and refuses its release until the call returned,
- * so only that it runs is shown.
+ * once its record is saved, and refuses a release while a shielded transfer
+ * or a tip from the wallet is being sent, so only that it runs is shown. A
+ * release the wallet refused for a tip says why and holds on.
  */
 @Composable
 internal fun ShieldedTransferHoldSection(

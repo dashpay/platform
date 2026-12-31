@@ -263,6 +263,7 @@ class ShieldedTransferAreaTest {
         assertNotHeld()
     }
 
+    /** The wallet refuses a release while a shielded transfer or a tip from it is being sent. */
     @Test
     fun `should stay held when the wallet refuses the release, and say why`() {
         wallet.onFile = heldBy(toBob)

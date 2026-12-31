@@ -623,7 +623,8 @@ saved before sending. Keep no record of it in the app.
 - It ends by the wallet's proof, by itself: a shielded sync sees the transfer
   executed, or proves that it never can. It does not end by a balance, a
   restart or the wallet's deletion: a wallet added again from its phrase is
-  still held.
+  still held, by an open transfer and by a saved spend that does not read
+  back alike.
 - The user can release it:
   `manager.releaseShieldedTransferHold(walletId, accountIndex, activityId, acknowledgePossibleExecution = true)`,
   and for a saved spend that does not read back
@@ -631,6 +632,9 @@ saved before sending. Keep no record of it in the app.
   A release cancels nothing: the transfer may have executed, or may still, so
   a payment made after it can pay twice. Ask the user to sync first, and pass
   `true` only after they were told so.
+  The wallet refuses a release while a shielded transfer or a tip from it is
+  being sent. The second call releases the records that hold the wallet at
+  that moment: one that stops reading back later holds it again.
 
 ## Tracked masternodes
 

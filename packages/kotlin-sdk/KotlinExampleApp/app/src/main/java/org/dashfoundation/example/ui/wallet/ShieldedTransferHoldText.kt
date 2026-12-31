@@ -40,7 +40,8 @@ internal object ShieldedTransferHoldText {
     const val UNREADABLE =
         "A saved shielded spend of this wallet cannot be read, so what it pays is not known. No sync can " +
             "settle it: the wallet sends no shielded transfer, and no payment into the shielded pool for " +
-            "another wallet, until it is released."
+            "another wallet, until it is released. A release covers what cannot be read now: a spend that " +
+            "stops reading later holds the wallet again."
 
     const val RUNNING = "A shielded transfer from this wallet is being sent. Wait until it ended."
 
@@ -119,28 +120,36 @@ internal object ShieldedTransferHoldText {
     /**
      * The paragraph the Delete Wallet confirmation adds for [hold], the
      * wallet's answer read at the tap, and for a transfer this session is
-     * sending ([isRunning]); null where nothing holds. A null [hold] could
-     * not be read: not read is not none, so the warning stays.
+     * sending ([isRunning]); null where nothing holds. The wallet keeps the
+     * record of an open transfer through its deletion, and that of a saved
+     * spend that does not read back until the user releases it, so both are
+     * said. A null [hold] could not be read: not read is not none, so the
+     * warning stays.
      * ← the shielded transfer paragraph of Swift `WalletDetailView.deleteWalletMessage`.
      */
     fun deleteWalletParagraph(hold: ShieldedTransferHold?, isRunning: Boolean = false): String? {
         val open = (hold?.transfers?.size ?: 0).coerceAtLeast(if (isRunning) 1 else 0)
-        return when {
-            open > 0 -> {
-                val subject = if (open == 1) "A shielded transfer of this wallet" else "$open shielded transfers of this wallet"
-                "$subject may already have gone through or may still do so. Deleting the wallet does not " +
-                    "cancel anything, and the wallet stays held if you add it again: it sends no other " +
-                    "shielded transfer until a shielded sync settles this or you release it."
-            }
-            hold == null ->
-                "Whether a shielded transfer of this wallet is not settled could not be read. One that is " +
-                    "not may already have gone through or may still do so. Deleting the wallet does not " +
-                    "cancel it, and the wallet stays held by it if you add it again."
-            hold.unreadable ->
-                "A saved shielded spend of this wallet cannot be read, so what it pays is not known. It may " +
-                    "already have gone through or may still do so. Deleting the wallet does not cancel it."
-            else -> null
+        val unreadable = hold?.unreadable == true
+        if (open == 0 && !unreadable) {
+            if (hold != null) return null
+            return "Whether a shielded transfer of this wallet is not settled could not be read. One that is " +
+                "not may already have gone through or may still do so. Deleting the wallet does not " +
+                "cancel it, and the wallet stays held by it if you add it again."
         }
+        val subject = when {
+            open == 0 -> "A saved shielded spend of this wallet cannot be read, so what it pays is not known. It"
+            open == 1 -> "A shielded transfer of this wallet"
+            else -> "$open shielded transfers of this wallet"
+        } + if (open > 0 && unreadable) ", and a saved shielded spend that cannot be read," else ""
+        val ends = when {
+            open == 0 -> "until you release it"
+            unreadable -> "until a shielded sync settles the transfer or you release it, and until you " +
+                "release the spend that cannot be read"
+            else -> "until a shielded sync settles this or you release it"
+        }
+        return "$subject may already have gone through or may still do so. Deleting the wallet does not " +
+            "cancel anything, and the wallet stays held if you add it again: it sends no other " +
+            "shielded transfer $ends."
     }
 
     /**

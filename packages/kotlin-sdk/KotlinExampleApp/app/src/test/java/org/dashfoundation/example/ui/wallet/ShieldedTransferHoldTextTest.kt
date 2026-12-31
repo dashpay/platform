@@ -124,13 +124,30 @@ class ShieldedTransferHoldTextTest {
         assertTrue(notRead, notRead.contains("the wallet stays held by it if you add it again"))
     }
 
-    /** The wallet does not keep such a record through a deletion, so nothing is promised of adding it again. */
+    /** The wallet keeps such a record through a deletion too, until the user releases it. */
     @Test
-    fun `should say that a spend that cannot be read may still go through`() {
+    fun `should say that a spend that cannot be read may still go through and holds the wallet when added again`() {
         val unreadable = ShieldedTransferHoldText.deleteWalletParagraph(heldBy(unreadable = true))!!
-        assertTrue(unreadable, unreadable.contains("cannot be read"))
-        assertTrue(unreadable, unreadable.contains("Deleting the wallet does not cancel it."))
-        assertFalse(unreadable, unreadable.contains("add it again"))
+        assertTrue(unreadable, unreadable.startsWith("A saved shielded spend of this wallet cannot be read"))
+        assertTrue(unreadable, unreadable.contains("may already have gone through or may still do so"))
+        assertTrue(unreadable, unreadable.contains("Deleting the wallet does not cancel anything"))
+        assertTrue(unreadable, unreadable.contains("the wallet stays held if you add it again"))
+        assertTrue("no sync settles it", unreadable.endsWith("until you release it."))
+    }
+
+    @Test
+    fun `should say both where a transfer is open and a saved spend cannot be read`() {
+        val both = ShieldedTransferHoldText.deleteWalletParagraph(heldBy(unresolvedTransfer(), unreadable = true))!!
+        assertTrue(both, both.startsWith("A shielded transfer of this wallet, and a saved shielded spend that cannot be read,"))
+        assertTrue(both, both.contains("the wallet stays held if you add it again"))
+        assertTrue(both, both.endsWith("and until you release the spend that cannot be read."))
+        val running = ShieldedTransferHoldText.deleteWalletParagraph(heldBy(unreadable = true), isRunning = true)!!
+        assertEquals(both, running)
+    }
+
+    @Test
+    fun `should say that a release of what cannot be read does not cover a spend that stops reading later`() {
+        assertTrue(ShieldedTransferHoldText.UNREADABLE.endsWith("a spend that stops reading later holds the wallet again."))
     }
 
     @Test
