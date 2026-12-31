@@ -50,7 +50,7 @@ use dpp::state_transition::StateTransition;
 #[cfg(any(test, feature = "test-utils"))]
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 #[cfg(any(test, feature = "test-utils"))]
 use self::admission::Admission;
@@ -366,6 +366,18 @@ pub(crate) type ClosedObserver = Arc<dyn Fn(&PendingOperationInfo) + Send + Sync
 #[cfg(test)]
 pub(crate) type StageHook = Box<dyn Fn(Stage) + Send + Sync>;
 
+/// One lock per operation, for as long as something holds it or waits for it.
+#[derive(Default)]
+struct OperationLocks(Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>);
+
+impl OperationLocks {
+    fn of(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(locks.entry(id).or_default())
+    }
+}
+
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
@@ -377,7 +389,10 @@ pub(crate) struct Outbox {
     stage_hook: Mutex<Option<StageHook>>,
     /// One lock per operation being resolved: an outcome is applied by one
     /// resolver at a time.
-    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
+    resolving: OperationLocks,
+    /// One lock per operation a call is signing attempts of
+    /// ([`Self::try_attempts_turn`]).
+    attempting: OperationLocks,
     /// One turn per request that is being prepared: one call for it at a time
     /// looks at the earlier operations and records its own ([`Self::admit`]).
     turns: Turns,
@@ -405,7 +420,8 @@ impl Outbox {
             observer: None,
             #[cfg(test)]
             stage_hook: Mutex::new(None),
-            resolving: Mutex::new(HashMap::new()),
+            resolving: OperationLocks::default(),
+            attempting: OperationLocks::default(),
             turns: Turns::default(),
             changing: Mutex::new(()),
             unwithdrawn: Unwithdrawn::default(),
@@ -652,13 +668,16 @@ impl Outbox {
     /// The lock a resolver of the operation `id` holds from before it reads
     /// the record until it is done with it.
     pub(crate) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
-        let mut resolving = self
-            .resolving
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Locks no resolver holds or waits for.
-        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
-        Arc::clone(resolving.entry(id).or_default())
+        self.resolving.of(id)
+    }
+
+    /// The right to sign attempts of the operation `id`, for as long as it is
+    /// held; `None` while another call has it. Two calls would ask the host's
+    /// signer for the same attempt.
+    ///
+    /// It is held over waits without a bound, so nothing waits for it.
+    pub(crate) fn try_attempts_turn(&self, id: OperationId) -> Option<OwnedMutexGuard<()>> {
+        self.attempting.of(id).try_lock_owned().ok()
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle

@@ -15,8 +15,13 @@ use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{Address, Network, OutPoint, Transaction, TxIn, TxOut};
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
-use dpp::prelude::Identifier;
+use dpp::prelude::{AssetLockProof, Identifier};
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
@@ -470,4 +475,18 @@ async fn answer_epochs_at(sdk: &mut dash_sdk::Sdk, network_at: u32) {
     )
     .await
     .unwrap();
+}
+
+/// The signed bytes of a registration without keys, paid by the asset lock at `out_point`, whose
+/// ChainLock proof is of `proof_height`.
+pub(crate) fn registration_bytes(out_point: OutPoint, proof_height: u32) -> Vec<u8> {
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: proof_height,
+        out_point,
+    });
+    let identity = identity(proof.create_identifier().unwrap(), BTreeMap::new());
+    let signed = IdentityCreateTransitionV0::try_from_identity_v0(&identity, proof).unwrap();
+    StateTransition::from(IdentityCreateTransition::V0(signed))
+        .serialize_to_bytes()
+        .unwrap()
 }

@@ -8707,7 +8707,9 @@ extension ManagedPlatformWallet {
     /// registered identity. When an earlier registration paid by this lock was
     /// sent and executed, that is the identity it registered, and nothing is
     /// signed. While its outcome is not known, this throws
-    /// `PlatformWalletError.pendingOperationInProgress`. While another
+    /// `PlatformWalletError.pendingOperationInProgress`, unless nothing else
+    /// moves that registration: then it is signed again, at its own slot and
+    /// with its own keys, and its identity is returned. While another
     /// registration of the wallet is running and was not sent yet, it throws
     /// `.invalidParameter` with the lock kept.
     ///

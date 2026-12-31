@@ -283,6 +283,20 @@ impl InMemoryOutboxStore {
         OperationId(id)
     }
 
+    /// Put `attempt` in the place of the latest one of `id`, which was sent, with no check: a
+    /// damaged row, or one a later build wrote, can hold what [`OutboxStore::record_attempt`]
+    /// refuses.
+    #[cfg(test)]
+    pub(crate) fn replace_sent_attempt(&self, id: OperationId, attempt: Attempt) {
+        let mut operations = locked(&self.operations);
+        let attempts = &mut operations.get_mut(&id).expect("recorded").attempts;
+        let sent = attempts.last_mut().expect("sent");
+        *sent = Attempt {
+            dispatch: sent.dispatch,
+            ..attempt
+        };
+    }
+
     fn change(
         &self,
         id: OperationId,

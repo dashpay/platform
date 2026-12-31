@@ -4,12 +4,17 @@
 
 use std::collections::BTreeSet;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use dash_sdk::dapi_client::transport::BoxFuture;
 use dashcore::{InstantLock, Transaction};
 use dpp::address_funds::AddressWitness;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
+use dpp::consensus::basic::identity::{
+    IdentityAssetLockTransactionOutPointNotEnoughBalanceError,
+    InvalidAssetLockProofCoreChainHeightError, InvalidInstantAssetLockProofSignatureError,
+};
 use dpp::consensus::state::identity::duplicated_identity_public_key_state_error::DuplicatedIdentityPublicKeyStateError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -20,6 +25,7 @@ use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::identity::PartialIdentity;
 use dpp::platform_value::Bytes32;
 use dpp::serialization::Signable;
+use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
@@ -113,6 +119,43 @@ impl Signer<IdentityPublicKey> for SigningWhile {
             meanwhile.await;
         }
         self.signer.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("an identity operation creates no witness")
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// A host signer that holds every key, and whose user approves for as long as the condition holds.
+struct ApprovingWhile<F: Fn() -> bool>(F);
+
+impl<F: Fn() -> bool> std::fmt::Debug for ApprovingWhile<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApprovingWhile")
+    }
+}
+
+#[async_trait::async_trait]
+impl<F: Fn() -> bool + Send + Sync> Signer<IdentityPublicKey> for ApprovingWhile<F> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        if !(self.0)() {
+            return Err(ProtocolError::Generic("User not authenticated".to_string()));
+        }
+        MismatchedStoredKeys::holding_every_key()
+            .sign(key, data)
+            .await
     }
 
     async fn sign_create_witness(
@@ -398,6 +441,47 @@ impl Fixture {
             .expect("listed");
     }
 
+    /// A node refuses every attempt this wallet sends with what `refusal` makes of it, as it
+    /// arrives. One it makes nothing of is answered by nobody.
+    fn refuse_what_is_sent(
+        &self,
+        refusal: impl Fn(&PendingOperation) -> Option<ConsensusError> + Send + Sync + 'static,
+    ) {
+        let store = Arc::clone(self.wallet.outbox().store());
+        let sdk = self.platform.0.clone();
+        let wallet_id = self.wallet.wallet_id();
+        self.wallet.outbox().on_stage(move |stage| {
+            if stage != Stage::BytesStored {
+                return;
+            }
+            let sent = store
+                .summaries(wallet_id)
+                .unwrap()
+                .into_iter()
+                .find(|summary| summary.open)
+                .unwrap();
+            let record = store.get(sent.id).unwrap().unwrap();
+            if let Some(refusal) = refusal(&record) {
+                refuse_broadcasts_of(&mut sdk.clone(), &record, &refusal);
+            }
+        });
+    }
+
+    /// The wallet sees the transaction of its lock in a chain-locked block `after` from now.
+    async fn chain_lock_after(&self, after: Duration, transaction: Transaction) {
+        tokio::time::sleep(after).await;
+        let mut info = self.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, transaction);
+    }
+
+    /// The registration `id` was sent as often as the wallet sends one by itself.
+    fn stall(&self, id: OperationId) {
+        let store = self.wallet.outbox().store();
+        while !ResumePolicy::DEFAULT.is_stalled(store.get(id).unwrap().unwrap().rebroadcasts) {
+            store.note_rebroadcast(id, now()).unwrap();
+        }
+    }
+
     /// The lock has an InstantSend proof, and its transaction, which is returned, is in no block
     /// yet.
     async fn instant_send_lock(&self) -> Transaction {
@@ -474,17 +558,18 @@ fn a_new_lock() -> AssetLockFunding {
 /// Record, as sent, the registration of an identity with an invitation of `wallet` taken back.
 fn record_a_reclaim_as_sent(wallet: &PlatformWallet) -> OperationId {
     let out_point = OutPoint::new(Txid::from([9; 32]), 0);
+    let create = AssetLockIdentityCreate {
+        out_point,
+        identity_index: 0,
+        origin: IdentityCreateOrigin::InvitationReclaim,
+        seed_verified: BTreeSet::new(),
+    };
     wallet.outbox().dispatched_for_test(
         wallet.wallet_id(),
-        OperationKind::IdentityCreateFromAssetLock(AssetLockIdentityCreate {
-            out_point,
-            identity_index: 0,
-            origin: IdentityCreateOrigin::InvitationReclaim,
-            seed_verified: BTreeSet::new(),
-        }),
+        OperationKind::IdentityCreateFromAssetLock(create),
         identity_create_intent_key(),
         vec![Gate::AssetLockOutPoint(out_point)],
-        vec![1, 2, 3],
+        fixtures::registration_bytes(out_point, PROOF_HEIGHT),
     )
 }
 
@@ -559,6 +644,42 @@ fn charged_for(tags: Vec<Bytes32>) -> StoredAssetLockInfo {
 /// The evidence of a registration whose own wait established nothing, for `reason`.
 fn no_wait(reason: AbsentWait) -> WriteEvidence {
     WriteEvidence::absent(WriteStep::IdentityCreate, reason)
+}
+
+/// The kind of proof and the user fee increase of every attempt of `record`, in order.
+fn attempts_of(record: &PendingOperation) -> Vec<(bool, UserFeeIncrease)> {
+    record
+        .attempts
+        .iter()
+        .map(|attempt| {
+            let signed = attempt.transition().expect("a transition");
+            (
+                matches!(
+                    signed.optional_asset_lock_proof(),
+                    Some(AssetLockProof::Chain(_))
+                ),
+                signed.user_fee_increase(),
+            )
+        })
+        .collect()
+}
+
+fn is_chain_locked(record: &PendingOperation) -> bool {
+    attempts_of(record).last().expect("an attempt").0
+}
+
+/// A node that is behind Core refuses the ChainLock proof of every tracked lock.
+fn core_height_refusal() -> ConsensusError {
+    InvalidAssetLockProofCoreChainHeightError::new(PROOF_HEIGHT, PROOF_HEIGHT - 1).into()
+}
+
+fn old_instant_send_proof_refusal() -> ConsensusError {
+    InvalidInstantAssetLockProofSignatureError::new().into()
+}
+
+/// A node refuses the InstantSend proof of every attempt that has one.
+fn refuse_instant_send_proofs(record: &PendingOperation) -> Option<ConsensusError> {
+    (!is_chain_locked(record)).then(old_instant_send_proof_refusal)
 }
 
 fn duplicate_key_refusal() -> ConsensusError {
@@ -1085,12 +1206,13 @@ async fn should_not_wait_for_a_platform_nothing_proves_to_be_behind() {
         out_point: fixture.out_point,
     });
     let started = tokio::time::Instant::now();
+    let mut waits_left = CORE_HEIGHT_CHECKS - 1;
 
     for read in [OutpointRead::NotServed, OutpointRead::Failed] {
         let shown = format!("{read:?}");
         let known = fixture
             .wallet
-            .wait_for_platform_to_know(&proof, &fixture.out_point, read)
+            .wait_for_platform_to_know(&proof, &fixture.out_point, read, &mut waits_left)
             .await
             .unwrap();
         assert_eq!(format!("{known:?}"), shown);
@@ -1899,7 +2021,7 @@ async fn should_resume_the_lock_of_an_unreadable_registration_once_the_user_gave
         fixture.register(&signer).await.unwrap_err()
     };
 
-    for (spoiled, spoil) in &SPOILED[1..] {
+    for (spoiled, spoil) in &SPOILED {
         let sent = resumed_after(*spoil).await;
         assert_eq!(
             sent.payment_delivery(),
@@ -1907,12 +2029,415 @@ async fn should_resume_the_lock_of_an_unreadable_registration_once_the_user_gave
             "{spoiled}: {sent:?}"
         );
     }
-    let refused = resumed_after(MemoryRows::damage_attempt).await;
-    assert_matches!(
-        refused.dispatched_source(),
-        PlatformWalletError::PendingOperationStore(_)
+}
+
+/// What such an operation signed is not known, so it may be the InstantSend proof the lock's row
+/// still holds, and nodes may have refused it for good.
+#[tokio::test(start_paused = true)]
+async fn should_wait_for_a_chain_lock_proof_beside_a_closed_registration_it_cannot_read() {
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    let given_up = fixture.sent().await.id;
+    fixture.rows.damage_attempt(given_up.0);
+    let outbox = fixture.wallet.outbox();
+    outbox
+        .abandon(fixture.wallet.wallet_id(), given_up)
+        .unwrap();
+
+    let (again, ()) = tokio::join!(
+        fixture.sent(),
+        fixture.chain_lock_after(Duration::from_secs(60), transaction)
     );
-    assert_matches!(refused.payment_delivery(), PaymentDelivery::LockHeld(_));
+
+    assert!(is_chain_locked(&again));
+}
+
+/// An InstantSend proof is refused for good once it is a few minutes old, which an invitation
+/// always is, or costs more to archive than the lock can pay for. One tap registers all the same.
+#[tokio::test(start_paused = true)]
+async fn should_go_over_to_a_chain_lock_proof_in_one_call_when_a_node_refuses_the_other() {
+    for asks_for_a_chain_lock_proof in [
+        |_: OutPoint| old_instant_send_proof_refusal(),
+        |out_point: OutPoint| {
+            IdentityAssetLockTransactionOutPointNotEnoughBalanceError::new(
+                out_point.txid,
+                out_point.vout as usize,
+                1_000,
+                1_000,
+                1_001,
+            )
+            .into()
+        },
+    ] {
+        let fixture = Fixture::new().await;
+        let transaction = fixture.instant_send_lock().await;
+        let refusal = asks_for_a_chain_lock_proof(fixture.out_point);
+        fixture.refuse_what_is_sent(move |sent| (!is_chain_locked(sent)).then(|| refusal.clone()));
+
+        let (sent, ()) = tokio::join!(
+            fixture.sent(),
+            fixture.chain_lock_after(Duration::from_secs(60), transaction)
+        );
+
+        assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
+        assert_eq!(sent.state, OperationState::Dispatched);
+        assert_eq!(fixture.recorded().len(), 1);
+
+        fixture
+            .platform
+            .executes_registration(fixture.out_point, fixture.keys.clone())
+            .await;
+        fixture.look().await;
+        assert!(fixture.wallet.open_operations().is_empty());
+        assert_eq!(
+            fixture.identity_at_the_slot().await,
+            Some(fixture.identity_id())
+        );
+        assert_eq!(fixture.lock_status().await, AssetLockStatus::Consumed);
+    }
+}
+
+/// The app stopped after the refusal, or the user closed the screen while the ChainLock was
+/// waited for. The next resume goes on where it was, with no word of the user's that they give up
+/// on the first attempt.
+#[tokio::test(start_paused = true)]
+async fn should_go_on_with_a_registration_whose_instant_send_proof_no_node_is_known_to_have_taken()
+{
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+    let signer = MismatchedStoredKeys::holding_every_key();
+    timeout(Duration::from_secs(60), fixture.register(&signer))
+        .await
+        .expect_err("it waits for the ChainLock");
+    let stopped = fixture.wallet.pending_operation();
+    assert_eq!(attempts_of(&stopped), [(false, 0)]);
+
+    let (sent, ()) = tokio::join!(
+        fixture.sent(),
+        fixture.chain_lock_after(Duration::from_secs(60), transaction)
+    );
+
+    assert_eq!(sent.id, stopped.id);
+    assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
+}
+
+/// The host provisions a slot for every try to take an invitation back. What the first try sent may
+/// still execute, so the next one registers the same keys at the first slot, and the new slot is
+/// free again.
+#[tokio::test(start_paused = true)]
+async fn should_go_on_with_an_interrupted_reclaim_at_the_slot_it_was_sent_for() {
+    let mut fixture = Fixture::new().await;
+    fixture.out_point = fixture
+        .track_another_lock(AssetLockFundingType::IdentityInvitation, 0)
+        .await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+    let identity = fixture.wallet.identity();
+    let provision = || async { identity.reserve_next_identity_slot().await.unwrap().keep() };
+    let first = provision().await;
+    timeout(Duration::from_secs(60), fixture.reclaim_at(first))
+        .await
+        .expect_err("it waits for the ChainLock");
+    let next = provision().await;
+    assert_ne!(next, first);
+
+    let (again, ()) = tokio::join!(
+        fixture.reclaim_at(next),
+        fixture.chain_lock_after(Duration::from_secs(60), transaction)
+    );
+
+    assert_eq!(
+        again.unwrap_err().payment_delivery(),
+        PaymentDelivery::MaybeSent
+    );
+    let sent = fixture.wallet.pending_operation();
+    assert_eq!(attempts_of(&sent), [(false, 0), (true, 1)]);
+    let create = sent.kind.asset_lock_identity_create().unwrap();
+    assert_eq!(create.identity_index, first);
+    for attempt in &sent.attempts {
+        let Some(StateTransition::IdentityCreate(signed)) = attempt.transition() else {
+            panic!("a registration");
+        };
+        let registers: Keys = signed
+            .public_keys()
+            .iter()
+            .map(|key| (key.id(), key.into()))
+            .collect();
+        assert_eq!(registers, keys_at(first));
+    }
+    assert_eq!(identity.held_identity_slots(), vec![first]);
+}
+
+/// Two calls would ask the user to sign the same attempt.
+#[tokio::test(start_paused = true)]
+async fn should_refuse_a_resume_while_another_one_signs_the_registration_again() {
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+
+    let (sent, ()) = tokio::join!(fixture.sent(), async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let open = fixture.wallet.pending_operation();
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let error = timeout(Duration::from_secs(60), fixture.register(&signer))
+            .await
+            .expect("it does not wait for the ChainLock the other one waits for")
+            .unwrap_err();
+        assert_matches!(error.dispatched_source(),
+            PlatformWalletError::PendingOperationInProgress { operation }
+                if *operation == open.id.to_string());
+        assert!(signer.asked().is_empty());
+        fixture
+            .chain_lock_after(Duration::from_secs(1), transaction)
+            .await;
+    });
+
+    assert_eq!(sent.attempts.len(), 2);
+}
+
+/// Every try is another content, as the same one could be refused as a replay.
+#[tokio::test(start_paused = true)]
+async fn should_send_again_with_a_higher_fee_increase_until_a_node_knows_the_core_height() {
+    const BEHIND_FOR: usize = 3;
+    let fixture = Fixture::new().await;
+    fixture
+        .refuse_what_is_sent(|sent| (sent.attempts.len() < BEHIND_FOR).then(core_height_refusal));
+    let started = tokio::time::Instant::now();
+
+    let sent = fixture.sent().await;
+
+    assert_eq!(attempts_of(&sent), [(true, 0), (true, 1), (true, 2)]);
+    let waited = started.elapsed();
+    let waits = CORE_HEIGHT_CHECK_INTERVAL * 2;
+    assert!(
+        (waits..waits + CORE_HEIGHT_CHECK_INTERVAL).contains(&waited),
+        "{waited:?}"
+    );
+}
+
+/// The waits before the first attempt and the ones between two attempts are the same few.
+#[tokio::test(start_paused = true)]
+async fn should_give_up_on_a_core_height_after_210_seconds_however_it_learns_of_it() {
+    for checks_before_the_first_attempt in [0, 3] {
+        let fixture = Fixture::new().await;
+        fixture.refuse_what_is_sent(|_| Some(core_height_refusal()));
+        if checks_before_the_first_attempt > 0 {
+            fixture.keep_platform_behind_the_proof().await;
+        }
+        let started = tokio::time::Instant::now();
+
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let (error, ()) = tokio::join!(fixture.register(&signer), async {
+            let waits = CORE_HEIGHT_CHECK_INTERVAL * checks_before_the_first_attempt;
+            tokio::time::sleep(waits.saturating_sub(Duration::from_secs(1))).await;
+            fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+        });
+
+        let error = error.unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_matches!(&error, PlatformWalletError::Sdk(refusal)
+            if as_asset_lock_proof_cl_height_too_low(refusal).is_some(), "{error:?}");
+        let sent = fixture.wallet.pending_operation();
+        assert_eq!(
+            sent.attempts.len() as u32,
+            CORE_HEIGHT_CHECKS - checks_before_the_first_attempt
+        );
+        let waited = started.elapsed();
+        assert!(
+            (Duration::from_secs(210)..Duration::from_secs(240)).contains(&waited),
+            "{waited:?}"
+        );
+    }
+}
+
+/// Platform charged the lock for the attempt a node refused: another one could be charged too.
+#[tokio::test(start_paused = true)]
+async fn should_send_nothing_more_once_an_attempt_is_proved_to_have_been_paid_for() {
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let (error, ()) = tokio::join!(fixture.register(&signer), async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let charged = usage_tag(&signed(&fixture.wallet.pending_operation()));
+        fixture
+            .platform
+            .proves_lock(fixture.out_point, charged_for(vec![charged]))
+            .await;
+        fixture.platform.knows_core_up_to(PROOF_HEIGHT);
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, transaction);
+    });
+
+    assert_holds(&error.unwrap_err(), fixture.out_point);
+    let failed = fixture.recorded().remove(0);
+    assert_matches!(failed.state, OperationState::FailedPaid { .. });
+    assert_eq!(failed.attempts.len(), 1);
+}
+
+/// One of two attempts was charged to the lock, and the other may still execute.
+#[tokio::test(start_paused = true)]
+async fn should_not_sign_again_beside_an_attempt_that_was_paid_for() {
+    let fixture = Fixture::new().await;
+    let first = usage_tag(&signed(&fixture.sent().await));
+    fixture.stall(fixture.wallet.pending_operation().id);
+    let sent = fixture.sent().await;
+    assert_eq!(sent.attempts.len(), 2);
+    fixture.stall(sent.id);
+    fixture
+        .platform
+        .proves_lock(fixture.out_point, charged_for(vec![first]))
+        .await;
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::PendingOperationInProgress { .. }
+    );
+    assert!(signer.asked().is_empty());
+    let kept = fixture.wallet.pending_operation();
+    assert_matches!(kept.state, OperationState::AttemptFailedPaid { .. });
+    assert_eq!(kept.attempts.len(), 2);
+}
+
+/// The wallet does not send its bytes any more, so only another attempt moves it. That one is sent
+/// by the wallet itself afterwards, as a first one is.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_a_stalled_registration_again_when_its_lock_is_resumed() {
+    let fixture = Fixture::new().await;
+    let stalled = fixture.sent().await;
+    fixture.stall(stalled.id);
+
+    let sent = fixture.sent().await;
+
+    assert_eq!(sent.id, stalled.id);
+    assert_eq!(attempts_of(&sent), [(true, 0), (true, 1)]);
+    assert_eq!(sent.rebroadcasts, 0);
+}
+
+/// The user gave up on the registration while its next attempt was being prepared.
+#[tokio::test(start_paused = true)]
+async fn should_send_nothing_more_once_the_user_gave_up_on_the_registration() {
+    let fixture = Fixture::new().await;
+    let transaction = fixture.instant_send_lock().await;
+    fixture.refuse_what_is_sent(refuse_instant_send_proofs);
+
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let (error, ()) = tokio::join!(fixture.register(&signer), async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let sent = fixture.wallet.pending_operation().id;
+        let outbox = fixture.wallet.outbox();
+        outbox.abandon(fixture.wallet.wallet_id(), sent).unwrap();
+        let mut info = fixture.wallet.core().write_info().await.unwrap();
+        chain_lock(&mut info, transaction);
+    });
+
+    let error = error.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let given_up = fixture.recorded().remove(0);
+    assert_eq!(given_up.state, OperationState::Abandoned);
+    assert_eq!(given_up.attempts.len(), 1);
+}
+
+/// The first attempt was sent, so the call can not say that nothing was.
+#[tokio::test(start_paused = true)]
+async fn should_say_a_registration_may_have_gone_through_when_its_next_attempt_is_not_signed() {
+    let fixture = Fixture::new().await;
+    let refused = Arc::new(AtomicUsize::new(0));
+    let refusals = Arc::clone(&refused);
+    fixture.refuse_what_is_sent(move |_| {
+        refusals.fetch_add(1, Ordering::SeqCst);
+        Some(core_height_refusal())
+    });
+    let sent_once = Arc::clone(&refused);
+    let signer = ApprovingWhile(move || sent_once.load(Ordering::SeqCst) == 0);
+
+    let error = fixture.register(&signer).await.unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let kept = fixture.wallet.pending_operation();
+    assert_eq!(kept.state, OperationState::Dispatched);
+    assert_eq!(kept.attempts.len(), 1);
+}
+
+/// No higher fee increase is left to tell another attempt from the ones before it.
+#[tokio::test(start_paused = true)]
+async fn should_answer_with_the_refusal_when_no_other_attempt_can_be_signed() {
+    let fixture = Fixture::new().await;
+    fixture.refuse_what_is_sent(|_| Some(core_height_refusal()));
+    let settings = Some(PutSettings {
+        user_fee_increase: Some(UserFeeIncrease::MAX),
+        ..Default::default()
+    });
+
+    let error = fixture
+        .register_from(
+            &ScriptedReads::left_to_the_handler(),
+            &MismatchedStoredKeys::holding_every_key(),
+            settings,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(&error, PlatformWalletError::Sdk(refusal)
+        if as_asset_lock_proof_cl_height_too_low(refusal).is_some(), "{error:?}");
+    assert_eq!(fixture.wallet.pending_operation().attempts.len(), 1);
+}
+
+/// A record of another protocol version is left to the network or to the user, and so is one that
+/// is closed, full or was paid for.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_a_registration_again_only_at_the_same_protocol_version() {
+    let fixture = Fixture::new().await;
+    let open = fixture.sent().await;
+    let latest = PlatformVersion::latest();
+    let taken = |change: &dyn Fn(&mut PendingOperation)| {
+        let mut record = open.clone();
+        change(&mut record);
+        takes_another_attempt(&record, latest)
+    };
+
+    assert!(taken(&|_| ()));
+    assert!(!taken(&|record| record.attempts[0].protocol_version -= 1));
+    assert!(!taken(
+        &|record| record.attempts = vec![record.attempts[0].clone(); MAX_ATTEMPTS]
+    ));
+    for state in [
+        OperationState::Recorded,
+        OperationState::Abandoned,
+        OperationState::AttemptFailedPaid {
+            height: EXECUTED_AT,
+            code: 40207,
+        },
+    ] {
+        assert!(!taken(&|record| record.state = state), "{state:?}");
+    }
+}
+
+/// A node that took the bytes may still execute them, and a ChainLock proof does not age.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_a_registration_that_may_be_about_to_execute_to_the_network() {
+    let left_to_the_user = async |instant_send: bool, change: fn(&mut PendingOperation)| {
+        let fixture = Fixture::new().await;
+        if instant_send {
+            fixture.instant_send_lock().await;
+        }
+        let mut record = fixture.sent().await;
+        change(&mut record);
+        is_left_to_the_user(&record)
+    };
+    let admitted = |record: &mut PendingOperation| {
+        record.attempts[0].dispatch = DispatchState::Admitted;
+    };
+
+    assert!(left_to_the_user(true, |_| ()).await);
+    assert!(!left_to_the_user(true, admitted).await);
+    assert!(!left_to_the_user(false, |_| ()).await);
+    assert!(left_to_the_user(false, |record| record.rebroadcasts = u32::MAX as _).await);
 }
 
 /// An open operation this build cannot read, of a kind that it knows and that is no registration,
@@ -2191,12 +2716,24 @@ fn should_return_an_unproved_refusal_as_it_is_only_when_it_was_met_on_arrival() 
     }
 }
 
+/// The attempt that failed is not always the last one, which a node refused for another reason.
+#[test]
+fn should_not_name_the_refusal_of_another_attempt_as_the_failure() {
+    let out_point = OutPoint::new(Txid::from([9; 32]), 0);
+
+    let error = paid_failure(&out_point, EXECUTED_AT, 40210, Some(refusal_on_arrival()));
+
+    assert_holds(&error, out_point);
+    assert!(error.to_string().contains("error code 40210"), "{error}");
+}
+
 #[test]
 fn should_name_the_refusal_a_node_answered_once_the_failure_is_proved() {
     let out_point = OutPoint::new(Txid::from([9; 32]), 0);
 
     for answered in [refusal_on_arrival(), refusal_of_the_wait()] {
-        let error = paid_failure(&out_point, EXECUTED_AT, 40207, Some(answered));
+        let code = duplicate_key_refusal().code();
+        let error = paid_failure(&out_point, EXECUTED_AT, code, Some(answered));
         assert_holds(&error, out_point);
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(refusal)
             if carries_consensus_rejection(refusal), "{error:?}");

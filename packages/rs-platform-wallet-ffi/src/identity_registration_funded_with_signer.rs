@@ -31,7 +31,18 @@
 //! open: the wallet looks for the outcome on its own, after a restart too,
 //! and the host hears through `on_pending_operation_resolved_fn` when it is
 //! proved. The identity is then in the wallet with nothing asked of the
-//! user. Besides its own errors a registration, resumed or new, answers:
+//! user.
+//!
+//! A registration that a node refuses for its proof is signed again in the
+//! same record, so one call may ask the signers more than once: at once with
+//! a ChainLock proof in place of an InstantSend one, and every 30 seconds,
+//! for up to 210 seconds in one call, while Platform does not know the Core
+//! height of the ChainLock proof. A resume of the lock signs the open
+//! registration again too, when the wallet has stopped sending it or no node
+//! is known to have taken its InstantSend proof. It then registers at the
+//! slot and with the keys of that registration, whatever slot the call names.
+//!
+//! Besides its own errors a registration, resumed or new, answers:
 //!
 //! - `ErrorPendingOperationInProgress` (101): an earlier registration from
 //!   an asset lock was sent and its outcome is not known yet. Nothing was
