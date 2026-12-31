@@ -1,6 +1,6 @@
 {
   "name": "@dashevo/key-exchange-contract",
-  "version": "5.2.0-dev.3",
+  "version": "5.2.0-dev.4",
   "description": "A system contract for one secret shared by two identities",
   "scripts": {
     "lint": "eslint .",
