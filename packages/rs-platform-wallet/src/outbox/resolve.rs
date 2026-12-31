@@ -25,8 +25,8 @@ use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::policy::ResumePolicy;
 use super::record::{
-    CannotLandReason, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
-    PAID_FAILURE_CODE_NOT_KNOWN,
+    Attempt, CannotLandReason, DispatchState, LandedBy, OperationId, OperationState,
+    PendingOperation, PAID_FAILURE_CODE_NOT_KNOWN,
 };
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
@@ -201,7 +201,9 @@ pub(crate) enum GiveUpError {
 
 /// What the reads said of a dispatched operation.
 enum Finding {
-    /// Its outcome.
+    /// One of its attempts executed, as its verified block result shows.
+    Executed(VerifiedTransactionReceipt),
+    /// Its outcome, which no block result shows.
     Outcome(OperationState),
     /// It may still execute.
     StillPossible,
@@ -240,10 +242,7 @@ impl PaidFailure {
 /// What the lookups by hash showed of an operation's attempts.
 enum Receipts {
     /// One of them executed.
-    Executed {
-        /// The height of its block.
-        height: u64,
-    },
+    Executed(VerifiedTransactionReceipt),
     /// None of them is known to have executed.
     NoneExecuted {
         /// The paid failure an earlier look stored, or else the first one
@@ -292,11 +291,15 @@ impl Outbox {
         let resolving = self.resolving_lock(id);
         let _resolving = resolving.lock().await;
         let mut record = self.load(wallet, id)?;
-        let context = HandlerContext { wallet };
+        let context = HandlerContext {
+            wallet,
+            executed: None,
+        };
+        let mut executed = None;
         let outcome = match record.state {
             OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
             OperationState::Dispatched | OperationState::AttemptFailedPaid { .. } => {
-                match self.find(source, context, &mut record, wait).await? {
+                let outcome = match self.find(source, context, &mut record, wait).await? {
                     Finding::StillPossible => return Ok(Resolution::StillPossible),
                     Finding::AttemptFailedPaid(PaidFailure { height, code }) => {
                         return Ok(Resolution::AttemptFailedPaid { height, code })
@@ -304,16 +307,22 @@ impl Outbox {
                     Finding::NotYetAttributed { consumed_by_height } => {
                         return Ok(Resolution::NotYetAttributed { consumed_by_height })
                     }
-                    Finding::Outcome(outcome) => {
-                        self.store()
-                            .set_outcome(id, outcome)
-                            .map_err(ResolveError::Store)?;
-                        self.reached(Stage::OutcomeKnown);
-                        // The handler sees the record as a later resolve reads it.
-                        record.state = outcome;
-                        outcome
+                    Finding::Executed(receipt) => {
+                        executed = Some(receipt);
+                        OperationState::Landed {
+                            height: receipt.block_height,
+                            by: LandedBy::Hash,
+                        }
                     }
-                }
+                    Finding::Outcome(outcome) => outcome,
+                };
+                self.store()
+                    .set_outcome(id, outcome)
+                    .map_err(ResolveError::Store)?;
+                self.reached(Stage::OutcomeKnown);
+                // The handler sees the record as a later resolve reads it.
+                record.state = outcome;
+                outcome
             }
             outcome @ (OperationState::Landed { .. }
             | OperationState::FailedPaid { .. }
@@ -325,6 +334,12 @@ impl Outbox {
         if record.applied || !record.is_open() {
             return Ok(Resolution::Closed(outcome));
         }
+        if executed.is_none()
+            && matches!(outcome, OperationState::Landed { .. })
+            && record.kind.wants_executed_receipt()
+        {
+            executed = Self::executed_receipt(source, &record).await;
+        }
 
         // Held across the generation check and the write it allows, so a
         // teardown cannot complete in between.
@@ -335,6 +350,7 @@ impl Outbox {
                 error: ApplyError::WalletRemoved,
             });
         }
+        let context = HandlerContext { wallet, executed };
         match record
             .kind
             .apply(context, &record, &outcome, &generation)
@@ -372,7 +388,10 @@ impl Outbox {
                 record
                     .kind
                     .apply(
-                        HandlerContext { wallet },
+                        HandlerContext {
+                            wallet,
+                            executed: None,
+                        },
                         &record,
                         &record.state,
                         &generation,
@@ -535,10 +554,7 @@ impl Outbox {
             // Proved already: a lookup that no node answers now must not
             // leave it unconfirmed.
             if let Some(receipt) = receipt.filter(|receipt| !receipt.proved_included_paid()) {
-                return Ok(Finding::Outcome(OperationState::Landed {
-                    height: receipt.block_height,
-                    by: LandedBy::Hash,
-                }));
+                return Ok(Finding::Executed(receipt));
             }
             match Self::attribute(context, record, Evidence::WaitProof { result, metadata }).await?
             {
@@ -560,12 +576,7 @@ impl Outbox {
         }
 
         let (failed, without_result, lookups) = match self.receipts(source, record).await? {
-            Receipts::Executed { height } => {
-                return Ok(Finding::Outcome(OperationState::Landed {
-                    height,
-                    by: LandedBy::Hash,
-                }))
-            }
+            Receipts::Executed(receipt) => return Ok(Finding::Executed(receipt)),
             Receipts::NoneExecuted {
                 failed,
                 without_result,
@@ -598,7 +609,9 @@ impl Outbox {
             Finding::StillPossible | Finding::AttemptFailedPaid(_) => {
                 Finding::AttemptFailedPaid(failure)
             }
-            found @ (Finding::Outcome(_) | Finding::NotYetAttributed { .. }) => found,
+            found @ (Finding::Executed(_)
+            | Finding::Outcome(_)
+            | Finding::NotYetAttributed { .. }) => found,
         })
     }
 
@@ -641,15 +654,7 @@ impl Outbox {
         let mut without_result = Vec::new();
         let mut lookups = HashLookups::Final;
         for attempt in record.attempts.clone() {
-            // A block may contain split transactions, including ones whose
-            // witnesses have been pruned. Match the transaction leaf directly.
-            let raw = RawStateTransition {
-                transaction: attempt.bytes,
-                witness: None,
-            };
-            if raw.id() != attempt.hash {
-                return Err(ResolveError::NotReplayable(record.id));
-            }
+            let raw = looked_up_by_hash(&attempt).ok_or(ResolveError::NotReplayable(record.id))?;
             match source.receipt(&raw).await {
                 Ok(Some(receipt)) if receipt.proved_included_paid() => {
                     if failed.is_none_or(|stored| stored.code == PAID_FAILURE_CODE_NOT_KNOWN) {
@@ -661,11 +666,7 @@ impl Outbox {
                         failed = Some(failure);
                     }
                 }
-                Ok(Some(receipt)) => {
-                    return Ok(Receipts::Executed {
-                        height: receipt.block_height,
-                    })
-                }
+                Ok(Some(receipt)) => return Ok(Receipts::Executed(receipt)),
                 Ok(None) => without_result.push(attempt.hash),
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide. Only the
@@ -688,6 +689,32 @@ impl Outbox {
             without_result,
             lookups,
         })
+    }
+
+    /// The block result of the attempt of `record` that executed, looked up
+    /// once more: what showed that it executed was its effect in proved state,
+    /// or an earlier look. `None` when no lookup gives one; nothing waits for
+    /// it.
+    async fn executed_receipt(
+        source: &impl OutcomeSource,
+        record: &PendingOperation,
+    ) -> Option<VerifiedTransactionReceipt> {
+        for raw in record.attempts.iter().filter_map(looked_up_by_hash) {
+            match source.receipt(&raw).await {
+                Ok(receipt) => {
+                    let executed = receipt.filter(|receipt| !receipt.proved_included_paid());
+                    if executed.is_some() {
+                        return executed;
+                    }
+                }
+                Err(error) => tracing::debug!(
+                    operation = %record.id,
+                    %error,
+                    "the block result of an executed operation could not be looked up"
+                ),
+            }
+        }
+        None
     }
 
     /// `found`, which the reads of state gave for `record`, with a paid
@@ -726,7 +753,8 @@ impl Outbox {
                     Finding::AttemptFailedPaid(failure)
                 })
             }
-            found @ (Finding::Outcome(_)
+            found @ (Finding::Executed(_)
+            | Finding::Outcome(_)
             | Finding::StillPossible
             | Finding::NotYetAttributed { .. }) => Ok(found),
         }
@@ -904,6 +932,19 @@ fn lookup_cannot_answer(error: &dash_sdk::Error) -> bool {
         dash_sdk::Error::Config(_) => true,
         _ => false,
     }
+}
+
+/// The transaction the block result of `attempt` is looked up by; `None` when
+/// the stored bytes are not those of its hash.
+///
+/// A block may contain split transactions, including ones whose witnesses have
+/// been pruned, so the transaction leaf is matched directly.
+fn looked_up_by_hash(attempt: &Attempt) -> Option<RawStateTransition> {
+    let raw = RawStateTransition {
+        transaction: attempt.bytes.clone(),
+        witness: None,
+    };
+    (raw.id() == attempt.hash).then_some(raw)
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.

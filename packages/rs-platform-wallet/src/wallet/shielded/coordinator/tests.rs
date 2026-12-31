@@ -9,8 +9,8 @@ use crate::wallet::shielded::{
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
         record_activity_status_by_id, record_charged_fee, record_pending_private_document_create,
-        record_pending_token_purchase, settle_affected_state_spend, shielded_actions,
-        PrivateDocumentPurpose,
+        record_pending_token_purchase, settle_affected_state_spend, settle_shield_row,
+        shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
     store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote, TipStage},
@@ -3410,7 +3410,7 @@ async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
             }));
         } else {
             let store = coordinator.store();
-            record_charged_fee(store, Some(&persister), id, &Some(pending), FEE).await;
+            record_charged_fee(store, Some(&persister), id, &pending.id, FEE).await;
         }
         coordinator.queue_pass_changeset(&epoch, pass).await;
 
@@ -5956,6 +5956,126 @@ async fn should_confirm_an_unknown_row_a_scan_sees_unless_it_has_a_height() {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A bind can drop the account of a shield's row, or not have restored it yet, just as the row is
+/// settled. The row is missing then, and the host still has it: only an account that is bound and
+/// restored tells by a missing row that it was cleared.
+#[tokio::test]
+async fn should_take_a_missing_row_of_a_shield_for_a_cleared_one_only_while_its_account_is_watched()
+{
+    let dir = temp_dir("missing_shield_row");
+    let (coordinator, host, id, _, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let settle = async |entry_id: [u8; 32]| {
+        settle_shield_row(
+            &coordinator,
+            &persister,
+            id,
+            &entry_id,
+            ShieldedActivityStatus::Failed,
+        )
+        .await
+    };
+    let cleared = [0xEE; 32];
+
+    assert!(!settle(cleared).await, "its rows are not restored yet");
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(settle(cleared).await, "bound and restored: it was cleared");
+    let install = coordinator.begin_install(id.wallet_id).await;
+    assert!(!settle(cleared).await, "a bind is running");
+    drop(install);
+
+    let other = BTreeMap::from([(
+        1u32,
+        fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys(),
+    )]);
+    coordinator
+        .register_wallet(id.wallet_id, other, persister.clone())
+        .await
+        .unwrap();
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    assert!(!settle(row.id).await, "its account was dropped");
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A prune of a removed wallet's transfers holds the registry while it waits for the store, and a
+/// wallet that is being removed waits for the registry behind it. A shield's row that is settled
+/// first, with the store, waits for neither of them: it would never end, and nor would they.
+#[tokio::test]
+async fn should_not_wait_for_the_registry_while_it_settles_the_row_of_a_shield() {
+    let dir = temp_dir("settle_beside_a_removal");
+    let (coordinator, host) = coordinator_with_host(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    coordinator.mark_hydrated(id.wallet_id, true).await;
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    let (missing, recorded) = ([0xEE; 32], HashSet::new());
+
+    let held = coordinator.store().write().await;
+    let settle = settle_shield_row(
+        &coordinator,
+        &persister,
+        id,
+        &missing,
+        ShieldedActivityStatus::Failed,
+    );
+    let prune = coordinator.drop_transfers_pruned_by(Vec::new(), &recorded, 0);
+    let removal = coordinator.unregister_wallet(id.wallet_id);
+    futures::pin_mut!(settle, prune, removal);
+    assert!(futures::poll!(settle.as_mut()).is_pending());
+    assert!(futures::poll!(prune.as_mut()).is_pending());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    drop(held);
+
+    let (settled, (), ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(settle, prune, removal)
+    })
+    .await
+    .expect("none of the three waits for another for good");
+
+    assert!(
+        !settled,
+        "the account is being removed, so its row tells nothing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The row of a shield that was not sent is failed before the shield's record is withdrawn. A stop
+/// in between leaves the record, and its bytes are sent after all: the scan that sees the note
+/// confirms the row, and keeps its fee.
+#[tokio::test]
+async fn should_confirm_the_failed_row_of_a_shield_a_scan_sees() {
+    let dir = temp_dir("failed_shield_seen");
+    let (coordinator, _, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::Shield).await;
+    {
+        let mut store = coordinator.store().write().await;
+        let failed = ShieldedActivityEntry {
+            status: ShieldedActivityStatus::Failed,
+            fee: Some(123),
+            ..row.clone()
+        };
+        store.save_activity(id, &failed).unwrap();
+        let mut note = test_note([0xB4; 32], 1, false);
+        note.cmx = LEFT_CHANGE_CMX;
+        store.save_note(id, &note).unwrap();
+    }
+
+    end_completed_pass(&coordinator, id, keys).await;
+
+    let store = coordinator.store().read().await;
+    let seen = store
+        .get_activity_by_entry_id(id, &row.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (seen.status, seen.fee),
+        (ShieldedActivityStatus::Confirmed, Some(123))
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The sweep hands a Failed row over with writers kept out, so that no later status of the row

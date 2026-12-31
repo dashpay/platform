@@ -2,7 +2,6 @@
 //! what a shield from Platform addresses and one from an identity share. Sending them and settling
 //! their outcome belong to the wallet's pending operations.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dpp::fee::Credits;
@@ -10,17 +9,17 @@ use dpp::shielded::SerializedAction;
 use dpp::state_transition::StateTransition;
 use grovedb_commitment_tree::PaymentAddress;
 use tokio::sync::RwLock;
+use tracing::warn;
 
 use super::activity_log::{
-    queue_pending_row, record_activity_status, record_activity_status_by_id, record_charged_fee,
-    shielded_actions, stage_pending_activity, ActivityWrite,
+    queue_pending_row, record_activity_status, shielded_actions, stage_pending_activity,
+    store_activity_row,
 };
 use super::{resolve_shield_recipient, ShieldRecipient};
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::activity_recorder::{
-    non_zero_memo, visible_output_cmxs, LiveEntryParams,
+    non_zero_memo, visible_output_cmxs, with_status, LiveEntryParams,
 };
 use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::{
@@ -75,7 +74,7 @@ impl ShieldOutput {
                 kind: self.recipient.kind.clone(),
                 direction: self.recipient.direction,
                 amount: self.amount,
-                // Known once Platform charged it ([`StagedShieldRow::record_fee`]).
+                // Known once Platform charged it (`record_charged_fee`).
                 fee: None,
                 counterparty: self.recipient.counterparty.clone(),
                 memo: non_zero_memo(&self.memo),
@@ -107,16 +106,6 @@ impl StagedShieldRow {
         queue_pending_row(Some(persister), self.id, &self.entry);
     }
 
-    /// Give the row the `fee` the shield is proved to have paid ([`record_charged_fee`]).
-    pub(in crate::wallet) async fn record_fee<S: ShieldedStore>(
-        &self,
-        store: &Arc<RwLock<S>>,
-        persister: &WalletPersister,
-        fee: Credits,
-    ) {
-        record_charged_fee(store, Some(persister), self.id, &self.entry, fee).await;
-    }
-
     /// The shield was never sent, and its record is withdrawn: the row reads failed.
     pub(in crate::wallet) async fn fail<S: ShieldedStore>(
         &self,
@@ -136,39 +125,67 @@ impl StagedShieldRow {
     }
 }
 
-/// Give the activity row of the recorded shield that carries `actions` the status `status`, in
-/// each of `accounts` that holds it. The accounts are the wallet's bound ones: the record names
-/// neither the account nor the row, and the row's id is that of the outputs the account sees.
+/// The ids of the activity rows the account of `keys` has of a recorded shield, one for each of
+/// `attempts` (the Orchard actions an attempt carries) it sees an output of: a row's id is that of
+/// the outputs its account sees.
+pub(in crate::wallet) fn shield_row_ids(
+    attempts: &[Vec<SerializedAction>],
+    keys: &AccountViewingKeys,
+) -> Vec<[u8; 32]> {
+    attempts
+        .iter()
+        .map(|actions| visible_output_cmxs(actions, keys))
+        .filter(|visible| !visible.is_empty())
+        .map(|visible| compute_activity_id(&visible))
+        .collect()
+}
+
+/// Give the activity row `entry_id` of a recorded shield the status `status`, unless it is past it
+/// ([`ShieldedActivityStatus::may_become`]), and hand the row to the host.
 ///
-/// False when a row could not be settled now: its account's rows are not restored yet, so a
-/// missing one tells nothing, or the host did not take the change. A row an account no longer has
-/// once its rows are restored was cleared, and does not come back.
+/// True once the host has taken the row as the wallet holds it. That it needs no change here is not
+/// enough: the host may have refused an earlier one, and with the shield's record goes the last
+/// thing that would write it again. So the record of a shield whose host refuses the row stays
+/// open, and what it spends stays held; every later look at it hands the row over again, and the
+/// first one the host takes closes it.
+///
+/// A row the account `id` does not have was cleared, and does not come back. That holds only while
+/// the account is bound and its rows are restored, which is asked under the lock the row was looked
+/// for: an account that is dropped leaves the registry before its rows go. A bind or a removal that
+/// is running is not waited for there. The row is then not settled, and a later look asks again.
 pub(in crate::wallet) async fn settle_shield_row(
     coordinator: &NetworkShieldedCoordinator,
     persister: &WalletPersister,
-    wallet_id: WalletId,
-    accounts: &BTreeMap<u32, AccountViewingKeys>,
-    actions: &[SerializedAction],
+    id: SubwalletId,
+    entry_id: &[u8; 32],
     status: ShieldedActivityStatus,
 ) -> bool {
-    let mut settled = true;
-    for (account, keys) in accounts {
-        let visible = visible_output_cmxs(actions, keys);
-        if visible.is_empty() {
-            continue;
+    let mut saved = coordinator.store().write().await;
+    let row = match saved.get_activity_by_entry_id(id, entry_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return coordinator.watches_without_waiting(id),
+        Err(error) => {
+            warn!(
+                entry_id = %hex::encode(entry_id),
+                %error,
+                "the activity row of a shield could not be read, so its record stays open"
+            );
+            return false;
         }
-        let id = SubwalletId::new(wallet_id, *account);
-        settled &= coordinator.watches(id).await
-            && record_activity_status_by_id(
-                coordinator.store(),
-                Some(persister),
-                wallet_id,
-                id,
-                &compute_activity_id(&visible),
-                status,
-            )
-            .await
-                != ActivityWrite::NotRecorded;
+    };
+    let next = if row.status.may_become(status) {
+        with_status(&row, status, None)
+    } else {
+        row
+    };
+    if let Err(error) = saved.save_activity(id, &next) {
+        warn!(
+            entry_id = %hex::encode(entry_id),
+            %error,
+            "the activity row of a shield was not saved in memory; the host still gets it"
+        );
     }
-    settled
+    // Held until the host has the row, as in `record_charged_fee`.
+    let _saved = saved.downgrade();
+    store_activity_row(Some(persister), id.wallet_id, id, next)
 }

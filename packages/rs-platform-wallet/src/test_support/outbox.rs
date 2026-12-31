@@ -1,6 +1,6 @@
 //! Scripted proved reads and record lookups for tests of pending operations.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dash_sdk::dapi_client::transport::TransportError;
@@ -18,6 +18,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::v15::PROTOCOL_VERSION_15;
 
 use crate::broadcast_outcome::test_sdks::refusal_status;
+use crate::outbox::crash_point::Stage;
 use crate::outbox::now;
 use crate::outbox::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, PendingOperation,
@@ -40,6 +41,10 @@ pub(crate) struct ScriptedReads {
     outcome: Result<TransitionOutcome, NoOutcome>,
     /// Whether the network serves the lookup by hash.
     lookup_served: bool,
+    /// How many lookups by hash find no receipt before one finds it.
+    late_by: AtomicUsize,
+    /// How many lookups by hash were made.
+    looked_up: AtomicUsize,
 }
 
 /// Why a scripted read of what a transition consumes tells no outcome.
@@ -62,6 +67,8 @@ impl ScriptedReads {
             executed: None,
             outcome: Ok(outcome),
             lookup_served: true,
+            late_by: AtomicUsize::new(0),
+            looked_up: AtomicUsize::new(0),
         }
     }
 
@@ -75,6 +82,8 @@ impl ScriptedReads {
             executed: None,
             outcome: Err(NoOutcome::NotJudged),
             lookup_served: true,
+            late_by: AtomicUsize::new(0),
+            looked_up: AtomicUsize::new(0),
         }
     }
 
@@ -87,6 +96,8 @@ impl ScriptedReads {
             executed: None,
             outcome: Err(NoOutcome::Failed("no available addresses to use")),
             lookup_served: true,
+            late_by: AtomicUsize::new(0),
+            looked_up: AtomicUsize::new(0),
         }
     }
 
@@ -105,7 +116,37 @@ impl ScriptedReads {
                 "what the transition consumes is not asked once a block decided",
             )),
             lookup_served: true,
+            late_by: AtomicUsize::new(0),
+            looked_up: AtomicUsize::new(0),
         }
+    }
+
+    /// A node that holds no receipt of the transition when it is first asked for it, and then the
+    /// one of a proved block at `height` that charged `gas_used`. The read of what the transition
+    /// consumes answers `outcome`.
+    pub(crate) fn in_block_seen_late(
+        outcome: TransitionOutcome,
+        height: u64,
+        gas_used: i64,
+    ) -> Self {
+        Self {
+            outcome: Ok(outcome),
+            late_by: AtomicUsize::new(1),
+            ..Self::in_block(0, height).charging(gas_used)
+        }
+    }
+
+    /// The block charged `gas_used` for the transition.
+    pub(crate) fn charging(mut self, gas_used: i64) -> Self {
+        if let Some(receipt) = &mut self.receipt {
+            receipt.gas_used = gas_used;
+        }
+        self
+    }
+
+    /// How many lookups by hash were made so far.
+    pub(crate) fn looked_up(&self) -> usize {
+        self.looked_up.load(Ordering::SeqCst)
     }
 
     /// The network is below the protocol version that serves the lookup by hash.
@@ -147,8 +188,17 @@ impl OutcomeSource for ScriptedReads {
                 "asked for the last attempt of the record"
             );
         }
+        self.looked_up.fetch_add(1, Ordering::SeqCst);
         if !self.lookup_served {
             return Err(lookup_refused(None));
+        }
+        let still_late = |late: usize| late.checked_sub(1);
+        if self
+            .late_by
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, still_late)
+            .is_ok()
+        {
+            return Ok(None);
         }
         let executed = self
             .executed
@@ -265,7 +315,34 @@ fn answer_broadcasts_of(
         .expect("loaded");
 }
 
+/// From here on no node is there to take the bytes of the latest attempt of `record`, so a
+/// broadcast of them is never sent.
+fn leave_no_node_for_broadcasts_of(sdk: &mut dash_sdk::Sdk, record: &PendingOperation) {
+    let no_node = Err(ExecutionError {
+        inner: DapiClientError::NoAvailableAddresses,
+        possibly_accepted: false,
+        retries: 0,
+        address: None,
+    });
+    answer_broadcasts_of(sdk, record, &no_node);
+}
+
 impl PlatformWallet {
+    /// From here on no node is there when an operation of the wallet, which has no other open one,
+    /// is first sent: nothing of it is. `at_stage` is called as each of its stages is reached.
+    pub(crate) fn send_with_no_node_there(&self, at_stage: impl Fn(Stage) + Send + Sync + 'static) {
+        let store = Arc::clone(self.outbox().store());
+        let (wallet_id, sdk) = (self.wallet_id(), self.sdk().clone());
+        self.outbox().on_stage(move |stage| {
+            if stage == Stage::BytesStored {
+                let open = store.open_operations(wallet_id).expect("listed");
+                assert_eq!(open.len(), 1, "one open operation: {open:?}");
+                leave_no_node_for_broadcasts_of(&mut sdk.clone(), &open[0]);
+            }
+            at_stage(stage);
+        });
+    }
+
     /// The wallet's open pending operations, oldest first.
     pub(crate) fn open_operations(&self) -> Vec<PendingOperation> {
         self.outbox()

@@ -2663,8 +2663,11 @@ async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
                     with_status(&pending, ShieldedActivityStatus::Confirmed, Some(height));
                 store.write().await.save_activity(id, &confirmed).unwrap();
             }
-            if let Some(fee) = charged_fee(receipt) {
-                record_charged_fee(&store, Some(&persister), id, &Some(pending), fee).await;
+            // Once more, as after a restart: a row that has the fee is not written again.
+            for _ in 0..2 {
+                if let Some(fee) = charged_fee(receipt) {
+                    record_charged_fee(&store, Some(&persister), id, &activity_id, fee).await;
+                }
             }
 
             let row = store
