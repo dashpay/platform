@@ -8,10 +8,13 @@ use super::*;
 use crate::contact_info::*;
 use crate::dashpay::*;
 use crate::dashpay_profile::*;
+use crate::error::{
+    catch_panic_to_code, platform_wallet_ffi_result_free, PlatformWalletFFIPaymentDelivery,
+};
 use crate::identity_registration_with_signer::IdentityPubkeyFFI;
 use crate::invitation::*;
 use platform_wallet::panicked_payment_class;
-use rs_sdk_ffi::MnemonicResolverHandle;
+use rs_sdk_ffi::{dash_sdk_signer_destroy, MnemonicResolverHandle};
 
 /// One DashPay export with the name it reports a panic under: the constant its source gives
 /// the panic guard, as written and as valued, and the name a host reads in the message.
@@ -204,7 +207,7 @@ fn should_report_a_panicked_profile_write_as_it_was_reported_before_the_helper()
             |_| panic!("the store was poisoned"),
         )
     };
-    let mut before = crate::error::catch_panic_to_code(
+    let mut before = catch_panic_to_code(
         "profile write",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
         Some(panicked_payment_class()),
@@ -219,15 +222,15 @@ fn should_report_a_panicked_profile_write_as_it_was_reported_before_the_helper()
     );
     assert_eq!(
         guarded.payment_delivery,
-        crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        PlatformWalletFFIPaymentDelivery::MaybeSent
     );
     assert!(!guarded.retryable);
     assert_eq!(message(&guarded), message(&before));
     assert_eq!(guarded.payment_delivery, before.payment_delivery);
     assert_eq!(guarded.retryable, before.retryable);
     unsafe {
-        crate::error::platform_wallet_ffi_result_free(&mut guarded);
-        crate::error::platform_wallet_ffi_result_free(&mut before);
+        platform_wallet_ffi_result_free(&mut guarded);
+        platform_wallet_ffi_result_free(&mut before);
     }
 }
 
@@ -457,7 +460,7 @@ fn should_refuse_the_same_inputs_in_both_forms_of_each_dashpay_write() {
             ),
         ]
     };
-    unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    unsafe { dash_sdk_signer_destroy(signer) };
 
     assert_eq!(
         refused,
