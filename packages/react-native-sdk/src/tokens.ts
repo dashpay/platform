@@ -2147,9 +2147,9 @@ export interface WaitEvidence {
  *     records the nullifiers of its bundle as spent;
  *   - an identity registration paid by an asset lock: an identity at the
  *     lock's id holds a key this call signed, which another registration the
- *     same lock paid for would leave as well; and, for a resume that signed an
- *     open registration again, a proved block too, which can hold an attempt
- *     an earlier call sent;
+ *     same lock paid for would leave as well; and, for a resume or reclaim
+ *     that signed an open registration again, a proved block too, which can
+ *     hold an attempt an earlier call sent;
  *   - an identity create from the shielded pool
  *     (`shieldedIdentityCreateFromPoolWithWaitResult`, whose only later-read
  *     reason it is): an identity at the id the create derives holds every
