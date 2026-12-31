@@ -11,6 +11,11 @@ use super::{
 ///
 /// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
 ///   destination, including on refusal. Only a valid withdrawal pays for signing.
+/// - Address credit withdrawal `transform_into_action`, 2 rather than 1: a withdrawal that goes
+///   on pays for the quorum's threshold signature on its asset unlock transaction
+///   (`fee_version.processing.perform_network_threshold_signing`), as an identity withdrawal
+///   does. A shielded withdrawal pays the same number inside its flat fee
+///   (`compute_shielded_withdrawal_fee` 1, `DPP_METHOD_VERSIONS_V5`).
 /// - The processor and CheckTx event builder separate authorization from execution.
 ///   The identity, asset lock, address, added key and shielded bundle checks therefore
 ///   consume authorization from the same source for legacy and split transactions.
@@ -194,6 +199,12 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                         .state_transitions
                         .identity_credit_withdrawal_state_transition
                 },
+            address_credit_withdrawal: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 2, // changed: a valid withdrawal pays for the quorum's signature
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .address_credit_withdrawal
+            },
             identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
                 advanced_structure: Some(3),
                 transform_into_action: 1,
