@@ -10,7 +10,7 @@ use crate::execution::validation::state_transition::processor::process_state_tra
 use crate::execution::validation::state_transition::tests::setup_masternode_owner_identity_with_keys;
 use crate::platform_types::block_proposal::BlockTransactions;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
-    self, InternalError, PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
+    self, PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
 };
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
@@ -687,28 +687,54 @@ async fn should_withdraw_all_but_the_minimum_fee() {
     }
 }
 
+/// A refused withdrawal pays for its reads with the fee increase its sender chose. The minimum
+/// is raised by the same increase, so an identity that could not pay for the refusal is
+/// refused before the reads, without a fee.
 #[tokio::test]
-async fn should_leave_balance_and_nonce_unchanged_if_the_increased_bump_fee_is_unaffordable() {
+async fn should_refuse_before_reading_keys_an_increase_whose_refusal_fee_is_unaffordable() {
     let version = PlatformVersion::latest();
-    let minimum = version
+    let amount = min_withdrawal_amount_with_core_fee(1, version);
+    let fee = version
         .fee_version
         .state_transition_min_fees
-        .credit_withdrawal
-        + min_withdrawal_amount_with_core_fee(1, version);
-    // The reserve covers the worst read with a zero fee increase.
-    // The bump keeps the bid, so a larger bid can still fail fee settlement.
+        .credit_withdrawal;
     let keys = Keys::Largest(limit());
-    let mut refusal_fee = Withdrawal::funded(keys, minimum, 0, version)
+    let mut refusal_fee = Withdrawal::funded(keys, fee + amount, 0, version)
         .await
         .assert_paid(keys);
     refusal_fee.apply_user_fee_increase(u16::MAX);
-    assert!(refusal_fee.checked_total_fee().unwrap() > minimum);
-    let w = Withdrawal::funded(keys, minimum, u16::MAX, version).await;
+    assert!(refusal_fee.checked_total_fee().unwrap() > fee + amount);
+
+    let raised = fee + fee * u64::from(u16::MAX) / 100;
+    for balance in [fee + amount, raised + amount - 1] {
+        let w = Withdrawal::funded(keys, balance, u16::MAX, version).await;
+        let before = w.balance_nonce(None);
+        let required = |error: &ConsensusError| match error {
+            ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
+                e.required_balance()
+            }
+            error => panic!("unexpected refusal {error:?}"),
+        };
+        let errors = w.check(FirstTimeCheck);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(required(&errors[0]), raised + amount);
+        let tx = w.platform.drive.grove.start_transaction();
+        let result = w.execute(&tx);
+        let UnpaidConsensusError(error) = &result else {
+            panic!("expected an unpaid refusal, got {result:?}")
+        };
+        assert_eq!(required(error), raised + amount);
+        assert_eq!(w.balance_nonce(Some(&tx)), before);
+        assert!(w.scripts(&tx).is_empty());
+    }
+
+    let w = Withdrawal::funded(keys, raised + amount, u16::MAX, version).await;
     let tx = w.platform.drive.grove.start_transaction();
-    let before = w.balance_nonce(Some(&tx));
-    assert_matches!(w.execute(&tx), InternalError(_));
-    assert_eq!(w.balance_nonce(Some(&tx)), before);
-    assert!(w.scripts(&tx).is_empty());
+    assert_matches!(
+        w.execute(&tx),
+        PaidConsensusError { actual_fees, .. }
+            if actual_fees.processing_fee == refusal_fee.processing_fee
+    );
 }
 
 async fn fees(keys: Keys) -> (FeeResult, FeeResult) {
