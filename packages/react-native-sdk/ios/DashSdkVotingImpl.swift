@@ -343,7 +343,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
                     votingAddress: address,
                     signer: signer)
             }
-            return try Self.waitEvidenceAsBefore(evidence)
+            return DashSdkBatchMarshal.waitEvidenceResult(evidence)
         }
     }
 
@@ -713,7 +713,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
                     votingAddress: address,
                     signer: signer)
             }
-            return try Self.waitEvidenceAsBefore(evidence)
+            return DashSdkBatchMarshal.waitEvidenceResult(evidence)
         }
     }
 
@@ -816,7 +816,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
                     votingAddress: address,
                     signer: signer)
             }
-            return try Self.waitEvidenceAsBefore(evidence)
+            return DashSdkBatchMarshal.waitEvidenceResult(evidence)
         }
     }
 
@@ -877,7 +877,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
 
     /// A wallet write, unlike the other votes' `...WithWaitResult` forms:
     /// it resolves with a `WalletWriteResult` (the key's index and the
-    /// evidence), not a `WaitEvidence`.
+    /// evidence), not a `WaitEvidenceResult`.
     @objc(castMasternodeContestedResourceVoteWithWaitResult:walletId:args:resolve:reject:)
     public func castMasternodeContestedResourceVoteWithWaitResult(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -1235,18 +1235,6 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             throw DashSdkBridgeError("\(name) must be \(DashSdkVotingMarshal.votingAddressLength) bytes")
         }
         return address
-    }
-
-    /// D-100: JavaScript keeps today's rejection for missing evidence until the React Native form changes.
-    private static func waitEvidenceAsBefore(_ evidence: Result<WaitEvidence, WaitEvidenceError>) throws -> [String: Any] {
-        switch evidence {
-        case .success(let evidence):
-            return DashSdkBatchMarshal.waitEvidence(evidence)
-        case .failure(.notWritten):
-            throw SDKError.serializationError("the call succeeded but wrote no wait evidence")
-        case .failure(.unreadable(let reason)):
-            throw SDKError.serializationError("the wait evidence could not be read: \(reason)")
-        }
     }
 
     /// A masternode vote's voter, as `DashSdkVotingMarshal.voter` reads it:

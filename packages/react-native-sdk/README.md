@@ -956,8 +956,13 @@ again to fill it in.
 - The votes signed with a stored voting key
   (`castDecisionProposalVoteWithWaitResult`,
   `castMultipleChoiceProposalVoteWithWaitResult`,
-  `castContestedResourceVoteWithWaitResult`) resolve with their
-  `WaitEvidence`.
+  `castContestedResourceVoteWithWaitResult`), the native SDKs' own typed
+  writes, resolve with a `WaitEvidenceResult`: `available` with the vote's
+  `WaitEvidence`, or the reason there is none, `notWritten` or `unreadable`,
+  as a wallet write's evidence gives it. A vote returns no value, so that is
+  the whole result. A resolved promise means the vote went through: a
+  missing or unreadable evidence never rejects it, and is no reason to vote
+  again (decision D-100 = A).
 - The wallet's writes resolve with a `WalletWriteResult<T>`: `value`, what
   the plain form returns, and `evidence`, a `WalletWriteEvidenceResult`.
   These are the identity credit, token, document, contract, identity key,
@@ -1360,7 +1365,8 @@ How to read a wallet write's result:
   writes and the invitation claim do the same.
 
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
-provisional: an open decision (D-100) may change what a host returns there.
+the rule for every wallet write: the value always comes back, with the
+evidence or the reason there is none (decision D-100 = A).
 
 Not every wallet write has the form yet:
 

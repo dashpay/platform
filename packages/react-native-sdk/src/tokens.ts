@@ -2066,7 +2066,9 @@ export type BatchStateBeforeBlock =
  * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
  * established beside the value the write returns. The proofs and the receipt
  * are verified; the metadata's `epoch` is reported by the node and is not
- * covered by the quorum signature. The `...WithWaitResult` calls return it.
+ * covered by the quorum signature. A vote's `...WithWaitResult` form resolves
+ * with it in a {@link WaitEvidenceResult}, and a wallet write's waited step
+ * holds it.
  */
 export interface WaitEvidence {
   /** What the proof of the write's value establishes. */
@@ -2236,8 +2238,9 @@ export interface WalletWriteStepEvidence {
  *   read; `reason` says what did not read, for people (its text differs
  *   between the platforms).
  *
- * This shape for missing or unreadable evidence is provisional: an open
- * decision (D-100) may change what a host returns there.
+ * This shape for missing or unreadable evidence is the rule for every wallet
+ * write: the value always comes back, with the evidence or the reason there
+ * is none (decision D-100 = A).
  */
 export type WalletWriteEvidenceResult =
   | { kind: 'available'; steps: WalletWriteStepEvidence[] }
@@ -2270,6 +2273,32 @@ export interface WalletWriteResult<T> {
   value: T;
   evidence: WalletWriteEvidenceResult;
 }
+
+/**
+ * The evidence of a typed write's wait, or why the call hands out none (Swift
+ * `Result<WaitEvidence, WaitEvidenceError>`, Kotlin `WaitEvidenceResult`).
+ * The three votes signed with a stored voting key resolve with it
+ * (`castDecisionProposalVoteWithWaitResult`,
+ * `castMultipleChoiceProposalVoteWithWaitResult`,
+ * `castContestedResourceVoteWithWaitResult`): a vote returns no value, so
+ * this is the whole result.
+ *
+ * - `available`: the vote's one wait, as Rust verified it.
+ * - `notWritten` and `unreadable`: the two reasons of a wallet write's
+ *   {@link WalletWriteEvidenceResult}, which mean the same here. `notWritten`:
+ *   the call succeeded and wrote no evidence, a bug on the Rust side, which
+ *   logs it. `unreadable`: the call succeeded and wrote evidence this version
+ *   of the SDK cannot read, or the native module could not convert what the
+ *   SDK read; `reason` says what did not read, for people (its text differs
+ *   between the platforms).
+ *
+ * A resolved promise means the vote went through, whatever this holds: a
+ * missing or unreadable evidence never rejects it, and is no reason to vote
+ * again (decision D-100 = A). A rejection is the plain form's.
+ */
+export type WaitEvidenceResult =
+  | { kind: 'available'; evidence: WaitEvidence }
+  | Exclude<WalletWriteEvidenceResult, { kind: 'available' }>;
 
 /**
  * The verified outcome of an executed batch (`BatchResult`), in two parts

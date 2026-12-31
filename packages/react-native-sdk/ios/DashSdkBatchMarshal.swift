@@ -383,9 +383,32 @@ enum DashSdkBatchMarshal {
         switch result {
         case .success(let evidence):
             return ["kind": "available", "steps": evidence.steps.map(walletWriteStep)]
-        case .failure(.notWritten):
+        case .failure(let reason):
+            return noEvidence(reason)
+        }
+    }
+
+    /// `WaitEvidenceResult` of `src/tokens.ts`: a typed write's one wait (the
+    /// votes signed with a stored voting key), or why the call handed out
+    /// none, with the wallet writes' two reasons. Like
+    /// `walletWriteEvidence(_:)` it cannot fail, so it can never fail the
+    /// vote it belongs to.
+    static func waitEvidenceResult(_ result: Result<WaitEvidence, WaitEvidenceError>) -> [String: Any] {
+        switch result {
+        case .success(let evidence):
+            return ["kind": "available", "evidence": waitEvidence(evidence)]
+        case .failure(let reason):
+            return noEvidence(reason)
+        }
+    }
+
+    /// Why a write that succeeded handed out no evidence, as both results
+    /// of `src/tokens.ts` give it.
+    private static func noEvidence(_ reason: WaitEvidenceError) -> [String: Any] {
+        switch reason {
+        case .notWritten:
             return ["kind": "notWritten"]
-        case .failure(.unreadable(let reason)):
+        case .unreadable(let reason):
             return ["kind": "unreadable", "reason": reason]
         }
     }
