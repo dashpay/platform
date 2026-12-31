@@ -37,9 +37,10 @@ impl PlatformWallet {
     /// Without the identity, only a lock proved used up shows that the registration can no longer
     /// execute, and only when the identity was read no earlier than that: it may have been created
     /// between the two reads. A lock that holds a rest shows it too when it records that this very
-    /// registration failed and was charged to it. Otherwise a lock that is untouched or holds a rest
-    /// can still pay, and on a network that does not serve the read of the lock nothing but the
-    /// identity shows anything.
+    /// registration failed and was charged to it, in every attempt that was sent; when only some of
+    /// them did, the lock can still pay for another one. Otherwise a lock that is untouched or holds
+    /// a rest can still pay, and on a network that does not serve the read of the lock nothing but
+    /// the identity shows anything.
     pub(crate) async fn attribute_asset_lock_identity_create(
         &self,
         create: &AssetLockIdentityCreate,
@@ -91,12 +92,10 @@ impl PlatformWallet {
                 height,
                 ..
             } => Some(height),
-            OutpointRead::Proved { state, height, .. }
-                if every_sent_attempt_failed(record, &state) =>
-            {
-                return Attribution::FailedPaid { by_height: height }
+            OutpointRead::Proved { state, height, .. } => {
+                return attribute_charges(record, &state, height)
             }
-            OutpointRead::Proved { .. } | OutpointRead::Failed => return Attribution::Unknown,
+            OutpointRead::Failed => return Attribution::Unknown,
             OutpointRead::NotServed => None,
         };
         match self
@@ -315,9 +314,16 @@ pub(super) fn signed_keys_unreadable() -> PlatformWalletError {
     )
 }
 
-/// Whether `lock` records that every attempt of `record` that may have reached a node failed and
-/// was charged to it. Platform refuses each of them from then on, whoever sends it.
-fn every_sent_attempt_failed(record: &PendingOperation, lock: &StoredAssetLockInfo) -> bool {
+/// What `lock`, proved at `height` and not used up, shows of `record`: whether it was charged for
+/// each attempt that may have reached a node. Platform refuses an attempt it was charged for from
+/// then on, whoever sends it.
+///
+/// An attempt this build cannot read is not known to have failed, so it may still execute.
+fn attribute_charges(
+    record: &PendingOperation,
+    lock: &StoredAssetLockInfo,
+    height: u64,
+) -> Attribution {
     let failed = |attempt: &Attempt| {
         let recorded = PlatformVersion::get(attempt.protocol_version)
             .map_err(|error| dash_sdk::Error::Protocol(error.into()))
@@ -328,12 +334,16 @@ fn every_sent_attempt_failed(record: &PendingOperation, lock: &StoredAssetLockIn
             false
         })
     };
-    let mut sent = record
+    let sent = record
         .attempts
         .iter()
-        .filter(|attempt| attempt.dispatch != DispatchState::NotYet)
-        .peekable();
-    sent.peek().is_some() && sent.all(failed)
+        .filter(|attempt| attempt.dispatch != DispatchState::NotYet);
+    let (charged, not_charged): (Vec<_>, Vec<_>) = sent.partition(|attempt| failed(attempt));
+    match (charged.is_empty(), not_charged.is_empty()) {
+        (true, _) => Attribution::Unknown,
+        (false, true) => Attribution::FailedPaid { by_height: height },
+        (false, false) => Attribution::AttemptFailedPaid { by_height: height },
+    }
 }
 
 /// Whether the identity the lock of `create` paid for, proved at `height` to hold `keys`, was

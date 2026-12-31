@@ -110,11 +110,12 @@ pub struct PendingOperationFFI {
     pub status: PendingOperationStatusFFI,
     /// The height of `Landed`, `FailedPaid` and `Unattributed`. Of a
     /// `Dispatched` operation one of whose attempts failed and was paid for,
-    /// the height of the block that holds that attempt. 0 otherwise.
+    /// the height that attempt is known to have failed by. 0 otherwise.
     pub height: u64,
     /// The error code of `FailedPaid`, or of the failed attempt of a
-    /// `Dispatched` operation. 0 otherwise, and for a `FailedPaid` that the
-    /// state of the asset lock proves: its code is not known.
+    /// `Dispatched` operation. 0 otherwise, and for a failure that the state
+    /// of the asset lock proves: its code is not known. Of a `Dispatched`
+    /// operation a non-zero `height` then shows that an attempt failed.
     pub error_code: u32,
     /// Whether it still holds what it reserved: while it does, the same
     /// operation and any spend from its inputs are refused.

@@ -431,6 +431,11 @@ RCT_EXPORT_MODULE(DashSdkContracts)
   [_impl createPrivateDocumentEntry:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
+- (void)createPrivateDocumentEntryWithWaitResult:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createPrivateDocumentEntryWithWaitResult:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
 - (void)groveDbPathElements:(NSString *)managerId path:(NSArray *)path keys:(NSArray *)keys resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl groveDbPathElements:managerId path:path keys:keys resolve:resolve reject:reject];

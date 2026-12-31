@@ -3407,6 +3407,13 @@ describe('every accept that is paid from the shielded balance', () => {
       [],
     ],
     ['acceptPrivateContactRequest', openRequest, [null]],
+    // The evidence forms ask the same, with their own question, from the same fields.
+    [
+      'acceptContactRequestThroughKeyExchangeWithWaitResult',
+      onContacts('acceptContactRequestThroughKeyExchange'),
+      [],
+    ],
+    ['acceptPrivateContactRequestWithWaitResult', openRequest, [null]],
   ];
 
   test.each(paid)(
@@ -4755,6 +4762,38 @@ describe('a request from a contact code', () => {
     expect(text('sendKeyExchangeContactRequestFromCode-output')).toContain(
       WITHOUT_PROOF,
     );
+  });
+
+  test('should send the same from its evidence form, and say what the value says of the proof', async () => {
+    const written = {
+      value: { outcome: 'sent', hasContactCodeProof: true },
+      evidence: {
+        kind: 'available',
+        steps: [
+          {
+            step: 'dashpay_key_exchange_contact_request',
+            wait: { kind: 'absent', reason: { type: 'other', tag: 9, json: '{}' } },
+          },
+        ],
+      },
+    };
+    nativeModule.sendKeyExchangeContactRequestFromCodeWithWaitResult.mockResolvedValueOnce(
+      written,
+    );
+    await open('dashpay-add-from-qr');
+    await type('dashpay.qr.code', CODE);
+    await type('sendKeyExchangeContactRequestFromCode-recipientId-input', BOB);
+    await press('sendKeyExchangeContactRequestFromCodeWithWaitResult-button');
+
+    expect(codeSends()).toHaveLength(0);
+    expect(
+      nativeCalls().sendKeyExchangeContactRequestFromCodeWithWaitResult,
+    ).toStrictEqual([
+      ['m', 'w', { account: 0, senderId: OURS, recipientId: BOB, code: CODE }],
+    ]);
+    expect(
+      output('sendKeyExchangeContactRequestFromCodeWithWaitResult'),
+    ).toMatchObject({ value: written, note: WITH_PROOF });
   });
 });
 

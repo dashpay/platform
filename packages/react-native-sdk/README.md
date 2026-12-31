@@ -973,12 +973,14 @@ again to fill it in.
   the seed pool run), the Platform address funding to typed destinations, and
   the DashPay writes that publish a document (the public contact request
   sends, the public accept, contact info and the profile writes) with the
-  invitation claim.
+  invitation claim, and the DashPay writes paid from the shielded pool (the
+  private contact request and its accept, the requests through a key
+  exchange and their accept, and a private document entry).
   Those whose plain form returns nothing (the credit transfer and
   withdrawal, the two identity key updates, the token writes that resolve
   `void`, the shielded spends and the tip, the token pool writes but the
-  shield from an identity, and the asset-lock shielded writes) resolve with
-  the `WalletWriteEvidenceResult` alone.
+  shield from an identity, the asset-lock shielded writes, and the accept
+  through a key exchange) resolve with the `WalletWriteEvidenceResult` alone.
 - The wallet drain (`shieldedFundFromWalletDrainWithWaitResult`) resolves
   with a `WalletDrainWithEvidence`: `outcome`, exactly what the plain form
   resolves with, and `evidence`, `null` whenever the outcome has an error
@@ -1095,6 +1097,12 @@ if (evidence.kind === 'available') {
 | `createProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_create` | never |
 | `updateProfileWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<DashPayProfile>` | `dashpay_profile_replace` | never |
 | `claimInvitationWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<IdentityId>` | `identity_create` | `earlierResultAdopted` or `provedByLaterRead` for a claim the wallet adopted (see below) |
+| `sendPrivateContactRequestWithWaitResult` (`core.ts`) | `WalletWriteResult<ContactRequestResult>` | `dashpay_private_contact_request` for a request it paid for; `dashpay_contact_request` or none when it paid for nothing (see below) | `earlierResultAdopted` for a public request this call found on Platform with a proved read (see below) |
+| `acceptPrivateContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<AcceptedContactRequest>` | `dashpay_private_contact_request` for a reply it paid for; `dashpay_contact_request` or none when it paid for nothing | as `sendPrivateContactRequestWithWaitResult` |
+| `sendKeyExchangeContactRequestWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<KeyExchangeRequestOutcome>` | `dashpay_key_exchange_contact_request` for `sent`; none for `alreadySent` | never |
+| `sendKeyExchangeContactRequestFromCodeWithWaitResult` (`dashpay.ts`) | `WalletWriteResult<KeyExchangeRequestFromCode>` | as `sendKeyExchangeContactRequestWithWaitResult` | never |
+| `acceptContactRequestThroughKeyExchangeWithWaitResult` (`dashpay.ts`) | `WalletWriteEvidenceResult` | `dashpay_key_exchange_contact_request` for a reply it paid for; `dashpay_contact_request` or none when it took a request the wallet had sent as the reply | `earlierResultAdopted` for a public request this call found on Platform with a proved read |
+| `createPrivateDocumentEntryWithWaitResult` (`contracts.ts`) | `WalletWriteResult<PrivateDocumentEntryCreated>` | `private_document_create` | never |
 | `resumeFundPlatformAddressesFromAssetLockToDestinationsWithWaitResult` (`addresses.ts`) | `WalletWriteResult<PlatformAddressUpdatedBalance[]>` | `address_funding_from_asset_lock` | never |
 
 The last column is what the wallet (Rust, beneath both SDKs) gives today; a
@@ -1131,17 +1139,42 @@ Some writes can give evidence with no steps, `{ kind: 'available', steps:
   accept whose reply it tracked already: the call holds no result of a wait,
   and no more. That never says that nothing was sent, nor that any call
   waited for the request, which the wallet may track from a proved read
-  alone, as one another device sent.
+  alone, as one another device sent. The writes paid from the shielded pool
+  give it so too: a private send or accept the wallet tracked already, a
+  send through a key exchange whose value is `alreadySent` (the wallet had
+  sent the request), and an accept through a key exchange that took a
+  request the wallet had sent as its reply. A private document entry never
+  has empty steps: one that resolves always paid and waited.
 
-A DashPay send or public accept that found its request (or reply) on
-Platform with a proved read of this same call, and took it over, names its
-step instead: `dashpay_contact_request`, `absent` with
-`earlierResultAdopted`. Only a request that is the very one the read found
-(the same sender, recipient, account reference and kind) is reported so. The
-read shows a `contactRequest` document of the sender, to the recipient, with
-that account reference, on Platform at its height; it does not show which
-transition created it. In both cases the value is `alreadySent` for a send.
-The value's `missingShieldedAddress` is the plain form's, unchanged.
+A DashPay send or accept that found its request (or reply) on Platform with
+a proved read of this same call, and took it over, names its step instead:
+`dashpay_contact_request`, `absent` with `earlierResultAdopted`. The public
+sends and accept give it, and so do the private send and accept and the
+accept through a key exchange, for a public request a proved read of this
+call returned; the sends through a key exchange never do. Only a request
+that is the very one the read found (the same sender, recipient, account
+reference and kind) is reported so. The read shows a `contactRequest`
+document of the sender, to the recipient, with that account reference, on
+Platform at its height; it does not show which transition created it. In
+both cases the value is `alreadySent` for a send. The value's
+`missingShieldedAddress` is the plain form's, unchanged.
+
+A DashPay write paid from the shielded pool is one state transition, a
+private document create that appends what the write sends:
+`dashpay_private_contact_request` for a private request or reply,
+`dashpay_key_exchange_contact_request` for a request through a key exchange
+or its accept (with the key exchange where the request starts one: one step,
+not two), and `private_document_create` for a private document entry. A
+result is a payment this call made only when its evidence has a step under
+the write's own name holding a wait; tell the user that a fee was paid only
+then. The wait proves the notes the payment spent; that alone does not prove
+that its transition executed, and a verified receipt of its success, when
+the node sent one, does (`executionProved`). So such a result means the
+payment was submitted and its wait came back. After that wait the wallet
+marks the notes spent; they stay reserved until a later shielded sync
+settles them only where the confirmed activity row did not reach the host or
+the local spent-state update failed. None of these writes gives
+`provedByLaterRead`.
 
 An invitation claim the wallet adopted (Platform refused this claim because
 the voucher is spent, and a proved read found, at the invitation's id, an
@@ -1292,6 +1325,18 @@ What a rejection asks of you differs by write:
 - On Android a panic in one of these DashPay writes rejects with `maybeSent`
   (`transactionBroadcastUnconfirmed`, wallet code 20, for all but the
   profile write); the iOS library aborts on a panic.
+- **A DashPay write paid from the shielded pool** (the private request and
+  its accept, the requests through a key exchange and their accept, a
+  private document entry) that rejects with `maybeSent`
+  (`shieldedSpendUnconfirmed`, wallet code 18) may be on chain: do not start
+  another write for it, as not seeing it after a shielded sync does not
+  prove that it failed. The wallet saved the transition before broadcasting
+  it and may broadcast the same saved bytes again during a later shielded
+  sync while the spend is still eligible, so the write can still land later;
+  that is not a second payment. Where no panic caused it, the wallet keeps
+  the payment's notes reserved until a shielded sync settles it. On Android
+  a panic in one of these writes rejects with `shieldedSpendUnconfirmed` and
+  `maybeSent` too; the iOS library aborts on a panic.
 - **A Platform address funding from an asset lock** that rejects with
   `delivery: 'lockHeld'` names the lock in `heldAssetLock`: resume that
   outpoint (`resumeFundPlatformAddressesFromAssetLockToDestinations`, or its
@@ -1362,36 +1407,62 @@ How to read a wallet write's result:
   writes, the asset-lock funding of the pool, its resume, the seed pool run,
   the wallet drain, the Platform address fundings to typed destinations, the
   DashPay contact request sends, the public accept, contact info, the profile
-  writes and the invitation claim do the same.
+  writes, the invitation claim and the DashPay writes paid from the shielded
+  pool do the same.
 
 The shape of missing or unreadable evidence (`notWritten`, `unreadable`) is
 the rule for every wallet write: the value always comes back, with the
 evidence or the reason there is none (decision D-100 = A).
 
-Not every wallet write has the form yet:
+These wallet writes have no `...WithWaitResult` form in this package. The
+package calls them, and one of the two SDKs has no form for the call:
 
-- The DashPay writes paid from the shielded pool (the private contact
-  request and its accept, the request and accept through a key exchange,
-  the key exchange itself, a private document entry, and the accept that
-  replies in kind, `acceptContactRequest`): both SDKs have their forms now
-  (#8253, #8254); this package bridges them in a part of its own.
+- The accept that replies in kind (`acceptContactRequest`, `core.ts`): the
+  Swift SDK has the form (`acceptContactRequestReplyingInKindWithWaitResult`);
+  the Kotlin SDK has none, which waits on decision D-86. The accepts that
+  reply one way have it: `acceptPublicContactRequestWithWaitResult`,
+  `acceptPrivateContactRequestWithWaitResult` and
+  `acceptContactRequestThroughKeyExchangeWithWaitResult`.
 - `deleteDocumentByValues`: the Swift SDK has the form and the Kotlin SDK
-  does not yet, so this package offers it on neither platform.
+  does not yet.
 - The shield from Platform addresses (`shieldFromPlatformAddress`): the
   package calls it without a fee limit, and the Kotlin SDK's form for that
-  call waits on decision D-86, so this package offers it on neither
-  platform.
+  call waits on decision D-86.
 - The Platform address transfers and withdrawals, and the fundings to fixed
   recipients (`fundPlatformAddressesFromAssetLock`,
   `resumeFundPlatformAddressesFromAssetLock`): the Swift SDK has the forms;
   the Kotlin SDK has no form of them yet (its `withdrawWithP2pqkh` overloads
-  the package calls wait on D-86), so this package offers them on neither
-  platform.
+  the package calls wait on D-86).
 
-The Swift SDK's app transition submit has the form too; this package has no
-call for app transitions. The Swift SDK's CoinJoin drain into the pool
-(`shieldedFundFromCoinJoinDrain`) has it as well; this package has no call
-for it, and the Kotlin SDK's form waits on D-86.
+These have the form in an SDK, and this package has no call for them on
+either platform:
+
+- A key exchange sent alone (the Swift SDK's `sendKeyExchangeWithWaitResult`).
+  The Kotlin SDK has no call that sends one alone, and a request through a
+  key exchange writes its key exchange in the same transition.
+- The shields to a recipient (the Swift SDK's
+  `shieldedShieldToRecipientWithWaitResult`,
+  `shieldedShieldToRecipientWithP2pqkhWithWaitResult` and
+  `shieldedShieldFromIdentityToRecipientWithWaitResult`) and the shield from
+  P2PKH addresses alone (`shieldedShieldWithWaitResult`).
+- The Platform address fundings for an external recipient and their refund
+  (the Swift SDK's `fundFromAssetLockExternalWithWaitResult`,
+  `resumeFundFromAssetLockExternalWithWaitResult`,
+  `refundUnpayableExternalFundingWithWaitResult` and
+  `resumeFundFromAssetLockToRecordedRecipientsWithWaitResult`; the Kotlin SDK
+  has the last two).
+- The top-up of an identity the wallet does not hold (the Swift SDK's
+  `topUpExternalIdentityWithFundingWithWaitResult`).
+- The app transition submit (the Swift SDK's
+  `submitAppTransitionWithWaitResult`).
+- The CoinJoin drain into the pool (the Swift SDK's
+  `shieldedFundFromCoinJoinDrainWithWaitResult`); the Kotlin SDK's form
+  waits on D-86.
+
+The SDKs' typed writes outside the wallet (in the Swift SDK the document
+and credit transitions and the emergency switch vote on `SDK`, and the
+writes of `Addresses`) are not wallet writes; of those this package bridges
+the three votes above.
 
 ## Errors
 
